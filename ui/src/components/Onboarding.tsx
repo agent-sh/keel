@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { INIT_PROMPT, reviewPrompt } from "../lib/builtins.ts";
 import { keyLabel, QUEUE_KEYS } from "../lib/keys.ts";
 import { actions, reportError, useStore } from "../lib/store.ts";
@@ -9,19 +9,8 @@ import { cn } from "../lib/utils.ts";
 // Shows each provider's state and the way to set one up.
 export function SetupProviders() {
   const report = useStore((s) => s.providers);
-  const [busy, setBusy] = useState(false);
+  const check = useStore((s) => s.providerSetupCheck);
   useEffect(() => { if (!report) actions.loadProviders().catch(reportError); }, [report]);
-  const again = async () => {
-    setBusy(true);
-    try {
-      await actions.loadProviders(true);
-      await actions.loadModels(true);
-    } catch (e) {
-      reportError(e, { at: "onboarding refresh" });
-    } finally {
-      setBusy(false);
-    }
-  };
   const list = report?.providers ?? [];
   const failing = list.filter((p) => p.available && p.listing.state === "failed");
   return (
@@ -32,11 +21,13 @@ export function SetupProviders() {
       </p>
       {failing.length > 0 && (
         <ul className="k-setup-failing mt-3 flex flex-col gap-1.5" data-testid="setup-failing">
-          {failing.map((p) => (
-            <li key={p.id} className="text-caption">
-              <span className="font-medium text-fg">{p.label}</span> <span className="text-danger">has a key but its listing failed: {p.listing.error}</span>
-            </li>
-          ))}
+          {failing.map((p) => {
+            const error = p.listing.error || "Couldn’t list models.";
+            const prefix = `${p.label}: `;
+            return <li key={p.id} className="text-caption">
+              <span className="font-medium text-fg">{p.label}</span> <span className="text-danger">{error.startsWith(prefix) ? error.slice(prefix.length) : error}</span>
+            </li>;
+          })}
         </ul>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -48,10 +39,11 @@ export function SetupProviders() {
         >
           Set up a provider
         </button>
-        <button type="button" disabled={busy} onClick={again} className="k-btn k-btn-lg" data-testid="setup-read-again">
-          {busy ? "Reading the listings" : "I added a key, read again"}
+        <button type="button" disabled={check?.checking} onClick={actions.checkProviderSetup} className="k-btn k-btn-lg" data-testid="setup-read-again">
+          {check?.checking ? "Checking providers…" : "Check for models"}
         </button>
       </div>
+      <p role="status" className={cn("text-caption text-muted", check?.message && "mt-2")}>{check?.message}</p>
     </section>
   );
 }

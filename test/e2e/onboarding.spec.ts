@@ -1,6 +1,9 @@
 import { expect, test } from "./isolate.ts";
 import { shoot } from "./shots.ts";
 
+// Keep the first-run fixture's empty listings under page.route after the app loads.
+test.use({ serviceWorkers: "block" });
+
 // Feature: the first run. With no provider listing a model, the start page
 // says so and leads to Providers; with models but no session yet, starters
 // fill the message box. The daemon is real; only its two listings are
@@ -20,16 +23,32 @@ test("first run", async ({ page, request }) => {
   await shoot(page, "onboard-02-no-provider-phone");
   await page.setViewportSize({ width: 1920, height: 1040 });
 
-  await page.getByTestId("setup-read-again").click();
-  await expect(page.getByTestId("setup-read-again")).toHaveText("I added a key, read again", { timeout: 60_000 });
+  const refreshes: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/providers/refresh" || (url.pathname === "/api/models" && url.searchParams.has("refresh"))) refreshes.push(url.pathname);
+  });
+  const check = page.getByTestId("setup-read-again");
+  await Promise.all([page.waitForResponse("**/api/providers/refresh"), check.click()]);
+  await expect(check).toBeEnabled({ timeout: 60_000 });
+  expect(refreshes).toEqual(["/api/providers/refresh"]);
+  const outcome = page.getByTestId("setup-providers").getByRole("status");
+  await expect(outcome).toHaveText("No models are available yet. Check your provider settings.");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(outcome).toHaveText("No models are available yet. Check your provider settings.");
+  await shoot(page, "onboard-check-empty");
+  await page.setViewportSize({ width: 1920, height: 1040 });
   await page.getByTestId("setup-open-providers").click();
   await expect(page).toHaveURL(/\/settings\/providers$/);
 
   // Models are listed now: the setup card goes, the starters stay until a session exists.
-  await page.unroute(/\/api\/models(\?.*)?$/);
   await page.goto("/");
-  await expect(page.getByTestId("first-steps")).toBeVisible();
+  await expect(check).toBeVisible();
+  await page.unroute(/\/api\/models(\?.*)?$/);
+  await check.click();
   await expect(page.getByTestId("setup-providers")).toHaveCount(0);
+  expect(refreshes).toEqual(["/api/providers/refresh", "/api/providers/refresh"]);
+  await expect(page.getByTestId("first-steps")).toBeVisible();
   await page.getByTestId("starter").first().click();
   await expect(page.getByTestId("composer")).toHaveValue(/Explain how this project is laid out/);
   await shoot(page, "onboard-03-starters");

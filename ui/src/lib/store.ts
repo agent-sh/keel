@@ -69,6 +69,7 @@ type State = {
   defaultModel: string;
   pinned: string[];
   providerLabels: Record<string, string>;
+  providerSetupCheck?: { checking: boolean; message: string };
   limits: Limits | null;
   errors: ErrorRecord[];
   connected: boolean;
@@ -330,6 +331,17 @@ export const actions = {
     set({ providers: r });
     if (refresh) await actions.loadModels();
     return r;
+  },
+  // The wide and narrow start pages share the check, even if the window changes layout while it runs.
+  async checkProviderSetup() {
+    if (state.providerSetupCheck?.checking) return;
+    set({ providerSetupCheck: { checking: true, message: "" } });
+    try {
+      await actions.loadProviders(true);
+      set({ providerSetupCheck: state.modelCount ? undefined : { checking: false, message: "No models are available yet. Check your provider settings." } });
+    } catch (e) {
+      set({ providerSetupCheck: { checking: false, message: failed(e, { at: "onboarding refresh" }) } });
+    }
   },
   async setDefaultModel(id: string) {
     const r = await api<ProvidersReport>("/api/providers/choices", { method: "POST", body: JSON.stringify({ default: id }) });
