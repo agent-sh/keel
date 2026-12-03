@@ -48,6 +48,16 @@ test("conforming structured content reaches the model once, as its JSON", async 
   expect((await toOutput(r, ctx, "w__get")).content).toBe(`${JSON.stringify(data, null, 2)}\nUpdated a minute ago.`);
 });
 
+test("a compatibility copy can reorder object keys but distinct array orders and values are kept", async () => {
+  const data = { rows: [{ id: 1, values: [0, 2] }] };
+  const duplicate = '{"rows":[{"values":[-0,2],"id":1}]}';
+  const differentOrder = '{"rows":[{"values":[2,0],"id":1}]}';
+  const differentType = '{"rows":[{"values":[0,2],"id":"1"}]}';
+  const content = [duplicate, differentOrder, differentType].map(text => ({ type: "text" as const, text }));
+  const out = await toOutput({ structuredContent: data, content }, ctx, "lab__survey", { type: "object" });
+  expect(out.content).toBe([JSON.stringify(data), differentOrder, differentType].join("\n"));
+});
+
 test("structured content that does not conform, or is missing, is an error naming what is wrong", async () => {
   const bad = await toOutput({ content: [{ type: "text", text: '{"temperature":"hot"}' }], structuredContent: { temperature: "hot" } }, ctx, "w__get", weather);
   expect(bad.is_error).toBe(true);

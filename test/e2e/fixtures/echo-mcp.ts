@@ -66,7 +66,9 @@ function handle(m: any) {
         const rows = Array.from({ length: count }, (_, i) => ({
           station: i + 1, note: i === Math.floor(count / 2) ? "field-note-cedar-482" : "Routine station observation. ".repeat(3),
         }));
-        return reply({ structuredContent: { rows }, content: [] });
+        // The server's text formatter writes the same JSON with the row keys sorted.
+        const text = JSON.stringify({ rows }, ["rows", "note", "station"]);
+        return reply({ structuredContent: { rows }, content: [{ type: "text", text }] });
       }
       if (m.params?.name === echoName && process.argv.includes("--echo-error")) return reply({ content: [{ type: "text", text: a.text }], isError: true });
       if (m.params?.name === echoName) return reply({ content: [{ type: "text", text: `echo: ${a.text}` }] });

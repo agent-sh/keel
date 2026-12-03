@@ -32,11 +32,12 @@ type Schema = boolean | Record<string, any>;
 const typeOf = (v: unknown): string =>
   v === null ? "null" : Array.isArray(v) ? "array" : typeof v === "number" ? (Number.isInteger(v) ? "integer" : "number") : typeof v;
 
-function equal(a: unknown, b: unknown): boolean {
+// JSON objects ignore member order, arrays preserve element order.
+export function equalJson(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false;
   const ka = Object.keys(a), kb = Object.keys(b);
-  return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && equal((a as any)[k], (b as any)[k]));
+  return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && equalJson((a as any)[k], (b as any)[k]));
 }
 
 const at = (path: string, key: string | number) => (typeof key === "number" ? `${path}[${key}]` : /^[A-Za-z_$][\w$]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`);
@@ -142,8 +143,8 @@ function check(v: unknown, s: Schema, path: string, root: Schema, out: string[],
     const want: string[] = (Array.isArray(s.type) ? s.type : [s.type]).filter((x: unknown) => typeof x === "string");
     if (want.length && !want.some((w) => w === t || (w === "number" && t === "integer"))) return bad(`expected ${want.join(" or ")}, got ${t === "integer" ? "number" : t}`);
   }
-  if (Array.isArray(s.enum) && !s.enum.some((e: unknown) => equal(e, v))) bad(`${shown(v)} is not one of ${s.enum.map(shown).join(", ")}`);
-  if (Object.hasOwn(s, "const") && !equal(s.const, v)) bad(`expected ${shown(s.const)}, got ${shown(v)}`);
+  if (Array.isArray(s.enum) && !s.enum.some((e: unknown) => equalJson(e, v))) bad(`${shown(v)} is not one of ${s.enum.map(shown).join(", ")}`);
+  if (Object.hasOwn(s, "const") && !equalJson(s.const, v)) bad(`expected ${shown(s.const)}, got ${shown(v)}`);
   if (t === "string") {
     const n = [...(v as string)].length;
     if (typeof s.minLength === "number" && n < s.minLength) bad(`shorter than ${s.minLength} characters`);

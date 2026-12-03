@@ -3,13 +3,14 @@ import { spill } from "../tools/spill.ts";
 import { base64Blob, blobType, plain, saveBlob, sizeWords, type SavedFile } from "../tools/blob.ts";
 import type { ToolContext, ToolOutput } from "../tools/types.ts";
 import type { McpCallResult } from "./client.ts";
-import { schemaProblems } from "./schema.ts";
+import { equalJson, schemaProblems } from "./schema.ts";
 
 // A text part that is the structured content again (2025-11-25 server/tools:
 // a tool that returns structured content SHOULD also send it serialized in a
 // text block, for clients that read only text).
-function sameJson(text: string, value: unknown): boolean {
-  try { return JSON.stringify(JSON.parse(text)) === JSON.stringify(value); } catch { return false; }
+function sameJson(text: string, value: unknown, serialized: string): boolean {
+  if (text === serialized) return true;
+  try { return equalJson(JSON.parse(text), value); } catch { return false; }
 }
 
 // An MCP tool result as a tool output: text parts joined (long text spilled to
@@ -30,7 +31,7 @@ export async function toOutput(r: McpCallResult, ctx: ToolContext, label: string
   const images: ImageBlock[] = [];
   const files: SavedFile[] = [];
   const schema = outputSchema && !r.isError ? outputSchema : undefined;
-  const structured = schema && r.structuredContent !== undefined;
+  const serialized = schema && r.structuredContent !== undefined ? JSON.stringify(r.structuredContent) : undefined;
   // The bytes as a file, and the words that name it: what it is, its type and size, and where it is.
   // No folder to keep it in, or one that cannot be written: the words say that instead of a path.
   const keep = async (what: string, data: Buffer, declared: string | undefined, from?: string): Promise<{ words: string; file?: SavedFile }> => {
@@ -47,7 +48,7 @@ export async function toOutput(r: McpCallResult, ctx: ToolContext, label: string
   };
   for (const c of r.content ?? []) {
     if (c.type === "text") {
-      if (structured && sameJson(c.text, r.structuredContent)) continue;
+      if (serialized !== undefined && sameJson(c.text, r.structuredContent, serialized)) continue;
       const blob = base64Blob(c.text);
       texts.push(blob ? `[${(await keep("base64 text", blob.bytes, blob.mime)).words}]` : c.text);
     } else if (c.type === "image") {
@@ -72,7 +73,7 @@ export async function toOutput(r: McpCallResult, ctx: ToolContext, label: string
     if (r.structuredContent === undefined) wrong = `${label} declares an output schema, and its result has no structured content.`;
     else if (problems.length) wrong = `${label} returned structured content that does not match its output schema: ${problems.join("; ")}.`;
   }
-  if (structured) texts.unshift(JSON.stringify(r.structuredContent));
+  if (serialized !== undefined) texts.unshift(serialized);
   else if (!texts.length && r.structuredContent !== undefined) texts.push(JSON.stringify(r.structuredContent));
   const body = texts.join("\n");
   const is_error = r.isError || !!wrong || undefined;

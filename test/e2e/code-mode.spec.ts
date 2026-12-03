@@ -15,7 +15,8 @@ test("Code Mode filters complete MCP surveys while the transcript keeps a previe
   test.skip(!SCRIPTED, "uses scripted native and compatibility profiles and a local survey MCP server");
   const workspace = mkdtempSync(info.outputPath() + "-survey-");
   const server = `survey${Date.now()}`, tool = `${server}__observations`;
-  const counts = [170, 2000];
+  // The larger survey fits the 1 MiB program limit once. Its compatibility text would put it over.
+  const counts = [170, 6000];
   try {
     const added = await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--observations"] } });
     expect(added.ok()).toBe(true);
@@ -40,17 +41,17 @@ test("Code Mode filters complete MCP surveys while the transcript keeps a previe
           const preview = c.result.content as string;
           const path = savedAt(preview);
           const full = path ? readFileSync(path, "utf8") : preview;
-          if (c.input.count === 2000) expect(preview).not.toContain("field-note-cedar-482");
+          if (c.input.count === 6000) expect(preview).not.toContain("field-note-cedar-482");
           expect(full).toContain("field-note-cedar-482");
           return Buffer.byteLength(full);
         });
         console.log(`${family}: ${fullSizes.join(" + ")} saved bytes, ${Buffer.byteLength(result.content)} bytes in the program result, error ${!!result.is_error}.`);
         expect(result.is_error, result.content).toBeFalsy();
-        expect(result.content).toBe("survey-170 station 86\nsurvey-2000 station 1001");
-        await composer.fill("script:find survey-2000 field-note-cedar-482");
+        expect(result.content).toBe("survey-170 station 86\nsurvey-6000 station 3001");
+        await composer.fill("script:find survey-6000 field-note-cedar-482");
         await page.keyboard.press("Enter");
         await endsAre(page, 2);
-        await expect(page.getByTestId("assistant-text").last()).toContainText(/survey-2000 station 1001\s+Not in the request\./);
+        await expect(page.getByTestId("assistant-text").last()).toContainText(/survey-6000 station 3001\s+Not in the request\./);
         if (family === "grok") await shoot(page, "code-mode-filtered-survey");
         if (family === "claude") {
           // Past the program's IPC limit the normal preview names the complete file.
