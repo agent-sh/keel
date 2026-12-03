@@ -55,8 +55,8 @@ export const hasSavedImage = (key: string, id: string) => sendDrafts(key).some((
 export const savedAttachments = (key: string) => sendDrafts(key).reduce((n, d) => n + d.images.length, 0);
 // An image a reload left in the session's server draft: its composer reads it.
 export const unread = (a: Attachment) => !a.file && !a.data;
-// What a reload would cut or lose: a request still out, and the New box's
-// pictures (it has no server draft, so they are in this page only).
+// Defer an automatic update while a send is out or a New shelf holds a picture
+// whose local write might have failed. The owner can still reload the window.
 export const sendsBusy = () => own.size > 0 || sendDrafts(NEW).some((d) => d.images.some((a) => !a.file));
 
 // What a session's row says: a send that did not go, or one nobody confirmed.
@@ -80,7 +80,7 @@ type Ref = Pick<Attachment, "id" | "name" | "media_type" | "bytes" | "file">;
 type Stored = Omit<SendDraft, "images"> & { images: Ref[] };
 
 function save(key: string) {
-  const list = sendDrafts(key).filter((d) => d.state !== "done");
+  const list = sendDrafts(key).filter((d) => d.state !== "done" || (key === NEW && d.images.length > 0));
   try {
     if (!list.length) return localStorage.removeItem(STORE + key);
     const stored: Stored[] = list.map(({ images, ...d }) => ({ ...d, images: images.map(({ id, name, media_type, bytes, file }) => ({ id, name, media_type, bytes, file })) }));
@@ -171,7 +171,6 @@ function parse(key: string, raw: string | null, boot: boolean): SendDraft[] {
       if (!r || typeof r.id !== "string") continue;
       const a = { type: "image" as const, media_type: r.media_type, data: "", id: r.id, name: r.name, bytes: r.bytes };
       if (r.file) images.push({ ...a, url: `/api/attachments/${r.file.id}`, file: r.file });
-      else if (key === NEW) lost.push(r.name);
       else images.push({ ...a, url: "" });
     }
     return { ...base, images, lost: lost.length ? lost : undefined };

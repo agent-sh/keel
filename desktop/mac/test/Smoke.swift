@@ -17,6 +17,26 @@ import WebKit
         return (try? await view.evaluateJavaScript("window.keelShell?.platform === 'macos' && !!document.querySelector('[data-testid=composer]')")) as? Bool == true
     }
     guard let view = workbench, let menu = NSApp.mainMenu?.items.compactMap(\.submenu).first(where: { $0.title == "File" }), let item = menu.item(withTitle: "Import Sessions…") else { throw failure("Missing File > Import Sessions…") }
+    _ = try await view.evaluateJavaScript("""
+      const input = document.querySelector('[data-testid=new-composer] [data-testid=attach-input]');
+      const files = new DataTransfer();
+      files.items.add(new File(['first draft'], 'first-note.txt', {type:'text/plain'}));
+      const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGM4YaOh0XOHAUIBACUCBXmhkn0oAAAAAElFTkSuQmCC'), c => c.charCodeAt(0));
+      files.items.add(new File([png], 'first-native.png', {type:'image/png'}));
+      input.files = files.files;
+      input.dispatchEvent(new Event('change', {bubbles:true}));
+      """)
+    let firstDraft = "document.querySelector('img[alt=\"first-native.png\"]')?.naturalWidth === 2 && !!document.querySelector('button[aria-label=\"Remove first-note.txt\"]')"
+    try await wait("both files in the first draft") { try await view.evaluateJavaScript(firstDraft) as? Bool == true }
+    _ = try await view.evaluateJavaScript("window.keelFirstDraftBeforeReload = true")
+    view.reload()
+    try await wait("both files in the reloaded first draft") {
+        (try? await view.evaluateJavaScript("!window.keelFirstDraftBeforeReload && " + firstDraft)) as? Bool == true
+    }
+    _ = try await view.evaluateJavaScript("""
+      document.querySelector('button[aria-label="Remove first-native.png"]').click();
+      document.querySelector('button[aria-label="Remove first-note.txt"]').click();
+      """)
     menu.performActionForItem(at: menu.index(of: item))
     try await wait("the import picker from the File menu") {
         try await view.evaluateJavaScript("!!document.querySelector('[data-testid=import-sheet]')") as? Bool == true
@@ -114,12 +134,13 @@ import WebKit
           """, arguments: ["path": path, "before": before], in: nil, contentWorld: .page)
         return kept as? Bool == true
     }
+    _ = try await session.evaluateJavaScript("window.keelSessionBeforeReload = true")
     session.reload()
     try await wait("the unsent file and text after a workbench reload") {
         (try? await session.evaluateJavaScript("""
-          document.querySelector('[data-testid=composer]')?.value === 'Still typing' &&
+          !window.keelSessionBeforeReload && document.querySelector('[data-testid=composer]')?.value === 'Still typing' &&
           document.querySelector('[data-testid=attached-file]')?.textContent.includes('native-note.txt')
           """)) as? Bool == true
     }
-    print("Native macOS smoke passed: manual import, settings link, window reuse, minimized draft, panel docking, daemon recovery and file draft restoration")
+    print("Native macOS smoke passed: manual import, settings link, window reuse, minimized draft, panel docking, daemon recovery and new and existing session draft restoration")
 }

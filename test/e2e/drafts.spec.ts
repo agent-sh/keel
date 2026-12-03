@@ -332,6 +332,94 @@ test("a refused create comes back to the New session box", async ({ page, reques
   for (const id of made) await request.delete(`/api/sessions/${id}`);
 });
 
+// The first message has no session id yet. Its files stay with the draft,
+// including a refused create set aside while its owner types another one.
+test("New Session keeps mixed attachments with their draft through reload and retry", async ({ page, request, context }) => {
+  const list = async () => (await (await request.get("/api/sessions")).json()).sessions.map((s: any) => s.id).sort();
+  const before = await list();
+  const uploaded: string[] = [];
+  page.on("request", (r) => { if (r.method() === "POST" && new URL(r.url()).pathname === "/api/attachments") uploaded.push(r.url()); });
+  await page.goto("/");
+  const box = page.getByTestId("new-composer");
+  const composer = box.getByTestId("composer");
+  const chips = box.getByTestId("attachments").getByRole("button");
+  await composer.fill("Review these together.");
+  await box.getByTestId("attach-input").setInputFiles([
+    { name: "first.png", mimeType: "image/png", buffer: Buffer.from(PNG, "base64") },
+    { name: "brief.txt", mimeType: "text/plain", buffer: Buffer.from("First draft brief") },
+    { name: "extra.txt", mimeType: "text/plain", buffer: Buffer.from("Take this one out") },
+  ]);
+  await expect(chips).toHaveCount(3);
+  await page.reload();
+  await expect(composer).toHaveValue("Review these together.");
+  await expect(chips).toHaveCount(3);
+  await expect(box.getByRole("img", { name: "first.png" })).toHaveJSProperty("naturalWidth", 2);
+  const other = await context.newPage();
+  await other.goto("/");
+  await expect(other.getByRole("button", { name: "Remove extra.txt" })).toBeVisible();
+  await box.getByRole("button", { name: "Remove extra.txt" }).click();
+  await expect(other.getByRole("button", { name: "Remove extra.txt" })).toHaveCount(0);
+  await other.close();
+  await page.goto("/settings/elsewhere");
+  await page.goto("/");
+  await expect(chips).toHaveCount(2);
+  await expect(chips.nth(0)).toHaveAccessibleName("Remove first.png");
+  await expect(chips.nth(1)).toHaveAccessibleName("Remove brief.txt");
+  expect(await list()).toEqual(before);
+  await box.getByTestId("attachments").evaluate((el) => Promise.all(Array.from(el.children).flatMap((chip) => chip.getAnimations().map((a) => a.finished))).then(() => {}));
+  await shoot(page, "draft-08-new-attachments");
+
+  const release = Promise.withResolvers<void>();
+  let refuse = true;
+  await page.route("**/api/sessions", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await release.promise;
+    return route.continue({ postData: JSON.stringify({ ...route.request().postDataJSON(), model: HAIKU, ...(refuse && { workspace: "/nonexistent/keel-e2e" }) }) });
+  });
+  await composer.press("Enter");
+  await expect(composer).toHaveValue("");
+  await composer.fill("Next idea");
+  release.resolve();
+  const shelf = box.getByTestId("saved-draft");
+  await expect(shelf).toContainText("Not sent");
+  await page.reload();
+  await expect(composer).toHaveValue("Next idea");
+  await expect(shelf).toContainText("first.png, brief.txt");
+  await expect(shelf.getByRole("button", { name: "Retry send" })).toBeEnabled();
+  await expect(chips).toHaveCount(0);
+  expect(await list()).toEqual(before);
+  // Interrupt the local cleanup at the exact boundary after the create is
+  // accepted. A fresh document must finish it without offering or sending
+  // those attachments again. No daemon requests are intercepted for cleanup.
+  await page.evaluate(() => {
+    const transact = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (...args) {
+      const tx = transact.apply(this, args);
+      if (this.name === "keel-new-draft-files" && args[1] === "readwrite") tx.abort();
+      return tx;
+    };
+  });
+  refuse = false;
+  await shelf.getByRole("button", { name: "Retry send" }).click();
+  await expect(page).toHaveURL(/\/s\//);
+  const id = new URL(page.url()).pathname.split("/").pop()!;
+  const data = (await (await request.get(`/api/sessions/${id}`)).json()).events.find((e: any) => e.kind === "user").data;
+  expect(data.text).toBe("Review these together.");
+  expect(data.images.map((b: any) => b.type === "attachment" ? b.name : b.data)).toEqual([PNG, "brief.txt"]);
+  expect(uploaded).toHaveLength(2);
+  await page.goto("/");
+  await expect(composer).toHaveValue("Next idea");
+  await expect(box.getByTestId("send")).toBeEnabled();
+  await expect(chips).toHaveCount(0);
+  await expect(shelf).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("keel.sends.new"))).toBeNull();
+  await page.reload();
+  await expect(box.getByTestId("send")).toBeEnabled();
+  await expect(chips).toHaveCount(0);
+  expect(await list()).toEqual([...before, id].sort());
+  await request.delete(`/api/sessions/${id}`);
+});
+
 // A first message of images alone is still a message: a create that places
 // the session (here or on a machine of the fleet) sends it like the plain one.
 test("a placed create sends a first message of images alone", async ({ request }) => {

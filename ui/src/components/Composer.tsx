@@ -15,6 +15,7 @@ import { BACKGROUND_KEYS, composing, fuzzy, isMac, keyLabel, QUEUE_KEYS, SEND_KE
 import { splitId } from "../lib/fleet-ids.ts";
 import { draftGone, draftHere, dropDraftFile, fromServer, getDraft, isKeeping, keepDraftFile, keeps, draftListed, keepText, keptText, textTaken, typing, type Draft } from "../lib/drafts.ts";
 import { daemonAway, hasSavedImage, messageRefused, namedSends, savedAttachments, sendDrafts, setSendDraft, setSendImage, shelfKey, shown, unread, useSendDrafts, type SendDraft } from "../lib/send-drafts.ts";
+import { dropNewDraftFiles, keepNewDraftFile, newDraftFile, newDraftFiles, onNewDraftDrop } from "../lib/new-draft-files.ts";
 import { sendWaitingSoon } from "../lib/resend.ts";
 import { api, getState, onFeature, readAtOpen, reportError, reportUnlessGone, useStore, useModels, failed, whileHeard, type ListedModel } from "../lib/store.ts";
 import { openFocus } from "../lib/self-focus.ts";
@@ -248,6 +249,8 @@ const SessionComposer = memo(function SessionComposer({
   const dictationBox = sid ?? "start";
   const saved = useSendDrafts(shelf);
   const [text, commitText] = useState(() => localStorage.getItem(key) ?? "");
+  const [newFilesReady, setNewFilesReady] = useState(!!sid);
+  const openingNew = useRef<Promise<void> | undefined>(undefined);
   const [images, commitImages] = useState<Attachment[]>([]);
   // Resolve changes immediately so a late response reads the whole current
   // draft, including edits or attachments React has not painted yet.
@@ -343,11 +346,13 @@ const SessionComposer = memo(function SessionComposer({
       const got = await (await import("../lib/point.ts")).pick();
       if (!got || !mounted.current) return;
       let image: string | undefined;
+      await openingNew.current;
+      if (!mounted.current) return;
       if (got.crop && room() > 0) {
         const a = await toAttachment(got.crop);
         if (!mounted.current) return;
         setImages((cur) => [...cur, a]);
-        if (sid) keep(sid, a);
+        void keep(a);
         image = a.id;
       }
       setPoints((cur) => [...cur, { id: crypto.randomUUID(), ...got.point, ...(image && { image }) }]);
@@ -368,8 +373,7 @@ const SessionComposer = memo(function SessionComposer({
     setPoints((cur) => cur.filter((x) => x.id !== p.id));
     const a = draft.current.images.find((x) => x.id === p.image);
     if (!a) return;
-    setImages((cur) => cur.filter((x) => x.id !== a.id));
-    if (sid) void drop(sid, a);
+    removeFile(a);
   };
   const lastEsc = useRef(0);
   const seed = useUI((s) => (s.composerSeed && s.composerSeed.session === session?.id ? s.composerSeed : null)); // only this box's
@@ -396,15 +400,49 @@ const SessionComposer = memo(function SessionComposer({
   // The server draft takes 20 attachments, including those of kept sends.
   const held = () => (sid ? savedAttachments(shelf) : 0);
   const room = () => MAX_FILES - draft.current.images.length - held();
-  const keep = (id: string, a: Attachment) => {
-    have.current.add(a.id);
-    return keepDraftFile(id, a).then((saved) => {
+  const keep = (a: Attachment) => {
+    if (sid) have.current.add(a.id);
+    const write = sid ? keepDraftFile(sid, a) : keepNewDraftFile(a).then(() => true, (error) => {
+      reportError(error, { at: "new draft keep" });
+      return false;
+    });
+    return write.then((saved) => {
       if (!saved && mounted.current && draft.current.images.some((item) => item.id === a.id)) setNotice(`${a.name} is attached in this window. Keel could not save it for a reload.`);
     });
   };
-  const drop = async (id: string, a: Attachment) => {
-    await dropDraftFile(id, a.id);
+  const drop = async (files: Attachment[]) => {
+    if (sid) await Promise.all(files.map((a) => dropDraftFile(sid, a.id)));
+    else await dropNewDraftFiles(files.map((a) => a.id));
   };
+  const removeFile = (a: Attachment) => {
+    setImages((cur) => cur.filter((x) => x.id !== a.id));
+    void drop([a]).catch((e) => {
+      reportError(e, { at: "new draft drop" });
+      if (mounted.current) setNotice(`Keel could not remove ${a.name} from the saved draft.`);
+    });
+  };
+  useLayoutEffect(() => {
+    if (sid) return;
+    let live = true;
+    const removed = new Set<string>();
+    let opening = true;
+    const off = onNewDraftDrop((ids) => {
+      if (opening) for (const id of ids) removed.add(id);
+      if (draft.current.images.some((a) => ids.includes(a.id))) setImages((cur) => cur.filter((a) => !ids.includes(a.id)));
+      if (pointed.current.some((p) => p.image && ids.includes(p.image))) setPoints((cur) => cur.filter((p) => !p.image || !ids.includes(p.image)));
+    });
+    openingNew.current = newDraftFiles().then((files) => {
+      if (live) setImages((cur) => {
+        const existing = new Set(cur.map((a) => a.id));
+        const restored = files.filter((a) => !removed.has(a.id) && !existing.has(a.id) && !hasSavedImage(shelf, a.id));
+        return [...restored, ...cur];
+      });
+    }).catch((e) => {
+      if (live) setNotice("Keel could not read the attachments saved with this draft.");
+      reportError(e, { at: "new draft read" });
+    }).finally(() => { opening = false; removed.clear(); if (live) setNewFilesReady(true); });
+    return () => { live = false; off(); };
+  }, [sid]);
   useEffect(() => {
     if (!sid) return;
     let live = true;
@@ -472,12 +510,11 @@ const SessionComposer = memo(function SessionComposer({
   const [reread, setReread] = useState(0);
   useEffect(() => onFeature({ reconnect: () => setReread((n) => n + 1) }), []);
   useEffect(() => {
-    if (!sid) return;
     for (const d of saved) for (const a of d.images) {
-      if (!unread(a) || reading.has(a.id)) continue;
+      if (d.state === "done" || !unread(a) || reading.has(a.id)) continue;
       reading.add(a.id);
-      fromServer(sid, { id: a.id, name: a.name, mime: a.media_type, bytes: a.bytes, origin: null, added_ms: 0 })
-        .then((got) => setSendImage(shelf, d.id, a.id, got))
+      const read = sid ? fromServer(sid, { id: a.id, name: a.name, mime: a.media_type, bytes: a.bytes, origin: null, added_ms: 0 }) : newDraftFile(a.id);
+      read.then((got) => setSendImage(shelf, d.id, a.id, got))
         .catch((e) => reportError(e, { at: "kept image" }))
         .finally(() => reading.delete(a.id));
     }
@@ -521,7 +558,7 @@ const SessionComposer = memo(function SessionComposer({
     return () => { removeEventListener("pagehide", gone); gone(); };
   }, [session?.id]);
   useEffect(() => {
-    if (!seed) return;
+    if (!seed || !newFilesReady) return;
     setUI({ composerSeed: null }); // consumed: another message box mounted later must not take it
     if (seed.replacing !== undefined) { setText((cur) => (cur === seed.replacing ? "" : cur)); return; }
     setText((cur) => (seed.append && cur.trim() ? `${cur}${cur.endsWith("\n") ? "" : "\n"}${seed.text}` : seed.text));
@@ -530,14 +567,14 @@ const SessionComposer = memo(function SessionComposer({
       // Attachments in their order: a picture is kept in the server draft like a pasted one.
       const add = seed.blocks.map(fromBlock).slice(0, Math.max(0, room()));
       setImages((cur) => [...cur, ...add]);
-      if (sid) for (const a of add) void keep(sid, a);
+      for (const a of add) void keep(a);
     }
     // (What the owner asked to have put in the box: the keyboard goes with it as theirs.)
     requestAnimationFrame(() => {
       const el = ref.current;
       if (el) { ownFocus(el, true); el.setSelectionRange(el.value.length, el.value.length); }
     });
-  }, [seed]);
+  }, [seed, newFilesReady]);
 
   // The box grows with its text up to two fifths of the window, measured again
   // when the window or the text size changes; the pane's height can still
@@ -728,6 +765,7 @@ const SessionComposer = memo(function SessionComposer({
   const takeFiles = useRef((list: File[]) => {});
   takeFiles.current = (list: File[]) => void addFiles(list);
   const addFiles = async (list: File[]) => {
+    await openingNew.current;
     for (const f of list) {
       try {
         const a = await toAttachment(f);
@@ -737,7 +775,7 @@ const SessionComposer = memo(function SessionComposer({
           continue;
         }
         setImages((cur) => [...cur, a]);
-        if (sid) await keep(sid, a);
+        await keep(a);
       } catch (e) {
         setNotice(String((e as Error).message));
         reportError(e, { kind: "attach" });
@@ -971,6 +1009,22 @@ const SessionComposer = memo(function SessionComposer({
     return null;
   };
 
+  const finish = async (entry: SendDraft) => {
+    setSendDraft(shelf, entry.id, { ...entry, state: "done" });
+    try {
+      await drop(entry.images);
+      setSendDraft(shelf, entry.id);
+    } catch (e) {
+      // A New shelf retains its completed item's refs until deletion commits.
+      // Opening it again can finish the cleanup without resending anything.
+      reportError(e, { at: "new draft release" });
+    }
+  };
+  useEffect(() => {
+    if (sid) return;
+    for (const entry of sendDrafts(shelf)) if (entry.state === "done") void finish(entry);
+  }, [sid]);
+
   const attempt = async (entry: SendDraft, fromBox: boolean) => {
     const { id, text, images, queue, background } = entry;
     // Keel is not heard: the message waits on its shelf at once and goes out by itself, once, when
@@ -1028,12 +1082,11 @@ const SessionComposer = memo(function SessionComposer({
     // Both a sent message and an accepted queue entry count as success. The
     // stored copy goes now; these images stay out of draft broadcasts until
     // their individual deletes land.
-    setSendDraft(shelf, id, { ...entry, state: "done" });
-    if (sid) await Promise.all(images.map((a) => drop(sid, a)));
-    setSendDraft(shelf, id);
+    await finish(entry);
   };
 
   const submitDraft = (queue: boolean, background: boolean) => {
+    if (!newFilesReady) return setNotice("Keel is opening the saved attachments. Send when they are ready.");
     const { text, images } = readDraft();
     const t = text.trim();
     if (!t && !images.length) return;
@@ -1165,7 +1218,7 @@ const SessionComposer = memo(function SessionComposer({
   const retry = (id: string) => {
     const entry = sendDrafts(shelf).find((d) => d.id === id);
     // A named send may go again whatever became of the first try: the daemon takes it once.
-    if (!entry || !(entry.state === "refused" || (named && entry.state === "unconfirmed")) || entry.images.some(unread)) return;
+    if (!newFilesReady || !entry || !(entry.state === "refused" || (named && entry.state === "unconfirmed")) || entry.images.some(unread)) return;
     const why = blocked(entry.images);
     if (why) return setNotice(why);
     ref.current?.focus();
@@ -1174,7 +1227,7 @@ const SessionComposer = memo(function SessionComposer({
 
   const restore = (id: string) => {
     const entry = sendDrafts(shelf).find((d) => d.id === id);
-    if (!entry || !shown(entry) || entry.images.some(unread)) return;
+    if (!newFilesReady || !entry || !shown(entry) || entry.images.some(unread)) return;
     const { text, images } = draft.current;
     if (text.trim() || images.length) {
       const swap = { id: crypto.randomUUID(), text, images, queue: false, state: "parked" } as const;
@@ -1191,16 +1244,14 @@ const SessionComposer = memo(function SessionComposer({
   const discard = async (id: string) => {
     const entry = sendDrafts(shelf).find((d) => d.id === id);
     if (!entry || !shown(entry)) return;
-    setSendDraft(shelf, id, { ...entry, state: "done" });
-    if (sid) await Promise.all(entry.images.map((a) => drop(sid, a)));
-    setSendDraft(shelf, id);
+    await finish(entry);
     ref.current?.focus();
   };
 
   const mentionName = workspace ? `Files in ${workspace.split("/").pop()} and sessions` : "Sessions";
   const open = menu && options.length > 0;
   const dictation = useDictation();
-  const canSend = !!text.trim() || images.length > 0 || points.length > 0 || (dictation.phase !== "idle" && dictation.box === dictationBox);
+  const canSend = newFilesReady && (!!text.trim() || images.length > 0 || points.length > 0 || (dictation.phase !== "idle" && dictation.box === dictationBox));
   // What the box says about itself: among the tools, or on a line of its own
   // above a one-row toolbar. Cut where the room ends, whole in its tip.
   const status = notice
@@ -1240,8 +1291,8 @@ const SessionComposer = memo(function SessionComposer({
                   {d.state === "unconfirmed" && <p className="text-muted">{named ? "It may have arrived. Sending it again is safe: Keel takes it once." : sid ? "It may have arrived. Check before sending again." : "The session may have been made. Check the list before sending again."}</p>}
                 </div>
                 <div className="flex flex-wrap gap-1">
-                  {(d.state === "refused" || (named && d.state === "unconfirmed")) && <button type="button" disabled={waiting} className={cn(draftButton, "bg-accent text-accent-fg hover:bg-accent-hover")} onClick={() => retry(d.id)}>{d.queue ? "Retry queue" : "Retry send"}</button>}
-                  <button type="button" disabled={waiting} className={cn(draftButton, "border border-line text-fg hover:bg-hover")} title="Move this into the box without sending. The current draft is kept." onClick={() => restore(d.id)}>Restore draft</button>
+                  {(d.state === "refused" || (named && d.state === "unconfirmed")) && <button type="button" disabled={!newFilesReady || waiting} className={cn(draftButton, "bg-accent text-accent-fg hover:bg-accent-hover")} onClick={() => retry(d.id)}>{d.queue ? "Retry queue" : "Retry send"}</button>}
+                  <button type="button" disabled={!newFilesReady || waiting} className={cn(draftButton, "border border-line text-fg hover:bg-hover")} title="Move this into the box without sending. The current draft is kept." onClick={() => restore(d.id)}>Restore draft</button>
                   <button type="button" className={cn(draftButton, "text-muted hover:bg-hover hover:text-fg")} onClick={() => void discard(d.id)}>Discard</button>
                 </div>
               </div>
@@ -1323,7 +1374,7 @@ const SessionComposer = memo(function SessionComposer({
                   <span data-testid="point-from">{pointFrom(p)}</span>
                   <span>{pointSize(p)}</span>
                 </span>
-                <button type="button" aria-label={`Remove ${p.name}`} onClick={() => unpoint(p)} className="absolute right-1 top-1 grid size-5 place-items-center rounded-full bg-fg/75 text-bg opacity-0 transition-opacity group-hover/att:opacity-100 focus-visible:opacity-100 max-sm:opacity-100">
+                <button type="button" disabled={!newFilesReady} aria-label={`Remove ${p.name}`} onClick={() => unpoint(p)} className="absolute right-1 top-1 grid size-5 place-items-center rounded-full bg-fg/75 text-bg opacity-0 transition-opacity group-hover/att:opacity-100 focus-visible:opacity-100 max-sm:opacity-100">
                   <X className="size-3" strokeWidth={2.5} />
                 </button>
               </div>
@@ -1340,10 +1391,7 @@ const SessionComposer = memo(function SessionComposer({
               <button
                 type="button"
                 aria-label={`Remove ${a.name}`}
-                onClick={() => {
-                  setImages((cur) => cur.filter((x) => x.id !== a.id));
-                  if (sid) void drop(sid, a);
-                }}
+                onClick={() => removeFile(a)}
                 className="absolute right-1 top-1 grid size-5 place-items-center rounded-full bg-fg/75 text-bg opacity-0 transition-opacity group-hover/att:opacity-100 focus-visible:opacity-100 max-sm:opacity-100"
               >
                 <X className="size-3" strokeWidth={2.5} />
