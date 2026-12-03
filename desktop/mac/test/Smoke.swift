@@ -348,7 +348,9 @@ import WebKit
             if (rows.length !== 2 || rows[0].parentElement !== rows[1].parentElement) return false;
             for (const row of rows) {
               const button = row.querySelector('button');
-              if (!button?.textContent.includes('Background program ended')) return false;
+              const label = button?.textContent ?? '';
+              const expected = label.includes('West station') ? 'Background program failed' : 'Background program ended';
+              if (!label.includes(expected)) return false;
               if (button.getAttribute('aria-expanded') === 'false') button.click();
             }
             const result = station => rows.find(r => r.querySelector('button').textContent.includes(station))?.querySelector('[data-testid=code-completion]');

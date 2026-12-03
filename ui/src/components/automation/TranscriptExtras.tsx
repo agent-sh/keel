@@ -178,9 +178,17 @@ function ReportTimes({ r, reached }: { r: Report; reached: number }) {
 }
 
 // How the command ended and the command (how it stands first: a narrow line cuts at its end), from the words the harness told the model (src/tools/jobs.ts).
-const jobEnded = (text: string): string | undefined => {
-  const m = /background (?:command|program) (.+?) \(ID [^)]+\) ([^,.]+)/.exec(text) ?? /has ended, after [^:]+: (.+?) \(ID [^)]+\) ([^,.]+)/.exec(text);
-  return m ? `${m[2]} · ${m[1]!.replace(/^`|`$/g, "")}` : undefined;
+const jobEnded = (text: string, id: string) => {
+  const header = text.split("\n", 1)[0] ?? "";
+  const marker = ` (ID ${id}) `;
+  const at = header.lastIndexOf(marker);
+  if (at < 0) return;
+  const name = /^(?:\[harness\] )?(?:(?:Your )?background (?:command|program) |The command you were running when the daemon restarted has ended, after [^:]+: )(.+)$/i.exec(header.slice(0, at))?.[1];
+  if (!name) return;
+  const how = header.slice(at + marker.length).split(/[,.]/, 1)[0] ?? "";
+  const failed = /^exited with code [1-9]\d*$|^was killed for memory\b/.test(how);
+  const outcome = failed ? "failed" : how.startsWith("was interrupted when its daemon went down") ? "interrupted" : "ended";
+  return { outcome, detail: `${how} · ${name.replace(/^`|`$/g, "")}` };
 };
 
 // Older batches have only the ordered job IDs. Split them only when each ID has one matching header.
@@ -412,12 +420,14 @@ function Notice({ e }: { e: StoredEvent }) {
   // A background command of the model's ended (src/tools/jobs.ts): named as that, with the command and how it
   // ended on its line, so the turn it starts says why; the note is under it.
   if (typeof e.data.job === "string") {
-    const ended = jobEnded(text);
+    const ended = jobEnded(text, e.data.job);
     const body = text.replace(/^\[harness\]\s*/, "");
     const program = /^(?:Your )?background program /i.test(body);
+    const failed = ended?.outcome === "failed";
+    const label = `Background ${program ? "program" : "command"} ${ended?.outcome ?? "ended"}`;
     const output = program && /\nWhat it printed since its call returned \(all of it is in [^\n]+\):\n/.exec(body);
     return (
-      <Shell icon={SquareTerminal} label={program ? "Background program ended" : "Background command ended"} sub={ended} testid="job-notice">
+      <Shell icon={failed ? AlertTriangle : SquareTerminal} tone={failed ? "danger" : undefined} label={label} sub={ended?.detail} testid="job-notice">
         <p className="whitespace-pre-wrap break-words text-ui text-muted">{output ? body.slice(0, output.index) : body}</p>
         {output && (
           <div className="mt-2 flex flex-col gap-1.5">

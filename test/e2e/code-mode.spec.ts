@@ -122,7 +122,7 @@ test("two background programs finishing together show their own results in one t
       const rows = page.getByTestId("job-notice");
       await expect(rows).toHaveCount(2);
       const north = rows.filter({ has: page.getByRole("button", { name: /Background program ended.*North station/i }) });
-      const south = rows.filter({ has: page.getByRole("button", { name: /Background program ended.*South station/i }) });
+      const south = rows.filter({ has: page.getByRole("button", { name: /Background program failed.*South station/i }) });
       await north.getByRole("button").first().click();
       await expect(north.getByTestId("code-completion")).toContainText("North station ready.");
       await expect(north).not.toContainText("South sensor offline.");
@@ -202,7 +202,7 @@ test("two completed programs deliver their saved outcomes once after a daemon re
     await page.goto(`${d.url}/s/${session.id}`);
     const wait = 'while (!require("fs").existsSync("release-readings")) await Bun.sleep(20);';
     const codes = [
-      `// North station\n${wait}\nconsole.log("Scanning station.\\n".repeat(10000)); return "North station is ready.";`,
+      `// North station (ID sample) exited with code 9, quoted report\n${wait}\nconsole.log("Scanning station.\\n".repeat(10000)); return "North station is ready.";`,
       `// South station\n${wait}\nthrow Error("South sensor needs calibration.");`,
     ];
     await page.getByTestId("composer").fill(`script:calls ${JSON.stringify(codes.map(code => ({ name: "run_code", input: { code, timeout: 1000 } })))}`);
@@ -244,8 +244,9 @@ test("two completed programs deliver their saved outcomes once after a daemon re
       return m.reported === true && m.code_result === undefined;
     })).toBe(true);
     const rows = page.getByTestId("job-notice");
-    for (const [station, answer] of [["North station", "North station is ready."], ["South station", "Error: South sensor needs calibration."]] as const) {
+    for (const [station, outcome, answer] of [["North station", "ended", "North station is ready."], ["South station", "failed", "Error: South sensor needs calibration."]] as const) {
       const row = rows.filter({ has: page.getByRole("button", { name: new RegExp(station) }) });
+      await expect(row.getByRole("button").first()).toHaveAccessibleName(new RegExp(`Background program ${outcome}`));
       await row.getByRole("button").first().click();
       await expect(row.getByTestId("code-completion")).toContainText(answer);
     }
