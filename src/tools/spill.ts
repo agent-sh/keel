@@ -17,15 +17,15 @@ export const OUTPUT_CAP = 30_000;
 export async function spill(text: string, dir: string, label: string, cap = OUTPUT_CAP, head = 0.6, onSpill?: (preview: string, full: string) => void): Promise<string> {
   if (text.length <= cap) return text;
   const saved = await saveSpill(text, dir, label);
-  const [a, b] = cut(cap, head);
+  const [a, b] = spillEdges(cap, head);
   const preview = spillPreview(saved, a, b);
   onSpill?.(preview, saved.text);
   return preview;
 }
 
 // Both excerpts come from the concealed file. Give the tail priority if concealment shortened it.
-export function spillPreview({ text, path }: { text: string; path: string }, head: number, tail: number): string {
-  const { beginning, end, omitted } = outputExcerpt(text, head, tail);
+export function spillPreview({ text, path }: { text: string; path: string }, head: number, tail: number, from = 0): string {
+  const { beginning, end, omitted } = outputExcerpt(text, head, tail, from);
   const lines = text.split("\n").length;
   return `${beginning}\n\n[... ${omitted} chars cut; full output (${lines} lines) saved to ${path} ...]\n\n${end}`;
 }
@@ -51,7 +51,7 @@ export async function saveSpill(text: string, dir: string, label: string) {
 }
 
 // The characters kept from the start and from the end of a result cut to `cap`.
-const cut = (cap: number, head: number): [number, number] =>
+export const spillEdges = (cap: number, head = 0.6): [number, number] =>
   cap >= OUTPUT_CAP ? [OUTPUT_CAP * 0.6, OUTPUT_CAP * 0.3] : [Math.floor(cap * head), cap - Math.floor(cap * head)];
 
 const NOTE_ROOM = 2_000;
@@ -78,7 +78,7 @@ export async function capResult<B extends { type: string }>(content: string | B[
     // Cut and saved by the tool itself already (an MCP result): cut again, the line naming its file would go.
     if (keep === sized && text.length <= OUTPUT_CAP + NOTE_ROOM && savedAt(text)) return text;
     if (dir) return spill(text, dir, label, keep.cap, keep.head);
-    const [a, b] = cut(keep.cap, keep.head);
+    const [a, b] = spillEdges(keep.cap, keep.head);
     const head = text.slice(0, a), tail = text.slice(-b);
     return `${head}\n\n[... ${text.length - head.length - tail.length} chars cut and not kept: narrow the call to see them ...]\n\n${tail}`;
   };

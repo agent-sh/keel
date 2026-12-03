@@ -5,12 +5,13 @@ export const OUTPUT_EDGE = 1_000;
 const lowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
 // Keep a disjoint head and tail without cutting a Unicode character. A result that fits goes in the tail.
-export function outputExcerpt(text: string, head: number, tail: number) {
-  let endAt = text.length > head + tail ? text.length - tail : 0;
-  let startTo = Math.min(head, endAt);
+export function outputExcerpt(text: string, head: number, tail: number, from = 0) {
+  let endAt = text.length - from > head + tail ? text.length - tail : from;
+  let startTo = Math.min(from + head, endAt);
   if (endAt && lowSurrogate(text.charCodeAt(endAt))) endAt++;
   if (startTo && lowSurrogate(text.charCodeAt(startTo))) startTo--;
-  return { beginning: text.slice(0, startTo), end: text.slice(endAt), omitted: endAt - startTo };
+  const prefix = from ? `[${from} characters of earlier output omitted]\n\n` : "";
+  return { beginning: prefix + text.slice(from, startTo), end: text.slice(endAt), omitted: endAt - startTo };
 }
 
 export function shellPreview(out: string, bytes: number, path: string): string {

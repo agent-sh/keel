@@ -18,7 +18,7 @@
 import type { ToolResultBlock } from "../core/types.ts";
 import { logDir, shq } from "./shell.ts";
 import { codeJob, endCodeJob, sessionScope, sessionVars, toolEnv, UNREAD_CAP, type Job } from "./jobs.ts";
-import { OUTPUT_CAP, saveSpill, spill, spillPreview } from "./spill.ts";
+import { OUTPUT_CAP, saveSpill, spill, spillEdges, spillPreview } from "./spill.ts";
 import { OUTPUT_EDGE, outputExcerpt } from "../core/shell-preview.ts";
 import { conceal } from "../core/conceal.ts";
 import { fail, ok, type RecordedToolResult, type Tool, type ToolContext, type ToolOutput } from "./types.ts";
@@ -62,16 +62,17 @@ const show = (v) => typeof v === "string" ? v : Bun.inspect(v, { depth: 6 });
 const log = (...a) => keep(a.map(show).join(" ") + "\\n");
 console.log = console.info = console.debug = console.warn = console.error = console.trace = log;
 globalThis.print = log;
-class ToolError extends Error { constructor(m) { super(m); this.name = "ToolError"; } }
+class ToolError extends Error { constructor(message, tool) { super(message); this.name = "ToolError"; this.tool = tool; } }
 globalThis.ToolError = ToolError;
 const pending = new Map();
 let seq = 0;
 const call = (tool, input, options) => new Promise((resolve, reject) => {
+  const name = String(tool);
   const format = options?.result ?? "text";
-  if (format !== "text" && format !== "structured") return reject(new ToolError("result must be 'text' or 'structured'."));
+  if (format !== "text" && format !== "structured") return reject(new ToolError("result must be 'text' or 'structured'.", name));
   const id = ++seq;
-  pending.set(id, { resolve, reject, format });
-  process.send({ call: id, tool: String(tool), input: input ?? {}, format, pointer: options?.pointer });
+  pending.set(id, { resolve, reject, format, name });
+  process.send({ call: id, tool: name, input: input ?? {}, format, pointer: options?.pointer });
 });
 globalThis.tools = new Proxy({}, {
   get(_, name) {
@@ -107,7 +108,8 @@ process.on("message", async (m) => {
         returned = part.text + (part.dropped ? "\\n[" + part.dropped + " more bytes of the return value were not kept]" : "");
       }
     } catch (e) {
-      error = e instanceof Error ? (e.name + ": " + e.message) : "Thrown: " + show(e);
+      error = e instanceof ToolError && e.tool ? "ToolError: " + e.tool + ": " + e.message
+        : e instanceof Error ? (e.name + ": " + e.message) : "Thrown: " + show(e);
       const part = clip(error, KEPT);
       error = part.text + (part.dropped ? " [cut]" : "");
     }
@@ -117,10 +119,10 @@ process.on("message", async (m) => {
   const p = pending.get(m?.id);
   if (!p) return;
   pending.delete(m.id);
-  if (!m.ok) return p.reject(new ToolError(m.output));
+  if (!m.ok) return p.reject(new ToolError(m.output, p.name));
   if (p.format === "structured") {
     try { p.resolve(JSON.parse(m.output)); }
-    catch { p.reject(new ToolError("The structured result could not be read as JSON.")); }
+    catch { p.reject(new ToolError("The structured result could not be read as JSON.", p.name)); }
   } else p.resolve(m.output);
 });
 `;
@@ -201,12 +203,17 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         if (c.tool === RUN_CODE) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "A program cannot start another program." };
         else if (!ctx.callTool) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "Tools cannot be called from here." };
         else {
-          r = await ctx.callTool(c.tool, c.input, c.id, signal, {
-            format, pointer,
-            capture(visible, value) {
-              saved = { visible, missing: value === undefined, value: value !== undefined && value.length <= KEPT && Buffer.byteLength(value) <= KEPT ? value : undefined };
-            },
-          }).catch((e) => ({ type: "tool_result" as const, tool_use_id: c.id, is_error: true, content: `Tool failed: ${(e as Error).message}` }));
+          try {
+            r = await ctx.callTool(c.tool, c.input, c.id, signal, {
+              format, pointer,
+              capture(visible, value) {
+                saved = { visible, missing: value === undefined, value: value !== undefined && value.length <= KEPT && Buffer.byteLength(value) <= KEPT ? value : undefined };
+              },
+            });
+          } catch (e) {
+            const message = (e as { message?: unknown } | null)?.message ?? String(e);
+            r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: `Tool failed: ${message}` };
+          }
         }
         c.result = r;
         c.ended = Date.now();
@@ -317,22 +324,31 @@ function programOutput(o: Outcome): string {
   return [parts.join("\n\n"), o.returned].filter(Boolean).join("\n").trimEnd();
 }
 
+function programError(o: Outcome) {
+  return o.error ?? (o.finished ? null : `The program ended without finishing (exit ${o.exit}).`);
+}
+
 export function render(o: Outcome): string {
   const parts = [programOutput(o)].filter(Boolean);
-  if (o.error) parts.push(o.error);
-  if (!o.finished) parts.push(`The program ended without finishing (exit ${o.exit}).`);
+  const error = programError(o);
+  if (error) parts.push(error);
   if (!parts.length) parts.push(`(the program printed nothing; ${o.calls} tool call${o.calls === 1 ? "" : "s"})`);
   return parts.join("\n\n");
 }
 
-// Reserve room for the complete return, then spend up to a command's short excerpt on either side.
-function returnEdges(returned: string, cap: number, sessionId: string | null = null) {
-  const answer = returned.trimEnd();
-  if (!answer || answer.length > cap) return;
-  const length = conceal(answer, sessionId).length;
-  if (length > cap) return;
-  const head = Math.min(OUTPUT_EDGE, Math.floor((cap - length) / 2));
-  return { head, tail: length + head };
+// Keep the diagnosis or explicit return whole when it fits. When a diagnosis alone exceeds the
+// budget, the two excerpts come from the diagnosis itself. The log still holds the whole capture.
+function programEdges(text: string, ending: string, failed: boolean, cap: number, sessionId: string | null = null) {
+  const value = failed ? ending : ending.trimEnd();
+  if (!value || (!failed && value.length > cap)) return;
+  const last = conceal(value, sessionId);
+  if (last.length > cap) {
+    if (!failed || !text.endsWith(last)) return;
+    const head = Math.floor(cap / 2);
+    return { head, tail: cap - head, from: text.length - last.length, complete: false };
+  }
+  const head = Math.min(OUTPUT_EDGE, Math.floor((cap - last.length) / 2));
+  return { head, tail: last.length + head, from: 0, complete: true };
 }
 
 // The session learns a background program's outcome in its next input. Its job log holds the full capture.
@@ -340,27 +356,34 @@ const CODE_CARRY = 8_000;
 function backgroundOutput(o: Outcome, sessionId: string) {
   const text = conceal(render(o).trim(), sessionId);
   if (text.length <= CODE_CARRY) return text;
-  const edges = o.finished && !o.error ? returnEdges(o.returned, CODE_CARRY, sessionId) : undefined;
-  const { beginning, end, omitted } = outputExcerpt(text, edges?.head ?? CODE_CARRY / 2, edges?.tail ?? CODE_CARRY / 2);
+  const error = programError(o);
+  const edges = programEdges(text, error?.trimEnd() ?? o.returned, !!error, CODE_CARRY, sessionId);
+  const { beginning, end, omitted } = outputExcerpt(text, edges?.head ?? CODE_CARRY / 2, edges?.tail ?? CODE_CARRY / 2, edges?.from);
   return `${beginning}\n[... ${omitted} characters cut; the whole is in the log ...]\n${end}`;
 }
 
-async function successfulOutput(text: string, returned: string, ctx: ToolContext): Promise<ToolOutput> {
-  const cap = ctx.inline?.cap ?? OUTPUT_CAP;
-  const edges = text.length > cap ? returnEdges(returned, cap) : undefined;
+async function completedOutput(o: Outcome, ctx: ToolContext): Promise<ToolOutput> {
+  const error = programError(o);
+  const text = render(o);
+  // Failed tools can carry a larger diagnosis than the session's ordinary log allowance.
+  const cap = Math.max(ctx.inline?.cap ?? OUTPUT_CAP, Math.min(error?.length ?? 0, OUTPUT_CAP));
+  const result = error ? fail : ok;
+  if (text.length <= cap) return error ? { ...fail(text), shown: { error_at_end: true } } : ok(text);
+  const saved = await saveSpill(text, ctx.spillDir, RUN_CODE);
+  const edges = programEdges(saved.text, error ?? o.returned, !!error, cap);
   if (edges) {
-    const preview = spillPreview(await saveSpill(text, ctx.spillDir, RUN_CODE), edges.head, edges.tail);
-    return { ...ok(preview), shown: { return_at_end: true } };
+    return { ...result(spillPreview(saved, edges.head, edges.tail, edges.from)),
+      shown: error ? { error_at_end: edges.complete } : { return_at_end: true } };
   }
-  return ok(await spill(text, ctx.spillDir, RUN_CODE, cap, ctx.inline?.head));
+  return result(spillPreview(saved, ...spillEdges(cap, ctx.inline?.head)));
 }
 
 export function runCodeTool(rec: CodeRecorder): Tool {
   return {
     name: RUN_CODE,
-    urgent: "complete-mcp-program-input",
+    urgent: "named-program-tool-errors",
     description:
-      "Run JavaScript (Bun) in the workspace with your other tools callable from it: `await tools.<name>(input)` (or `await tools.call(\"<name>\", input)`) takes the same input as a direct call of that tool, returns its text output, and throws `ToolError` when the call fails or is refused; a tool your tool search found is called by its listed name, `await tools[\"mcp__server__tool\"](arguments)`. " +
+      "Run JavaScript (Bun) in the workspace with your other tools callable from it: `await tools.<name>(input)` (or `await tools.call(\"<name>\", input)`) takes the same input as a direct call of that tool, returns its text output, and throws `ToolError` with `.tool` and `.message` when the call fails or is refused; a tool your tool search found is called by its listed name, `await tools[\"mcp__server__tool\"](arguments)`. " +
       "Each call goes through the same permissions as a direct call and is shown to the owner as its own call; the program itself is checked like a shell command of this session and runs in its sandbox. " +
       "The code is the body of an async function: `await` and `return` work at the top level; run independent calls together with `Promise.all`. " +
       "Only what the program prints (`console.log`), its command output, and the value it returns come back to you. Return your final answer: it is kept separately when logs fill up. The tool results it reads stay out of your context, so filter, count and summarize in code. " +
@@ -400,9 +423,7 @@ export function runCodeTool(rec: CodeRecorder): Tool {
           + `What it prints from now on is written to ${j.log} as it prints.`;
         return { ...ok(await spill(sofar ? `${head}\n\nPrinted so far:\n${sofar}` : head, ctx.spillDir, RUN_CODE, ctx.inline?.cap, ctx.inline?.head)), shown: { background_job: j.id } };
       }
-      const text = render(o);
-      if (o.error || !o.finished) return fail(await spill(text, ctx.spillDir, RUN_CODE));
-      return successfulOutput(text, o.returned, ctx);
+      return completedOutput(o, ctx);
     },
   };
 }

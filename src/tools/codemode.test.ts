@@ -4,7 +4,8 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { running, stopJob } from "./jobs.ts";
-import { runProgram } from "./codemode.ts";
+import { runCodeTool, runProgram } from "./codemode.ts";
+import { savedAt } from "./spill-note.ts";
 import type { ToolContext } from "./types.ts";
 
 const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "codemode-")));
@@ -55,6 +56,57 @@ test("structured calls distinguish empty, missing, changed, failed and oversized
     expect.stringMatching(/^ToolError: No accessible value/), ...Array(3).fill(expect.stringMatching(/^ToolError: pointer requires/)),
   ]);
   expect(names).toEqual(["Empty", "Missing", "Changed", "Failed", "Large", "MissingField"]);
+});
+
+test("caught ToolErrors identify the call and preserve its original message", async () => {
+  const c = ctx();
+  c.callTool = (name, _input, id, _signal, options) => {
+    if (name === "Station") throw "station offline";
+    if (name === "Report") return Promise.reject(null);
+    if (name === "Rows") options!.capture("rows", "invalid JSON");
+    return Promise.resolve({ type: "tool_result", tool_use_id: id, content: name === "Rows" ? "rows" : "unavailable", is_error: name !== "Rows" });
+  };
+  const result = await runProgram(`
+    const results = await Promise.allSettled([tools.Read({}), tools.call("Probe", {}, {result:"xml"}),
+      tools.Rows({}, {result:"structured"}), tools.Lookup({}, {pointer:"/field"}), tools.Station({}), tools.Report({})]);
+    return JSON.stringify(results.map(({ reason }) => [reason instanceof ToolError, reason.tool, reason.message]));
+  `, c, rec);
+  expect(JSON.parse(result.returned)).toEqual([
+    [true, "Read", "unavailable"], [true, "Probe", "result must be 'text' or 'structured'."],
+    [true, "Rows", "The structured result could not be read as JSON."], [true, "Lookup", expect.stringContaining("pointer requires")],
+    [true, "Station", "Tool failed: station offline"], [true, "Report", "Tool failed: null"],
+  ]);
+});
+
+test("a noisy failure keeps a fitting diagnostic whole and shows both ends of an oversized diagnostic", async () => {
+  for (const size of [16_000, 40_000]) {
+    const c = ctx();
+    c.inline = { cap: 10_000, head: 0.25 };
+    const failure = "Station report incomplete.\n" + "check row\n".repeat(size / 10) + "Read station.csv instead.\n\n";
+    c.callTool = async (_name, _input, id) => ({ type: "tool_result", tool_use_id: id, is_error: true, content: failure });
+    const result = await runCodeTool(rec).run({ code: `console.log("progress\\n".repeat(8000)); await tools.Read({});` }, c);
+    expect(result.is_error).toBe(true);
+    const preview = result.content as string;
+    expect(preview).toContain("ToolError: Read: Station report incomplete.");
+    expect(preview).toEndWith("Read station.csv instead.\n\n");
+    expect(preview.length).toBeLessThan(30_500);
+    if (size === 16_000) expect(preview).toContain(failure);
+    else expect(preview).not.toContain("progress");
+    expect(readFileSync(savedAt(preview)!, "utf8")).toContain("progress\n\nToolError: Read: " + failure);
+  }
+});
+
+test("a noisy background failure carries the whole recovery message and keeps the logs", async () => {
+  const c = ctx();
+  const failure = "Check station inputs.\n" + "Station absent.\n".repeat(350) + "Read station.csv instead.";
+  c.callTool = async (_name, _input, id) => ({ type: "tool_result", tool_use_id: id, is_error: true, content: failure });
+  const { moved: job } = await runProgram(`await Bun.sleep(350); console.log("progress\\n".repeat(8000)); await tools.Read({});`, c, rec, 50);
+  expect(job).toBeDefined();
+  await job!.exited;
+  expect(job!.exitCode).toBe(1);
+  expect(job!.result).toEndWith("ToolError: Read: " + failure);
+  expect(job!.result!.length).toBeLessThan(8000);
+  expect(readFileSync(job!.log, "utf8")).toContain("progress\n\nToolError: Read: " + failure);
 });
 
 test("a program that went on in the background writes what it prints to the job's log as it prints", async () => {

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./isolate.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { savedAt } from "../../src/tools/spill-note.ts";
 import { endsAre, HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
 
@@ -563,6 +563,58 @@ test("a noisy Code Mode program delivers its return value within the session's o
       expect(preview.endsWith(report)).toBe(true);
       expect(preview.length - report.length).toBeLessThan(3000);
       expect(readFileSync(savedAt(preview)!, "utf8")).toBe(logs + report);
+    } finally { await request.delete(base); }
+  } finally { rmSync(workspace, { recursive: true, force: true }); }
+});
+
+test("a noisy failed program carries the nested tool and its recovery hint", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "inspects the next scripted model request");
+  const workspace = mkdtempSync(info.outputPath() + "-stations-");
+  try {
+    writeFileSync(join(workspace, "station.csv"), "station,status\n37,ready\n");
+    const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Read station observations" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+      await page.goto(`/s/${session.id}`);
+      const code = [
+        'console.log("Checking station readings.\\n".repeat(3500));',
+        'console.log("Intermediate calibration notes");',
+        'console.log("Processed station readings.\\n".repeat(3500));',
+        'return await tools.Read({file_path: "station.tsv"});',
+      ].join("\n");
+      const composer = page.getByTestId("composer");
+      await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+      await page.keyboard.press("Enter");
+      await endsAre(page, 1);
+      const { events } = await (await request.get(base)).json();
+      const result = events.find((e: any) => e.kind === "tool_result").data.results[0];
+      const full = readFileSync(savedAt(result.content)!, "utf8");
+      console.log(`Failed Code Mode result carried ${Buffer.byteLength(result.content)} bytes for ${Buffer.byteLength(full)} bytes on disk.`);
+      expect(result.is_error).toBe(true);
+      expect(result.content.length).toBeLessThan(3000);
+      expect(result.content).toContain("ToolError: Read:");
+      expect(result.content).toContain("station.csv");
+      expect(result.content).not.toContain("Intermediate calibration notes");
+      expect(full).toContain("Intermediate calibration notes");
+      await page.reload();
+      await openProgram(page);
+      const row = page.locator('[data-tool="run_code"]');
+      await expect(row).toHaveAttribute("data-state", "error");
+      await expect(row.getByRole("button", { name: "End of output" }).last()).toHaveAttribute("aria-current", "location");
+      await row.getByTestId("code-output").scrollIntoViewIfNeeded();
+      await shoot(page, "code-mode-failed-read");
+      await composer.fill("script:find station.csv");
+      await page.keyboard.press("Enter");
+      await endsAre(page, 2);
+      const answer = page.getByTestId("assistant-text").last();
+      await expect(answer).toContainText("station.csv");
+      const suggested = basename((await answer.innerText()).trim());
+      expect(suggested).toBe("station.csv");
+      await composer.fill(`script:calls ${JSON.stringify([{ name: "Read", input: { file_path: suggested } }])}`);
+      await page.keyboard.press("Enter");
+      await endsAre(page, 3);
+      await expect(page.getByTestId("assistant-text").last()).toContainText("37,ready");
     } finally { await request.delete(base); }
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
