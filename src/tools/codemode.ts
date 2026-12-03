@@ -220,7 +220,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
           output = matched?.missing ? "No accessible value at that JSON Pointer in the structured result."
             : matched ? "The structured result exceeds 1 MiB. Request a smaller field with a JSON Pointer or read the saved output named in the recorded result."
             : saved ? "The tool result was changed after the call. Its structured value is unavailable."
-            : "This call has no accessible structured MCP result. Its text output is recorded with the call.";
+            : "This call has no accessible structured result. Its text output is recorded with the call.";
         }
         timed(() => `run_code: sending a call's result to the program (${c.tool}, ${Math.round(output.length / 1024)} KB)`, () => { try { proc.send({ id: m.call, ok, output }); } catch {} });
       })();

@@ -78,7 +78,7 @@ const SearchTools: Tool = {
 // directly, including when a single query returns tools from several servers.
 const GrokSearch: Tool = {
   name: "search_tool", families: ["grok"], readOnly: true, resultCap: OUTPUT_CAP,
-  description: "Find deferred tools by keyword or select:<names>. Returns JSON with matching tool_name and input_schema grouped by server. Call a hit with use_tool({tool_name, tool_input}), or tools[hit.tool_name](args) in run_code. Partial status means servers are still connecting.",
+  description: 'Find deferred tools by keyword or select:<names>. Returns JSON with matching tool_name and input_schema grouped by server. In run_code, {result:"structured",pointer:"/results/0/tools/0/input_schema"} selects from the full search. Call a hit with use_tool({tool_name, tool_input}), or tools[hit.tool_name](args) in run_code. Partial status means servers are still connecting.',
   input_schema: {
     type: "object", required: ["query"], properties: {
       query: { type: "string", description: "Keywords for the server and action, or select:<names>." },
@@ -97,16 +97,18 @@ const GrokSearch: Tool = {
     const rows = hits.map(({ tool, score }) => ({
       server: tool.server, hit: { tool_name: tool.qualified, description: tool.description, score, input_schema: tool.input_schema },
     }));
-    const encode = (items: typeof rows, note: string | null, result_file?: string) => JSON.stringify({
+    const group = (items: typeof rows, note: string | null, result_file?: string) => ({
       results: [...Map.groupBy(items, (r) => r.server)].map(([server, group]) => ({ server, tools: group.map((r) => r.hit) })),
       ...keys, note, result_file,
     });
-    const full = encode(rows, note);
+    const page = group(rows, note);
     surfaced(hits.map((h) => h.tool), ctx.sessionId);
+    if (ctx.programResult?.format === "structured") return toOutput({ structuredContent: page }, ctx, "search_tool");
+    const full = JSON.stringify(page);
     if (full.length <= OUTPUT_CAP) return ok(full);
     const saved = await saveSpill(full, ctx.spillDir, "search_tool");
     const overflow = `${note ? oneLine(note, 1000) + " " : ""}Full search results are in result_file.`;
-    let room = OUTPUT_CAP - encode([], overflow, saved.path).length;
+    let room = OUTPUT_CAP - JSON.stringify(group([], overflow, saved.path)).length;
     const inline = rows.filter(({ server, hit }) => {
       // Charging the server wrapper for every hit is an upper bound even for escaped names.
       const chars = JSON.stringify({ server, tools: [hit] }).length + 1;
@@ -114,7 +116,7 @@ const GrokSearch: Tool = {
       room -= chars;
       return true;
     });
-    return ok(encode(inline, overflow, saved.path));
+    return ok(JSON.stringify(group(inline, overflow, saved.path)));
   },
 };
 

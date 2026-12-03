@@ -22,7 +22,11 @@ if (observations) tools.push({
     } },
   } }),
 });
-if (process.argv.includes("--large-schema")) tools.push({ name: "large", description: "Large schema fixture", inputSchema: { type: "object", properties: { input: { type: "string", description: "field documentation ".repeat(2000) } } } });
+if (process.argv.includes("--large-schema")) tools.push({
+  name: "large", description: "Large schema fixture", inputSchema: {
+    type: "object", properties: { input: { type: "string", description: "catalog-field-cedar " + "field documentation ".repeat(60_000) } },
+  },
+});
 // --down-unless=FILE: it will not start while FILE is missing (a server that is down until the owner fixes it).
 const downUnless = process.argv.find((a) => a.startsWith("--down-unless="))?.slice(14);
 if (downUnless && !(await Bun.file(downUnless).exists())) { process.stderr.write(`down: ${downUnless} is missing\n`); process.exit(1); }

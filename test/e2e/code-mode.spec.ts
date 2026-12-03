@@ -451,9 +451,25 @@ test("Grok searches the session catalog inside Code Mode and calls its result", 
         `return p.result_file;`].join("\n"), 2);
       const saved = JSON.parse(readFileSync(wide.trim(), "utf8"));
       const large = saved.results.find((g: any) => g.server === server).tools.find((t: any) => t.tool_name === `${server}__large`);
-      expect(large.input_schema.properties.input.description.length).toBeGreaterThan(30_000);
+      expect(large.input_schema.properties.input.description.length).toBeGreaterThan(1 << 20);
+      const selectType = `return await tools.search_tool({query:"select:${server}__large"}, {result:"structured",pointer:"/results/0/tools/0/input_schema/properties/input/type"});`;
+      const type = await send(selectType, 3);
+      expect(type).toBe("string");
+      const { calls } = await (await request.get(`${base}/code-calls`)).json();
+      const selected = calls.filter((call: any) => call.tool === "search_tool" && call.input.query === `select:${server}__large`);
+      expect(selected).toHaveLength(1);
+      const full = readFileSync(savedAt(selected[0].result.content)!, "utf8");
+      expect(JSON.parse(full).results[0].tools[0]).toEqual(large);
+      console.log(`Grok tool discovery: ${Buffer.byteLength(full)} saved bytes, ${Buffer.byteLength(type)} bytes in the program result.`);
+      await shoot(page, "grok-search-field");
+      await page.getByTestId("composer").fill("script:find catalog-field-cedar");
+      await page.keyboard.press("Enter");
+      await endsAre(page, 4);
+      await expect(page.getByTestId("assistant-text").last()).toContainText("Not in the request.");
       expect((await request.post(`${base}/mcp/${server}/off`, { data: { off: true } })).ok()).toBe(true);
-      expect((await send(`${search}\nreturn (await find("select:${name}", null)).results.length;`, 3)).trim()).toBe("0");
+      expect((await send(`${search}\nreturn (await find("select:${name}", null)).results.length;`, 5)).trim()).toBe("0");
+      const missing = `try { ${selectType} } catch (error) { return error.message; }`;
+      expect(await send(missing, 6)).toContain("No accessible value at that JSON Pointer");
     } finally { await request.delete(base); }
   } finally {
     await request.delete(`/api/mcp/servers/${server}`);
