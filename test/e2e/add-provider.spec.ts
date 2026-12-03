@@ -69,16 +69,18 @@ test("add an OpenAI-compatible endpoint, test it, probe it, price it, use it", a
     expect(fake.requests).toEqual([{ model: FAKE_MODEL, tools: 0 }]);
     expect(fake.listings.n).toBe(listed + 1);
     await shoot(page, "add-provider-03-model-asked");
+    const saving = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/providers/endpoints/${id}` && r.request().method() === "PUT");
     await dlg.getByTestId("provider-save").click();
-    // A machine with no system keyring (a clean scratch environment has none)
-    // cannot keep the key: the form says so, stays open, and nothing is saved.
-    // The rest of the feature needs the saved endpoint and is not run there.
-    if (!(await (await request.get("/api/providers/setup")).json()).keyring.ready) {
+    const savedKey = await saving;
+    // Keychain can allow the setup read and still ask permission for the write.
+    const keychainCancelled = process.platform === "darwin" && savedKey.status() === 500
+      && /the keyring did not take the key .*code: -60006\)/.test((await savedKey.json()).error);
+    if (keychainCancelled || !need.keyring.ready) {
       await expect(dlg).toContainText("the keyring did not take the key");
-      await expect(dlg).toContainText("This machine has no system keyring: use a variable instead.");
+      await expect(dlg).toContainText("export it in a variable and name that instead");
       expect((await request.get(`/api/providers/endpoints/${id}`)).status()).toBe(404);
       await shoot(page, "add-provider-03-no-keyring");
-      test.skip(true, "this machine has no system keyring: the refusal was checked, the saved endpoint's steps (probe, price, a turn, removal) were not");
+      test.skip(true, keychainCancelled ? "macOS cancelled the Keychain write: verified refusal and no saved endpoint" : "needs a writable system keyring: verified refusal and no saved endpoint");
     }
     await expect(dlg).toHaveCount(0);
 

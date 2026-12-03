@@ -247,7 +247,9 @@ test("retries, continuation, refusal and compaction as the owner sees them", asy
   // where that is, and the next turn compacts before its request.
   await send(page, "script:fill", 3);
   await (await boxTools(page)).getByTestId("context-meter").click();
-  await expect(page.getByTestId("context-popup")).toContainText("of 64k tokens · compacts at 6.8k");
+  const context = page.getByTestId("context-popup");
+  await expect(context).toContainText("of 64k tokens");
+  await expect(context).toContainText("Compaction threshold · 6.8k tokens");
   await shoot(page, "failures-04-context-full");
   await page.keyboard.press("Escape");
   await send(page, "Anything else?", 4);
