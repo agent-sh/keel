@@ -3,9 +3,16 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { capResult, OUTPUT_CAP, spill } from "./spill.ts";
+import { capResult, OUTPUT_CAP, spill, spillPreview } from "./spill.ts";
 
 afterEach(() => setSystemTime());
+
+test("spill excerpts keep whole characters and never overlap when concealment shortened the saved text", () => {
+  const preview = (text: string, head: number, tail: number) => spillPreview({ text, path: "result.txt" }, head, tail);
+  expect(preview("a🧭mid🧭b", 2, 2)).toBe("a\n\n[... 7 chars cut; full output (1 lines) saved to result.txt ...]\n\nb");
+  expect(preview("a🧭b", 2, 2)).toBe("\n\n[... 0 chars cut; full output (1 lines) saved to result.txt ...]\n\na🧭b");
+  expect(preview("answer", 4, 6)).toBe("\n\n[... 0 chars cut; full output (1 lines) saved to result.txt ...]\n\nanswer");
+});
 
 test("two long outputs of one millisecond and label are saved to two files, each whole", async () => {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "spill-"));

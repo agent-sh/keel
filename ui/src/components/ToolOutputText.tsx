@@ -1,14 +1,15 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Copyable } from "./CopyButton.tsx";
 
-export function ToolOutputText({ text, failed, testid }: { text: string; failed?: boolean; testid?: string }) {
+export function ToolOutputText({ text, failed, startAtEnd = false, testid }: { text: string; failed?: boolean; startAtEnd?: boolean; testid?: string }) {
   const box = useRef<HTMLPreElement>(null);
   const id = useId();
   const [position, setPosition] = useState<"beginning" | "middle" | "end" | null>(null);
   useLayoutEffect(() => {
     const el = box.current!;
     let previousExtent = el.scrollHeight - el.clientHeight;
-    let atEnd = false;
+    let atEnd = startAtEnd;
+    if (startAtEnd) el.scrollTop = previousExtent;
     const measure = () => {
       const extent = el.scrollHeight - el.clientHeight;
       // Keep the last lines in view across a rewrap. A normal scroll away from
@@ -27,7 +28,7 @@ export function ToolOutputText({ text, failed, testid }: { text: string; failed?
     observer.observe(el);
     el.addEventListener("scroll", measure, { passive: true });
     return () => { observer.disconnect(); el.removeEventListener("scroll", measure); };
-  }, [text]);
+  }, [text, startAtEnd]);
   return (
     <div className="k-tool-output overflow-hidden rounded-sm border border-line bg-code">
       <Copyable text={text} label="Copy the output" testid="copy-output">

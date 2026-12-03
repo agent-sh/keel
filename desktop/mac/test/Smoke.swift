@@ -280,7 +280,7 @@ import WebKit
         body:JSON.stringify({mode:'full-auto', sandbox:'off'})});
       if (!permissions.ok) throw Error(await permissions.text());
       const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code',input:{code:"return 'Station reading '.repeat(4000) + 'end';"}}])})});
+        body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code',input:{code:"console.log(Array(4000).fill('Station reading').join(String.fromCharCode(10))); return 'end';"}}])})});
       if (!response.ok) throw Error(await response.text());
       """, arguments: ["id": id], in: nil, contentWorld: .page)
     try await wait("the program's saved output to appear") {
@@ -288,6 +288,12 @@ import WebKit
           if (!document.querySelector('[data-tool="run_code"]')) document.querySelector('[data-testid=work-fold][aria-expanded=false]')?.click();
           document.querySelector('[data-tool="run_code"] button[aria-expanded=false]')?.click();
           !!document.querySelector('[data-tool="run_code"] a[download="run_code-output.txt"]')
+          """) as? Bool == true
+    }
+    try await wait("the return value in view after the noisy program") {
+        try await session.evaluateJavaScript("""
+          (() => { const pre = document.querySelector('[data-testid=code-output]');
+            return !!pre && pre.clientHeight > 0 && pre.scrollTop > 0 && pre.scrollHeight - pre.scrollTop - pre.clientHeight <= 1 && pre.textContent.endsWith('end'); })()
           """) as? Bool == true
     }
     func clickOutput() async throws {
@@ -301,7 +307,7 @@ import WebKit
     outputPanel.cancel(nil)
     try await wait("the output Save sheet to close") { sessionWindow.attachedSheet == nil }
     let resultURL = workspace.appendingPathComponent("Station readings.txt")
-    let expected = Data((String(repeating: "Station reading ", count: 4000) + "end").utf8)
+    let expected = Data((String(repeating: "Station reading\n", count: 4000) + "end").utf8)
     delegate.nextDownloadDestination = resultURL
     try await clickOutput()
     try await wait("all the saved program output on disk") { (try? Data(contentsOf: resultURL)) == expected }

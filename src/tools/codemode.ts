@@ -18,7 +18,9 @@
 import type { ToolResultBlock } from "../core/types.ts";
 import { logDir, shq } from "./shell.ts";
 import { codeJob, endCodeJob, sessionScope, sessionVars, toolEnv, UNREAD_CAP, type Job } from "./jobs.ts";
-import { spill } from "./spill.ts";
+import { OUTPUT_CAP, saveSpill, spill, spillPreview } from "./spill.ts";
+import { OUTPUT_EDGE } from "../core/shell-preview.ts";
+import { conceal } from "../core/conceal.ts";
 import { fail, ok, type RecordedToolResult, type Tool, type ToolContext, type ToolOutput } from "./types.ts";
 import { appendFileSync } from "node:fs";
 import { pump } from "../core/proc.ts";
@@ -320,6 +322,22 @@ export function render(o: Outcome): string {
   return parts.join("\n\n");
 }
 
+// An explicit return is the program's answer. When diagnostics push it over the session's
+// budget, keep that answer whole if it fits, plus the same short log excerpts as a command.
+async function successfulOutput(text: string, returned: string, ctx: ToolContext): Promise<ToolOutput> {
+  const cap = ctx.inline?.cap ?? OUTPUT_CAP;
+  const answer = returned.trimEnd();
+  if (text.length > cap && answer && answer.length <= cap) {
+    const length = conceal(answer).length;
+    if (length <= cap) {
+      const edge = Math.min(OUTPUT_EDGE, Math.floor((cap - length) / 2));
+      const preview = spillPreview(await saveSpill(text, ctx.spillDir, RUN_CODE), edge, length + edge);
+      return { ...ok(preview), shown: { return_at_end: true } };
+    }
+  }
+  return ok(await spill(text, ctx.spillDir, RUN_CODE, cap, ctx.inline?.head));
+}
+
 export function runCodeTool(rec: CodeRecorder): Tool {
   return {
     name: RUN_CODE,
@@ -367,7 +385,7 @@ export function runCodeTool(rec: CodeRecorder): Tool {
       }
       const text = render(o);
       if (o.error || !o.finished) return fail(await spill(text, ctx.spillDir, RUN_CODE));
-      return ok(await spill(text, ctx.spillDir, RUN_CODE, ctx.inline?.cap, ctx.inline?.head));
+      return successfulOutput(text, o.returned, ctx);
     },
   };
 }

@@ -16,13 +16,21 @@ export const OUTPUT_CAP = 30_000;
 export async function spill(text: string, dir: string, label: string, cap = OUTPUT_CAP, head = 0.6, onSpill?: (preview: string, full: string) => void): Promise<string> {
   if (text.length <= cap) return text;
   const saved = await saveSpill(text, dir, label);
-  text = saved.text;
   const [a, b] = cut(cap, head);
-  const start = text.slice(0, a), end = text.slice(-b);
-  const lines = text.split("\n").length;
-  const preview = `${start}\n\n[... ${text.length - start.length - end.length} chars cut; full output (${lines} lines) saved to ${saved.path} ...]\n\n${end}`;
-  onSpill?.(preview, text);
+  const preview = spillPreview(saved, a, b);
+  onSpill?.(preview, saved.text);
   return preview;
+}
+
+// Both excerpts come from the concealed file. Give the tail priority if concealment shortened it.
+export function spillPreview({ text, path }: { text: string; path: string }, head: number, tail: number): string {
+  let endAt = text.length > head + tail ? text.length - tail : 0;
+  let startTo = Math.min(head, endAt);
+  // Keep UTF-16 surrogate pairs together at both excerpt boundaries.
+  if (endAt && /[\uDC00-\uDFFF]/.test(text.charAt(endAt))) endAt++;
+  if (startTo && /[\uDC00-\uDFFF]/.test(text.charAt(startTo))) startTo--;
+  const lines = text.split("\n").length;
+  return `${text.slice(0, startTo)}\n\n[... ${endAt - startTo} chars cut; full output (${lines} lines) saved to ${path} ...]\n\n${text.slice(endAt)}`;
 }
 
 // Structured tools keep the same full result on disk and can return valid JSON inline.

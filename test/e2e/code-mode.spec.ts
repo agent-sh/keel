@@ -406,7 +406,7 @@ test("a noisy Code Mode program delivers its return value within the session's o
       const output = events.find((e: any) => e.kind === "tool_result").data.results[0].content as string;
       const saved = readFileSync(savedAt(output)!, "utf8");
       console.log(`Code Mode kept ${Buffer.byteLength(saved)} bytes on disk and carried ${Buffer.byteLength(output)} bytes in the tool result.`);
-      expect(output.length).toBeLessThan(12_000);
+      expect(output.length).toBeLessThan(3000);
       expect(output.trimEnd()).toMatch(/station-37 checked$/);
       expect(saved).toContain("[5 more bytes of printed output were not kept]");
       expect(saved).not.toContain("\uFFFD");
@@ -426,12 +426,33 @@ test("a noisy Code Mode program delivers its return value within the session's o
       const destination = join(workspace, result.suggestedFilename());
       await result.saveAs(destination);
       expect(readFileSync(destination, "utf8")).toBe(saved);
+      const row = page.locator('[data-tool="run_code"]');
+      const end = row.getByRole("button", { name: "End of output" });
+      await expect(end).toHaveAttribute("aria-current", "location");
       await download.scrollIntoViewIfNeeded();
       await shoot(page, "code-mode-station-summary");
+      const beginning = row.getByRole("button", { name: "Beginning of output" });
+      await beginning.click();
+      await expect(beginning).toHaveAttribute("aria-current", "location");
       await composer.fill("script:find station-37 sample-private-row-91");
       await page.keyboard.press("Enter");
       await endsAre(page, 2);
       await expect(page.getByTestId("assistant-text").last()).toHaveText(/station-37 checked\s+Not in the request\./);
+
+      // This answer fits the session's 10,000-character budget but exceeds the usual spill tail.
+      const report = "VERDICT\n" + "Sample passed.\n".repeat(620) + "Review complete.";
+      const logs = "First reading\n" + "reading accepted\n".repeat(6000) + "Last reading\n";
+      const reportCode = `console.log('First reading\\n' + 'reading accepted\\n'.repeat(6000) + 'Last reading'); return 'VERDICT\\n' + 'Sample passed.\\n'.repeat(620) + 'Review complete.';`;
+      await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code: reportCode } }])}`);
+      await page.keyboard.press("Enter");
+      await endsAre(page, 3);
+      const all = (await (await request.get(`${base}/events`)).json()).events;
+      const preview = all.filter((e: { kind: string }) => e.kind === "tool_result").at(-1).data.results[0].content as string;
+      expect(preview).toContain("First reading");
+      expect(preview).toContain("Last reading");
+      expect(preview.endsWith(report)).toBe(true);
+      expect(preview.length - report.length).toBeLessThan(3000);
+      expect(readFileSync(savedAt(preview)!, "utf8")).toBe(logs + report);
     } finally { await request.delete(base); }
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
