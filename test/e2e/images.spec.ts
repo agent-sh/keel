@@ -2,7 +2,7 @@ import { expect, test } from "./isolate.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
-import { shoot } from "./shots.ts";
+import { boxTools, shoot } from "./shots.ts";
 
 // Feature: an image never breaks a session. One over the bound is stored
 // scaled down, from a tool and from a prompt; a provider that refuses a
@@ -12,7 +12,7 @@ import { shoot } from "./shots.ts";
 const MODEL = "scripted:stand-in";
 
 // A grey PNG of w x h.
-function png(w: number, h: number): Buffer {
+function png(w: number, h: number, level = -1): Buffer {
   const chunk = (type: string, data: Buffer) => {
     const t = Buffer.from(type, "latin1"), len = Buffer.alloc(4), crc = Buffer.alloc(4);
     len.writeUInt32BE(data.length);
@@ -25,7 +25,7 @@ function png(w: number, h: number): Buffer {
   head[8] = 8; // 8 bits, greyscale
   const raw = Buffer.alloc(h * (w + 1), 128);
   for (let y = 0; y < h; y++) raw[y * (w + 1)] = 0;
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", deflateSync(raw, { level })), chunk("IEND", Buffer.alloc(0))]);
 }
 const block = (b: Buffer) => ({ type: "image", media_type: "image/png", data: b.toString("base64") });
 // The pixel size a stored PNG block says it has.
@@ -44,6 +44,38 @@ async function turn(request: Api, id: string, text: string, images: unknown[] = 
   const said = (await events(request, id)).findLast((e) => e.kind === "assistant");
   return said?.data.blocks.filter((b: any) => b.type === "text").map((b: any) => b.text).join("") ?? "";
 }
+
+test("the context inspector counts the same pixels equally at different PNG compression levels", async ({ page, request }) => {
+  const ids: string[] = [];
+  try {
+    const text = "script:images";
+    const images = [block(png(512, 512, 0)), block(png(512, 512, 9))];
+    expect(images[0]!.data.length).toBeGreaterThan(images[1]!.data.length * 100);
+    const estimates: number[] = [];
+    for (const image of images) {
+      const s = await create(request);
+      ids.push(s.id);
+      await turn(request, s.id, text, [image]);
+      const context = `/api/sessions/${s.id}/context`;
+      const detail = await (await request.get(context)).json();
+      const count = await (await request.get(`${context}?view=count`)).json();
+      expect(count).toEqual({ context_used_tokens: detail.context_used_tokens, measured_tokens: detail.measured_tokens, estimated_tokens: detail.estimated_tokens });
+      expect(count.measured_tokens).toBeGreaterThan(0);
+      expect(count.measured_tokens).toBeLessThan(detail.compacts_at_tokens);
+      estimates.push(detail.zones.find((z: { key: string }) => z.key === "conversation").estimated_tokens);
+    }
+    expect(estimates[0]).toBe(estimates[1]!);
+    // The conversation also carries the script's reply and the session's opening notes.
+    expect(estimates[0]).toBeGreaterThanOrEqual(19 * 19);
+    expect(estimates[0]).toBeLessThan(images[0]!.data.length / 100);
+    await page.goto(`/s/${ids[0]}`);
+    await (await boxTools(page)).getByTestId("context-meter").click();
+    await expect(page.locator('[data-row="message:owner"]')).toBeVisible();
+    await shoot(page, "context-image-estimate");
+  } finally {
+    for (const id of ids) await request.delete(`/api/sessions/${id}`);
+  }
+});
 
 test("an image over the bound is stored scaled, from a tool and from a prompt", async ({ page, request }) => {
   const s = await create(request);

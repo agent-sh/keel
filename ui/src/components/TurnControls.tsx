@@ -264,15 +264,18 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above }: { s
   // bytes of the part are not the context: the daemon, which reads the whole
   // branch, is asked for its count.
   const short = !!line?.length && line[0]!.parent !== null && est?.measured === 0;
-  const [counted, setCounted] = useState<{ head: string | null; used: number } | null>(null);
+  const [counted, setCounted] = useState<{ id: string; head: string | null; model: string; used: number; measured: number; estimated: number } | null>(null);
   useEffect(() => {
     if (!short || !session) return;
     let stop = false;
-    const head = session.head;
-    actions.context(sessionId).then((x) => { if (!stop) setCounted({ head, used: x.context_used_tokens }); }).catch(reportError);
+    const { head, model } = session;
+    actions.contextCount(sessionId).then((x) => {
+      if (!stop) setCounted({ id: sessionId, head, model, used: x.context_used_tokens, measured: x.measured_tokens, estimated: x.estimated_tokens });
+    }).catch(reportError);
     return () => { stop = true; };
-  }, [short, session?.head, sessionId]);
-  const used = short && counted?.head === session?.head ? counted!.used : est?.used ?? 0;
+  }, [short, session?.head, session?.model, sessionId]);
+  const count = short && counted?.id === sessionId && counted.head === session?.head && counted.model === session.model ? counted : est;
+  const used = count?.used ?? 0;
   // The breakdown follows the conversation while the popup is open: it loads
   // again on each committed event (not on streaming text); only the latest
   // answer is kept.
@@ -299,7 +302,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above }: { s
   // any other is at its own.
   const fill = limit ? Math.min(1, (used / limit) * COMPACT_SHARE) : share;
   const windowText = !model ? "window unknown: the model is not in the current listing" : model.context_assumed ? `window unknown; ${fmtTokens(window_)} assumed for automatic compaction` : `${fmtTokens(window_)} window`;
-  const usedText = est?.estimated ? `${fmtTokens(used)} tokens (${fmtTokens(est.measured)} measured, ~${fmtTokens(est.estimated)} estimated since)` : `${fmtTokens(used)} tokens`;
+  const usedText = count?.estimated ? `${fmtTokens(used)} tokens (${fmtTokens(count.measured)} measured, ~${fmtTokens(count.estimated)} estimated since)` : `${fmtTokens(used)} tokens`;
   const working = session.phase === "working";
   const run = async (what: "compact" | "clear" | "build") => {
     setBusy(what);
@@ -333,13 +336,13 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above }: { s
           <Popover.Popup className={cn(popupClass, "w-[min(22rem,calc(100vw-1.5rem))] overflow-y-auto p-3.5 max-h-[calc(100dvh-1.5rem)]")} data-testid="context-popup">
             <Popover.Title className="text-ui font-semibold">Context</Popover.Title>
             <p className="mt-0.5 text-caption text-muted tabular-nums" data-testid="context-summary">
-              {est?.estimated ? "~" : ""}{fmtTokens(used)}{window_ && !model?.context_assumed ? ` of ${fmtTokens(window_)}` : ""} tokens{limit ? ` · compacts at ${fmtTokens(limit)}` : ""}
+              {count?.estimated ? "~" : ""}{fmtTokens(used)}{window_ && !model?.context_assumed ? ` of ${fmtTokens(window_)}` : ""} tokens{limit ? ` · compacts at ${fmtTokens(limit)}` : ""}
             </p>
             {(!model || model.context_assumed) && <p className="mt-0.5 text-caption text-faint" data-testid="context-window-unknown">{windowText}</p>}
             <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-sunken">
               <div className={cn("h-full rounded-full", fill >= COMPACT_SHARE ? "bg-danger" : fill >= 0.6 ? "bg-warn" : "bg-accent")} style={{ width: `${Math.max(1, share * 100)}%` }} />
             </div>
-            {info?.parts && <ContextPartsView parts={info.parts} />}
+            {info?.parts && <ContextPartsView parts={info.parts} estimated={info.estimated_tokens} measured={info.measured_tokens} />}
             {info && !info.parts && (
               <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-caption tabular-nums">
                 {info.zones.filter((z) => z.bytes).map((z) => (

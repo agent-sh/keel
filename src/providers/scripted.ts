@@ -57,7 +57,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import type { Message } from "../core/types.ts";
-import { imageSize } from "../engine/images.ts";
+import { imageSize, imageTokens, messageImages } from "../engine/images.ts";
 import { classify, fetchFailure, ProviderError } from "./http.ts";
 import { reportUsage } from "./reported.ts";
 import { REWORD_SYSTEM } from "../automation/successor.ts";
@@ -296,7 +296,19 @@ export class ScriptedProvider implements Provider {
     const attempt = this.seen.get(key) ?? 0;
     this.seen.set(key, attempt + 1);
     // Everything but the newest message counts as read from cache.
-    const usage = { input: tokens(last), cache_read: tokens(msgs.slice(0, -1)) + tokens(req.system) / 8, cache_write: 0, output: 0 };
+    const pics = messageImages(msgs);
+    const visual = new Set(pics);
+    const strict = req.model === STRICT;
+    const messageCount = (v: Message | Message[] | undefined) => {
+      let visualTokens = 0;
+      const text = JSON.stringify(v, visual.size ? (_k, block) => {
+        if (!visual.has(block)) return block;
+        visualTokens += imageTokens(block);
+        return { ...block, data: "" };
+      } : undefined) ?? "";
+      return visualTokens + (strict ? Math.ceil(Buffer.byteLength(text) / STRICT_BYTES) : Math.ceil(text.length / 4));
+    };
+    const usage = { input: messageCount(last), cache_read: messageCount(msgs.slice(0, -1)) + tokens(req.system) / 8, cache_write: 0, output: 0 };
     usage.cache_read = Math.round(usage.cache_read);
     // KEEL_SCRIPTED_CACHE=prefix: the cache is keyed by the prefix, as a real
     // one is. A request whose tools or system differ from the session's last
@@ -308,13 +320,12 @@ export class ScriptedProvider implements Provider {
       this.prefixes.set(at, prefix);
       if (had !== undefined && had !== prefix) { usage.cache_write = usage.cache_read; usage.cache_read = 0; }
     }
-    if (req.model === STRICT) {
+    if (strict) {
       const count = (v: unknown) => Math.ceil(Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v)) / STRICT_BYTES);
-      const total = count(req.system) + count(req.tools.map((t: any) => [t.name, t.description, t.input_schema])) + count(msgs);
+      const total = count(req.system) + count(req.tools.map((t: any) => [t.name, t.description, t.input_schema])) + messageCount(msgs);
       const seen = this.counted.get(req.sessionKey ?? "") ?? { requests: 0, largest: 0, refused: 0 };
       this.counted.set(req.sessionKey ?? "", { requests: seen.requests + 1, largest: Math.max(seen.largest, total), refused: seen.refused + (total > STRICT_WINDOW ? 1 : 0) });
       if (total > STRICT_WINDOW) throw classify("Scripted", 400, new Headers(), JSON.stringify({ error: { code: 400, message: `The input token count exceeds the maximum number of tokens allowed (${STRICT_WINDOW}); input token count: ${total}.`, status: "INVALID_ARGUMENT" } }));
-      usage.input = count(last);
       usage.cache_read = total - usage.input;
     }
     if (this.ttl && req.purpose !== "reader") {
@@ -459,7 +470,6 @@ export class ScriptedProvider implements Provider {
     // Each of them, and script:images, replies with the sizes of the images
     // the request carried, how many were left out as notes, and how often
     // that same request was sent.
-    const pics = (msgs as any[]).flatMap((m) => (m.role !== "user" ? [] : m.content.flatMap((b: any) => (b.type === "image" ? [b] : b.type === "tool_result" && Array.isArray(b.content) ? b.content.filter((c: any) => c.type === "image") : []))));
     // `script:byte-cap N`: a request whose messages are over N bytes gets a 413, every time (no image needed).
     // The reply says how many bytes the request that passed was and how many tool results it carried shortened.
     const byteCap = (req.purpose === "summary" ? lastText : owner).match(/script:byte-cap[ \t]+(\d+)/);

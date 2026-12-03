@@ -17,7 +17,7 @@ import { join } from "node:path";
 import type { ImageBlock, Message, TextBlock, ToolRefBlock } from "../core/types.ts";
 import { DECODE_PIXELS, fitSize, type ImageLimits, STORE, within } from "../providers/image-limits.ts";
 import { hasAttachmentsRoot, saveAttachment } from "./attachments.ts";
-import { imageSize } from "./images.ts";
+import { imageSize, messageImages as images } from "./images.ts";
 import { base64WithoutLocation } from "./exif-scrub.ts";
 
 // The same bytes on every machine a session may run on (macOS would resize
@@ -240,10 +240,6 @@ async function wireCopy(b: ImageBlock, l: ImageLimits, sig: string): Promise<Ima
   remember(key, made === b ? "same" : made);
   return made;
 }
-
-const images = (messages: Message[]): ImageBlock[] =>
-  messages.flatMap((m) => (m.role !== "user" ? [] : m.content.flatMap((b): ImageBlock[] =>
-    b.type === "image" ? [b] : b.type === "tool_result" && Array.isArray(b.content) ? b.content.filter((c): c is ImageBlock => c.type === "image") : [])));
 
 // Whether a request carries an image with a side over `edge` px.
 export const anyOver = (messages: Message[], edge: number) => images(messages).some((b) => { const z = imageSize(b.data); return !z || z.w > edge || z.h > edge; });

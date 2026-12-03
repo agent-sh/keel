@@ -1077,12 +1077,15 @@ export function messagesBytes(messages: Message[], model?: string): number {
   const per = bytesPerToken(model);
   let n = 0;
   for (const m of messages) {
-    for (const b of m.content as any[]) {
-      const x = blockMeasure(b);
-      n += x.bytes + x.images * per;
-    }
+    for (const b of m.content) n += blockBytes(b, per);
   }
   return n;
+}
+
+// Text bytes plus the byte-equivalent of visual tokens at this model's ratio.
+export function blockBytes(b: Message["content"][number], per: number): number {
+  const x = blockMeasure(b);
+  return x.bytes + x.images * per;
 }
 
 // A measure apart from the ratio: the UTF-8 bytes of the text, and the tokens of

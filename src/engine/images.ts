@@ -5,7 +5,11 @@
 // `images: false` strips them: an unknown capability sends the image, since a
 // vision model treated as text-only is the worse mistake. Pure, so the request
 // prefix stays byte-stable for that model.
-import type { Message } from "../core/types.ts";
+import type { ImageBlock, Message } from "../core/types.ts";
+
+export const messageImages = (messages: Message[]): ImageBlock[] =>
+  messages.flatMap((m) => (m.role !== "user" ? [] : m.content.flatMap((b): ImageBlock[] =>
+    b.type === "image" ? [b] : b.type === "tool_result" && Array.isArray(b.content) ? b.content.filter((c): c is ImageBlock => c.type === "image") : [])));
 
 export function withoutImages(messages: Message[], model: string): Message[] {
   const note = { type: "text" as const, text: `[image not sent: ${model} does not read images]` };

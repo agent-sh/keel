@@ -518,6 +518,7 @@ export const actions = {
   // Calls off a failed turn that would continue by itself when the provider's wait is over.
   cancelContinue: (id: string) => api(`/api/sessions/${id}/resume`, { method: "DELETE" }),
   context: (id: string) => api<ContextInfo>(`/api/sessions/${id}/context`),
+  contextCount: (id: string) => api<ContextCount>(`/api/sessions/${id}/context?view=count`),
   // Which build the session's tools and system prompt are from, and taking the running build's now.
   buildState: (id: string) => api<BuildState>(`/api/sessions/${id}/build`),
   adoptBuild: (id: string) => api<BuildState>(`/api/sessions/${id}/build/adopt`, { method: "POST" }),
@@ -708,10 +709,10 @@ export type ContextParts = {
   tools: { tokens: number; groups: { key: string; label: string; kind: "builtin" | "mcp" | "catalog"; tools: number; carried: number; tokens: number; save: string }[] };
   messages: { tokens: number; rows: { key: string; label: string; tokens: number }[] };
 };
-export type ContextInfo = {
+type ContextCount = { context_used_tokens: number; measured_tokens: number; estimated_tokens: number };
+export type ContextInfo = ContextCount & {
   context_window: number;
   bytes_per_token?: number;
-  context_used_tokens: number;
   compacts_at_tokens: number;
   zones: { key: string; bytes: number; estimated_tokens: number; tokens?: number }[];
   // What the next request carries, part by part, in tokens scaled to the provider's count when it measured one.

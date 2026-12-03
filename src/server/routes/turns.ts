@@ -3,7 +3,7 @@
 import { capsuleReportOf } from "../../automation/agents.ts";
 import { ownersMeta } from "../../core/owner.ts";
 import { leafOf, lineage } from "../../core/tree.ts";
-import { bytesPerToken, checkpointAt, contextTokens, summaryMessage, utf8Bytes } from "../../engine/compact.ts";
+import { blockBytes, bytesPerToken, checkpointAt, contextTokens, countPaced, summaryMessage } from "../../engine/compact.ts";
 import { resolveAttachments } from "../../engine/attachments.ts";
 import { ORIGINS, originClass, saving, sizeParts, type Origin } from "../../engine/context-parts.ts";
 import { RetryTooLong } from "../../engine/retry.ts";
@@ -156,24 +156,23 @@ export const turnRoutes: RouteModule = (deps) => {
       GET: async (req: any) => {
         const s = sessionOr404(req.params.id);
         if (!s) return bad("no such session", 404);
-        const info = (await providers.models()).find((m) => m.id === s.model);
         const events = engine.lineage(s.id);
+        await countPaced(events, s.model);
         const t = contextTokens(events, s.model);
+        const count = { context_used_tokens: t.used, measured_tokens: t.measured, estimated_tokens: t.estimated };
+        if (new URL(req.url).searchParams.get("view") === "count") return json(count);
+        const info = (await providers.models()).find((m) => m.id === s.model);
         const zones: Record<string, number> = { conversation: 0, thinking: 0, tool_calls: 0, tool_results: 0, summary: 0 };
-        // The summary is the blocks the checkpoint event produced (they lead the
-        // first message), not any text that reads like one.
+        // toMessages puts the summary first. Attachment resolution preserves one block per input block.
         const cp = checkpointAt(events);
-        const summary = new Map<string, number>();
-        if (cp.at >= 0 && events[cp.at]!.data.mode === "summary") {
-          for (const b of summaryMessage(events[cp.at]!.data).content) { const k = JSON.stringify(b); summary.set(k, (summary.get(k) ?? 0) + 1); }
-        }
-        // Sized as the request carries them: attached files resolved for this model, in UTF-8 bytes.
+        const checkpoint = events[cp.at]?.data;
+        const summaryLength = checkpoint?.mode === "summary" ? summaryMessage(checkpoint).content.length : 0;
+        const per = bytesPerToken(s.model);
         const messages = resolveAttachments(toMessages(events), { pdf: info?.pdf, name: info?.name ?? s.model });
         messages.forEach((m, i) => {
-          for (const b of m.content as any[]) {
-            const k = JSON.stringify(b);
-            const n = utf8Bytes(k);
-            if (i === 0 && summary.get(k)) { summary.set(k, summary.get(k)! - 1); zones.summary! += n; }
+          for (const [j, b] of m.content.entries()) {
+            const n = blockBytes(b, per);
+            if (i === 0 && j < summaryLength) zones.summary! += n;
             else if (b.type === "tool_result") zones.tool_results! += n;
             else if (b.type === "tool_use") zones.tool_calls! += n;
             else if (b.type === "thinking" || b.type === "redacted_thinking") zones.thinking! += n;
@@ -181,7 +180,6 @@ export const turnRoutes: RouteModule = (deps) => {
           }
         });
         const window = info?.context ?? 0;
-        const per = bytesPerToken(s.model);
         // What the request carries beside the conversation, and who wrote the conversation's words.
         const carried = await engine.requestParts(s.id, messages).catch(() => ({ system: [], tools: [], native: false }));
         const byOrigin = new Map<Origin, number>();
@@ -189,7 +187,7 @@ export const turnRoutes: RouteModule = (deps) => {
           const e = events[i]!;
           const texts = e.kind === "assistant" ? e.data.blocks.filter((b: any) => b.type === "text") : e.kind === "user" || (e.kind === "note" && e.data.model) ? [...(e.data.images ?? []), ...(e.data.text ? [{ type: "text", text: e.data.text }] : [])] : [];
           const who: Origin = e.kind === "assistant" ? "model" : e.kind === "user" ? originClass(e.data) : "harness";
-          for (const b of texts) byOrigin.set(who, (byOrigin.get(who) ?? 0) + utf8Bytes(JSON.stringify(b)));
+          for (const b of texts) byOrigin.set(who, (byOrigin.get(who) ?? 0) + blockBytes(b, per));
         }
         const split = [...byOrigin.values()].reduce((a, b) => a + b, 0);
         const chat = zones.conversation!;
@@ -220,9 +218,7 @@ export const turnRoutes: RouteModule = (deps) => {
           bytes_per_token: bytesPerToken(s.model),
           // The listing gave no window: the number is the fallback compaction uses, not the model's.
           context_window_known: !!info && !info.context_assumed,
-          context_used_tokens: t.used,
-          measured_tokens: t.measured,
-          estimated_tokens: t.estimated,
+          ...count,
           last_usage: t.last ?? null,
           compacts_at_tokens: engine.limitOf(s, window),
           zones: Object.entries(zones).map(([key, bytes]) => ({ key, bytes, estimated_tokens: Math.round(bytes / per), tokens: zoneTokens(key) })),

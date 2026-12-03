@@ -28,7 +28,7 @@ const Row = ({ label, tokens, id }: { label: string; tokens: number; id: string 
   </div>
 );
 
-export function ContextPartsView({ parts }: { parts: ContextParts }) {
+export function ContextPartsView({ parts, measured, estimated }: { parts: ContextParts; measured: number; estimated: number }) {
   const { system, tools, messages } = parts;
   const deferred = tools.groups.filter((g) => g.kind !== "builtin" && !g.carried);
   const live = tools.groups.filter((g) => !deferred.includes(g));
@@ -59,8 +59,10 @@ export function ContextPartsView({ parts }: { parts: ContextParts }) {
       </Section>
       <p className="mt-1 text-caption text-faint" data-testid="context-parts-note">
         {parts.measured
-          ? `Estimates: each part is sized from its bytes, then scaled so the parts add up to the ${fmtTokens(parts.total_tokens)} tokens the provider counted.`
-          : "Estimates from bytes: no reply has counted this context yet, so the system prompt and tools come on top of the total above."}
+          ? estimated
+            ? `Estimates per part include ${fmtTokens(measured)} measured tokens and about ${fmtTokens(estimated)} added since the last measurement.`
+            : `Estimates per part add up to the ${fmtTokens(parts.total_tokens)} tokens the provider counted.`
+          : "Estimates include the system prompt and tools. The total above counts the conversation so far."}
       </p>
     </div>
   );
