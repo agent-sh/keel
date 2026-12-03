@@ -413,6 +413,7 @@ export class Checkpoints {
     const away = (t: number) => !here.some((c) => c.at === "start" && c.turn === t);
     const from = q.from !== undefined && !away(q.from) ? q.from : here.find((c) => c.at === "start" && c.tree && c.turn >= (q.from ?? 0))?.turn;
     if (from === undefined) return { files: [], diff: "", truncated: false, scope: sh.mode };
+    sh.requireWorkspace();
     const { target, paths } = await this.targetAt(s, from);
     const now = await this.now(s);
     const d = await sh.diff(target, now.tree, only(paths));
@@ -443,11 +444,11 @@ export class Checkpoints {
         const fresh = (c.paths ?? []).filter((p) => !covered.includes(p));
         if (!fresh.length) continue;
         if (!c.tree) throw expired(c.turn);
-        const ls = await sh.git(["ls-tree", "-r", c.tree, "--", ...fresh]);
-        if (ls.trim()) await sh.git(["update-index", "--add", "--index-info"], { index, input: ls });
+        const ls = await sh.git(["ls-tree", "-r", c.tree, "--", ...fresh], { stored: true });
+        if (ls.trim()) await sh.git(["update-index", "--add", "--index-info"], { index, input: ls, stored: true });
         covered.push(...fresh);
       }
-      const tree = (await sh.git(["write-tree"], { index })).trim();
+      const tree = (await sh.git(["write-tree"], { index, stored: true })).trim();
       return { target: tree, paths: covered, skipped: new Set() };
     } finally {
       rmSync(index, { force: true });

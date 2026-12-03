@@ -3,6 +3,7 @@
 import { join } from "node:path";
 import { registerHooks } from "../../engine/hooks.ts";
 import { Bad, Checkpoints, type NoteData, type RewindResult } from "../../safety/checkpoints.ts";
+import { CheckpointFolderGone } from "../../safety/shadow.ts";
 import { leafOf } from "../../core/tree.ts";
 import { shownAsPrompt } from "../../core/owner.ts";
 import type { Session, StoredEvent } from "../../core/types.ts";
@@ -18,6 +19,7 @@ const guard = async (f: () => Promise<Response>) => {
   try {
     return await f();
   } catch (e) {
+    if (e instanceof CheckpointFolderGone) return json({ error: e.message, code: "workspace_gone" }, 409);
     if (e instanceof Bad) return bad(e.message, e.status);
     throw e;
   }

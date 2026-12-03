@@ -29,7 +29,7 @@ test("checkpoints and rewind", async ({ page, request }) => {
     data: { text: HAIKU.startsWith("scripted:") ? `script:calls ${JSON.stringify([{ name: "Bash", input: { command } }])}` : `Run exactly this one Bash command and nothing else: ${command}\nThen reply ok.` },
   });
 
-  await run("echo two >> a.txt && echo new > b.txt && sed -i '1s/.*/FIRST/;30s/.*/LAST/' long.txt");
+  await run("echo two >> a.txt && echo new > b.txt && sed '1s/.*/FIRST/;30s/.*/LAST/' long.txt > long.next && mv long.next long.txt");
   await turnsDone(request, session.id, 1);
   await run("echo three >> a.txt");
   await turnsDone(request, session.id, 2);

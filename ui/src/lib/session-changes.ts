@@ -8,6 +8,10 @@ export type Changed = { files: number; added: number; removed: number };
 type Turn = { turn: number; elsewhere?: string };
 type Diff = { files: { added: number; removed: number }[] };
 
+export function checkpointFolderGone(e: unknown): boolean {
+  return (e as { body?: { code?: string } } | null)?.body?.code === "workspace_gone";
+}
+
 export function useChanged(sessionId: string): Changed | null {
   const [changed, setChanged] = useState<Changed | null>(null);
   const idle = useStore((s) => s.sessions[sessionId]?.phase === "idle");
@@ -21,7 +25,11 @@ export function useChanged(sessionId: string): Changed | null {
         const d = first === undefined ? null : await api<Diff>(`/api/sessions/${sessionId}/checkpoints/diff?from=${first}`);
         if (stop || mine !== asked) return;
         setChanged(d && d.files.length ? { files: d.files.length, added: d.files.reduce((n, f) => n + f.added, 0), removed: d.files.reduce((n, f) => n + f.removed, 0) } : null);
-      } catch (e) { reportUnlessGone(e, { at: "changes line" }); }
+      } catch (e) {
+        if (stop || mine !== asked) return;
+        if (checkpointFolderGone(e)) setChanged(null);
+        else reportUnlessGone(e, { at: "changes line" });
+      }
     };
     const soon = () => { clearTimeout(timer); timer = setTimeout(load, 1000); };
     const again = readAtOpen(load);

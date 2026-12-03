@@ -14,7 +14,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import type { Session } from "../../../src/core/types.ts";
 import type { Artifact } from "../../../src/server/routes/artifacts.ts";
 import { copyOrSay } from "../lib/copy.ts";
-import { api, onFeature, reportError, reportUnlessGone, scope } from "../lib/store.ts";
+import { api, failed, onFeature, reportError, reportUnlessGone, scope } from "../lib/store.ts";
 import { ago, cn, when } from "../lib/utils.ts";
 import { ContentFrame } from "./ContentFrame.tsx";
 import { DiffView, type FileChange } from "./DiffView.tsx";
@@ -170,6 +170,7 @@ function Preview({ a }: { a: Listed }) {
   const [text, setText] = useState<string | null>(null);
   const [html, setHtml] = useState<string | null>(null);
   const [diff, setDiff] = useState<{ files: FileChange[]; diff: string; truncated: boolean } | null>(null);
+  const [diffError, setDiffError] = useState("");
   const [said, setSaid] = useState("");
   const needsText = a.kind === "markdown" || a.kind === "code" || view === "source";
   useEffect(() => {
@@ -182,11 +183,12 @@ function Preview({ a }: { a: Listed }) {
   }, [text, view]);
   useEffect(() => {
     if (view !== "diff" || diff) return;
+    setDiffError("");
     (async () => {
       const t = await api<{ turns: { turn: number; elsewhere?: string }[] }>(`/api/sessions/${a.session_id}/checkpoints`);
       const first = t.turns.find((x) => !x.elsewhere)?.turn;
       setDiff(first === undefined ? { files: [], diff: "", truncated: false } : await api(`/api/sessions/${a.session_id}/checkpoints/diff?from=${first}&path=${encodeURIComponent(a.rel)}`));
-    })().catch(reportError);
+    })().catch((e) => setDiffError(failed(e, { at: "artifact diff" })));
   }, [view]);
   const views: ["show" | "source" | "diff", string][] = [["show", a.kind === "code" ? "Code" : "Preview"], ...(a.kind === "html" || a.kind === "markdown" ? [["source", "Source"]] as ["source", string][] : []), ...(inFolder ? [["diff", "Diff"]] as ["diff", string][] : [])];
   return (
@@ -202,7 +204,7 @@ function Preview({ a }: { a: Listed }) {
       <p className="flex px-3 pb-2"><PathText path={a.path} className="font-mono text-micro text-faint" /></p>
       <div role="tabpanel" id={panel} aria-labelledby={tabId(panel, view)} className="min-h-0 flex-1 overflow-auto border-t border-line" data-testid="artifact-body">
         {!a.exists ? <p className="p-4 text-ui text-faint">The file is gone from disk.</p>
-          : view === "diff" ? <div className="p-3">{diff ? <DiffView files={diff.files} patch={diff.diff} truncated={diff.truncated} empty="No change of this file is in the session's checkpoints." /> : <p className="text-caption text-faint">Loading…</p>}</div>
+          : view === "diff" ? <div className="p-3">{diffError ? <p className="text-caption text-muted">{diffError}</p> : diff ? <DiffView files={diff.files} patch={diff.diff} truncated={diff.truncated} empty="No change of this file is in the session's checkpoints." /> : <p className="text-caption text-faint">Loading…</p>}</div>
           : view === "show" && a.kind === "image" ? <div className="grid place-items-center p-4"><img src={raw(a)} alt={a.name} className="max-h-full max-w-full rounded-md border border-line bg-[repeating-conic-gradient(var(--color-sunken)_0_25%,transparent_0_50%)] bg-[length:1rem_1rem]" data-testid="artifact-image" /></div>
           : view === "show" && a.kind === "html" ? <ContentFrame what="page" title={a.name} src={raw(a)} sandbox="allow-scripts" referrerPolicy="no-referrer" className="block h-full min-h-[12rem] w-full bg-white" data-testid="artifact-frame" />
           : view === "show" && a.kind === "markdown" ? <div className="px-5 py-4">{text === null ? null : <Markdown text={text} />}</div>

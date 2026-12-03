@@ -1,5 +1,5 @@
 import { expect, test } from "./isolate.ts";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HAIKU, openPanel, shoot } from "./shots.ts";
 import type { ErrorRecord } from "../../src/core/types.ts";
@@ -178,7 +178,10 @@ test("a session whose folder is gone is a state, not a failure", async ({ page, 
   // (The turn's closing snapshot is recorded a moment after its end is visible: the diff is read once it is whole.)
   let diffBefore: any;
   await expect.poll(async () => !!(diffBefore = await (await request.get(diffUrl)).json()).incomplete, { timeout: 15_000 }).toBe(false);
-  rmSync(ws, { recursive: true, force: true });
+  expect(diffBefore.diff).toContain("+two");
+  const liveUrl = diffUrl.replace("?turn=", "?from=");
+  const saved = `${ws}-saved`;
+  renameSync(ws, saved);
 
   expect((await request.get(`/api/sessions/${s.id}/permissions`)).status()).toBe(200);
   expect((await (await request.get(`/api/sessions/${s.id}`)).json()).session.workspace_gone).toBe(true);
@@ -186,13 +189,19 @@ test("a session whose folder is gone is a state, not a failure", async ({ page, 
   const diff = await request.get(diffUrl);
   expect(diff.status()).toBe(200);
   expect(await diff.json()).toEqual(diffBefore);
+  const live = await request.get(liveUrl);
+  expect(live.status(), JSON.stringify(await live.json())).toBe(409);
+  expect(await live.json()).toMatchObject({ code: "workspace_gone" });
   const posted: string[] = [];
   page.on("request", (r) => { if (r.method() === "POST" && new URL(r.url()).pathname === "/api/errors") posted.push(r.postData() ?? ""); });
   await page.goto(`/s/${s.id}`);
   await expect(page.getByTestId("folder-gone")).toBeVisible();
   await expect(page.getByTestId("station-head").first().locator(".k-gone"), "the head does not show the folder is gone").toBeVisible();
   await openPanel(page, "changes");
-  await expect(page.getByTestId("side-panel")).toContainText("notes.txt");
+  await page.getByRole("button", { name: "View saved turns" }).click();
+  await page.getByTestId("turn-checkpoint").locator("summary").click();
+  await expect(page.getByTestId("diff-file")).toContainText("+two");
+  await expect(page.getByTestId("rewind-turn")).toHaveCount(0);
   // Nothing to put files back into: the reverts are not offered, and say why.
   await expect(page.getByTestId("revert-gone")).toBeVisible();
   await expect(page.getByTestId("revert-all")).toHaveCount(0);
@@ -204,7 +213,13 @@ test("a session whose folder is gone is a state, not a failure", async ({ page, 
   expect(posted).toEqual([]);
   const after = (await (await request.get("/api/errors?resolved=0")).json()).errors.map((e: any) => `${e.id}:${e.count}`);
   expect(after.filter((x: string) => !errorsBefore.includes(x))).toEqual([]);
+  renameSync(saved, ws);
+  writeFileSync(join(ws, "owner.txt"), "new outside edit\n");
+  const back = await request.get(liveUrl);
+  expect(back.status()).toBe(200);
+  expect((await back.json()).files).toContainEqual({ path: "owner.txt", status: "A", added: 1, removed: 0, outside: true });
   await request.delete(`/api/sessions/${s.id}`);
+  rmSync(ws, { recursive: true, force: true });
 });
 
 // A failure is recorded once: an answer the daemon recorded itself (it names

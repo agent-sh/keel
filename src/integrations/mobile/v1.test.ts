@@ -4,7 +4,7 @@
 import { afterAll, describe, expect, jest, setSystemTime, test } from "bun:test";
 import { ownEnv } from "../../../test/env.ts";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bus } from "../../core/bus.ts";
@@ -770,6 +770,14 @@ describe("changes", () => {
     expect([one.path, one.status, one.truncated, one.diff.includes("-two"), one.diff.includes("+TWO"), one.diff.includes("b.txt")]).toEqual(["a.txt", "M", false, true, true, false]);
     // Since the session's first turn, without a turn.
     expect((await call("GET", `/v1/chats/${s.id}/changes/diff?path=b.txt`)).body.diff).toContain("+new file");
+    renameSync(s.workspace, `${s.workspace}-moved`);
+    try {
+      const saved = (await call("GET", `/v1/chats/${s.id}/changes`)).body;
+      expect(saved.turns).toEqual(r.turns);
+      expect(saved.session).toEqual([]);
+      expect(saved.session_unavailable).toContain("folder is missing");
+      expect((await call("GET", `/v1/chats/${s.id}/changes/diff?path=b.txt`)).status).toBe(409);
+    } finally { renameSync(`${s.workspace}-moved`, s.workspace); }
     // A path that leaves the folder is refused; a session on another machine says where its files are.
     expect((await call("GET", `/v1/chats/${s.id}/changes/diff?path=../x`)).status).toBe(400);
     if (!store.columnExists("sessions", "machine")) store.migrate("ALTER TABLE sessions ADD COLUMN machine TEXT");

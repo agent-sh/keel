@@ -42,6 +42,10 @@ const FULL_EVERY_MS = 6 * 3600 * 1000;
 const MAX_PACKS = 40;
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+export class CheckpointFolderGone extends Error {
+  constructor() { super("The session folder is missing. Saved changes are available by turn."); }
+}
+
 export class Shadow {
   readonly dir: string;
   private chain: Promise<unknown> = Promise.resolve();
@@ -74,8 +78,8 @@ export class Shadow {
     return run;
   }
 
-  async git(args: string[], opts: { index?: string; input?: string; timeout?: number; ok?: number[]; low?: boolean } = {}): Promise<string> {
-    const here = existsSync(this.workspace);
+  async git(args: string[], opts: { index?: string; input?: string; timeout?: number; ok?: number[]; low?: boolean; stored?: boolean; attrTree?: string } = {}): Promise<string> {
+    const here = (this.gitDir || !opts.stored) && existsSync(this.workspace);
     // Through the one place that runs git (src/core/git.ts). The store's own
     // bare directory has Keel's config. A real repository's git directory
     // (`gitDir` given) is read through its view, its own config left out.
@@ -83,6 +87,7 @@ export class Shadow {
     // even for what reads only the shadow (refs, trees, gc).
     const r = await git(here ? this.workspace : this.dir, ["-c", "core.autocrlf=false", "-c", "core.quotepath=false", ...args], {
       ...(this.gitDir ? {} : { mode: "own" as const, gitDir: this.dir, workTree: here ? this.workspace : undefined }),
+      env: !this.gitDir && opts.attrTree ? { GIT_ATTR_SOURCE: opts.attrTree } : undefined,
       index: opts.index, input: opts.input, timeout: opts.timeout ?? 60_000, low: opts.low,
     });
     if (r.code !== 0 && !(opts.ok ?? []).includes(r.code)) throw new Error(`git ${args[0]} failed (${r.code}): ${r.err.trim().slice(0, 500)}`);
@@ -250,36 +255,51 @@ export class Shadow {
   // .gitignore files apply); in written mode only `paths` (relative).
   snapshot(paths?: string[]): Promise<string> {
     return this.lock(async () => {
-      await this.init();
-      if (this.mode === "tree") {
-        if (this.gitDir) return this.realTree();
-        const index = join(this.dir, "keel-index");
-        const known = this.last ? undefined : await this.remembered();
-        if (known) {
-          this.mode = "written";
-          this.reason = known.reason;
-          return this.writtenTree(paths ?? []);
-        }
-        let print: { top: string; entries: number } | undefined;
-        try {
-          // Taken before the walk: a change made during it is seen by the next start.
-          print = await this.topPrint().catch(() => undefined);
-          const sized = await this.sizeUp(index, print);
-          if (!sized) return this.writtenTree(paths ?? []);
-          if (sized === "same") return this.last!;
-          this.remember("", 0); // whole-tree mode again: nothing is remembered
-          this.unborn = (await this.addAll(index, 30_000)).filter((i) => !i.tracked && !i.head).map((i) => i.path);
-        } catch (e) {
-          // Too large or too slow to snapshot whole: fall back to the files the tools write.
-          this.mode = "written";
-          this.reason = `the whole workspace could not be snapshotted (${(e as Error).message.slice(0, 160)})`;
-          this.remember(this.reason, 0, print);
-          return this.writtenTree(paths ?? []);
-        }
-        return (this.last = (await this.git(["write-tree"], { index })).trim());
-      }
-      return this.writtenTree(paths ?? []);
+      this.requireWorkspace();
+      try { return await this.capture(paths); }
+      finally { this.requireWorkspace(); }
     });
+  }
+
+  // A vanished folder has no live tree. It must never become an empty snapshot or switch the store to written mode.
+  requireWorkspace() {
+    let stat;
+    try { stat = statSync(this.workspace, { throwIfNoEntry: false }); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOTDIR") throw e; }
+    if (!stat?.isDirectory()) throw new CheckpointFolderGone();
+  }
+
+  private async capture(paths?: string[]): Promise<string> {
+    await this.init();
+    if (this.mode === "tree") {
+      if (this.gitDir) return this.realTree();
+      const index = join(this.dir, "keel-index");
+      const known = this.last ? undefined : await this.remembered();
+      if (known) {
+        this.mode = "written";
+        this.reason = known.reason;
+        return this.writtenTree(paths ?? []);
+      }
+      let print: { top: string; entries: number } | undefined;
+      try {
+        // Taken before the walk: a change made during it is seen by the next start.
+        print = await this.topPrint().catch(() => undefined);
+        const sized = await this.sizeUp(index, print);
+        if (!sized) return this.writtenTree(paths ?? []);
+        if (sized === "same") return this.last!;
+        this.remember("", 0); // whole-tree mode again: nothing is remembered
+        this.unborn = (await this.addAll(index, 30_000)).filter((i) => !i.tracked && !i.head).map((i) => i.path);
+      } catch (e) {
+        this.requireWorkspace();
+        // Too large or too slow to snapshot whole: fall back to the files the tools write.
+        this.mode = "written";
+        this.reason = `the whole workspace could not be snapshotted (${(e as Error).message.slice(0, 160)})`;
+        this.remember(this.reason, 0, print);
+        return this.writtenTree(paths ?? []);
+      }
+      return (this.last = (await this.git(["write-tree"], { index })).trim());
+    }
+    return this.writtenTree(paths ?? []);
   }
 
   // Every file of the work tree into `index`. A repository inside it (a
@@ -330,13 +350,15 @@ export class Shadow {
       const spec = paths ? ["--", ...paths] : [];
       if (paths && !paths.length) return { files: [], diff: "", truncated: false };
       // NUL-separated lists: a path is never quoted or escaped there.
-      const ns = await this.git(["diff-tree", "-r", "-z", "--no-renames", "--name-status", a, b, ...spec]);
+      // An archived diff reads the saved trees, including their attributes, even while the folder is removed.
+      const stored = { stored: true, attrTree: b };
+      const ns = await this.git(["diff-tree", "-r", "-z", "--no-renames", "--name-status", a, b, ...spec], stored);
       // The counts and the patch read the files' contents. A partial clone
       // does not have every one, and the daemon's git fetches nothing: the
       // list of files is shown then, without the patch.
       const [num, patch] = await Promise.all([
-        this.git(["diff-tree", "-r", "-z", "--no-renames", "--numstat", a, b, ...spec]),
-        this.git(["diff-tree", "-r", "--no-renames", "-p", a, b, ...spec]),
+        this.git(["diff-tree", "-r", "-z", "--no-renames", "--numstat", a, b, ...spec], stored),
+        this.git(["diff-tree", "-r", "--no-renames", "-p", a, b, ...spec], stored),
       ]).catch((e) => {
         if (/promisor|lazy fetching disabled|could not fetch|missing blob/i.test((e as Error).message)) return [null, null] as const;
         throw e;
@@ -416,7 +438,7 @@ export class Shadow {
   // Paths that differ between two trees.
   changed(a: string, b: string, paths?: string[]): Promise<string[]> {
     if (a === b || (paths && !paths.length)) return Promise.resolve([]);
-    return this.lock(async () => (await this.git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", a, b, ...(paths ? ["--", ...paths] : [])])).split("\0").filter(Boolean));
+    return this.lock(async () => (await this.git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", a, b, ...(paths ? ["--", ...paths] : [])], { stored: true })).split("\0").filter(Boolean));
   }
 
   // Which of these workspace paths a snapshot never holds: the folder's own ignore files and what every snapshot

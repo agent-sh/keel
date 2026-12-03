@@ -40,7 +40,7 @@ import { typedCodeOf } from "./typed-code.ts";
 import { fitted } from "../../engine/image-fit.ts";
 import { STORE } from "../../providers/image-limits.ts";
 import { Bad, type Checkpoints } from "../../safety/checkpoints.ts";
-import type { FileChange } from "../../safety/shadow.ts";
+import { CheckpointFolderGone, type FileChange } from "../../safety/shadow.ts";
 import { readsOf } from "../../server/reads.ts";
 import { digestBrief, digestTotals, hms, type Digest } from "../../admin/away.ts";
 import { dur } from "../../admin/timeline-rows.ts";
@@ -1506,10 +1506,13 @@ export function mobileApi(ctx: MobileCtx) {
           // (The starts alone, from the index that holds only those columns, on the read thread.)
           const starts = turns.length ? (await readsOf(store).sql<{ seq: number }>("SELECT seq FROM events INDEXED BY events_bare WHERE session_id = ? AND kind = 'turn_start' ORDER BY seq", [s.id])).map((r) => r.seq) : [];
           const place = new Map(starts.map((seq, i) => [seq, i + 1]));
-          const all = await c.diff(s, {});
+          const all = await c.diff(s, {}).catch((e) => {
+            if (e instanceof CheckpointFolderGone) return { files: [], scope: c.shadow(s.workspace).mode, unavailable: e.message };
+            throw e;
+          });
           return json({
             chat_id: s.id, expired, scope: all.scope,
-            session: all.files.map(fileOf),
+            session: all.files.map(fileOf), ...("unavailable" in all ? { session_unavailable: all.unavailable } : {}),
             turns: turns.filter((t) => t.files.length || t.unavailable || t.incomplete).reverse().map((t) => ({
               turn: t.turn, n: place.get(t.turn) ?? null, prompt: t.prompt, ts: secs(t.created), added: t.added, removed: t.removed, files: t.files.map(fileOf),
               ...(t.incomplete ? { incomplete: true } : {}), ...(t.elsewhere ? { elsewhere: t.elsewhere } : {}), ...(t.unavailable ? { unavailable: t.unavailable } : {}),
@@ -1539,6 +1542,7 @@ export function mobileApi(ctx: MobileCtx) {
           const f = d.files.find((x) => x.path === path);
           return json({ chat_id: s.id, path, status: f?.status ?? "", added: f?.added ?? 0, removed: f?.removed ?? 0, diff: d.diff, truncated: d.truncated });
         } catch (e) {
+          if (e instanceof CheckpointFolderGone) return err(e.message, 409);
           if (e instanceof Bad) return err(e.message, e.status);
           throw e;
         }

@@ -2,7 +2,8 @@ import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { FileDiff, FolderX, History, RotateCcw, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Session } from "../../../src/core/types.ts";
-import { api, onFeature, readAtOpen, reportError, reportUnlessGone, failed } from "../lib/store.ts";
+import { api, onFeature, readAtOpen, reportUnlessGone, failed } from "../lib/store.ts";
+import { checkpointFolderGone } from "../lib/session-changes.ts";
 import { stoppingShells } from "../lib/shells.ts";
 import { ago, cn, scrollMotion } from "../lib/utils.ts";
 import { DiffView, FileList, RevertButton, type FileChange } from "./DiffView.tsx";
@@ -23,6 +24,27 @@ const NO_FILES: FileChange[] = [];
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 type Pending = { title: string; body: { turn?: number; step?: string; paths?: string[] }; preview: RewindResult };
 
+// Only expanded turns read their patch. A checkpoint refresh also refreshes a turn that is already open.
+function SavedTurnDiff({ sessionId, turn }: { sessionId: string; turn: Turn }) {
+  const [diff, setDiff] = useState<Diff | null>(null);
+  const [error, setError] = useState("");
+  const url = `/api/sessions/${sessionId}/checkpoints/diff?turn=${turn.turn}`;
+  useEffect(() => {
+    const request = new AbortController();
+    api<Diff>(url, { signal: request.signal }).then((d) => {
+      if (!request.signal.aborted) { setDiff(d); setError(""); }
+    }).catch((e) => {
+      if (!request.signal.aborted) setError(failed(e, { at: "turn changes" }));
+    });
+    return () => request.abort();
+  }, [url, turn]);
+  if (error || !diff) return <p className="text-caption text-muted">{error || "Loading…"}</p>;
+  return <>
+    {diff.incomplete && <p className="mb-2 text-caption text-warn" data-testid="turn-incomplete">This turn has no end snapshot: shown is its start against the files now, which may include edits made after it.</p>}
+    <DiffView files={diff.files} patch={diff.diff} truncated={diff.truncated} partial={diff.partial} loadFile={async (path) => (await api<Diff>(`${url}&path=${encodeURIComponent(path)}`)).diff} empty="This turn changed no files." />
+  </>;
+}
+
 // What the session changed, in the side panel: the list of the changed files
 // and the whole session's diff, with a revert per file, and each turn's diff
 // with a revert of the files to before it. One verb, Revert, for all of them.
@@ -31,7 +53,8 @@ export function ChangesPanel({ session }: { session: Session }) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [scope, setScope] = useState<{ scope: string; reason: string | null; skipped?: string[]; skipped_count?: number; expired?: number }>({ scope: "tree", reason: null });
   const [all, setAll] = useState<Diff | null>(null);
-  const [turnDiff, setTurnDiff] = useState<Record<number, Diff>>({});
+  const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
+  const [folderMissing, setFolderMissing] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const [includeOutside, setIncludeOutside] = useState(false);
   const [done, setDone] = useState<RewindResult | null>(null);
@@ -45,21 +68,29 @@ export function ChangesPanel({ session }: { session: Session }) {
   const jump = (path: string) => sessionBox.current?.querySelector(`[data-testid="diff-file"][data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ behavior: scrollMotion(), block: "start" });
   // With the folder gone there is nothing to put files back into: the diffs
   // still read, the reverts are not offered.
-  const gone = !!session.workspace_gone;
+  const gone = folderMissing || !!session.workspace_gone;
   // The session diff and its reverts start at the first turn in this folder
   // (turns from before a move to another folder belong to that folder).
   const here = turns.filter((t) => !t.elsewhere);
   const canRevert = here[0] !== undefined && !gone;
 
+  const latest = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++latest.current;
     try {
       const r = await api<{ turns: Turn[]; expired: number; scope: string; reason: string | null; skipped?: string[]; skipped_count?: number }>(`/api/sessions/${sessionId}/checkpoints?not_undone=1`);
+      if (mine !== latest.current) return;
       setTurns(r.turns);
       setScope({ scope: r.scope, reason: r.reason, skipped: r.skipped, skipped_count: r.skipped_count, expired: r.expired });
-      setTurnDiff({});
+
       const first = r.turns.find((t) => !t.elsewhere)?.turn;
-      setAll(first === undefined ? { files: [], diff: "", truncated: false, scope: "tree" } : await api<Diff>(`/api/sessions/${sessionId}/checkpoints/diff?from=${first}`));
+      const d = first === undefined ? null : await api<Diff>(`/api/sessions/${sessionId}/checkpoints/diff?from=${first}`);
+      if (mine !== latest.current) return;
+      setAll(d ?? { files: [], diff: "", truncated: false, scope: "tree" });
+      setFolderMissing(false);
     } catch (e) {
+      if (mine !== latest.current) return;
+      if (checkpointFolderGone(e)) { setAll(null); setFolderMissing(true); return; }
       setErr((e as Error).message);
       // Read again on a reconnect: a session deleted while the page was cut off is a state, no failure.
       reportUnlessGone(e, { at: "changes load" });
@@ -72,12 +103,6 @@ export function ChangesPanel({ session }: { session: Session }) {
   }, [load]);
   // A turn that ends may have changed files.
   useEffect(() => { if (session.phase === "idle") load(); }, [session.phase]);
-
-  const openTurn = async (t: number) => {
-    if (turnDiff[t]) return;
-    const d = await api<Diff>(`/api/sessions/${sessionId}/checkpoints/diff?turn=${t}`).catch((e) => (reportError(e), null));
-    if (d) setTurnDiff((m) => ({ ...m, [t]: d }));
-  };
 
   const ask = async (title: string, body: Pending["body"]) => {
     setErr("");
@@ -158,13 +183,15 @@ export function ChangesPanel({ session }: { session: Session }) {
             <button className="ml-auto text-faint hover:text-fg" onClick={() => { setDone(null); setErr(""); }}><X className="size-3.5" /></button>
           </div>
         )}
+        {gone && (
+          <div className="flex items-start gap-2 border-b border-line px-4 py-3 text-caption text-muted" data-testid="revert-gone" role="note">
+            <FolderX className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+            <span>The session folder is missing. Live changes and revert need that folder.{tab === "session" && turns.length > 0 && (
+              <> <button className="k-link text-accent hover:underline" onClick={() => setTab("turns")}>View saved turns</button></>
+            )}</span>
+          </div>
+        )}
         {tab === "session" && <div role="tabpanel" id={panel} aria-labelledby={tabId(panel, tab)} ref={sessionBox} className="min-h-0 flex-1 overflow-y-auto p-4">
-          {all && all.files.length > 0 && gone && (
-            <p className="k-notice mb-3 items-start text-caption text-muted" data-testid="revert-gone" role="note">
-              <FolderX className="mt-px size-3.5 shrink-0 text-st-fail" aria-hidden="true" />
-              <span><span className="text-fg">Revert is off: the folder is gone.</span> These diffs still read; move the session to a folder that exists to put files back.</span>
-            </p>
-          )}
           {all && all.files.length > 0 && canRevert && (
             <div className="mb-3 flex items-center gap-2">
               <span className="text-ui text-muted">
@@ -179,10 +206,10 @@ export function ChangesPanel({ session }: { session: Session }) {
               </button>
             </div>
           )}
-          {all && all.files.length > 1 && (
+          {all && !gone && all.files.length > 1 && (
             <FileList files={all.files} onJump={jump} viewed={viewed} actions={(f) => canRevert && <RevertButton path={f.path} onClick={() => ask(`Revert ${f.path}?`, { turn: firstTurn, paths: [f.path] })} />} />
           )}
-          {all && (
+          {all && !gone && (
             <DiffView
               files={all.files}
               patch={all.diff}
@@ -208,7 +235,10 @@ export function ChangesPanel({ session }: { session: Session }) {
           <ol className="flex flex-col gap-2">
             {[...turns].reverse().map((t) => (
               <li key={t.turn} className="rounded-xl border border-line bg-raised" data-testid="turn-checkpoint">
-                <details onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && openTurn(t.turn)}>
+                <details onToggle={(e) => {
+                  const open = e.currentTarget.open;
+                  setExpanded((was) => { const next = new Set(was); if (open) next.add(t.turn); else next.delete(t.turn); return next; });
+                }}>
                   <summary className="flex cursor-pointer list-none items-center gap-3 px-3 py-2">
                     <History className="size-4 shrink-0 text-faint" />
                     <span className="min-w-0 flex-1 truncate text-ui">{t.prompt || "(no prompt)"}</span>
@@ -246,8 +276,7 @@ export function ChangesPanel({ session }: { session: Session }) {
                         ))}
                       </ol>
                     )}
-                    {turnDiff[t.turn]?.incomplete && <p className="mb-2 text-caption text-warn" data-testid="turn-incomplete">This turn has no end snapshot: shown is its start against the files now, which may include edits made after it.</p>}
-                    {turnDiff[t.turn] ? <DiffView files={turnDiff[t.turn]!.files} patch={turnDiff[t.turn]!.diff} truncated={turnDiff[t.turn]!.truncated} partial={turnDiff[t.turn]!.partial} loadFile={fileDiff(`turn=${t.turn}`)} empty="This turn changed no files." /> : <p className="text-caption text-faint">Loading…</p>}
+                    {expanded.has(t.turn) && <SavedTurnDiff sessionId={sessionId} turn={t} />}
                   </div>
                 </details>
                 {!!t.not_undone?.length && <NotUndoneList bare items={t.not_undone} testid="turn-not-undone" className="border-t border-line px-3 py-2" />}
