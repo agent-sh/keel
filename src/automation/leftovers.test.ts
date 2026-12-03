@@ -4,9 +4,10 @@
 // anything of the owner's go. (The decisions alone are in leftover-rules.test.ts.)
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownEnv } from "../../test/env.ts";
+import { leftoverFixtures } from "../../test/leftovers-processes.ts";
 import { Store } from "../core/store.ts";
 import { startJob } from "../tools/jobs.ts";
 import { Worktrees } from "../worktree/manager.ts";
@@ -409,21 +410,16 @@ test("the owner's Remove of a listed item works, and refuses one that changed si
   expect(branchesOf(r)).toEqual(expect.arrayContaining(["shifted", "main"]));
 });
 
-// What carries the run's words, killed whatever the run left.
-// The tag is found only as a whole number, as leftovers-run.ts finds it.
-const sweep = (tag: string) => {
-  const named = new RegExp(`(?<![0-9])${tag}(?![0-9])`);
-  for (const n of readdirSync("/proc")) {
-    if (!/^\d+$/.test(n)) continue;
-    try { if (named.test(readFileSync(`/proc/${n}/cmdline`, "utf8"))) process.kill(Number(n), "SIGKILL"); } catch {}
-  }
+// Clean up any fixture process the run left.
+const sweep = (dir: string, tag: string) => {
+  for (const p of leftoverFixtures(dir, tag)) try { process.kill(p.pid, "SIGKILL"); } catch {}
 };
 const run = (name: string, others: number, env: Record<string, string | undefined>) => {
   const dir = join(root, name);
   mkdirSync(dir, { recursive: true });
   const out = execFileSync(process.execPath, [join(import.meta.dir, "leftovers-run.ts"), dir, String(others)], { env: env as NodeJS.ProcessEnv, encoding: "utf8", timeout: 90_000 });
   const r = JSON.parse(out.trim().split("\n").at(-1)!);
-  sweep(r.tag);
+  sweep(dir, r.tag);
   return r as { contain: string; line: string; held: boolean[]; before: string[]; after: string[]; port: number; tag: string };
 };
 const expectSettled = (r: ReturnType<typeof run>) => {
@@ -453,7 +449,7 @@ test("a server kept at the agent's end for another process's connection is looke
   mkdirSync(dir, { recursive: true });
   const out = execFileSync(process.execPath, [join(import.meta.dir, "leftovers-later-run.ts"), dir], { env: env as NodeJS.ProcessEnv, encoding: "utf8", timeout: 90_000 });
   const r = JSON.parse(out.trim().split("\n").at(-1)!);
-  sweep(r.tag);
+  sweep(dir, r.tag);
   expect(r.contain).toBe("group");
   expect(r.line).toContain("left running `the agent's server`");
   expect(r.keptAtEnd).toBe(true);

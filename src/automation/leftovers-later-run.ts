@@ -2,7 +2,7 @@
 // end, and looked at again by the one-minute pass (scopes.looseOnes): kept while the connection lasts,
 // stopped once it is gone. Started as a process of its own so its commands have the containment its
 // environment gives. argv: a scratch folder. Prints one JSON line.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { Store } from "../core/store.ts";
@@ -30,7 +30,10 @@ await up();
 const client = Bun.spawn([process.execPath, join(root, "client.ts"), tag], { stdout: "ignore", stderr: "ignore" });
 for (let i = 0; i < 200 && !(await Bun.file(join(root, "connected")).exists()); i++) await Bun.sleep(50);
 await Bun.sleep(100);
-const alive = (pid: number) => { try { const st = readFileSync(`/proc/${pid}/stat`, "utf8"); return !/^[ZX]$/.test(st.slice(st.lastIndexOf(") ") + 2).split(" ")[0] ?? ""); } catch { return false; } };
+const alive = (pid: number) => {
+  const state = Bun.spawnSync(["ps", "-p", String(pid), "-o", "stat="], { stderr: "ignore" }).stdout.toString().trim();
+  return !!state && !/^[ZX]/.test(state);
+};
 const line = await leftovers.settle({ store, isRunning: () => false }, { id: `ag-${tag}`, session_id: agent.id, parent_id: "p", created: Date.now() - 60_000 });
 const told: string[] = [];
 const ctx: scopes.Ctx = {

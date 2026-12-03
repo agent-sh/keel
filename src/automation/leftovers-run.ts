@@ -3,7 +3,8 @@
 // else the process group and session), and so the jobs it starts are not in the test process's table.
 // argv: a scratch folder, how many other commands to run first (to pass the jobs kept after they end).
 // Prints one JSON line: the containment, the report's line, which jobs were still held, what still runs.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { leftoverFixtures } from "../../test/leftovers-processes.ts";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { Store } from "../core/store.ts";
@@ -23,15 +24,16 @@ const port = await new Promise<number>((ok) => { const s = createServer(); s.lis
 // substring of many a long number in another process's command line (a browser's), which `ours` then counted and
 // the test's sweep then killed.
 const tag = "9" + Array.from(crypto.getRandomValues(new Uint8Array(15)), (b) => b % 10).join("");
-const named = new RegExp(`(?<![0-9])${tag}(?![0-9])`);
 writeFileSync(join(root, "server.ts"), `Bun.serve({ port: ${port}, hostname: "127.0.0.1", fetch: () => new Response("x") }); setInterval(() => {}, 1 << 30);`);
 // The client says when it is connected (a file), so the run goes on at that signal and not after a fixed time.
 const ready = join(root, "client.ready");
 writeFileSync(join(root, "client.ts"), `import { writeFileSync } from "node:fs"; await Bun.connect({ hostname: "127.0.0.1", port: ${port}, socket: { data() {} } }); writeFileSync(${JSON.stringify(ready)}, "x"); setInterval(() => {}, 1 << 30);`);
 // What runs of this run's commands, by the words only they carry.
-const ours = () => readdirSync("/proc").filter((n) => /^\d+$/.test(n)).flatMap((n) => {
-  try { const c = readFileSync(`/proc/${n}/cmdline`, "utf8").replaceAll("\0", " "); return named.test(c) && !c.includes("leftovers-run") && !c.startsWith("bash -c") ? [c.trim()] : []; } catch { return []; }
-});
+const ours = () => leftoverFixtures(root, tag).map((p) => p.command);
+if (process.platform === "darwin") {
+  writeFileSync(join(root, "setsid"), '#!/usr/bin/perl\nuse POSIX (); POSIX::setsid() >= 0 or die $!; exec { $ARGV[0] } @ARGV or die $!;\n', { mode: 0o700 });
+  process.env.PATH = `${root}:${process.env.PATH}`;
+}
 const bun = process.execPath;
 const start = (sessionId: string, command: string, background = true, description?: string) => startJob({ sessionId, command, description, cwd: ws, logDir: join(root, "jobs", sessionId), background });
 const jobs = [

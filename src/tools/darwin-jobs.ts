@@ -77,8 +77,8 @@ export function darwinCpuMs(pid: number): number | undefined {
 }
 
 const socket = Buffer.alloc(792); // struct socket_fdinfo
-function listeningSocket(pid: number, fd: number): boolean {
-  if (native().proc_pidfdinfo(pid, fd, 3 /* PROC_PIDFDSOCKETINFO */, ptr(socket), socket.length) !== socket.length) return false;
+const readSocket = (pid: number, fd: number) => native().proc_pidfdinfo(pid, fd, 3 /* PROC_PIDFDSOCKETINFO */, ptr(socket), socket.length) === socket.length;
+function listeningSocket(): boolean {
   switch (socket.readInt32LE(256)) { // psi.soi_kind
     case 2: return socket.readInt32LE(344) === 1; // SOCKINFO_TCP, tcpsi_state == TSI_S_LISTEN
     case 3: return !!(socket.readUInt16LE(188) & 2); // SOCKINFO_UN, soi_options & SO_ACCEPTCONN
@@ -87,22 +87,52 @@ function listeningSocket(pid: number, fd: number): boolean {
   }
 }
 
-export async function darwinListens(pid: number): Promise<boolean> {
+function descriptors(pid: number): Buffer {
   const lib = native();
   // PROC_PIDLISTFDS gives one { int fd; uint32_t type; } per descriptor.
   // Leave room for descriptors opened between sizing and reading the list.
   const size = lib.proc_pidinfo(pid, 1, 0, null, 0);
-  if (size <= 0) return false;
+  if (size <= 0) return Buffer.alloc(0);
   let fds = Buffer.alloc(size + 128);
   for (;;) {
     const used = lib.proc_pidinfo(pid, 1, 0, ptr(fds), fds.length);
     if (used === fds.length) { fds = Buffer.alloc(fds.length * 2); continue; }
-    for (let i = 0; i + 8 <= used; i += 8) {
-      if (i && i % 512 === 0) await new Promise<void>((done) => setImmediate(done));
-      if (fds.readUInt32LE(i + 4) === 2 /* PROX_FDTYPE_SOCKET */ && listeningSocket(pid, fds.readInt32LE(i))) return true;
-    }
-    return false;
+    return fds.subarray(0, Math.max(used, 0));
   }
+}
+function socketAt(pid: number, fds: Buffer, i: number): boolean {
+  return fds.readUInt32LE(i + 4) === 2 /* PROX_FDTYPE_SOCKET */ && readSocket(pid, fds.readInt32LE(i));
+}
+
+export async function darwinListens(pid: number): Promise<boolean> {
+  const fds = descriptors(pid);
+  for (let i = 0; i + 8 <= fds.length; i += 8) {
+    if (i && i % 512 === 0) await new Promise<void>((done) => setImmediate(done));
+    if (socketAt(pid, fds, i) && listeningSocket()) return true;
+  }
+  return false;
+}
+
+// Normalize mapped IPv4 addresses so the two ends of a local connection
+// compare equal even when the client and server use different socket families.
+function ipAt(offset: number): string {
+  const address = socket.toString("hex", offset, offset + 16);
+  return socket.readInt32LE(184) === 2 /* AF_INET */ || address.startsWith("00000000000000000000ffff") ? address.slice(24) : address;
+}
+export function darwinTcpSockets(pid: number) {
+  const fds = descriptors(pid);
+  const out: { state: number; port: number; local: string; remote: string; loopback: boolean }[] = [];
+  for (let i = 0; i + 8 <= fds.length; i += 8) {
+    if (!socketAt(pid, fds, i) || socket.readInt32LE(256) !== 2 /* SOCKINFO_TCP */) continue;
+    const state = socket.readInt32LE(344);
+    if (state !== 1 && state !== 4) continue; // listening or established
+    const port = socket.readUInt16BE(268), ip = ipAt(312);
+    // The portal dials 127.0.0.1. A wildcard IPv6 socket qualifies only if
+    // the kernel also accepts IPv4 here (insi_vflag & INI_IPV4).
+    const loopback = ip === "7f000001" || ip === "00000000" || (ip === "00000000000000000000000000000000" && !!(socket[288]! & 1));
+    out.push({ state, port, local: `${ip}:${port}`, remote: `${ipAt(296)}:${socket.readUInt16BE(264)}`, loopback });
+  }
+  return out;
 }
 
 function cString(buf: Buffer, offset: number, length: number): string {

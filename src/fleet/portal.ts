@@ -3,12 +3,13 @@
 // the daemon started for one of the session's commands, or one of the
 // processes those started: found by what the daemon holds a command by (its
 // cgroup, its process group: src/tools/jobs.ts sessionRoots) and the pid tree
-// below, read from /proc (Linux only; elsewhere no port is listed). Never
+// below, read from procfs on Linux and libproc on macOS. Never
 // by a variable in a process's environment, which the process sets itself: a
 // command could name another session there and show its port in that
 // session's portal. Portals live in memory: none is open after a restart.
 import { readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { sessionRoots } from "../tools/jobs.ts";
+import { darwinPids, darwinProcess, darwinTcpSockets } from "../tools/darwin-jobs.ts";
 import { IN_SANDBOX } from "../safety/net-proxy.ts";
 const RELAY = IN_SANDBOX.relay;
 
@@ -52,6 +53,8 @@ export function sessionPorts(roots: Map<string, number[]> = sessionRoots()): Map
 // keyed by anything (a session, a command).
 export function portsOf(roots: Map<string, number[]>): Map<string, PortInfo[]> {
   const bySession = new Map<string, PortInfo[]>();
+  if (!roots.size) return bySession;
+  if (process.platform === "darwin") return macPorts(roots);
   const mine = (() => { try { return readlinkSync("/proc/self/ns/net"); } catch { return ""; } })();
   const tables = new Map<string, Map<string, number>>([[mine, new Map(listeners().map((l) => [l.inode, l.port]))]]);
   // The table of a process's own network namespace: read once per namespace.
@@ -110,6 +113,36 @@ export function portsOf(roots: Map<string, number[]>): Map<string, PortInfo[]> {
   return bySession;
 }
 
+function macPorts(roots: Map<string, number[]>): Map<string, PortInfo[]> {
+  const bySession = new Map<string, PortInfo[]>();
+  const rows = new Map<number, NonNullable<ReturnType<typeof darwinProcess>>>();
+  const children = new Map<number, number[]>();
+  for (const pid of darwinPids()) {
+    const row = darwinProcess(pid);
+    if (!row || row.ended) continue;
+    rows.set(pid, row);
+    const siblings = children.get(row.parent);
+    if (siblings) siblings.push(pid);
+    else children.set(row.parent, [pid]);
+  }
+  for (const [session, held] of roots) {
+    const todo = [...held], seen = new Set<number>(), ports = new Map<number, PortInfo>();
+    while (todo.length) {
+      const pid = todo.pop()!, row = rows.get(pid);
+      if (!row || seen.has(pid)) continue;
+      seen.add(pid);
+      const tcp = darwinTcpSockets(pid);
+      if (darwinProcess(pid)?.start !== row.start) continue;
+      todo.push(...(children.get(pid) ?? []));
+      for (const s of tcp) if (s.state === 1 && s.loopback && !ports.has(s.port)) {
+        ports.set(s.port, { port: s.port, pid, process: row.name, open: false });
+      }
+    }
+    if (ports.size) bySession.set(session, [...ports.values()]);
+  }
+  return bySession;
+}
+
 export const forgetOwnership = () => void (cache = undefined);
 
 // How many open connections to `port` the processes `pids` hold whose other end is not held by `own` (by
@@ -117,6 +150,16 @@ export const forgetOwnership = () => void (cache = undefined);
 // the portal) is using the server. A connection whose other end is in no table read here (another network
 // namespace, another machine) counts as another's.
 export function clientsOf(pids: number[], port: number, own: number[] = pids): number {
+  if (process.platform === "darwin") {
+    const server = new Set(pids), mine = new Set(own);
+    const accepted = new Set<string>(), peers = new Set<string>();
+    for (const pid of new Set([...server, ...mine])) for (const s of darwinTcpSockets(pid)) {
+      if (s.state !== 4) continue;
+      if (server.has(pid) && s.port === port) accepted.add(`${s.local}/${s.remote}`);
+      if (mine.has(pid)) peers.add(`${s.remote}/${s.local}`);
+    }
+    return [...accepted].filter((pair) => !peers.has(pair)).length;
+  }
   const socketsOf = (list: number[], first?: (pid: number) => void) => {
     const out = new Set<string>();
     for (const pid of list) {

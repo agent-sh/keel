@@ -292,12 +292,13 @@ type Ctx = { store: Store; isRunning: (sessionId: string) => boolean; workspace?
 async function procsOf(jobs: Job[]): Promise<(rules.ProcLeft & { j: Job })[]> {
   const mine = jobs.filter((j) => j.by !== "owner");
   const found = await processesOf(mine);
+  const listeners = portsOf(new Map([...found].map(([id, ps]) => [id, ps.map((p) => p.pid)])));
   const all = [...found.values()].flatMap((ps) => ps.map((p) => p.pid));
   const out: (rules.ProcLeft & { j: Job })[] = [];
   for (const j of mine) {
     const pids = (found.get(j.id) ?? []).map((p) => p.pid);
     if (!pids.length) continue;
-    const ports = (portsOf(new Map([[j.id, pids]])).get(j.id) ?? []).map((p) => p.port);
+    const ports = (listeners.get(j.id) ?? []).map((p) => p.port);
     const clients = ports.reduce((n, p) => n + clientsOf(pids, p, all), 0);
     out.push({ j, job: j.id, command: j.description || j.command, pids, ports, clients });
   }
@@ -695,13 +696,14 @@ export async function survey(c: Ctx, o: { extra?: string[]; only?: string } = {}
   // Commands with processes alive, except the one a running turn waits on in front and the owner's own.
   const candidates = allJobs().filter((j) => j.by !== "owner" && !(!j.background && j.ended === undefined && c.isRunning(j.sessionId)));
   const found = await processesOf(candidates);
+  const listeners = portsOf(new Map([...found].map(([id, ps]) => [id, ps.map((p) => p.pid)])));
   for (const j of candidates) {
     const pids = (found.get(j.id) ?? []).map((p) => p.pid);
     if (!pids.length) continue;
     const a = ags.get(j.sessionId);
     const v = scopes.viewOf(j.id);
     out.processes.push({ session_id: j.sessionId, title: title(j.sessionId), ...(a ? { agent: { id: a.id, status: a.status } } : {}), job_id: j.id, command: j.description || j.command, cwd: j.cwd, started: j.started,
-      running: j.ended === undefined, pids, ports: (portsOf(new Map([[j.id, pids]])).get(j.id) ?? []).map((p) => p.port), contain: j.contain,
+      running: j.ended === undefined, pids, ports: (listeners.get(j.id) ?? []).map((p) => p.port), contain: j.contain,
       ...(j.started < since ? { earlier: true } : {}), ...(v ? { scope: { memory_bytes: v.memory_bytes, idle_since: v.idle_since, command_ended: v.command_ended, builds: v.builds, fate: v.fate, keep: v.keep } } : {}) });
   }
   // Who a worktree or a branch is known by: the session whose managed worktree it is (Keel made it), else the
