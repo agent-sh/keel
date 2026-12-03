@@ -358,7 +358,7 @@ export class Checkpoints {
       // One turn whose trees cannot be read does not take the list with it.
       let files: FileChange[] = [];
       try {
-        files = end ? (await this.shadow(ws).diff(start.tree, end.tree)).files.map((f) => (end.outside?.includes(f.path) ? { ...f, outside: true } : f)) : [];
+        files = end ? (await this.shadow(ws).files(start.tree, end.tree)).map((f) => (end.outside?.includes(f.path) ? { ...f, outside: true } : f)) : [];
       } catch (e) {
         out.push({ ...base, files: [], added: 0, removed: 0, unavailable: (e as Error).message.slice(0, 200) });
         continue;

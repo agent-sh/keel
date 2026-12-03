@@ -343,8 +343,16 @@ export class Shadow {
     }
   }
 
-  // The change from tree a to tree b, optionally limited to some paths.
+  // The turn list shows file counts. Generate a patch only when a caller asks to read it.
+  async files(a: string, b: string): Promise<FileChange[]> {
+    return (await this.compare(a, b, undefined, false)).files;
+  }
+
   diff(a: string, b: string, paths?: string[]): Promise<DiffResult> {
+    return this.compare(a, b, paths, true);
+  }
+
+  private compare(a: string, b: string, paths: string[] | undefined, withPatch: boolean): Promise<DiffResult> {
     return this.lock(async () => {
       if (a === b) return { files: [], diff: "", truncated: false };
       const spec = paths ? ["--", ...paths] : [];
@@ -358,7 +366,7 @@ export class Shadow {
       // list of files is shown then, without the patch.
       const [num, patch] = await Promise.all([
         this.git(["diff-tree", "-r", "-z", "--no-renames", "--numstat", a, b, ...spec], stored),
-        this.git(["diff-tree", "-r", "--no-renames", "-p", a, b, ...spec], stored),
+        withPatch ? this.git(["diff-tree", "-r", "--no-renames", "-p", a, b, ...spec], stored) : "",
       ]).catch((e) => {
         if (/promisor|lazy fetching disabled|could not fetch|missing blob/i.test((e as Error).message)) return [null, null] as const;
         throw e;
