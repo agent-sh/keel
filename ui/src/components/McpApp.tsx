@@ -6,7 +6,7 @@
 // only, through the permission gate), a message to the model goes in as the
 // app's, shown to the owner, and a link opens only when the owner presses
 // Open. A message comes only from this frame's own window.
-import { AppWindow, ExternalLink } from "lucide-react";
+import { AppWindow, ExternalLink, RotateCw } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { APP_PROTOCOL, frameHeight, maxFrameHeight, readAppMessage } from "../../../src/mcp/apps.ts";
 import { useMcpApp, type AppCallRow } from "../lib/mcp-apps.ts";
@@ -40,11 +40,8 @@ const context = (containerDimensions: { width: number; maxHeight: number }) => (
   containerDimensions, locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, platform: inShell ? "desktop" : "web",
 });
 
-// How long a page has to start speaking (its ui/initialize) before the owner is
-// told it has not. The spec sets no time. A page served from this machine runs
-// its first script well within a second; one that loads its script from a
-// declared origin over a slow network takes a few. Ten with no word is a page
-// that will not speak. It is only told: a page that speaks later is drawn.
+// Show a status if the page is slow to start or to finish its handshake.
+// A later initialized notification still delivers the tool result.
 export const HANDSHAKE_MS = 10_000;
 
 const STATE: Record<AppCallRow["state"], { name: string; tone?: "fail" | "warn" | "note" }> = {
@@ -61,6 +58,7 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
   const [link, setLink] = useState<{ url: string; answer: (opened: boolean) => void } | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const [stalled, setStalled] = useState(false);
+  const [reload, setReload] = useState(0);
   const base = sessionId ? `/api/sessions/${sessionId}/mcp-apps/${encodeURIComponent(shown.id)}` : "";
   const error = shown.error ?? app?.error ?? failed;
   const usable = !!app?.page && !!sessionId;
@@ -71,8 +69,7 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
     if (!usable) return;
     const win = () => frame.current?.contentWindow ?? null;
     const post = (m: unknown) => win()?.postMessage(m, "*");
-    const answer = (id: string | number, result: unknown) => post({ jsonrpc: "2.0", id, result });
-    const refuse = (id: string | number, code: number, message: string) => post({ jsonrpc: "2.0", id, error: { code, message } });
+    let connection = 0;
     let initialized = false, lastSaved = readApp()?.height, saveTimer: ReturnType<typeof setTimeout> | undefined;
     const dimensions = () => ({ width: frame.current?.clientWidth ?? box.current?.clientWidth ?? 640, maxHeight: maxFrameHeight(window.innerHeight) });
     let sent = dimensions();
@@ -84,31 +81,49 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
       sent = next;
       post({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { containerDimensions: next } });
     };
-    let spoke = false;
+    setReady(false);
     setStalled(false);
-    const handshake = setTimeout(() => { if (!spoke) setStalled(true); }, HANDSHAKE_MS);
+    setLink(null);
+    setSaid(null);
+    const waitForReady = () => setTimeout(() => setStalled(true), HANDSHAKE_MS);
+    let handshake = waitForReady();
     const onMessage = async (e: MessageEvent) => {
       // Only this frame's own page speaks to its host; any other window's message is not read.
       if (!win() || e.source !== win()) return;
       const page = readApp();
       if (!page?.page) return;
       const m = readAppMessage(e.data);
+      // A reloaded document shares the iframe's WindowProxy and starts its request IDs over.
+      // Replies to a call of the previous document belong to that connection.
+      if (m.kind === "initialize") connection++;
+      const from = connection;
+      const reply = (message: unknown) => { if (from === connection) post(message); };
+      const answer = (id: string | number, result: unknown) => reply({ jsonrpc: "2.0", id, result });
+      const refuse = (id: string | number, code: number, message: string) => reply({ jsonrpc: "2.0", id, error: { code, message } });
       switch (m.kind) {
         case "initialize":
-          spoke = true;
+          initialized = false;
           clearTimeout(handshake);
+          handshake = waitForReady();
+          setReady(false);
           setStalled(false);
+          setLink(null);
+          setSaid(null);
           sent = dimensions();
+          was = theme();
           return answer(m.id, {
             protocolVersion: APP_PROTOCOL, hostInfo: { name: "keel", version: "1" },
             hostCapabilities: { serverTools: {}, openLinks: {}, logging: {}, message: { text: {} }, sandbox: { permissions: {}, csp: page.csp } },
             hostContext: { ...context(sent), toolInfo: { tool: { name: page.tool } } },
           });
         case "initialized":
-          if (initialized) return;
+          if (!connection || initialized) return;
+          clearTimeout(handshake);
           initialized = true;
           setReady(true);
+          setStalled(false);
           resized();
+          sendTheme();
           post({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: page.input ?? {} } });
           if (page.result) post({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: page.result });
           return;
@@ -135,6 +150,7 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
         case "message": {
           try {
             const r = await api<{ state: string }>(`${base}/message`, { method: "POST", body: JSON.stringify({ text: m.text }) });
+            if (from !== connection) return;
             setSaid(r.state === "held" ? "The app's message waits: you stopped this session." : null);
             return answer(m.id, {});
           } catch (err) {
@@ -151,17 +167,19 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
     window.addEventListener("message", onMessage);
     // The owner's theme, as it changes.
     let was = theme();
-    const watch = new MutationObserver(() => {
+    const sendTheme = () => {
       const now = theme();
       if (now === was || !initialized) return;
       was = now;
       post({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: now, styles: { variables: looks() } } });
-    });
+    };
+    const watch = new MutationObserver(sendTheme);
     watch.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     const bounds = new ResizeObserver(resized);
     if (box.current) bounds.observe(box.current);
     window.addEventListener("resize", resized);
     return () => {
+      connection++;
       window.removeEventListener("message", onMessage);
       window.removeEventListener("resize", resized);
       bounds.disconnect();
@@ -169,7 +187,7 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
       clearTimeout(saveTimer);
       clearTimeout(handshake);
     };
-  }, [usable, base]);
+  }, [usable, base, reload]);
 
   const drawn = frameHeight(height ?? app?.height ?? undefined, viewport);
   const open = (opened: boolean) => {
@@ -181,23 +199,25 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
   return (
     <div ref={box} className="k-mcpapp" data-testid="mcp-app" data-app={shown.id} data-state={error ? "error" : !app ? "loading" : ready ? "ready" : stalled ? "stalled" : "loading"}>
       <div className="k-mcpapp-head">
-        <AppWindow className="size-3.5 text-faint" aria-hidden />
-        <span className="k-mcpapp-name" data-testid="mcp-app-server">{shown.server}</span>
-        <span className="k-mcpapp-uri" title={shown.uri}>{shown.uri}</span>
-        <span className="k-mcpapp-note">an app of the server, not Keel's</span>
+        <AppWindow className="size-3.5 shrink-0 text-faint" aria-hidden />
+        <div className="min-w-0 flex-1">
+          <div className="k-mcpapp-name truncate" title={shown.server}>App from <span data-testid="mcp-app-server">{shown.server}</span></div>
+          <div className="k-mcpapp-uri" title={shown.uri}>{shown.uri}</div>
+        </div>
+        {usable && !error && <button type="button" className="k-btn shrink-0" onClick={() => setReload(n => n + 1)}><RotateCw aria-hidden /> Reload app</button>}
       </div>
       {error ? (
         <p className="k-mcpapp-status" data-tone="fail" role="status" data-testid="mcp-app-error">The app could not be drawn: {error}</p>
       ) : !sessionId || (app && !app.page) ? null : (
         <div className="k-mcpapp-frame" data-border={app?.prefers_border === false ? undefined : ""} style={{ height: drawn }}>
           {app && (
-            <ContentFrame what="app" frameRef={frame} title={`${shown.server} app`} src={`${base}/page`} sandbox="allow-scripts" referrerPolicy="no-referrer"
+            <ContentFrame key={reload} what="app" frameRef={frame} title={`${shown.server} app`} src={`${base}/page`} sandbox="allow-scripts" referrerPolicy="no-referrer"
               className="block size-full bg-transparent" data-testid="mcp-app-frame" />
           )}
           {!ready && !stalled && <p className="k-mcpapp-status k-mcpapp-loading" role="status" data-testid="mcp-app-loading">Loading app</p>}
           {!ready && stalled && (
             <p className="k-mcpapp-status k-mcpapp-loading" data-tone="warn" role="status" data-testid="mcp-app-stalled">
-              The app has not started: its page said nothing to Keel in {HANDSHAKE_MS / 1000} seconds.
+              The app hasn’t finished starting after {HANDSHAKE_MS / 1000} seconds.
             </p>
           )}
         </div>

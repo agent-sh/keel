@@ -46,6 +46,38 @@ test("an MCP app and its downloadable score sheet survive a transcript reload", 
         if (nested) {
           const view = page.getByTestId("mcp-app-frame");
           const body = page.frameLocator('[data-testid="mcp-app-frame"]').locator("body");
+          const board = page.frameLocator('[data-testid="mcp-app-frame"]');
+          await view.scrollIntoViewIfNeeded();
+          const link = board.locator("#link");
+          const button = (await link.boundingBox())!;
+          await page.mouse.move(button.x + button.width / 2, button.y + button.height / 2);
+          await link.click();
+          await expect(page.getByTestId("mcp-app-link")).toBeVisible();
+          // Reload only the embedded page. Its host in the open transcript survives.
+          await body.evaluate(el => { el.dataset.beforeReload = "yes"; });
+          await page.getByRole("button", { name: "Reload app", exact: true }).click();
+          await expect(body).not.toHaveAttribute("data-before-reload", "yes");
+          await expect(board.locator("#first")).toHaveText("first: blue has 0 points");
+          await expect(body).toHaveAttribute("data-team", "blue");
+          await expect(page.getByTestId("mcp-app-link")).toHaveCount(0);
+          // An app can also reconnect its client inside the same document.
+          await board.locator("#first").evaluate(el => {
+            el.textContent = "";
+            return Reflect.get(window, "connectBoard")();
+          });
+          await expect(board.locator("#first")).toHaveText("first: blue has 0 points");
+          // Wait for a ping behind a duplicate ready notification before counting deliveries.
+          await body.evaluate(() => new Promise<void>(resolve => {
+            function pong(e: MessageEvent) {
+              if (e.source !== parent || e.data?.id !== "ready-check") return;
+              window.removeEventListener("message", pong);
+              resolve();
+            }
+            window.addEventListener("message", pong);
+            parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
+            parent.postMessage({ jsonrpc: "2.0", id: "ready-check", method: "ping" }, "*");
+          }));
+          await expect(body).toHaveAttribute("data-results", "2");
           const desktop = page.viewportSize()!;
           for (const size of [desktop, { width: 390, height: 640 }, desktop]) {
             await page.setViewportSize(size);
@@ -247,6 +279,6 @@ test("mcp apps: a page that never speaks is told, not left loading", async ({ pa
   await expect(app.getByTestId("mcp-app-loading")).toBeVisible();
   // Its handshake time passes with no word from the page (HANDSHAKE_MS, ten seconds).
   await expect(app).toHaveAttribute("data-state", "stalled", { timeout: 25_000 });
-  await expect(app.getByTestId("mcp-app-stalled")).toHaveText("The app has not started: its page said nothing to Keel in 10 seconds.");
+  await expect(app.getByTestId("mcp-app-stalled")).toHaveText("The app hasn’t finished starting after 10 seconds.");
   await shoot(page, "mcp-apps-06-stalled");
 });

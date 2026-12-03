@@ -46,7 +46,12 @@ window.addEventListener("message", (e) => {
   if (e.source !== window.parent) return;
   const m = e.data || {};
   if (m.id !== undefined && waiting.has(m.id)) { const w = waiting.get(m.id); waiting.delete(m.id); return m.error ? w.no(m.error) : w.ok(m.result); }
-  if (m.method === "ui/notifications/tool-result") { document.getElementById("first").textContent = "first: " + text(m.params); size(); }
+  if (m.method === "ui/notifications/tool-input") document.body.dataset.team = m.params.arguments.team;
+  if (m.method === "ui/notifications/tool-result") {
+    document.body.dataset.results = String(Number(document.body.dataset.results || 0) + 1);
+    document.getElementById("first").textContent = "first: " + text(m.params);
+    size();
+  }
   if (m.method === "ui/notifications/host-context-changed") look(m.params);
   if (m.method === "ui/resource-teardown" && m.id !== undefined) send({ jsonrpc: "2.0", id: m.id, result: {} });
 });
@@ -68,14 +73,17 @@ document.getElementById("secret").onclick = () => call("secret", {});
 document.getElementById("other").onclick = () => call("echo__echo", { text: "x" });
 document.getElementById("link").onclick = () => ask("ui/open-link", { url: "https://example.com/rules" }).then(() => out("link: opened"), (e) => out("link refused: " + e.message));
 document.getElementById("say").onclick = () => ask("ui/message", { role: "user", content: [{ type: "text", text: "The board says blue leads." }] }).then(() => out("message: sent"), (e) => out("message refused: " + e.message));
-ask("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "board", version: "1.0.0" }, appCapabilities: {} }).then((r) => {
-  document.getElementById("theme").textContent = "theme: none";
-  look(r.hostContext);
-  document.body.dataset.hostPlatform = r.hostContext.platform;
-  send({ jsonrpc: "2.0", method: "notifications/message", params: { level: "debug", logger: "board", data: { platform: r.hostContext.platform } } });
-  send({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
-  size();
-});
+function connectBoard() {
+  return ask("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "board", version: "1.0.0" }, appCapabilities: {} }).then((r) => {
+    document.getElementById("theme").textContent = "theme: none";
+    look(r.hostContext);
+    document.body.dataset.hostPlatform = r.hostContext.platform;
+    send({ jsonrpc: "2.0", method: "notifications/message", params: { level: "debug", logger: "board", data: { platform: r.hostContext.platform } } });
+    send({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
+    size();
+  });
+}
+connectBoard();
 </script></body></html>`;
 
 const send = (m: unknown) => process.stdout.write(JSON.stringify(m) + "\n");
