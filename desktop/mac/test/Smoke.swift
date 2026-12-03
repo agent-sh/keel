@@ -77,5 +77,29 @@ import WebKit
     try await wait("the docked panel to reopen in a new window") {
         detached().contains { $0 !== panel && $0.window?.title.contains("Window check - Files") == true }
     }
-    print("Native macOS smoke passed: manual import, settings link, window titles, session and panel reuse, minimized draft recovery and panel docking")
+    guard let files = detached().first(where: { $0 !== session }) else { throw failure("Missing Files panel for daemon recovery") }
+    guard let before = try await session.callAsyncJavaScript("""
+      window.keelRecoveryProbe = true;
+      return (await (await fetch('/api/health')).json()).pid;
+      """, arguments: [:], in: nil, contentWorld: .page) as? Int else { throw failure("Could not identify the scratch daemon") }
+    let stopped = try await view.callAsyncJavaScript("""
+      const response = await fetch('/api/drain', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({restart:false, reason:'Mac desktop smoke'})});
+      return response.ok;
+      """, arguments: [:], in: nil, contentWorld: .page)
+    guard stopped as? Bool == true else { throw failure("Could not stop the scratch daemon") }
+    try await wait("Reconnect in the detached Files panel") {
+        try await files.evaluateJavaScript("!!document.querySelector('[data-testid=daemon-reconnect]')") as? Bool == true
+    }
+    _ = try await files.evaluateJavaScript("document.querySelector('[data-testid=daemon-reconnect]').click()")
+    try await wait("draft, route and connection after starting the daemon from the panel") {
+        let kept = try await session.callAsyncJavaScript("""
+          if (!window.keelRecoveryProbe || location.pathname !== path || document.querySelector('[data-testid=daemon-away]')) return false;
+          if (document.querySelector('[data-testid=composer]')?.value !== 'Still typing') return false;
+          try { const {ok,pid} = await (await fetch('/api/health')).json(); return ok && pid > 0 && pid !== before; }
+          catch { return false; }
+          """, arguments: ["path": path, "before": before], in: nil, contentWorld: .page)
+        return kept as? Bool == true
+    }
+    print("Native macOS smoke passed: manual import, settings link, window reuse, minimized draft, panel docking and in-place recovery of a stopped daemon")
 }

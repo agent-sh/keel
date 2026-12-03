@@ -90,6 +90,46 @@ async function holeOn(page: Page) {
   return net;
 }
 
+test("Mac desktop reconnect gives a failed attempt back to the owner and keeps the draft on retry", async ({ page }) => {
+  const net = await holeOn(page);
+  const calls: number[] = [];
+  await page.exposeFunction("desktopStart", (id: number) => { calls.push(id); });
+  await page.addInitScript(() => {
+    window.keelShell = {
+      name: "Keel", version: "test", engine: "webkit", platform: "macos", window: "main",
+      can: { titlebar: false, windows: true, links: true, notifications: false, tray: false, reconnect: true },
+      post: (m) => {
+        const request = m as { t: string; id: number };
+        if (request.t === "start") void (window as unknown as { desktopStart(id: number): void }).desktopStart(request.id);
+      },
+    };
+  });
+  await page.goto("/");
+  const draft = page.getByTestId("composer");
+  await expect(logo(page)).toHaveAttribute("title", "Connected to the daemon");
+  await draft.fill("Continue this draft");
+  net.hole = true;
+  const button = page.getByTestId("daemon-reconnect");
+  await expect(button).toBeVisible({ timeout: 15_000 });
+  await shoot(page, "mac-daemon-reconnect");
+  await button.click();
+  await expect(button).toBeDisabled();
+  await expect.poll(() => calls.length).toBe(1);
+  const reply = (id: number, ok: boolean, error?: string) => page.evaluate((started) => {
+    dispatchEvent(new CustomEvent("keel-shell", { detail: { started } }));
+    if (started.ok) dispatchEvent(new CustomEvent("keel-shell", { detail: { daemon: "up" } }));
+  }, { id, ok, error });
+  await reply(calls[0]!, false, "Another service answers at this address.");
+  await expect(page.getByTestId("daemon-reconnect-error")).toHaveText("Another service answers at this address.");
+  await button.click();
+  await expect.poll(() => calls.length).toBe(2);
+  net.hole = false;
+  await reply(calls[1]!, true);
+  await expect(button).toHaveCount(0);
+  await expect(logo(page)).toHaveAttribute("title", "Connected to the daemon");
+  await expect(draft).toHaveValue("Continue this draft");
+});
+
 test("connection truth: a network that goes silent is said within seconds, and the page is right a second after it is back", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "the scenario is scripted: a turn that ends and a question asked on cue");
   test.setTimeout(240_000);

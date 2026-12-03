@@ -11,7 +11,7 @@ export type Shell = {
   window: "main" | "session";
   // (`saving`: the app answers a file the page announces; one from before that keeps files by its own rule.
   //  `shortcuts`: the desktop has global shortcuts for apps, and the app can ask for its own.)
-  can: { titlebar: boolean; windows: boolean; links: boolean; notifications: boolean; tray: boolean; saving?: boolean; shortcuts?: boolean; webClipboard?: boolean; webMicrophone?: boolean };
+  can: { titlebar: boolean; windows: boolean; links: boolean; notifications: boolean; tray: boolean; saving?: boolean; shortcuts?: boolean; webClipboard?: boolean; webMicrophone?: boolean; reconnect?: boolean };
   // To the shell: { t: "look", ... }, { t: "window", path }, { t: "dock" } (close this window, which is not the main one),
   // { t: "start" }, and the
   // clipboard, which the page reaches only through the app there:
@@ -82,7 +82,8 @@ export function hexOf(color: string, ctx: Pick<CanvasRenderingContext2D, "fillSt
 //   mic: the app's answer to the word that the page is about to ask for the microphone: armed or not.
 // (`failed`: the clipboard held a picture the app could not make ready.)
 export type Pasted = { id: number; text?: string | null; images: { type: string; data: string }[]; refused?: boolean; failed?: boolean };
-export type ShellTold = { importSessions?: boolean; command?: "new-session" | "import-sessions"; open?: string; from?: string; daemon?: "up" | "away"; says?: string; scale?: "up" | "down" | "reset"; pasted?: Pasted; copied?: { id: number; ok: boolean }; saving?: { id: number; ok: boolean }; mic?: { id: number; ok: boolean }; paste?: boolean; reloaded?: "stopped" };
+type StartReply = { id: number; ok: boolean; error?: string };
+export type ShellTold = { importSessions?: boolean; command?: "new-session" | "import-sessions"; open?: string; from?: string; daemon?: "up" | "away"; says?: string; scale?: "up" | "down" | "reset"; pasted?: Pasted; copied?: { id: number; ok: boolean }; saving?: { id: number; ok: boolean }; mic?: { id: number; ok: boolean }; started?: StartReply; paste?: boolean; reloaded?: "stopped" };
 
 // The clipboard in the app. The app's web view gives a page no clipboard of its own (no frame
 // in it may read or write one), so the page asks the app, which answers only at the owner's own
@@ -94,7 +95,7 @@ const waiting = new Map<number, (answer: unknown) => void>();
 if (shell) {
   addEventListener("keel-shell", (e) => {
     const d = (e as CustomEvent<ShellTold>).detail;
-    const answer = d?.pasted ?? d?.copied ?? d?.saving ?? d?.mic;
+    const answer = d?.pasted ?? d?.copied ?? d?.saving ?? d?.mic ?? d?.started;
     if (!answer) return;
     waiting.get(answer.id)?.(answer);
     waiting.delete(answer.id);
@@ -134,6 +135,7 @@ export async function shellMicrophone(): Promise<void> {
 // address at the owner's press, a moment before: a frame of content, which cannot say anything
 // to the app, saves nothing. Null: the app did not answer (one from before this was asked).
 export const shellSaving = (url: string) => ask<{ id: number; ok: boolean }>({ t: "saving", url }, 2000);
+export const shellReconnect = () => ask<StartReply>({ t: "start" }, 15_000);
 export async function shellCopy(text: string): Promise<void> {
   const answer = await ask<{ ok: boolean }>({ t: "copy", text });
   if (!answer?.ok) throw new Error("The app did not copy to the clipboard");

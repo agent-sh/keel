@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { ConfirmHost } from "./components/Confirm.tsx";
 import { ContextMenuHost } from "./components/ContextMenu.tsx";
-import { inShell, panelPlace } from "./lib/shell.ts";
+import { inShell, panelPlace, shell } from "./lib/shell.ts";
 import { Attention, setBaseTitle } from "./components/Attention.tsx";
 import { Boundary } from "./components/Boundary.tsx";
 import "./lib/builtins.ts";
@@ -196,7 +196,10 @@ export function App() {
       <Boundary>
         <Attention />
         <UndoToast />
-        <div className="k-shell"><Suspense fallback={null}><PanelWindow id={panelPlace.session} panel={panelPlace.panel} /></Suspense></div>
+        <div className="k-shell">
+          {shell?.can.reconnect && <AdminBand />}
+          <Suspense fallback={null}><PanelWindow id={panelPlace.session} panel={panelPlace.panel} /></Suspense>
+        </div>
         <ConfirmHost />
         <ContextMenuHost />
       </Boundary>

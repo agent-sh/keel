@@ -4,12 +4,13 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
 
-struct LocalDaemon {
+@MainActor final class LocalDaemon {
     let base: URL
     let state: URL
     let workspace: URL
     let agent: URL?
     private let home: URL
+    private var connectionAttempt: Task<Void, Error>?
     private static let http = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
 
     init() throws {
@@ -35,18 +36,40 @@ struct LocalDaemon {
         base = origin
     }
 
-    enum Health { case ready, offline, occupied }
-    func health() async -> Health {
+    private func isRunning() async throws -> Bool {
         var request = URLRequest(url: base.appendingPathComponent("api/health"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.5)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
             let (data, response) = try await Self.http.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200, let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any], info["ok"] as? Bool == true, let pid = info["pid"] as? Int, pid > 0 else { return .occupied }
-            return .ready
-        } catch { return .offline }
+            guard (response as? HTTPURLResponse)?.statusCode == 200, let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any], info["ok"] as? Bool == true, let pid = info["pid"] as? Int, pid > 0 else {
+                throw failure("Another service answers at \(base.absoluteString). Check the Keel daemon address.")
+            }
+            return true
+        } catch let error as URLError where error.code == .cannotConnectToHost {
+            return false
+        }
     }
 
-    func start() throws {
+    // Windows reconnect to the same daemon. Only a refused connection calls for a launch.
+    func ensureRunning(onStart: @escaping () -> Void = {}) async throws {
+        if let connectionAttempt { return try await connectionAttempt.value }
+        let attempt = Task {
+            if try await isRunning() { return }
+            onStart()
+            try start()
+            let deadline = ContinuousClock.now + .seconds(10)
+            while ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(250))
+                if try await isRunning() { return }
+            }
+            throw failure("Keel did not start at \(base.absoluteString). Startup details are in ~/Library/Logs/Keel/desktop-launch.log.")
+        }
+        connectionAttempt = attempt
+        defer { connectionAttempt = nil }
+        try await attempt.value
+    }
+
+    private func start() throws {
         let child = Process()
         if let agent {
             let domain = "gui/\(getuid())", label = "gui/\(getuid())/sh.agent.keel"

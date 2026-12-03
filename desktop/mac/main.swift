@@ -85,23 +85,14 @@ import WebKit
         Task {
             defer { reconnecting = false }
             do {
-                let local = try LocalDaemon()
+                let found = try LocalDaemon()
+                let local = if let daemon, daemon.base == found.base { daemon } else { found }
                 daemon = local
-                for attempt in 0...40 {
-                    switch await local.health() {
-                    case .ready:
-                        let view = makeView(main: true)
-                        mainView = view
-                        view.attach(to: window)
-                        view.load(URLRequest(url: local.base.appendingPathComponent("/")))
-                        return
-                    case .occupied: throw failure("Another service answers at \(local.base.absoluteString). Check the Keel daemon address.")
-                    case .offline:
-                        if attempt == 0 { status("Starting the local Keel daemon…"); try local.start() }
-                    }
-                    try await Task.sleep(for: .milliseconds(250))
-                }
-                throw failure("Keel did not start at \(local.base.absoluteString). Startup details are in ~/Library/Logs/Keel/desktop-launch.log.")
+                try await local.ensureRunning { self.status("Starting the local Keel daemon…") }
+                let view = makeView(main: true)
+                mainView = view
+                view.attach(to: window)
+                view.load(URLRequest(url: local.base.appendingPathComponent("/")))
             } catch { status(error.localizedDescription, failed: true) }
         }
     }
@@ -116,7 +107,7 @@ import WebKit
         if (location.origin === '\(origin)') {
           const post = (value) => window.webkit.messageHandlers.keel.postMessage(value);
           window.keelShell = {name:'Keel', version:'\(version)', engine:'webkit', platform:'macos', window:'\(main ? "main" : "session")',
-            can:{titlebar:false, windows:true, links:true, notifications:false, tray:false, webClipboard:true, webMicrophone:true}, post};
+            can:{titlebar:false, windows:true, links:true, notifications:false, tray:false, webClipboard:true, webMicrophone:true, reconnect:true}, post};
           if (window.keelShell.window === 'main') {
             const stream = new EventSource('/api/shell/events?engine=WKWebView&version=\(version)');
             for (const event of ['hello','needs']) stream.addEventListener(event, e => {
@@ -150,6 +141,21 @@ import WebKit
         case "window":
             if let path = body["path"] as? String, Navigation.page(path), path.hasPrefix("/s/") { sessionWindow(path) }
         case "dock" where view !== mainView: view.window?.close()
+        case "start":
+            if let id = body["id"] as? Int, let daemon {
+                Task {
+                    do {
+                        try await daemon.ensureRunning()
+                        send(["started": ["id": id, "ok": true]], to: view)
+                        if let mainView { send(["daemon": "up"], to: mainView) }
+                        for entry in extraWindows {
+                            if let page = entry.window.contentView as? WKWebView { send(["daemon": "up"], to: page) }
+                        }
+                    } catch {
+                        send(["started": ["id": id, "ok": false, "error": error.localizedDescription]], to: view)
+                    }
+                }
+            }
         case "badge" where view === mainView:
             if let count = body["count"] as? Int { NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil }
         default: break
@@ -227,6 +233,9 @@ import WebKit
 
     private func tell(_ body: [String: Any]) {
         guard ready, let view = mainView else { pending = body; return }
+        send(body, to: view)
+    }
+    private func send(_ body: [String: Any], to view: WKWebView) {
         view.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('keel-shell', {detail: action}))", arguments: ["action": body], in: nil, in: .page, completionHandler: nil)
     }
     @objc private func settings() { bringForward(); tell(["open": "/settings"]) }

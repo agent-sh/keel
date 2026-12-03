@@ -12,7 +12,9 @@ With Bun and the Xcode command-line tools installed, run `desktop/build.sh insta
 from the repository and open `~/Applications/Keel.app`. The app bundles the
 CLI daemon and renders the workbench with system WebKit. File > Import Sessions…
 opens the external transcript picker. Command-comma opens settings. Session links
-use `keel://session/<id>`. Quitting the app leaves the daemon running.
+use `keel://session/<id>`. If the daemon stops while a window is open, choose
+Reconnect in that window to start it and keep your draft in place. Quitting
+the app leaves the daemon running.
 
 `desktop/build.sh build` produces `desktop/dist/Keel.app` for the architecture
 of the build machine. The local build is ad-hoc signed. `desktop/build.sh test`
