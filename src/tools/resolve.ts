@@ -43,10 +43,16 @@ export function resolveToolName(asked: string, offered: readonly Offered[], inpu
       if (hit) return hit;
     }
   }
-  const names = offered.map((t) => t.name);
-  const group = ALIASES.find((g) => g.includes(lower));
-  const kin = group ? offered.filter((t) => group.includes(t.name.toLowerCase())).map((t) => t.name) : [];
-  return { near: [...new Set([...byCase.map((t) => t.name), ...kin, ...similar(names, asked)])].slice(0, 3) };
+  // A qualified call from Code Mode can still resolve through the catalog.
+  // Rank spelling suggestions only if the caller actually reports a miss.
+  return {
+    get near() {
+      const names = offered.map((t) => t.name);
+      const group = ALIASES.find((g) => g.includes(lower));
+      const kin = group ? offered.filter((t) => group.includes(t.name.toLowerCase())).map((t) => t.name) : [];
+      return [...new Set([...byCase.map((t) => t.name), ...kin, ...similar(names, asked)])].slice(0, 3);
+    },
+  };
 }
 
 // What the result of a resolved call says, once.

@@ -55,23 +55,72 @@ test("Grok searches the session catalog inside Code Mode and calls its result", 
   }
 });
 
+test("Grok chooses between MCP servers offering the same tool", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses the scripted Grok profile and two local MCP servers");
+  const workspace = mkdtempSync(info.outputPath() + "-names-");
+  const tag = Date.now();
+  const tool = `repeat_${tag}`;
+  const first = `north${tag}`, second = `south${tag}`;
+  const names = [first, second].map((s) => `${s}__${tool}`);
+  try {
+    for (const server of [first, second]) {
+      const args = [join(import.meta.dirname, "fixtures/echo-mcp.ts"), `--echo-name=${tool}`];
+      if (server === second) args.push("--echo-error");
+      expect((await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args } })).ok()).toBe(true);
+    }
+    const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:grok-stand-in", workspace, title: "Choosing an MCP server" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      expect((await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } })).ok()).toBe(true);
+      await page.goto(`/s/${session.id}`);
+      const send = async (call: { name: string; input: object }, turn: number) => {
+        await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([call])}`);
+        await page.keyboard.press("Enter");
+        await expect(page.getByTestId("turn-end")).toHaveCount(turn, { timeout: 30_000 });
+        const { events } = await (await request.get(base)).json();
+        return events.filter((e: any) => e.kind === "tool_result").at(-1).data.results[0];
+      };
+      const call = (name: string) => ({ name: "mcp_call", input: { tool: name, arguments: { text: "chosen" } } });
+      const ambiguous = await send(call(tool), 1);
+      expect(ambiguous.is_error, ambiguous.content).toBe(true);
+      for (const name of names) expect(ambiguous.content).toContain(name);
+      const listed = await send({ name: "search_tool", input: { query: `select:${tool},${names[0]}` } }, 2);
+      const hits = JSON.parse(listed.content).results.flatMap((s: any) => s.tools.map((t: any) => t.tool_name));
+      expect(hits.sort()).toEqual(names);
+      const chosen = await send({ name: "run_code", input: { code: `return await tools[${JSON.stringify(names[0])}]({text:"chosen"});` } }, 3);
+      expect(chosen.content.trim()).toBe("echo: chosen");
+      await shoot(page, "grok-mcp-server-choice");
+      expect((await request.post(`${base}/mcp/${second}/off`, { data: { off: true } })).ok()).toBe(true);
+      const unique = await send(call(tool), 4);
+      expect(unique.is_error).toBeFalsy();
+      expect(unique.content.split("\n")[0]).toBe("echo: chosen");
+    } finally { await request.delete(base); }
+  } finally {
+    for (const server of [first, second]) await request.delete(`/api/mcp/servers/${server}`);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("code mode dispatches each MCP call once under the session's tool profile", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "needs scripted families on both native and compatibility tool routes");
   test.setTimeout(120_000);
   const ws = mkdtempSync(info.outputPath() + "-mcp-");
   const server = `code${Date.now()}`;
   const add = `${server}__add`;
-  const echo = `mcp__${server}__echo`;
+  const echo = `mcp__${server}__echo.text`;
   const error = `No tool named ${echo}. This message came from the test server.`;
   const code = [
     `const a = await tools["${add}"]({a: 3, b: 4});`,
     `const b = await tools["mcp__${add}"]({a: 4, b: 5});`,
-    `try { await tools["${echo}"]({text: ${JSON.stringify(error)}}); }`,
-    `catch (e) { if (e.name === "ToolError" && e.message.includes("This message came from the test server.")) return [a, b].join(" + "); throw e; }`,
-    `throw Error("Expected the MCP tool to fail");`,
+    `for (const name of ["${server}__echo.text", "${echo}"]) {`,
+    `  try { await tools[name]({text: ${JSON.stringify(error)}}); }`,
+    `  catch (e) { if (e.name === "ToolError" && e.message.includes("This message came from the test server.")) continue; throw e; }`,
+    `  throw Error("Expected the MCP tool to fail");`,
+    `}`,
+    `return [a, b].join(" + ");`,
   ].join("\n");
   try {
-    expect((await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--echo-error"] } })).ok()).toBe(true);
+    expect((await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--echo-name=echo.text", "--echo-error"] } })).ok()).toBe(true);
     for (const family of ["grok", "gpt", "gemini", "claude"]) {
       const { session } = await (await request.post("/api/sessions", { data: { model: `scripted:${family}-stand-in`, workspace: ws, title: `${family} MCP in Code Mode` } })).json();
       const base = `/api/sessions/${session.id}`;
@@ -87,12 +136,12 @@ test("code mode dispatches each MCP call once under the session's tool profile",
         expect(result.content).toContain("7 + 9");
         expect(result.content).not.toContain(error);
         const telemetry = (await (await request.get(`/api/telemetry?session_id=${session.id}&refresh`)).json()).total;
-        expect([telemetry.tool_calls, telemetry.tool_errors], family).toEqual([4, 1]);
+        expect([telemetry.tool_calls, telemetry.tool_errors], family).toEqual([5, 2]);
         const rows = (await (await request.get(`${base}/code-calls`)).json()).calls;
-        expect(rows.map((r: any) => r.tool)).toEqual([add, `mcp__${add}`, echo]);
-        expect(rows[2].result.content).toContain(error);
+        expect(rows.map((r: any) => r.tool)).toEqual([add, `mcp__${add}`, `${server}__echo.text`, echo]);
+        for (const row of rows.slice(2)) expect(row.result.content).toContain(error);
         if (family === "grok") {
-          await expect(page.getByTestId("code-call-count")).toContainText("3 calls, 1 failed");
+          await expect(page.getByTestId("code-call-count")).toContainText("4 calls, 2 failed");
           await expect(page.getByTestId("code-calls").locator(`[data-tool="${echo}"]`).getByTestId("call-state")).toHaveText("failed");
           await shoot(page, "code-mode-mcp-calls");
         }

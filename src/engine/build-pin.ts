@@ -390,7 +390,7 @@ export class BuildPins {
     for (const n of kept.keys()) if (!names.has(n)) this.store.db.query("DELETE FROM session_loaded WHERE session_id = ? AND name = ?").run(id, n);
     return tools.map((t) => {
       // A built-in the list defers is pinned with the list.
-      if (!t.defer || !names.has(t.name) || !(t as { catalog?: string }).catalog) return t;
+      if (!t.defer || !names.has(t.name) || !t.catalog) return t;
       const was = kept.get(t.name);
       // (Every field the request sends, the namespace too: the Responses wire nests an MCP tool in its server's.)
       // Sent as loaded while its server reconnects, it is the definition the cache holds from here.

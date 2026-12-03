@@ -20,10 +20,8 @@ function compactSchema(s: Record<string, unknown>) {
 
 function searchHits(all: CatalogTool[], query: string) {
   if (query.startsWith("select:")) {
-    return query.slice(7).split(",").flatMap((name) => {
-      const tool = byName(all, name.trim());
-      return tool ? [{ tool, score: 1000 }] : [];
-    });
+    const hits = query.slice(7).split(",").flatMap((name) => toolsNamed(all, name.trim()));
+    return [...new Set(hits)].map((tool) => ({ tool, score: 1000 }));
   }
   const score = toolScorer(query);
   return all.map((tool) => ({ tool, score: score(tool) })).filter((h) => h.score > 0)
@@ -119,8 +117,24 @@ const GrokSearch: Tool = {
 // A tool by the name a call gives: its full name (server__tool), the name it
 // loads by where tools load natively (mcp__server__tool, which instructions and
 // hooks name), or its own name on its server.
-const byName = (all: CatalogTool[], name: string) =>
-  all.find((x) => x.qualified === name) ?? all.find((x) => x.mcp && `mcp__${x.qualified}` === name) ?? all.find((x) => x.name === name);
+function toolsNamed(all: CatalogTool[], name: string): CatalogTool[] {
+  const full = all.find((x) => x.qualified === name) ?? all.find((x) => x.mcp && `mcp__${x.qualified}` === name);
+  if (full) return [full];
+  // The shared source takes precedence when an editor also supplies that
+  // qualified name. Different qualified names are choices for the caller.
+  const choices = new Map<string, CatalogTool>();
+  for (const t of all) if (t.name === name && !choices.has(t.qualified)) choices.set(t.qualified, t);
+  return [...choices.values()].sort((a, b) => a.qualified.localeCompare(b.qualified));
+}
+
+function resolveCall(all: CatalogTool[], name: string, session?: string): CatalogTool | string {
+  const choices = toolsNamed(all, name);
+  if (!choices.length) return unknownTool(name, all, session);
+  if (choices.length === 1) return choices[0]!;
+  const names = choices.slice(0, 5).map((t) => t.qualified).join(", ");
+  const more = choices.length > 5 ? ` and ${choices.length - 5} more` : "";
+  return `Several servers offer ${name}. Choose its full name (${names}${more}).`;
+}
 
 function unknownTool(name: string, all: CatalogTool[], session?: string): string {
   const off = turnedOff(name, session);
@@ -142,15 +156,12 @@ const McpCall: Tool = {
   async target(input, session) {
     const name = String(input?.tool ?? "");
     const all = await catalogTools(session);
-    const t = byName(all, name);
+    const t = resolveCall(all, name, session);
     const args = input?.arguments ?? {};
-    const j = t && judgedOf(t);
-    if (j && input && typeof input === "object") judged.set(input, j);
-    if (t) return { name: t.qualified, readOnly: !!t.readOnly, input: args, source: t.source, shape: j!.shape, cls: t.judge ? await t.judge(args) : undefined };
-    // A name not known yet (its server still starting, after the catalog
-    // waited on it) is refused, never judged as a read: by the time it would
-    // run, the server may know it.
-    return { name, readOnly: false, input: args, cls: { kind: "refused" as const, why: unknownTool(name, all, session) } };
+    if (typeof t === "string") return { name, readOnly: false, input: args, cls: { kind: "refused" as const, why: t } };
+    const j = judgedOf(t);
+    if (input && typeof input === "object") judged.set(input, j);
+    return { name: t.qualified, readOnly: !!t.readOnly, input: args, source: t.source, shape: j.shape, cls: t.judge ? await t.judge(args) : undefined };
   },
   description: "Run a discovered tool by its full name (server__tool), with its arguments as an object.",
   input_schema: {
@@ -165,8 +176,8 @@ const McpCall: Tool = {
   async run(input, ctx) {
     const name = String(input.tool ?? "");
     const all = await catalogTools(ctx?.sessionId);
-    const t = byName(all, name);
-    if (!t) return fail(unknownTool(name, all, ctx?.sessionId));
+    const t = resolveCall(all, name, ctx?.sessionId);
+    if (typeof t === "string") return fail(t);
     const why = stale(judged.get(input), t, t.qualified, "Search for it again");
     if (why) return fail(why);
     const args = input.arguments ?? {};

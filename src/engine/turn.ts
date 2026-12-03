@@ -3955,8 +3955,12 @@ export class Engine {
       // Resolve against the turn's actual tools before dispatch so there is one gate,
       // one telemetry row, and the program receives the tool's own result.
       if (ctx.nestedIn && !removed && u.name.includes("__")) {
-        const native = `mcp__${u.name}`;
-        if (tools.some((t) => t.name === native)) return this.runTool(session, tools, { ...u, name: native }, ctx);
+        // A provider may hash a name containing punctuation or more than
+        // 64 characters. Route by the catalog identity kept on the offered
+        // tool, including the MCP-prefixed spelling from server instructions.
+        const native = tools.find((t) => t.catalog === u.name)
+          ?? tools.find((t) => t.catalog && u.name === `mcp__${t.catalog}` && t.name === nativeName({ qualified: t.catalog, mcp: true }));
+        if (native) return this.runTool(session, tools, { ...u, name: native.name }, ctx);
         if (tools.some((t) => t.name === "mcp_call")) {
           return this.runTool(session, tools, { ...u, name: "mcp_call", input: { tool: u.name, arguments: u.input } }, ctx);
         }

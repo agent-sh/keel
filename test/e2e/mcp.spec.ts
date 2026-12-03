@@ -23,7 +23,13 @@ test.afterEach(async ({ request }) => {
 
 test("mcp servers", async ({ page, request }) => {
   await request.delete("/api/mcp/servers/echo").catch(() => {});
-  const errorsBefore = (await (await request.get("/api/errors")).json()).errors.length;
+  const errorCounts = async () => {
+    const rows = (await (await request.get("/api/errors")).json()).errors as { message: string; count: number }[];
+    const total = rows.reduce((n, e) => n + e.count, 0);
+    const echo = rows.filter((e) => e.message.startsWith("MCP server echo logged an error (echo): ")).reduce((n, e) => n + e.count, 0);
+    return { total, echo };
+  };
+  const errorsBefore = await errorCounts();
   // This feature is the tools, not the approval cards: run them without asking.
   const prev = (await (await request.get("/api/permissions/settings")).json()).default_mode;
   modeBefore = prev;
@@ -219,9 +225,8 @@ test("mcp servers", async ({ page, request }) => {
 
   await request.put("/api/permissions/settings", { data: { default_mode: prev } });
   // The one failure is the error line the server logged, which the Errors panel shows too.
-  const errorsAfter = (await (await request.get("/api/errors")).json()).errors as { message: string }[];
-  expect(errorsAfter.length).toBe(errorsBefore + 1);
-  expect(errorsAfter.some((e) => e.message.startsWith("MCP server echo logged an error (echo): "))).toBe(true);
+  // A second run on this daemon increments the same error record.
+  expect(await errorCounts()).toEqual({ total: errorsBefore.total + 1, echo: errorsBefore.echo + 1 });
   await request.delete("/api/mcp/servers/echo");
 });
 

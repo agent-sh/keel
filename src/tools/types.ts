@@ -125,6 +125,8 @@ export type ToolOutput = { content: string | (TextBlock | ImageBlock | ToolRefBl
 export type ToolKind = "shell" | "edit" | "control" | "remote" | "own";
 
 export type Tool = ToolSpec & {
+  // The qualified catalog name before a provider fits it to its wire format.
+  catalog?: string;
   readOnly: boolean;
   // A mark of a change a live session must not wait for (src/core/build.ts
   // URGENT): any new text, written on the tool itself so two branches that

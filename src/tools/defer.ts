@@ -93,7 +93,7 @@ export async function unknownToolHint(name: string, tools: Tool[], session?: str
 }
 
 // `left`: a stand-in for a tool the catalog no longer has.
-type Deferred = Tool & { catalog?: string; left?: true };
+type Deferred = Tool & { left?: true };
 
 // What the gate judged for a call, as mcp_call keeps it: a server reloaded
 // while the card waited makes the answer one for another tool.
@@ -171,7 +171,7 @@ export function referenced(messages: Message[]): Set<string> {
 // server listing a name twice) are reported once each; the first one stays.
 const clashes = new Set<string>();
 export async function withCatalog(tools: Tool[], family: string, messages: Message[], report?: (e: Error, context: unknown) => void, session?: string): Promise<Tool[]> {
-  const own = tools.filter((t) => !(t as Deferred).catalog);
+  const own = tools.filter((t) => !t.catalog);
   const names = new Set(own.map((t) => t.name));
   const cat: Deferred[] = [];
   // A hidden tool (its server turned off) stays declared: a call by name gets the plain reason.
