@@ -133,6 +133,18 @@ test("nothing is cleared when the gain is small, and a result already cleared is
   expect(CLEAR_GAIN).toBeGreaterThan(0);
 });
 
+test("a later use by another tool protects that path even when the most recent use is another read", () => {
+  const path = { path: "/repo/shared" }, text = big(14_000);
+  const l = [ev("user", { text: "inspect" }),
+    ...step("first", "Read", path, text), ...step("write", "Edit", path, text),
+    ...step("last", "Read", path, text), ...step("again", "Read", path, text)];
+  // Two tools issued together have not seen one another's results.
+  l.push(ev("assistant", { blocks: ["Read", "Edit"].map((name) => ({ type: "tool_use", id: name, name, input: { path: "/repo/batch" } })) }),
+    ev("tool_result", { results: ["Read", "Edit"].map((tool_use_id) => ({ type: "tool_result", tool_use_id, content: text })) }),
+    ev("user", { text: "continue" }));
+  expect(pickCleared(l, 0, { thinking: false, asks, keep: 0 })?.ids).toEqual(["last", "again", "Read", "Edit"]);
+});
+
 test("a result that a cut already saved to a file names that file, and no second copy is written", () => {
   seq = 0;
   const cutText = `${big(2000)}\n\n[... 9000 chars cut; full output (120 lines) saved to /spill with spaces/s/1-Bash-ab.txt ...]\n\n${big(2000)}`;

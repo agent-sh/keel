@@ -142,8 +142,9 @@ export function pickCleared(events: readonly StoredEvent[], from: number, opts: 
   type Row = { id: string; name: string; target: string | undefined; chars: number; text: string; ok: boolean };
   const calls = new Map<string, { name: string; input: unknown }>();
   const rows: Row[] = [];
-  // Where each target was touched, by which tool, and after which result (its index in `rows`).
-  const touches: { at: number; name: string; target: string }[] = [];
+  // For each path, the latest call and the latest call by a different tool.
+  // Together they answer whether any other tool touched it after a given result.
+  const touches = new Map<string, { name: string; at: number; otherAt: number }>();
   let lastUser = -1, lastUserSeq = -1, rowsAtUser = 0, turnThinks = false;
   for (let i = from; i < events.length; i++) {
     const e = events[i]!;
@@ -153,7 +154,15 @@ export function pickCleared(events: readonly StoredEvent[], from: number, opts: 
       for (const b of e.data.blocks ?? []) if (b.type === "tool_use") {
         calls.set(b.id, { name: b.name, input: b.input });
         const t = targetOf(b.input);
-        if (t) touches.push({ at: rows.length, name: b.name, target: t });
+        if (t) {
+          const last = touches.get(t);
+          if (!last) touches.set(t, { name: b.name, at: rows.length, otherAt: -1 });
+          else {
+            if (last.name !== b.name) last.otherAt = last.at;
+            last.name = b.name;
+            last.at = rows.length;
+          }
+        }
       }
     } else if (e.kind === "tool_result") {
       for (const r of e.data.results ?? []) {
@@ -172,7 +181,8 @@ export function pickCleared(events: readonly StoredEvent[], from: number, opts: 
     const r = rows[k]!;
     if (!r.ok) continue;
     // Referred to since: a later call of another tool names the same file or folder (an edit of what it read).
-    if (r.target && touches.some((t) => t.at > k && t.target === r.target && t.name !== r.name)) continue;
+    const last = r.target ? touches.get(r.target) : undefined;
+    if (last && (last.name === r.name ? last.otherAt : last.at) > k) continue;
     ids.push(r.id);
     chars += r.chars;
     if (!savedAt(r.text)) files.push({ id: r.id, text: r.text });
