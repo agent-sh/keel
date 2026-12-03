@@ -440,16 +440,11 @@ export async function codeJobState(spillRoot: string, sessionId: string, parent:
   } catch { /* the session may no longer retain this record */ }
   return null;
 }
-// The most of what a program printed that its end's input carries (the whole is in the job's log).
-const CODE_CARRY = 8_000;
-// The program has ended (or was stopped): what it printed since its call returned goes to the log and, cut to
-// CODE_CARRY, into the input that tells its end.
-// `log`: what is appended to the log when it is not all of `text` (some of it was written as it printed).
-export function endCodeJob(job: Job, o: { code: number | null; signal?: string | null; text: string; log?: string }) {
+// The completion carries the program's excerpt. Append only what did not already stream into the job log.
+export function endCodeJob(job: Job, o: { code: number | null; signal?: string | null; result: string; log: string }) {
   if (job.ended !== undefined) return;
-  try { appendFileSync(job.log, o.log ?? o.text); } catch {}
-  const t = o.text.trim();
-  job.result = t.length <= CODE_CARRY ? t : `${t.slice(0, CODE_CARRY / 2)}\n[... ${t.length - CODE_CARRY} characters cut; the whole is in the log ...]\n${t.slice(-CODE_CARRY / 2)}`;
+  try { appendFileSync(job.log, o.log); } catch {}
+  job.result = o.result;
   finish(job, o.code, o.signal ?? null);
   codeEnds.get(job.id)?.();
   codeEnds.delete(job.id);

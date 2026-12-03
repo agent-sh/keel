@@ -82,9 +82,11 @@ test("a program that went on in the background writes what it prints to the job'
   expect(text.match(/RETURNED/g)).toHaveLength(1);
   expect(text).toContain("more bytes of printed output were not kept");
   expect(text).not.toContain("first");
-  // The wake still carries everything since the call returned.
+  // The completion carries the return and short excerpts, including where the capture reached its limit.
   expect(job.result).toContain("second");
   expect(job.result).toContain("RETURNED");
+  expect(job.result).toContain("more bytes of printed output were not kept");
+  expect(job.result!.length).toBeLessThan(2200);
 }, 20_000);
 
 test("a program that has exited is ended even when a child it left holds its output open", async () => {

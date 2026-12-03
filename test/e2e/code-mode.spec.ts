@@ -20,7 +20,10 @@ test("a background program keeps its nested call running until the job ends", as
   try {
     await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
     await page.goto(`/s/${session.id}`);
-    const code = `const reading = await tools.Bash({command:"until test -f continue; do sleep 0.1; done; echo Station ready"});\nreturn reading;`;
+    const report = "Station ready\n" + "Sample checked.\n".repeat(400) + "End verdict.";
+    const code = `const reading = await tools.Bash({command:"until test -f continue; do sleep 0.1; done; echo Station ready"});
+console.log("First diagnostic\\n" + "row observed\\n".repeat(6000) + "Last diagnostic");
+return (reading.includes("Station ready") ? "Station ready\\n" : "Missing reading\\n") + "Sample checked.\\n".repeat(400) + "End verdict.";`;
     await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code, timeout: 1000 } }])}`);
     await page.keyboard.press("Enter");
     await endsAre(page, 1);
@@ -46,6 +49,25 @@ test("a background program keeps its nested call running until the job ends", as
     const { jobs } = await (await request.get(`${base}/jobs`)).json();
     const job = jobs.find((j: any) => j.command.startsWith("run_code:"));
     expect(job.exit_code).toBe(0);
+    await endsAre(page, 2);
+    const { events } = await (await request.get(base)).json();
+    const wake = events.find((e: any) => e.kind === "user" && e.data.text?.includes(`(ID ${job.id})`))?.data.text;
+    expect(wake).toContain(`Its output is in ${job.log}`);
+    const excerpt = wake.split(`(all of it is in ${job.log}):\n`)[1];
+    const log = readFileSync(job.log, "utf8");
+    console.log(`Background completion carried ${Buffer.byteLength(excerpt)} bytes from a ${Buffer.byteLength(log)}-byte job log; complete return: ${excerpt.includes(report)}.`);
+    expect(log).toBe("First diagnostic\n" + "row observed\n".repeat(6000) + "Last diagnostic\n" + report + "\n");
+    expect(excerpt).toContain(report);
+    expect(excerpt).toContain("First diagnostic");
+    expect(excerpt).toContain("Last diagnostic");
+    const notice = page.getByTestId("job-notice");
+    await notice.getByRole("button", { name: /Background program ended/ }).click();
+    const completion = notice.getByTestId("code-completion");
+    await expect(completion).toHaveText(excerpt, { useInnerText: false });
+    await expect(notice.getByRole("button", { name: "End of output" })).toHaveAttribute("aria-current", "location");
+    await notice.getByRole("button", { name: "Beginning of output" }).click();
+    await expect.poll(() => completion.evaluate(el => el.scrollTop)).toBe(0);
+    await notice.getByRole("button", { name: "End of output" }).click();
     const status = `${base}/code-jobs/${job.id}?parent=${encodeURIComponent(job.call_id)}`;
     const finished = await request.get(status);
     expect(await finished.json()).toEqual({ state: "finished" });

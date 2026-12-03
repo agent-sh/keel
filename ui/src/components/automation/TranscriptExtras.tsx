@@ -14,6 +14,7 @@ import { clock, cn, fmtWait } from "../../lib/utils.ts";
 import { reportTimes } from "../../lib/report-times.ts";
 import { STATE_WORD } from "../../../../src/core/state-words.ts";
 import { Markdown } from "../Markdown.tsx";
+import { ToolOutputText } from "../ToolOutputText.tsx";
 import { Seg } from "../Seg.tsx";
 import { ChannelEvent } from "../ChannelEvent.tsx";
 import { AgentMark, AgentNow, agentSaid, IconButton, STATE_INK, StopAgent, useAgentSaid, type AgentSaid } from "./bits.tsx";
@@ -360,9 +361,18 @@ export function InputNotice({ e }: { e: StoredEvent }) {
   // ended on its line, so the turn it starts says why; the note is under it.
   if (typeof e.data.job === "string") {
     const ended = jobEnded(text);
+    const body = text.replace(/^\[harness\]\s*/, "");
+    const program = /^(?:Your )?background program /i.test(body);
+    const output = program && /\nWhat it printed since its call returned \(all of it is in [^\n]+\):\n/.exec(body);
     return (
-      <Shell icon={SquareTerminal} label="Background command ended" sub={ended} testid="job-notice">
-        <p className="whitespace-pre-wrap break-words text-ui text-muted">{text.replace(/^\[harness\]\s*/, "")}</p>
+      <Shell icon={SquareTerminal} label={program ? "Background program ended" : "Background command ended"} sub={ended} testid="job-notice">
+        <p className="whitespace-pre-wrap break-words text-ui text-muted">{output ? body.slice(0, output.index) : body}</p>
+        {output && (
+          <div className="mt-2 flex flex-col gap-1.5">
+            <div className="text-micro text-faint">Sent to the model on completion</div>
+            <ToolOutputText text={body.slice(output.index + output[0].length)} startAtEnd testid="code-completion" />
+          </div>
+        )}
       </Shell>
     );
   }

@@ -313,7 +313,7 @@ import WebKit
     try await wait("all the saved program output on disk") { (try? Data(contentsOf: resultURL)) == expected }
     let release = workspace.appendingPathComponent("finish-station-check")
     _ = try await session.callAsyncJavaScript("""
-      const code = `while (!await Bun.file(${JSON.stringify(gate)}).exists()) await Bun.sleep(100); throw Error("Station unavailable");`;
+      const code = `while (!await Bun.file(${JSON.stringify(gate)}).exists()) await Bun.sleep(100); console.log("Checking station\\\\n".repeat(4000)); throw Error("Station unavailable");`;
       const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code', input:{code, timeout:1000}}])})});
       if (!response.ok) throw Error(await response.text());
@@ -327,6 +327,19 @@ import WebKit
     try await wait("the program to report running in the background") { try await backgroundState() == "running in background" }
     try Data().write(to: release)
     try await wait("the background failure in the native transcript") { try await backgroundState() == "failed in background" }
+    try await wait("the failure at the end of the background program’s completion") {
+        try await session.evaluateJavaScript("""
+          (() => {
+            const row = document.querySelector('[data-testid=job-notice]');
+            const button = row?.querySelector('button');
+            if (!button?.textContent.includes('Background program ended')) return false;
+            if (button.getAttribute('aria-expanded') === 'false') button.click();
+            const output = row.querySelector('[data-testid=code-completion]');
+            return !!output?.textContent.endsWith('Error: Station unavailable') && output.clientHeight > 0
+              && output.scrollTop > 0 && output.scrollHeight - output.clientHeight - output.scrollTop <= 1;
+          })()
+          """) as? Bool == true
+    }
 
     // The preview has an opaque origin. Have the fixture report what this WebKit frame actually drew.
     let script = workspace.appendingPathComponent("app.js")

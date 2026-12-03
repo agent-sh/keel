@@ -19,7 +19,7 @@ import type { ToolResultBlock } from "../core/types.ts";
 import { logDir, shq } from "./shell.ts";
 import { codeJob, endCodeJob, sessionScope, sessionVars, toolEnv, UNREAD_CAP, type Job } from "./jobs.ts";
 import { OUTPUT_CAP, saveSpill, spill, spillPreview } from "./spill.ts";
-import { OUTPUT_EDGE } from "../core/shell-preview.ts";
+import { OUTPUT_EDGE, outputExcerpt } from "../core/shell-preview.ts";
 import { conceal } from "../core/conceal.ts";
 import { fail, ok, type RecordedToolResult, type Tool, type ToolContext, type ToolOutput } from "./types.ts";
 import { appendFileSync } from "node:fs";
@@ -292,7 +292,10 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
       const quiet = streamed && !tail.printed && !tail.dropped && !tail.returned && !tail.output.trim() && !tail.outputDropped && !tail.error && tail.finished;
       // (A program that finished was ended by us, with a kill: that is no signal of its own.)
       const sig = rest.finished || proc.signalCode == null ? null : String(proc.signalCode);
-      endCodeJob(job, { code: rest.finished ? (rest.error ? 1 : 0) : exit, signal: sig, text: `${render(rest)}\n`, log: quiet ? "" : `${render(tail)}\n` });
+      endCodeJob(job, {
+        code: rest.finished ? (rest.error ? 1 : 0) : exit, signal: sig,
+        result: backgroundOutput(rest, ctx.sessionId), log: quiet ? "" : `${render(tail)}\n`,
+      });
       if (job.stopReason) own.abort();
     }, () => {});
     return { ...sofar, moved: job };
@@ -322,18 +325,32 @@ export function render(o: Outcome): string {
   return parts.join("\n\n");
 }
 
-// An explicit return is the program's answer. When diagnostics push it over the session's
-// budget, keep that answer whole if it fits, plus the same short log excerpts as a command.
+// Reserve room for the complete return, then spend up to a command's short excerpt on either side.
+function returnEdges(returned: string, cap: number, sessionId: string | null = null) {
+  const answer = returned.trimEnd();
+  if (!answer || answer.length > cap) return;
+  const length = conceal(answer, sessionId).length;
+  if (length > cap) return;
+  const head = Math.min(OUTPUT_EDGE, Math.floor((cap - length) / 2));
+  return { head, tail: length + head };
+}
+
+// The session learns a background program's outcome in its next input. Its job log holds the full capture.
+const CODE_CARRY = 8_000;
+function backgroundOutput(o: Outcome, sessionId: string) {
+  const text = conceal(render(o).trim(), sessionId);
+  if (text.length <= CODE_CARRY) return text;
+  const edges = o.finished && !o.error ? returnEdges(o.returned, CODE_CARRY, sessionId) : undefined;
+  const { beginning, end, omitted } = outputExcerpt(text, edges?.head ?? CODE_CARRY / 2, edges?.tail ?? CODE_CARRY / 2);
+  return `${beginning}\n[... ${omitted} characters cut; the whole is in the log ...]\n${end}`;
+}
+
 async function successfulOutput(text: string, returned: string, ctx: ToolContext): Promise<ToolOutput> {
   const cap = ctx.inline?.cap ?? OUTPUT_CAP;
-  const answer = returned.trimEnd();
-  if (text.length > cap && answer && answer.length <= cap) {
-    const length = conceal(answer).length;
-    if (length <= cap) {
-      const edge = Math.min(OUTPUT_EDGE, Math.floor((cap - length) / 2));
-      const preview = spillPreview(await saveSpill(text, ctx.spillDir, RUN_CODE), edge, length + edge);
-      return { ...ok(preview), shown: { return_at_end: true } };
-    }
+  const edges = text.length > cap ? returnEdges(returned, cap) : undefined;
+  if (edges) {
+    const preview = spillPreview(await saveSpill(text, ctx.spillDir, RUN_CODE), edges.head, edges.tail);
+    return { ...ok(preview), shown: { return_at_end: true } };
   }
   return ok(await spill(text, ctx.spillDir, RUN_CODE, cap, ctx.inline?.head));
 }

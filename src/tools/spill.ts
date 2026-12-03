@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
 import { conceal } from "../core/conceal.ts";
+import { outputExcerpt } from "../core/shell-preview.ts";
 import { savedAt } from "./spill-note.ts";
 export { savedAt };
 
@@ -24,13 +25,9 @@ export async function spill(text: string, dir: string, label: string, cap = OUTP
 
 // Both excerpts come from the concealed file. Give the tail priority if concealment shortened it.
 export function spillPreview({ text, path }: { text: string; path: string }, head: number, tail: number): string {
-  let endAt = text.length > head + tail ? text.length - tail : 0;
-  let startTo = Math.min(head, endAt);
-  // Keep UTF-16 surrogate pairs together at both excerpt boundaries.
-  if (endAt && /[\uDC00-\uDFFF]/.test(text.charAt(endAt))) endAt++;
-  if (startTo && /[\uDC00-\uDFFF]/.test(text.charAt(startTo))) startTo--;
+  const { beginning, end, omitted } = outputExcerpt(text, head, tail);
   const lines = text.split("\n").length;
-  return `${text.slice(0, startTo)}\n\n[... ${endAt - startTo} chars cut; full output (${lines} lines) saved to ${path} ...]\n\n${text.slice(endAt)}`;
+  return `${beginning}\n\n[... ${omitted} chars cut; full output (${lines} lines) saved to ${path} ...]\n\n${end}`;
 }
 
 // Structured tools keep the same full result on disk and can return valid JSON inline.
