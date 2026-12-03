@@ -113,6 +113,8 @@ test("a turn of forty calls is a rail of steps that open on demand", async ({ pa
     await expect(line).toHaveAttribute("aria-expanded", "true");
     await expect(explored.getByTestId("tool-call")).toHaveCount(12);
     await shoot(page, "work-02-step-open");
+    // Desk and phone screenshots can remount the line between keyboard actions.
+    await line.focus();
     await page.keyboard.press("ArrowDown");
     await expect(explored.locator(".k-line").nth(1)).toBeFocused();
     await page.keyboard.press("ArrowUp");
@@ -127,7 +129,7 @@ test("a turn of forty calls is a rail of steps that open on demand", async ({ pa
 
     // The find key opens the page's own Find, which reaches inside a folded step (find.spec.ts), and
     // Escape gives the keyboard back to the step's line.
-    await page.keyboard.press("Control+f");
+    await page.keyboard.press("ControlOrMeta+f");
     await expect(page.getByTestId("find-input")).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("find-bar")).toHaveCount(0);

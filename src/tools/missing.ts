@@ -3,14 +3,23 @@
 // named differently), a folder that was removed or moved (a worktree), or a
 // path written from the wrong root. Each of those is answered with the place
 // to look instead, so the next call lands without a directory listing.
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { contains, namesIn, ownerHome } from "../core/paths.ts";
 import { basename, dirname, extname, join, relative, isAbsolute, sep } from "node:path";
 import { placeholdersIn } from "../safety/secrets.ts";
 
 const exists = (p: string) => { try { statSync(p); return true; } catch { return false; } };
 // (Read from the folder itself, never through a link that took its name: a hint names nothing of another folder.)
-const list = (dir: string): string[] | null => namesIn(dir);
+const list = (dir: string): string[] | null => {
+  // macOS exposes its system temp folders through /tmp and /var. Check the
+  // directory under /private directly, keeping namesIn's checks on every
+  // component underneath and the caller's spelling in all suggestions.
+  const alias = process.platform === "darwin" && /^\/(?:tmp|var)(?=\/|$)/.exec(dir)?.[0];
+  if (alias) {
+    try { if (realpathSync(alias) === `/private${alias}`) return namesIn(`/private${dir}`); } catch {}
+  }
+  return namesIn(dir);
+};
 
 export function notFound(p: string, cwd: string, what: "File" | "Directory" = "File"): string {
   const out = [`${what} does not exist: ${p}`];

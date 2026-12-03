@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeTools } from "./claude.ts";
 import { geminiTools } from "./gemini.ts";
@@ -57,7 +57,7 @@ test("a command whose working directory is gone says so and runs nothing", async
   const shell = geminiTools.find((t) => t.name === "run_shell_command")!;
   const b = await shell.run({ command: "echo ran", dir_path: gone }, ctx("gemini"));
   expect(b.is_error).toBe(true);
-  expect(b.content).toContain(`Directory does not exist: ${gone}`);
+  expect(b.content).toContain(`Directory does not exist: ${join(realpathSync(root), "worktre")}`);
 
   // A folder the shell moved into and that was removed since: the call says
   // so and the shell is back in the session's folder for the next one.
@@ -67,7 +67,7 @@ test("a command whose working directory is gone says so and runs nothing", async
   rmSync(join(root, "worktree"), { recursive: true });
   const d = await bash.run({ command: "pwd" }, c);
   expect(d.is_error).toBe(true);
-  expect(d.content).toContain(`Directory does not exist: ${join(root, "worktree")}`);
+  expect(d.content).toContain(`Directory does not exist: ${join(realpathSync(root), "worktree")}`);
   expect(d.content).toContain(`Shell cwd was reset to ${root}`);
   const e = await bash.run({ command: "pwd" }, c);
   expect(e.is_error).toBeFalsy();
