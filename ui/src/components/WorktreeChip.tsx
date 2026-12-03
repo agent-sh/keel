@@ -7,7 +7,7 @@ import { busyWords, workingIn } from "../lib/folder-busy.ts";
 import { useSessionStates } from "../lib/watch.ts";
 import { cn } from "../lib/utils.ts";
 import { isGitFolder, loadBranches, loadWorktree, setupWords, setStartBase, setStartInWorktree, setStartPr, startBase, useHead, useStartBase, useStartInWorktree, useStartPr, useWorktree, type BranchList } from "../lib/worktree.ts";
-import { loadOverlap, mineOf, useOverlap } from "../lib/overlap.ts";
+import { refreshOverlap, mineOf, useOverlap } from "../lib/overlap.ts";
 import { OverlapList } from "./BranchesPanel.tsx";
 import { StewardRow } from "./StewardRow.tsx";
 import { stewardWord, useSteward } from "../lib/steward.ts";
@@ -74,8 +74,8 @@ export function WorktreeChip({ session }: { session: Session }) {
   useEffect(() => {
     if (!(open || session.phase === "idle")) return;
     loadWorktree(session.id, true).catch(reportUnlessGone);
-    loadOverlap(session.id).catch(reportError);
-  }, [open, session.phase]);
+    refreshOverlap(session.id);
+  }, [session.id, open, session.phase]);
   useEffect(() => {
     if (!open || !wt || wt.state !== "active") return;
     api(`/api/sessions/${session.id}/pr`).then(setPr).catch(reportError);

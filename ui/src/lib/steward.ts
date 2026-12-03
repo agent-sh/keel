@@ -3,7 +3,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { Watch } from "../../../src/steward/rules.ts";
 import { STATE_WORD } from "../../../src/core/state-words.ts";
-import { api, onFeature, reportError, reportUnlessGone } from "./store.ts";
+import { api, onFeature, reportUnlessGone } from "./store.ts";
 
 export type { Watch };
 export type StewardView = { watch: Watch | null; limits: { tries: number; pushes: number; turns: number; days: number } };
@@ -24,7 +24,7 @@ export async function setSteward(id: string, on: boolean, o: { stay?: boolean; b
 }
 
 export function useSteward(id: string): StewardView | undefined {
-  useEffect(() => { if (!(id in byId)) loadSteward(id).catch(reportError); }, [id]);
+  useEffect(() => { if (!(id in byId)) loadSteward(id).catch(reportUnlessGone); }, [id]);
   return useSyncExternalStore(subscribe, () => byId[id]);
 }
 

@@ -1,4 +1,4 @@
-import { expect, test } from "./isolate.ts";
+import { expect, test, type Route } from "./isolate.ts";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,7 +27,7 @@ test("two worktrees that would conflict are told once, and a rebase clears it", 
   const mainHead = git(repo, "rev-parse", "HEAD").trim();
 
   const run = (command: string) => ask(`Run exactly this one Bash command and nothing else: ${command}\nThen reply ok.`, scriptBash(command));
-  const commit = (sed: string, msg: string) => `sed -i '${sed}' notes.md && git -c user.name=k -c user.email=k@k commit -qam '${msg}'`;
+  const commit = (sed: string, msg: string) => `sed '${sed}' notes.md > notes.next && mv notes.next notes.md && git -c user.name=k -c user.email=k@k commit -qam '${msg}'`;
   const idle = (id: string) => expect.poll(async () => { const d = await (await request.get(`/api/sessions/${id}`)).json(); return !d.running && d.events.at(-1)?.kind === "turn_end"; }, { timeout: 90_000 }).toBe(true);
   const start = async (title: string, command: string) => {
     const r = await request.post("/api/worktrees", { data: { workspace: repo, model: HAIKU, title, text: run(command) } });
@@ -112,4 +112,37 @@ test("two worktrees that would conflict are told once, and a rebase clears it", 
   expect(git(repo, "rev-parse", "HEAD").trim()).toBe(mainHead);
   expect(git(repo, "status", "--porcelain")).toBe("");
   expect((await (await request.get("/api/errors")).json()).errors.length).toBe(errorsBefore);
+});
+
+// A forecast can be in flight when its session is removed in another window.
+test("a deleted session's background forecast is quiet and other forecast faults are reported", async ({ page, request }) => {
+  const create = async (title: string) => (await (await request.post("/api/sessions", { data: { title, model: HAIKU } })).json()).session.id as string;
+  const removed = await create("Finished branch"), kept = await create("Active branch");
+  const reports: string[] = [];
+  try {
+    await page.route("**/api/errors", route => {
+      if (route.request().method() !== "POST") return route.continue();
+      reports.push(route.request().postDataJSON().message);
+      return route.fulfill({ json: {} });
+    });
+    let hold!: (route: Route) => void;
+    const waiting = new Promise<Route>(resolve => { hold = resolve; });
+    await page.route(`**/api/sessions/${removed}/overlap`, hold);
+    await page.goto(`/s/${removed}`);
+    const forecast = await waiting;
+    expect((await request.delete(`/api/sessions/${removed}`)).ok()).toBe(true);
+    const gone = await forecast.fetch();
+    expect(gone.status()).toBe(404);
+    await forecast.fulfill({ response: gone });
+    // Drive the second lookup in the same page after the first response has reached it.
+    const message = "The forecast could not be calculated";
+    await page.route(`**/api/sessions/${kept}/overlap`, route => route.fulfill({ status: 500, json: { error: message } }));
+    await page.getByText("Active branch", { exact: true }).first().click();
+    await expect.poll(() => reports).toContain(message);
+    expect(reports.filter(m => m === message)).toHaveLength(1);
+    expect(reports).not.toContain("no such session");
+  } finally {
+    await request.delete(`/api/sessions/${removed}`);
+    await request.delete(`/api/sessions/${kept}`);
+  }
 });

@@ -3,7 +3,7 @@
 // Read when a view of the session shows it, again on its "overlap" frames.
 import { useEffect, useSyncExternalStore } from "react";
 import type { Pair, View } from "../../../src/worktree/overlap-scan.ts";
-import { api, onFeature, reportError, reportUnlessGone } from "./store.ts";
+import { api, onFeature, reportUnlessGone } from "./store.ts";
 
 export type { Pair, View as OverlapView };
 
@@ -25,8 +25,13 @@ export function loadOverlap(id: string, fresh = false): Promise<void> {
   return read;
 }
 
+// A chip, its popup and a reconnect can ask together. One reader reports the outcome.
+export function refreshOverlap(id: string) {
+  if (!reading.has(id)) loadOverlap(id).catch(reportUnlessGone);
+}
+
 export function useOverlap(id: string): View | undefined {
-  useEffect(() => { if (!(id in byId)) loadOverlap(id).catch(reportError); }, [id]);
+  useEffect(() => { if (!(id in byId)) refreshOverlap(id); }, [id]);
   return useSyncExternalStore(subscribe, () => byId[id]);
 }
 
@@ -37,9 +42,9 @@ export const otherOf = (p: Pair, branch: string) => (p.a === branch ? { branch: 
 
 onFeature({
   frame(f) {
-    if (f.name === "overlap" && f.session_id && f.session_id in byId) loadOverlap(f.session_id).catch(reportUnlessGone);
+    if (f.name === "overlap" && f.session_id && f.session_id in byId) refreshOverlap(f.session_id);
   },
   reconnect() {
-    for (const id of Object.keys(byId)) loadOverlap(id).catch(reportUnlessGone);
+    for (const id of Object.keys(byId)) refreshOverlap(id);
   },
 });
