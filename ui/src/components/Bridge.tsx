@@ -735,7 +735,7 @@ export function Bridge() {
   // The first layout, once: one pane, with the session open. A second one is their to ask for.
   useEffect(() => {
     if (!kept.seeded && loaded && !phone) stations.seed(helm);
-  }, [kept.seeded, loaded]);
+  }, [kept.seeded, loaded, phone, helm]);
   // Opening a session shows it (kept below, by the rule in lib/panes.ts); this render already shows it there.
   const st = helm && !phone ? opened(kept, helm) : kept;
   // A look opened from the start page leads back to it when it is left.
@@ -951,7 +951,9 @@ export function Bridge() {
     <section key={key} className="k-station" data-helm data-station={id} data-slot={slot} data-watch="idle" data-missing style={grow === undefined ? undefined : { flexGrow: grow }} aria-label="Session not on this daemon"><div className="k-band" aria-hidden="true" /><SessionView id={id} missingHeader={<MissingHead id={id} />} /></section>
   );
   // A phone's page keeps the name of the pane that holds its session at a desk: the session stays drawn when the window crosses phone width.
-  const pageKey = (id: string) => kept.keys[kept.slots.indexOf(id)] ?? id;
+  // On a narrow first launch the session has no saved pane yet. Match the pane it will open in when widened.
+  const desktop = phone && helm ? opened(kept, helm) : kept;
+  const pageKey = (id: string) => desktop.keys[desktop.slots.indexOf(id)] ?? id;
   const stack = st.slots.length > 1;
   // The empty panes, the one the next session opens in first: that one lists what needs the owner.
   const empties = (() => {

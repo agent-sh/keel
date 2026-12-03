@@ -163,6 +163,14 @@ fetch("/api/sessions").then(() => document.body.append(" reached the daemon"), (
   const frame = page.frameLocator('[data-testid="artifact-frame"]');
   await expect(frame.locator("#h")).toHaveText("Script ran");
   await expect(frame.locator("body")).toContainText("network blocked");
+  // A session opened in a narrow window keeps its selected preview when the same window widens and narrows.
+  await page.setViewportSize({ width: 1920, height: 1040 });
+  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-mode", "beside");
+  await expect(target).toHaveAttribute("aria-current", "true");
+  await expect(frame.locator("#h")).toHaveText("Script ran");
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(panel).toHaveAttribute("data-layout", "one");
+  await expect(panel.getByTestId("artifact-name")).toHaveText("status-page.html");
   await shoot(page, "artifacts-06-small-preview");
   await panel.getByTestId("artifact-view-source").click();
   await expect(panel.getByTestId("artifact-code")).toContainText("Script ran");
