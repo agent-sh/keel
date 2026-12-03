@@ -6,13 +6,14 @@
 // reach on the machine, point into one fresh folder, removed when the last
 // test is done. A test that needs its own sets it over these.
 import { afterAll, afterEach, beforeEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { allHooks } from "../src/engine/hooks.ts";
 import { vault } from "../src/safety/secrets.ts";
 
-const dir = mkdtempSync(join(tmpdir(), "keel-test-"));
+// File tools work with resolved paths. macOS commonly supplies /var as an alias for /private/var.
+const dir = mkdtempSync(join(realpathSync(tmpdir()), "keel-test-"));
 // A run that is killed (a check's time limit ends it with SIGKILL) never reaches the afterAll at the end, and its
 // folder stays where it was made, often a /tmp in memory. Each run names its process in its folder (pid namespace,
 // pid and start time, so a reused pid is not taken for it), and a run removes the folders of runs of its own pid
