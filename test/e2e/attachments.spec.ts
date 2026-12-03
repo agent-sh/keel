@@ -39,21 +39,38 @@ function png(r: number, g: number, b: number, side = 32): Buffer {
 // Feature: files other than images attach to a prompt: a text file goes
 // inline, a PDF as a document to a model that reads PDFs, anything else as a
 // note with the saved path. They show on the prompt and can be downloaded.
-test("text, PDF and other files attached to a prompt", async ({ page, request }) => {
+test("text, PDF and other files attached to a prompt", async ({ page, request, context }) => {
   const errorsBefore = (await (await request.get("/api/errors")).json()).errors.length;
   const { session } = await (await request.post("/api/sessions", { data: { model: HAIKU } })).json();
+  const composer = page.getByTestId("composer");
+  const question = ask("From my attached files: what is the meeting room, what is the budget code, and where is blob.bin saved? One short line each, no tools.", "script:find Orchid-7 KX-913 attachments/");
+  // Hold the second upload so Enter falls between two files of one selection.
+  let resume!: () => void;
+  const held = new Promise<void>((resolve) => { resume = resolve; });
+  let uploading = false;
+  await context.route(/\/api\/attachments\?name=budget\.pdf$/, async (route) => { uploading = true; await held; await route.continue(); });
   await page.goto(`/s/${session.id}`);
-
-  await page.getByTestId("attach-input").setInputFiles([
-    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("The meeting room is Orchid-7.\n") },
-    { name: "budget.pdf", mimeType: "application/pdf", buffer: pdf("Budget code: KX-913") },
-    { name: "blob.bin", mimeType: "application/octet-stream", buffer: Buffer.from([0, 1, 2, 3, 0, 255]) },
-  ]);
+  try {
+    await page.getByTestId("attach-input").setInputFiles([
+      { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("The meeting room is Orchid-7.\n") },
+      { name: "budget.pdf", mimeType: "application/pdf", buffer: pdf("Budget code: KX-913") },
+      { name: "blob.bin", mimeType: "application/octet-stream", buffer: Buffer.from([0, 1, 2, 3, 0, 255]) },
+    ]);
+    await expect.poll(() => uploading).toBe(true);
+    await expect(page.getByTestId("attached-file")).toHaveCount(1);
+    await composer.fill(question);
+    await expect(page.getByTestId("send")).toBeDisabled();
+    await composer.press("Enter");
+    await expect(composer).toHaveValue(question);
+    await expect(page.getByTestId("attachment-progress")).toBeVisible();
+    await shoot(page, "attach-pending");
+  } finally {
+    resume();
+  }
   await expect(page.getByTestId("attached-file")).toHaveCount(3);
+  await expect(page.getByTestId("send")).toBeEnabled();
   await shoot(page, "attach-01-composer");
 
-  const composer = page.getByTestId("composer");
-  await composer.fill(ask("From my attached files: what is the meeting room, what is the budget code, and where is blob.bin saved? One short line each, no tools.", "script:find Orchid-7 KX-913 attachments/"));
   await composer.press("Enter");
   await expect(page.getByTestId("message-file")).toHaveCount(3);
   await expect(page.getByTestId("turn-end")).toHaveCount(1, { timeout: 90_000 });
@@ -81,6 +98,7 @@ test("text, PDF and other files attached to a prompt", async ({ page, request })
   // the checkpoint keeps them, so the next request still carries the pixels.
   await page.getByTestId("attach-input").setInputFiles([{ name: "swatch.png", mimeType: "image/png", buffer: png(0, 170, 60) }]);
   await composer.fill("Keep this picture in mind. Reply with only the word kept.");
+  await expect(page.getByTestId("send")).toBeEnabled();
   await composer.press("Enter");
   await expect(page.getByTestId("turn-end")).toHaveCount(2, { timeout: 90_000 });
   await composer.fill("/compact");
@@ -226,6 +244,7 @@ test("mixed attachments keep their order and need no caption", async ({ page, re
   await expect(row.locator(".bg-accent-soft")).toHaveCount(0);
   await page.getByTestId("attach-input").setInputFiles([{ name: "e.png", mimeType: "image/png", buffer: png(40, 200, 40) }]);
   await page.getByTestId("composer").fill("(image)");
+  await expect(page.getByTestId("send")).toBeEnabled();
   await page.getByTestId("composer").press("Enter");
   await expect(page.getByTestId("turn-end")).toHaveCount(2, { timeout: 30_000 });
   await expect(page.getByTestId("user-message").last()).toContainText("(image)");

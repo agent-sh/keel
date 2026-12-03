@@ -251,6 +251,8 @@ const SessionComposer = memo(function SessionComposer({
   const [text, commitText] = useState(() => localStorage.getItem(key) ?? "");
   const [newFilesReady, setNewFilesReady] = useState(!!sid);
   const openingNew = useRef<Promise<void> | undefined>(undefined);
+  const pendingFileBatches = useRef(0);
+  const [addingFiles, setAddingFiles] = useState(false);
   const [images, commitImages] = useState<Attachment[]>([]);
   // Resolve changes immediately so a late response reads the whole current
   // draft, including edits or attachments React has not painted yet.
@@ -765,21 +767,32 @@ const SessionComposer = memo(function SessionComposer({
   const takeFiles = useRef((list: File[]) => {});
   takeFiles.current = (list: File[]) => void addFiles(list);
   const addFiles = async (list: File[]) => {
-    await openingNew.current;
-    for (const f of list) {
-      try {
-        const a = await toAttachment(f);
-        if (!mounted.current) continue;
-        if (room() <= 0) {
-          setNotice(held() ? `Not attached: the draft takes ${MAX_FILES} files, counting the kept messages above. Send or discard one first.` : `Not attached: a message takes at most ${MAX_FILES} files.`);
-          continue;
+    if (!list.length) return;
+    pendingFileBatches.current++;
+    setAddingFiles(true);
+    try {
+      // Keep selection order on disk. Once the last file is in the box a send
+      // can take it immediately: dropping a sent file already waits for its keep.
+      let previous = openingNew.current;
+      for (const f of list) {
+        await previous;
+        if (!mounted.current) return;
+        try {
+          const a = await toAttachment(f);
+          if (!mounted.current) return;
+          if (room() <= 0) {
+            setNotice(held() ? `Not attached: the draft takes ${MAX_FILES} files, counting the kept messages above. Send or discard one first.` : `Not attached: a message takes at most ${MAX_FILES} files.`);
+            continue;
+          }
+          setImages((cur) => [...cur, a]);
+          previous = keep(a);
+        } catch (e) {
+          setNotice(String((e as Error).message));
+          reportError(e, { kind: "attach" });
         }
-        setImages((cur) => [...cur, a]);
-        await keep(a);
-      } catch (e) {
-        setNotice(String((e as Error).message));
-        reportError(e, { kind: "attach" });
       }
+    } finally {
+      if (--pendingFileBatches.current === 0 && mounted.current) setAddingFiles(false);
     }
   };
   useEffect(() => {
@@ -1086,6 +1099,7 @@ const SessionComposer = memo(function SessionComposer({
   };
 
   const submitDraft = (queue: boolean, background: boolean) => {
+    if (pendingFileBatches.current) return;
     if (!newFilesReady) return setNotice("Keel is opening the saved attachments. Send when they are ready.");
     const { text, images } = readDraft();
     const t = text.trim();
@@ -1251,11 +1265,12 @@ const SessionComposer = memo(function SessionComposer({
   const mentionName = workspace ? `Files in ${workspace.split("/").pop()} and sessions` : "Sessions";
   const open = menu && options.length > 0;
   const dictation = useDictation();
-  const canSend = newFilesReady && (!!text.trim() || images.length > 0 || points.length > 0 || (dictation.phase !== "idle" && dictation.box === dictationBox));
+  const canSend = newFilesReady && !addingFiles && (!!text.trim() || images.length > 0 || points.length > 0 || (dictation.phase !== "idle" && dictation.box === dictationBox));
   // What the box says about itself: among the tools, or on a line of its own
   // above a one-row toolbar. Cut where the room ends, whole in its tip.
   const status = notice
     ? <span className={cn("min-w-0 truncate text-caption text-warn animate-in", short ? "block shrink-0 px-4 pb-1" : "ml-1")} title={notice} role="status" data-testid="composer-notice">{notice}</span>
+    : addingFiles ? <span className={cn("truncate text-caption text-faint", short ? "block shrink-0 px-4 pb-1" : "ml-1")} role="status" data-testid="attachment-progress">Adding attachments…</span>
     : !synced ? <span className={cn("truncate text-caption text-faint", short ? "block shrink-0 px-4 pb-1" : "ml-1")} role="status" data-testid="sync-state">{connected ? "Catching up" : appSays ?? "Reconnecting"}</span> : null;
   const attach = (
     <button
