@@ -2261,21 +2261,23 @@ export class Engine {
     const sent = this.pins.sentList(id, { model: info.id, native, own: sessionToolsKey(info.family, id) });
     const list: Pick<Tool, "name" | "description" | "input_schema" | "defer">[] = sent ?? toolsFor(info.family, native, id);
     const loaded = referenced(messages);
-    const size = (t: Pick<Tool, "name" | "description" | "input_schema">) => utf8Bytes(JSON.stringify([t.name, t.description, t.input_schema]));
     const groups = new Map<string, ToolGroup>();
-    const add = (key: string, label: string, kind: ToolGroup["kind"], carries: boolean, bytes: number) => {
+    const add = (key: string, label: string, kind: ToolGroup["kind"], carries: boolean, tool: Pick<Tool, "name" | "description" | "input_schema">) => {
       const g = groups.get(key) ?? { key, label, kind, tools: 0, carried: 0, bytes: 0 };
       g.tools++;
-      if (carries) { g.carried++; g.bytes += bytes; }
+      if (carries) {
+        g.carried++;
+        g.bytes += utf8Bytes(JSON.stringify([tool.name, tool.description, tool.input_schema]));
+      }
       groups.set(key, g);
     };
     const names = new Set<string>();
-    for (const t of list) { names.add(t.name); add("builtin", "Built-in tools", "builtin", !t.defer || loaded.has(t.name), size(t)); }
+    for (const t of list) { names.add(t.name); add("builtin", "Built-in tools", "builtin", !t.defer || loaded.has(t.name), t); }
     for (const t of await catalogReady(info.family, id)) {
       const name = nativeName(t);
       if (t.hidden || names.has(name)) continue;
       names.add(name);
-      add(`${t.mcp ? "mcp" : "catalog"}:${t.server}`, t.server === "mcp" ? "MCP resources and prompts" : t.server === "web" ? "Web tools" : t.server, t.mcp ? "mcp" : "catalog", native && loaded.has(name), size(t));
+      add(`${t.mcp ? "mcp" : "catalog"}:${t.server}`, t.server === "mcp" ? "MCP resources and prompts" : t.server === "web" ? "Web tools" : t.server, t.mcp ? "mcp" : "catalog", native && loaded.has(name), t);
     }
     return { system, tools: [...groups.values()], native };
   }
