@@ -241,5 +241,31 @@ import WebKit
     try await wait("a native failure sheet on the originating session") { sessionWindow.attachedSheet != nil }
     guard let errorSheet = sessionWindow.attachedSheet, !(errorSheet is NSSavePanel) else { throw failure("A failed HTTP response opened a Save sheet") }
     sessionWindow.endSheet(errorSheet)
-    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, docking, daemon recovery, draft restoration, attachment Save and Cancel, replacement and download failure")
+
+    let fixture = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("test/e2e/fixtures/app-mcp.ts")
+    _ = try await session.callAsyncJavaScript("""
+      const write = async (url, method, data) => {
+        const response = await fetch(url, {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
+        if (!response.ok) throw Error(await response.text());
+      };
+      window.addEventListener('message', e => {
+        if (e.source === document.querySelector('[data-testid=mcp-app-frame]')?.contentWindow &&
+            e.data?.method === 'notifications/message' && e.data.params?.logger === 'board')
+          window.keelBoardPlatform = e.data.params.data.platform;
+      });
+      await write('/api/mcp/servers', 'POST', {name:'board', command:'bun', args:[fixture]});
+      await write('/api/mcp/servers/board/reads', 'PUT', {tools:['board']});
+      await write('/api/sessions/' + id + '/messages', 'POST', {
+        text:'script:calls ' + JSON.stringify([{name:'mcp_call', input:{tool:'board__board', arguments:{team:'blue'}}}])
+      });
+      """, arguments: ["fixture": fixture.path, "id": id], in: nil, contentWorld: .page)
+    try await wait("the embedded board to report its host") {
+        try await session.evaluateJavaScript("""
+          document.querySelector('[data-testid=work-fold][aria-expanded=false]')?.click();
+          typeof window.keelBoardPlatform === 'string'
+          """) as? Bool == true
+    }
+    let platform = try await session.evaluateJavaScript("window.keelBoardPlatform") as? String
+    guard platform == "desktop" else { throw failure("The embedded board reported \(platform ?? "unknown") in the Mac app") }
+    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, docking, daemon recovery, draft restoration, attachment Save and Cancel, replacement, download failure and MCP App desktop context")
 }

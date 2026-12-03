@@ -7,9 +7,10 @@
 // app's, shown to the owner, and a link opens only when the owner presses
 // Open. A message comes only from this frame's own window.
 import { AppWindow, ExternalLink } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { APP_PROTOCOL, frameHeight, maxFrameHeight, readAppMessage } from "../../../src/mcp/apps.ts";
 import { useMcpApp, type AppCallRow } from "../lib/mcp-apps.ts";
+import { inShell } from "../lib/shell.ts";
 import { api } from "../lib/store.ts";
 import { isDark } from "../lib/ui.ts";
 import { ContentFrame } from "./ContentFrame.tsx";
@@ -36,7 +37,7 @@ const looks = () => {
 const theme = () => (isDark() ? "dark" : "light");
 const context = (containerDimensions: { width: number; maxHeight: number }) => ({
   theme: theme(), styles: { variables: looks() }, displayMode: "inline", availableDisplayModes: ["inline"],
-  containerDimensions, locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, platform: "web",
+  containerDimensions, locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, platform: inShell ? "desktop" : "web",
 });
 
 // How long a page has to start speaking (its ui/initialize) before the owner is
@@ -63,6 +64,8 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
   const base = sessionId ? `/api/sessions/${sessionId}/mcp-apps/${encodeURIComponent(shown.id)}` : "";
   const error = shown.error ?? app?.error ?? failed;
   const usable = !!app?.page && !!sessionId;
+  // Reconnecting refreshes the stored record. Only replacing the page starts another handshake.
+  const readApp = useEffectEvent(() => app);
 
   useEffect(() => {
     if (!usable) return;
@@ -70,7 +73,7 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
     const post = (m: unknown) => win()?.postMessage(m, "*");
     const answer = (id: string | number, result: unknown) => post({ jsonrpc: "2.0", id, result });
     const refuse = (id: string | number, code: number, message: string) => post({ jsonrpc: "2.0", id, error: { code, message } });
-    let initialized = false, lastSaved = app!.height, saveTimer: ReturnType<typeof setTimeout> | undefined;
+    let initialized = false, lastSaved = readApp()?.height, saveTimer: ReturnType<typeof setTimeout> | undefined;
     const dimensions = () => ({ width: frame.current?.clientWidth ?? box.current?.clientWidth ?? 640, maxHeight: maxFrameHeight(window.innerHeight) });
     let sent = dimensions();
     const resized = () => {
@@ -87,6 +90,8 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
     const onMessage = async (e: MessageEvent) => {
       // Only this frame's own page speaks to its host; any other window's message is not read.
       if (!win() || e.source !== win()) return;
+      const page = readApp();
+      if (!page?.page) return;
       const m = readAppMessage(e.data);
       switch (m.kind) {
         case "initialize":
@@ -96,16 +101,16 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
           sent = dimensions();
           return answer(m.id, {
             protocolVersion: APP_PROTOCOL, hostInfo: { name: "keel", version: "1" },
-            hostCapabilities: { serverTools: {}, openLinks: {}, logging: {}, message: { text: {} }, sandbox: { permissions: {}, csp: app!.csp } },
-            hostContext: { ...context(sent), toolInfo: { tool: { name: app!.tool } } },
+            hostCapabilities: { serverTools: {}, openLinks: {}, logging: {}, message: { text: {} }, sandbox: { permissions: {}, csp: page.csp } },
+            hostContext: { ...context(sent), toolInfo: { tool: { name: page.tool } } },
           });
         case "initialized":
           if (initialized) return;
           initialized = true;
           setReady(true);
           resized();
-          post({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: app!.input ?? {} } });
-          if (app!.result) post({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: app!.result });
+          post({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: page.input ?? {} } });
+          if (page.result) post({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: page.result });
           return;
         case "ping": return answer(m.id, {});
         case "mode": return answer(m.id, { mode: "inline" });
@@ -164,7 +169,7 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
       clearTimeout(saveTimer);
       clearTimeout(handshake);
     };
-  }, [usable, base, app]);
+  }, [usable, base]);
 
   const drawn = frameHeight(height ?? app?.height ?? undefined, viewport);
   const open = (opened: boolean) => {

@@ -71,6 +71,8 @@ document.getElementById("say").onclick = () => ask("ui/message", { role: "user",
 ask("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "board", version: "1.0.0" }, appCapabilities: {} }).then((r) => {
   document.getElementById("theme").textContent = "theme: none";
   look(r.hostContext);
+  document.body.dataset.hostPlatform = r.hostContext.platform;
+  send({ jsonrpc: "2.0", method: "notifications/message", params: { level: "debug", logger: "board", data: { platform: r.hostContext.platform } } });
   send({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
   size();
 });

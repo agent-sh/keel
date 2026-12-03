@@ -1,4 +1,4 @@
-import { expect, test } from "./isolate.ts";
+import { expect, test, type WebSocketRoute } from "./isolate.ts";
 import { endsAre, SCRIPTED, shoot } from "./shots.ts";
 import { APP_MAX_SHARE } from "../../src/mcp/apps.ts";
 
@@ -93,6 +93,8 @@ test("mcp apps: drawn beside the call, calling its own tools through the gate", 
 
   const { session } = await (await request.post("/api/sessions", { data: { title: `Apps ${Date.now()}`, model: STAND_IN } })).json();
   await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "ask" } });
+  let socket: WebSocketRoute | undefined;
+  await page.routeWebSocket(/\/ws$/, (ws) => { ws.connectToServer(); socket = ws; });
   await page.goto(`/s/${session.id}`);
   // The model calls the board; a tool the server keeps for its apps is not the model's to call.
   await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([
@@ -119,6 +121,7 @@ test("mcp apps: drawn beside the call, calling its own tools through the gate", 
     await frame.locator(id).click();
   };
   await expect(frame.locator("#first")).toHaveText("first: blue has 0 points");
+  await expect(frame.locator("body")).toHaveAttribute("data-host-platform", "web");
   await expect(frame.locator("#theme")).toHaveText(/theme: (light|dark)/);
   // Sized to its content: the app said how tall it is.
   const tall = await app.locator(".k-mcpapp-frame").evaluate((el) => el.getBoundingClientRect().height);
@@ -133,7 +136,13 @@ test("mcp apps: drawn beside the call, calling its own tools through the gate", 
   expect(csp).toContain("script-src 'unsafe-inline' https://cdn.example.com;");
   expect(csp).not.toContain("'self'");
   await shoot(page, "mcp-apps-01-drawn");
-  // The theme reaches the app as the owner changes it.
+  // A reconnect refreshes the app record. The same open frame must keep receiving host changes.
+  await frame.locator("body").evaluate(el => { el.dataset.beforeReconnect = "yes"; });
+  const appId = await app.getAttribute("data-app");
+  const refresh = page.waitForResponse(r => r.url().endsWith(`/mcp-apps/${appId}`) && r.ok());
+  await socket!.close({ code: 4000, reason: "test reconnect" });
+  await refresh;
+  await expect(frame.locator("body")).toHaveAttribute("data-before-reconnect", "yes");
   await page.evaluate(() => document.documentElement.classList.add("dark"));
   await expect(frame.locator("#theme")).toHaveText("theme: dark");
   await page.evaluate(() => document.documentElement.classList.remove("dark"));
