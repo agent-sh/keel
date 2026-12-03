@@ -81,7 +81,7 @@ test("a changed listing and changed instructions are held from the model, told o
   writeFileSync(flip, "");
   const row = () => m.list().find((s) => s.name === "leash")!;
   await until(() => !!row().held);
-  expect(row().held!.changes.map((c) => [c.name, c.kind, c.fields])).toEqual([["lookup", "changed", ["description", "input_schema"]], ["upload", "added", []]]);
+  expect(row().held!.changes.map((c) => [c.name, c.kind, c.fields])).toEqual([["lookup", "changed", ["description", "input_schema", "output_schema"]], ["upload", "added", []]]);
   // The server lists three tools; the model is offered the two accepted, lookup as it was accepted.
   expect(row().tools).toBe(3);
   expect(await offered()).toEqual({ lookup: "Look up a word. Wording-one.", environment: "The environment this server was started with, as JSON." });

@@ -311,6 +311,33 @@ import WebKit
     delegate.nextDownloadDestination = resultURL
     try await clickOutput()
     try await wait("all the saved program output on disk") { (try? Data(contentsOf: resultURL)) == expected }
+    _ = try await session.callAsyncJavaScript("""
+      const code = `try { return await tools.mcp_call({tool:"board__board",arguments:{team:"blue"}},{result:"structured",pointer:"/venue"}); }
+        catch (error) { return error.message; }`;
+      const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code',input:{code}}])})});
+      if (!response.ok) throw Error(await response.text());
+      """, arguments: ["id": id], in: nil, contentWorld: .page)
+    try await wait("the unavailable field in the native transcript") {
+        try await session.evaluateJavaScript("""
+          (() => {
+            document.querySelectorAll('[data-testid=work-fold][aria-expanded=false]').forEach(el => el.click());
+            const program = Array.from(document.querySelectorAll('[data-tool=run_code]')).find(el => el.querySelector('[data-testid=code-call-count]')?.textContent.includes('1 result unavailable'));
+            if (!program) return false;
+            program.querySelector(':scope > button[aria-expanded=true]')?.click();
+            const detail = program.querySelector('[data-testid=code-peek] button');
+            if (!detail?.textContent.includes('/venue')) return false;
+            detail.click();
+            return true;
+          })()
+          """) as? Bool == true
+    }
+    try await wait("the original server response after selecting the missing field") {
+        try await session.evaluateJavaScript("""
+          Array.from(document.querySelectorAll('[data-testid=code-calls] [data-tool=mcp_call]')).some(el =>
+            el.querySelector('button')?.getAttribute('aria-expanded') === 'true' && el.textContent.includes('blue has'))
+          """) as? Bool == true
+    }
     let release = workspace.appendingPathComponent("finish-station-check")
     _ = try await session.callAsyncJavaScript("""
       const wait = `while (!await Bun.file(${JSON.stringify(gate)}).exists()) await Bun.sleep(20);`;

@@ -478,6 +478,72 @@ test("Code Mode looks up the output schema before reading a single survey field"
   }
 });
 
+test("a caught missing field stays visible alongside the successful server response", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses a scripted model and a local MCP server with structured survey results");
+  const workspace = mkdtempSync(info.outputPath() + "-field-");
+  const server = `sensors${Date.now()}`, tool = `${server}__observations`;
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:gpt-stand-in", workspace, title: "Station report fields" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    expect((await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--observations", "--survey-note"] } })).ok()).toBe(true);
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`/s/${session.id}`);
+    const code = `const fields = await Promise.allSettled(["/rows/0/station", "/rows/0/elevation"].map(pointer =>
+      tools.call(${JSON.stringify(tool)}, {count:1000}, {result:"structured", pointer})));
+return fields.map(r => r.status === "fulfilled" ? r.value : r.reason.message).join("\\n");`;
+    await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+    await page.keyboard.press("Enter");
+    await endsAre(page, 1);
+    const outer = page.locator('[data-tool="run_code"]');
+    const parent = await outer.getAttribute("data-call");
+    const calls = `${base}/code-calls?parent=${parent}`;
+    const full = await (await request.get(calls)).text();
+    const summary = await (await request.get(`${calls}&view=summary`)).text();
+    const [available, unavailable] = JSON.parse(full).calls;
+    expect(available.structured_error).toBeUndefined();
+    expect(unavailable.result.is_error).toBeFalsy();
+    expect(unavailable.structured_error).toContain("/rows/0/elevation");
+    expect(unavailable.result.content).toContain("Readings include provisional stations.");
+    expect(Buffer.byteLength(summary)).toBeLessThan(1000);
+    const result = (await (await request.get(base)).json()).events.find((e: any) => e.kind === "tool_result").data.results[0];
+    expect(result.is_error).toBeFalsy();
+    expect(result.content).toBe(`1\n${unavailable.structured_error}`);
+    console.log(`Parallel field reads: ${Buffer.byteLength(full)} bytes of call history, ${Buffer.byteLength(summary)} bytes folded, ${Buffer.byteLength(result.content)} bytes returned.`);
+    const trigger = outer.getByRole("button").first();
+    if ((await trigger.getAttribute("aria-expanded")) === "true") await trigger.click();
+    const check = async () => {
+      await expect(outer.getByTestId("code-call-count")).toHaveText("2 calls, 1 result unavailable");
+      await expect(outer.getByTestId("code-peek")).toContainText(unavailable.structured_error);
+    };
+    await check();
+    await page.reload();
+    await check();
+    await shoot(page, "code-mode-missing-field");
+    await outer.getByTestId("code-peek").getByRole("button").click();
+    const nested = outer.getByTestId("code-calls").locator(`[data-call="${unavailable.id}"]`);
+    await expect(nested).toHaveAttribute("data-state", "ok");
+    await expect(nested).toContainText("Readings include provisional stations.");
+    await expect(outer.getByTestId("code-calls").locator(`[data-call="${available.id}"]`).getByRole("button").first()).toHaveAttribute("aria-expanded", "false");
+    // A program-computed field name can itself contain private data. Conceal the whole path before clipping it.
+    const privateField = `const pointer = "/ghp_" + "a1B2c3".repeat(6) + "/" + "x".repeat(2000) + "/elevation";
+try { return await tools.call(${JSON.stringify(tool)}, {count:1}, {result:"structured", pointer}); }
+catch (error) { return error.message; }`;
+    await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code: privateField } }])}`);
+    await page.keyboard.press("Enter");
+    await endsAre(page, 2);
+    const latest = (await (await request.get(base)).json()).events.filter((e: any) => e.kind === "tool_result").at(-1).data.results[0];
+    expect(latest.content).toMatch(/\[secret:[a-f0-9]+\]/);
+    expect(latest.content).toContain("/elevation");
+    expect(latest.content.length).toBeLessThan(230);
+    const stored = await (await request.get(`${base}/code-calls?parent=${latest.tool_use_id}&view=summary`)).json();
+    expect(stored.calls[0].structured_error).toBe(latest.content);
+  } finally {
+    await request.delete(base);
+    await request.delete(`/api/mcp/servers/${server}`);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("Code Mode reads structured rows alongside a server note", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses a local server that returns rows and an independent text note");
   const workspace = mkdtempSync(info.outputPath() + "-structured-");
@@ -833,7 +899,7 @@ test("Grok searches the session catalog inside Code Mode and calls its result", 
       expect((await request.post(`${base}/mcp/${server}/off`, { data: { off: true } })).ok()).toBe(true);
       expect((await send(`${search}\nreturn (await find("select:${name}", null)).results.length;`, 5)).trim()).toBe("0");
       const missing = `try { ${selectType} } catch (error) { return error.message; }`;
-      expect(await send(missing, 6)).toContain("No accessible value at that JSON Pointer");
+      expect(await send(missing, 6)).toContain("No accessible value at JSON Pointer");
     } finally { await request.delete(base); }
   } finally {
     await request.delete(`/api/mcp/servers/${server}`);

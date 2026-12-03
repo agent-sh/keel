@@ -35,8 +35,8 @@ export function useCodeJob(sessionId: string | undefined, parent: string, job: s
   }, [sessionId, parent, job, key]);
   return saved?.key === key ? saved.state : undefined;
 }
-type Row = CodeCall | Pick<CodeCall, "id" | "seq">;
-export const detailed = (row: Row): row is CodeCall => "tool" in row;
+export type Row = CodeCall | (Pick<CodeCall, "id" | "seq" | "structured_error"> & { tool?: string });
+export const detailed = (row: Row): row is CodeCall => "started" in row;
 const finished = (row: Row) => !detailed(row) || !!row.result;
 const EMPTY: Row[] = [];
 
@@ -84,7 +84,10 @@ export function useCodeCalls(sessionId: string | undefined, parent: string, open
         if (f.name !== "code_call" || f.session_id !== sessionId) return;
         const call = f.data as CodeCall;
         if (call.parent !== parent) return;
-        const row = !open && call.result && !call.result.is_error ? { id: call.id, seq: call.seq } : call;
+        const { id, seq, tool, structured_error } = call;
+        const row = !open && call.result && !call.result.is_error
+          ? structured_error ? { id, seq, tool, structured_error } : { id, seq }
+          : call;
         duringRead?.set(row.id, row);
         save(old => ({ key, rows: merge(old?.key === key ? old.rows : EMPTY, [row]), failed: old?.key === key && old.failed }));
       },

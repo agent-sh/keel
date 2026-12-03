@@ -9,9 +9,11 @@ import { readsOf } from "../reads.ts";
 import { join } from "node:path";
 import { codeJobState } from "../../tools/jobs.ts";
 
-// Successful calls contribute only their identity and position to a folded program.
-// The other rows carry the original result so the page can explain how each call ended.
-const foldedRow = `CASE WHEN data ->> '$.result.type' = 'tool_result' AND COALESCE(data ->> '$.result.is_error', 0) = 0
+// A folded program needs only a successful call's identity and position. If the program
+// couldn't read a structured field, include its diagnostic. Other outcomes carry the result.
+const foldedRow = `CASE WHEN data ->> '$.structured_error' IS NOT NULL
+  THEN json_object('id', id, 'seq', seq, 'tool', data ->> '$.tool', 'structured_error', data ->> '$.structured_error')
+  WHEN data ->> '$.result.type' = 'tool_result' AND COALESCE(data ->> '$.result.is_error', 0) = 0
   THEN json_object('id', id, 'seq', seq) ELSE data END`;
 
 // What the page keeps of one call's input and result: the model never reads
@@ -39,7 +41,8 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
     // Apply the transcript's policy to complete values before clipping for the page.
     // The recorder's copy is separate from the result the program is about to use.
     const result = c.result && store.redact(sessionId, "tool_result", c.result);
-    const row: CodeCall = { ...c, input: clipInput(store.redact(sessionId, "assistant", c.input)), result: clipResult(result) };
+    const row: CodeCall = { ...c, input: clipInput(store.redact(sessionId, "assistant", c.input)), result: clipResult(result),
+      structured_error: c.structured_error && store.redact(sessionId, "tool_result", c.structured_error) };
     try {
       store.db.query("INSERT INTO code_calls (id, session_id, parent, seq, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data")
         .run(c.id, sessionId, c.parent, c.seq, JSON.stringify(row));

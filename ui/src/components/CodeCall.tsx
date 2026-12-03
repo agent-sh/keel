@@ -3,11 +3,12 @@ import { ToolOutputText } from "./ToolOutputText.tsx";
 import { SavedOutput } from "./SavedOutput.tsx";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ToolResultBlock, ToolUseBlock } from "../../../src/core/types.ts";
-import { detailed, useCodeCalls, useCodeJob, type CodeCall } from "../lib/codemode.ts";
+import { detailed, useCodeCalls, useCodeJob, type CodeCall, type Row } from "../lib/codemode.ts";
 import { marksAgain, marksOf, useMarked } from "../lib/marks.ts";
 import { callHeld, callKey, letGo, useHeld, useLetGoUnseen } from "../lib/held.ts";
 import { useCallsLive } from "../lib/call-live.ts";
 import { callState } from "../lib/work.ts";
+import { setUI } from "../lib/ui.ts";
 import { resultText } from "../lib/tools.ts";
 import { Apart, ToolCall } from "./ToolCall.tsx";
 
@@ -52,16 +53,36 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
   const own = asks && marked.includes(`${use.id} `) ? marksOf(sessionId, use.id).filter((m) => !m.within && m.kind !== "denied") : [];
   const programEnded = !!result && (!job || (!!jobState && jobState !== "running"));
   const ended = (c: CodeCall): ToolResultBlock | undefined => c.result ?? (programEnded ? { type: "tool_result", tool_use_id: c.id, is_error: true, content: "Did not finish: the program ended first." } : undefined);
-  const states = calls.map((c) => callState(ended(c)));
-  // How its calls ended, each said as what it is: failed, denied by the owner, refused.
-  const count = (look: string) => states.filter((s) => s === look).length;
-  const failed = count("error"), denied = count("denied"), refused = count("refused");
+  let failed = 0, denied = 0, refused = 0, unavailable = 0;
+  const must = rows.filter((c) => {
+    if (c.structured_error) unavailable++;
+    else if (detailed(c)) {
+      switch (callState(ended(c))) {
+        case "error": failed++; break;
+        case "denied": denied++; break;
+        case "refused": refused++; break;
+        default: return false;
+      }
+    } else return false;
+    return true;
+  });
   const ends: [string, string][] = [];
   if (failed) ends.push(["fail", `${failed} failed`]);
   if (denied) ends.push(["own", `${denied} denied by you`]);
   if (refused) ends.push(["warn", `${refused} refused`]);
-  const must = calls.filter((c, i) => states[i] === "error" || states[i] === "denied" || states[i] === "refused");
-  const inner = (c: CodeCall, peek: boolean) => <ToolCall key={c.id} use={{ type: "tool_use", id: c.id, name: c.tool, input: c.input }} result={ended(c)} backgroundRunning={jobState === "running"} sessionId={sessionId} cwd={cwd} peek={peek || undefined} auto={peek || undefined} />;
+  if (unavailable) ends.push(["warn", `${unavailable} result${unavailable === 1 ? "" : "s"} unavailable`]);
+  const inner = (c: Row, peek: boolean) => {
+    if (peek && c.structured_error) return (
+      <button key={c.id} type="button" className="k-line-more-open px-1.5 py-1 text-caption break-words text-muted" title="Inspect this tool response" onClick={() => { setUI({ focusCall: { id: c.id } }); setOpen(true); }}>
+        {c.tool} · {c.structured_error}
+      </button>
+    );
+    if (!detailed(c)) return null;
+    return <Fragment key={c.id}>
+      <ToolCall use={{ type: "tool_use", id: c.id, name: c.tool, input: c.input }} result={ended(c)} backgroundRunning={jobState === "running"} sessionId={sessionId} cwd={cwd} peek={peek || undefined} auto={peek || undefined} />
+      {c.structured_error && <p className="px-1.5 text-caption break-words text-muted">{c.structured_error}</p>}
+    </Fragment>;
+  };
   return (
     <Collapsible.Root ref={root} open={open} onOpenChange={setOpen} className="k-tool-call group/tool" data-testid="tool-call" data-call={use.id} data-tool={use.name} data-state={state} data-kind="code" data-auto={picked === null ? "" : undefined} data-marked={own.length ? "" : undefined} data-calls-marked={must.some((c) => marked.includes(`${c.id} `)) ? "" : undefined}>
       <Collapsible.Trigger className="k-line">
@@ -76,7 +97,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
           <Apart />
           {rows.length > 0 && (
             <span className="k-line-count" data-testid="code-call-count">
-              {rows.length} call{rows.length === 1 ? "" : "s"}{ends.map(([tone, text]) => <span key={tone} className="k-line-state" data-tone={tone}>, {text}</span>)}
+              {rows.length} call{rows.length === 1 ? "" : "s"}{ends.map(([tone, text]) => <span key={text} className="k-line-state" data-tone={tone}>, {text}</span>)}
             </span>
           )}
           {(state === "running" || state === "live") && <span className="k-line-run" aria-label="running" />}

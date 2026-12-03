@@ -137,7 +137,7 @@ export function resultText(r: ToolResultBlock): string {
 }
 
 // One call a program made, as the owner's page shows it under the program.
-export type CodeCall = { id: string; parent: string; seq: number; tool: string; input: any; result?: RecordedToolResult; started: number; ended?: number };
+export type CodeCall = { id: string; parent: string; seq: number; tool: string; input: any; result?: RecordedToolResult; structured_error?: string; started: number; ended?: number };
 
 export type CodeRecorder = { start(sessionId: string, c: CodeCall): void; end(sessionId: string, c: CodeCall): void };
 
@@ -215,9 +215,6 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
             r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: `Tool failed: ${message}` };
           }
         }
-        c.result = r;
-        c.ended = Date.now();
-        timed(() => `run_code: storing a call's result (${c.tool})`, () => rec.end(ctx.sessionId, c));
         // A program that already ended reads no answers. (The message is written out on the loop: a long result is a stall
         // of its own, named by its size.)
         // Only publish a value from this call when its visible result survived the hooks intact.
@@ -226,11 +223,17 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         let ok = !r.is_error;
         if (ok && format === "structured" && matched?.value === undefined) {
           ok = false;
-          output = matched?.missing ? "No accessible value at that JSON Pointer in the structured result."
-            : matched ? "The structured result exceeds 1 MiB. Request a smaller field with a JSON Pointer or read the saved output named in the recorded result."
+          const path = pointer ? conceal(pointer, ctx.sessionId) : "";
+          const where = path ? ` at JSON Pointer ${JSON.stringify(path.length <= 160 ? path : path.slice(0, 78) + "…" + path.slice(-78))}` : "";
+          output = matched?.missing ? `No accessible value${where || " at the root of the structured result"}.`
+            : matched ? `The structured result${where} exceeds 1 MiB. Request a smaller field with a JSON Pointer or read the saved output named in the recorded result.`
             : saved ? "The tool result was changed after the call. Its structured value is unavailable."
             : "This call has no accessible structured result. Its text output is recorded with the call.";
+          c.structured_error = output;
         }
+        c.result = r;
+        c.ended = Date.now();
+        timed(() => `run_code: storing a call's result (${c.tool})`, () => rec.end(ctx.sessionId, c));
         timed(() => `run_code: sending a call's result to the program (${c.tool}, ${Math.round(output.length / 1024)} KB)`, () => { try { proc.send({ id: m.call, ok, output }); } catch {} });
       })();
     },
