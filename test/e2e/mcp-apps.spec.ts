@@ -1,9 +1,62 @@
 import { expect, test } from "./isolate.ts";
-import { shoot } from "./shots.ts";
+import { endsAre, SCRIPTED, shoot } from "./shots.ts";
 
 const FIXTURE = `${import.meta.dirname}/fixtures/app-mcp.ts`;
 const STAND_IN = "scripted:stand-in";
 const NAME = "board";
+
+test("an MCP app and its downloadable score sheet survive a transcript reload", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "uses scripted models and a local scoreboard MCP app");
+  const server = `scoreboard${Date.now()}`, tool = `${server}__board`;
+  const added = await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [FIXTURE, "--score-sheet"] } });
+  expect(added.ok()).toBe(true);
+  try {
+    for (const nested of [false, true]) {
+      const model = nested ? "scripted:gpt-stand-in" : STAND_IN;
+      const { session } = await (await request.post("/api/sessions", { data: { model, title: "Team standings" } })).json();
+      const base = `/api/sessions/${session.id}`;
+      try {
+        await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+        await page.goto(`/s/${session.id}`);
+        const invocation = nested
+          ? { name: "run_code", input: { code: `await tools.call(${JSON.stringify(tool)}, {team:"blue"});\nreturn "Standings updated.";` } }
+          : { name: "mcp_call", input: { tool, arguments: { team: "blue" } } };
+        await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([invocation])}`);
+        await page.keyboard.press("Enter");
+        await endsAre(page, 1);
+        for (const reload of [false, true]) {
+          if (reload) await page.reload();
+          if (nested) {
+            const program = page.locator('[data-tool="run_code"]').getByRole("button").first();
+            if (await program.getAttribute("aria-expanded") !== "true") await program.click();
+          }
+          const app = page.getByTestId("mcp-app");
+          await expect(app).toHaveAttribute("data-state", "ready");
+          await expect(app.frameLocator("iframe").locator("#first")).toHaveText("first: blue has 0 points");
+          const call = page.getByTestId("tool-call").filter({ has: page.getByRole("button").filter({ hasText: tool }) }).last();
+          const trigger = call.getByRole("button").first();
+          if (await trigger.getAttribute("aria-expanded") !== "true") await trigger.click();
+          const file = call.getByRole("link", { name: /Download scores\.csv/ });
+          await expect(file).toBeVisible();
+          const download = await request.get((await file.getAttribute("href"))!);
+          expect(download.ok()).toBe(true);
+          expect(await download.text()).toBe("team,points\nblue,0\n");
+        }
+        if (nested) {
+          await shoot(page, "mcp-app-score-sheet");
+          await page.getByTestId("composer").fill("script:find updated scores.csv");
+          await page.keyboard.press("Enter");
+          await endsAre(page, 2);
+          await expect(page.getByTestId("assistant-text").last()).toContainText(/Standings updated\.\s+Not in the request\./);
+        }
+      } finally {
+        await request.delete(base);
+      }
+    }
+  } finally {
+    await request.delete(`/api/mcp/servers/${server}`);
+  }
+});
 
 // Feature: MCP Apps. A tool whose definition names a ui:// page has the page
 // drawn beside its call, in a sandboxed frame under the policy its server

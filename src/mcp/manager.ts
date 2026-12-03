@@ -1628,6 +1628,8 @@ export class McpManager {
     // A tool the owner has not accepted is not sent, however the call was made.
     const held = this.withheld(e, tool);
     if (held) return { content: held, is_error: true };
+    // The definition for this invocation, even if the server relists while it runs.
+    const def = tools?.find((t) => t.name === tool);
     // Keep the same entry and listing across connection setup and (for HTTP)
     // header preparation. Those awaits are still before the request is sent.
     const authorize = ctx.authorizationError ? () => ctx.authorizationError!() ??
@@ -1647,7 +1649,7 @@ export class McpManager {
       if (client.era === "legacy" && client.unnamedRequests) client.drop(`a call of ${shown}__${tool} was ended because of the questions it asked, and the server may still be asking`);
     }, client, readOnly: e ? (e.bundled?.remote ? !!tools?.some((t) => t.name === tool && e.bundled!.remote!.reads(t)) : e.bundled ? e.bundled.reads(tool) : !!e.config.read_tools?.includes(tool)) : false };
     // What a remote server Keel brings takes with a call (its tool's own routing).
-    if (!meta && e?.bundled?.remote?.meta) meta = e.bundled.remote.meta(tools?.find((t) => t.name === tool), ctx.callId);
+    if (!meta && e?.bundled?.remote?.meta) meta = e.bundled.remote.meta(def, ctx.callId);
     if (watch) { watch.call = call; watch.card = card; }
     // What the model is told besides the result: what the server asked that got no answer, and why.
     // The first call since it connected, when the server itself failed it (an error it answered, or a
@@ -1663,7 +1665,7 @@ export class McpManager {
     // A server that keeps the folders it was told is told they changed when this call's session has others.
     client.rootsChange(this.rootsFor(ctx), ctx.sessionId);
     let r: McpCallResult | undefined;
-    const taskSupport = tools?.find((t) => t.name === tool)?.execution?.taskSupport;
+    const taskSupport = def?.execution?.taskSupport;
     // (Again after the owner finished a step a server asked for in its browser: see firstSteps.)
     while (!r) try {
       // On a connection sessions share, whose server has asked a question of its own, the calls of one session at a time
@@ -1709,7 +1711,7 @@ export class McpManager {
       // part of it: what its server says of calling it again is the model's to weigh (src/mcp/hints.ts). A
       // server's error answer and the owner's stop say nothing of the kind.
       const again = err instanceof RpcError || ctx.signal.aborted || call.readOnly ? ""
-        : hintsOf(tools?.find((t) => t.name === tool)?.annotations)?.idempotent
+        : hintsOf(def?.annotations)?.idempotent
           ? " It may have run before it failed. Its server says a second call with the same arguments changes nothing more (idempotentHint)."
           : " It may have run, or run in part, before it failed: check what it did before calling it again.";
       const said = (err as Error).message;
@@ -1718,7 +1720,7 @@ export class McpManager {
     }
     this.callEnded(ctx.sessionId, card);
     // The schema of the tool as it was listed when the call went out (a list that changed meanwhile is the next call's).
-    const declared = tools?.find((t) => t.name === tool)?.outputSchema;
+    const declared = def?.outputSchema;
     const schema = declared && typeof declared === "object" && !Array.isArray(declared) ? declared : undefined;
     if (r.isError) envNote();
     // A proxy's user and password the base passed it are masked in what its text says, as in its stderr and log lines.
@@ -1726,12 +1728,11 @@ export class McpManager {
     app?.raw(r);
     const out = noted(await toOutput(r, ctx, `${shown}__${tool}`, schema));
     // A tool that names an app (src/mcp/apps.ts): its page is read now, once, and kept with this result.
-    const def = tools?.find((t) => t.name === tool);
     // (An app of a remote server Keel brings is not kept: its page is its service's own, and no app of it calls back.)
     const uri = !app && def && !e?.bundled?.remote ? appUriOf(def) : undefined;
     if (uri && e && this.apps) {
       const kept = await this.apps.keep({ server: name, source: binding(sourced(e.config), this.bindKey), shown, tool: def!, uri, input, result: r, ctx }).catch((err) => { this.errors.capture("tool", err, { mcp: name, tool, at: "mcp app", session: ctx.sessionId }); return undefined; });
-      if (kept !== undefined) out.shown = { mcp_app: kept };
+      if (kept !== undefined) out.shown = { ...(typeof out.shown === "object" ? out.shown : {}), mcp_app: kept };
     }
     return out;
   }

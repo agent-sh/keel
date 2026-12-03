@@ -85,7 +85,15 @@ function handle(m: any) {
       return reply({ tools });
     case "tools/call": {
       const a = m.params?.arguments ?? {};
-      if (m.params?.name === "board") return reply({ content: [{ type: "text", text: `${a.team ?? "blue"} has ${points} points` }], structuredContent: { team: a.team ?? "blue", points } });
+      if (m.params?.name === "board") {
+        const team = a.team ?? "blue";
+        const content: unknown[] = [{ type: "text", text: `${team} has ${points} points` }];
+        if (process.argv.includes("--score-sheet")) {
+          const blob = Buffer.from(`team,points\n${team},${points}\n`).toString("base64");
+          content.push({ type: "resource", resource: { uri: "file:///reports/scores.csv", mimeType: "text/csv", blob } });
+        }
+        return reply({ content, structuredContent: { team, points } });
+      }
       if (m.params?.name === "tally") { points++; return reply({ content: [{ type: "text", text: `${a.team ?? "blue"} has ${points} points` }] }); }
       if (m.params?.name === "mute") return reply({ content: [{ type: "text", text: "a quiet page" }] });
       if (m.params?.name === "secret") return reply({ content: [{ type: "text", text: "the secret is 42" }] });
