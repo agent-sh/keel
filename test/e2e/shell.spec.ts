@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "./isolate.ts";
+import { rmdirSync } from "node:fs";
 import { shoot } from "./shots.ts";
 import { ask, create, folder } from "./answering.ts";
 
@@ -26,6 +27,34 @@ const shellObject = (kind: "main" | "session") => `
   }) });`;
 const posted = (page: Page, t: string) => page.evaluate((t) => (window as any).__posted.filter((m: any) => m.t === t), t);
 const tell = (page: Page, detail: unknown) => page.evaluate((d) => void dispatchEvent(new CustomEvent("keel-shell", { detail: d })), detail);
+
+test("shell: New Session uses the detached session's folder even when it is outside the main list", async ({ page, request }) => {
+  test.skip(!(await scripted(request)), "requires the scripted provider");
+  const workspace = folder("detached-project");
+  const source = await create(request, "Detached project", workspace);
+  try {
+    expect((await request.patch(`/api/sessions/${source}`, { data: { archived: true } })).ok()).toBe(true);
+    await page.addInitScript(shellObject("main"));
+    await page.goto("/settings");
+    await expect.poll(async () => (await posted(page, "can")).length).toBeGreaterThan(0);
+    const lookup = page.waitForResponse(r => new URL(r.url()).pathname === `/api/sessions/${source}` && new URL(r.url()).searchParams.get("events") === "0");
+    await tell(page, { command: "new-session", sourceSession: source });
+    expect((await lookup).ok()).toBe(true);
+    await expect(page.getByTestId("workspace-picker")).toHaveAttribute("title", workspace);
+    await expect(page.getByTestId("new-composer")).toBeVisible();
+    await shoot(page, "shell-detached-new-session");
+    await tell(page, { open: "/settings" });
+    await page.waitForURL(u => u.pathname === "/settings");
+    let peerReads = 0;
+    page.on("request", r => { if (new URL(r.url()).pathname.startsWith("/api/fleet/machines/offline/")) peerReads++; });
+    await tell(page, { command: "new-session", sourceSession: `offline--${source}` });
+    await expect(page.getByTestId("workspace-picker")).toHaveAttribute("title", workspace);
+    expect(peerReads).toBe(0);
+  } finally {
+    await request.delete(`/api/sessions/${source}`);
+    rmdirSync(workspace);
+  }
+});
 
 test("shell: the page tells its look, goes where the shell asks without a reload, and asks for a session's own window", async ({ page, request }) => {
   test.skip(!(await scripted(request)), "requires the scripted provider");
@@ -73,19 +102,19 @@ test("shell: the page tells its look, goes where the shell asks without a reload
     // The session on screen, in a window of its own: the page asks the shell for it.
     await tell(page, { open: `/s/${a.id}` });
     await page.waitForURL(new RegExp(`/s/${a.id}$`));
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     await page.getByTestId("palette-input").fill("own window");
     await page.keyboard.press("Enter");
     await expect.poll(() => posted(page, "window")).toEqual([{ t: "window", path: `/s/${a.id}` }]);
     await shoot(page, "shell-01-main");
 
     // The desktop has global shortcuts for apps: the page offers to ask for the app's own, and the app does the asking.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     await page.getByTestId("palette-input").fill("global shortcuts");
     await page.keyboard.press("Enter");
     await expect.poll(() => posted(page, "shortcuts")).toEqual([{ t: "shortcuts" }]);
     // And the key every desktop app has for a new one, which a browser tab cannot take.
-    await page.keyboard.press("Control+n");
+    await page.keyboard.press("ControlOrMeta+n");
     await page.waitForURL((u) => u.pathname === "/");
     expect(await page.evaluate(() => (window as any).__same)).toBe(true);
   } finally {
@@ -109,7 +138,7 @@ test("shell: a session's own window shows that session alone and keeps the main 
     await expect(page.getByTestId("session-header")).toContainText("Shell: alone in its window");
     await expect(page.getByTestId("session-list")).toBeHidden();
     // It asks for no window of its own again, and wrote nothing over the main window's panes.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     await page.getByTestId("palette-input").fill("own window");
     await expect(page.getByText("Open in its own window")).toHaveCount(0);
     await page.keyboard.press("Escape");
@@ -322,7 +351,7 @@ test("shell: a browser tab has no shell", async ({ page, request }) => {
     await page.goto(`/s/${a.id}`);
     await expect(page.getByTestId("transcript")).toBeVisible();
     expect(await page.evaluate(() => "shell" in document.documentElement.dataset)).toBe(false);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     await page.getByTestId("palette-input").fill("own window");
     await expect(page.getByText("Open in its own window")).toHaveCount(0);
     await page.getByTestId("palette-input").fill("global shortcuts");

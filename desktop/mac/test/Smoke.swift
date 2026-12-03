@@ -28,7 +28,11 @@ import WebKit
       """)
     let firstDraft = "document.querySelector('img[alt=\"first-native.png\"]')?.naturalWidth === 2 && !!document.querySelector('button[aria-label=\"Remove first-note.txt\"]')"
     try await wait("both files in the first draft") { try await view.evaluateJavaScript(firstDraft) as? Bool == true }
-    _ = try await view.evaluateJavaScript("window.keelFirstDraftBeforeReload = true")
+    guard let defaultFolder = ProcessInfo.processInfo.environment["KEEL_WORKSPACE"] else { throw failure("Missing test workspace") }
+    _ = try await view.callAsyncJavaScript("""
+      localStorage.setItem('keel.newWorkspace', JSON.stringify(folder));
+      window.keelFirstDraftBeforeReload = true;
+      """, arguments: ["folder": defaultFolder], in: nil, contentWorld: .page)
     view.reload()
     try await wait("both files in the reloaded first draft") {
         (try? await view.evaluateJavaScript("!window.keelFirstDraftBeforeReload && " + firstDraft)) as? Bool == true
@@ -55,12 +59,14 @@ import WebKit
     }
     try await wait("the native Settings window title") { view.window?.title == "Settings - Keel" }
 
+    let workspace = URL(fileURLWithPath: defaultFolder).appendingPathComponent("Focused project")
+    try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
     guard let id = try await view.callAsyncJavaScript("""
       const response = await fetch('/api/sessions', {method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({title:'Window check',model:'scripted:stand-in'})});
+        body:JSON.stringify({title:'Window check',model:'scripted:stand-in', workspace})});
       if (!response.ok) throw Error('Could not create the test session: ' + (await response.text()));
       return (await response.json()).session.id;
-      """, arguments: [:], in: nil, contentWorld: .page) as? String else { throw failure("The test session has no id") }
+      """, arguments: ["workspace": workspace.path], in: nil, contentWorld: .page) as? String else { throw failure("The test session has no id") }
     let path = "/s/\(id)"
     func openPlaces(_ paths: [String]) async throws {
         _ = try await view.callAsyncJavaScript("for (const path of paths) window.keelShell.post({t:'window', path})", arguments: ["paths": paths], in: nil, contentWorld: .page)
@@ -91,6 +97,27 @@ import WebKit
     guard detached().count == 2, !sessionWindow.isMiniaturized,
           try await session.evaluateJavaScript("document.querySelector('[data-testid=composer]').value") as? String == "Still typing",
           let panel = detached().first(where: { $0 !== session }) else { throw failure("Reopening lost the draft, left the window minimized or duplicated the panel") }
+    guard let panelWindow = panel.window, let newItem = menu.item(withTitle: "New Session"),
+          newItem.keyEquivalent == "n", newItem.keyEquivalentModifierMask == .command else { throw failure("Missing Command-N for New Session") }
+    do {
+        let previous = NSWorkspace.shared.frontmostApplication
+        defer {
+            if NSApp.isActive, let previous, previous != .current { previous.activate() }
+        }
+        panelWindow.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        try await wait("keyboard focus in the detached Files panel") { NSApp.keyWindow === panelWindow }
+        guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panelWindow.windowNumber,
+              context: nil, characters: "n", charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45),
+              menu.performKeyEquivalent(with: key) else { throw failure("The File menu did not handle Command-N") }
+    }
+    try await wait("the new session's folder picker") {
+        try await view.evaluateJavaScript("!!document.querySelector('[data-testid=workspace-picker]')?.title") as? Bool == true
+    }
+    let chosen = try await view.evaluateJavaScript("document.querySelector('[data-testid=workspace-picker]').title") as? String
+    guard chosen == workspace.path else { throw failure("New Session from the detached Files panel chose \(chosen ?? "no folder"), expected \(workspace.path)") }
+    guard try await session.evaluateJavaScript("document.querySelector('[data-testid=composer]').value") as? String == "Still typing" else { throw failure("New Session changed the existing draft") }
     _ = try await panel.evaluateJavaScript("document.querySelector('[data-testid=panel-dock-here]').click()")
     try await wait("the panel to dock") { detached().count == 1 }
     try await openPlaces([panelPath])
@@ -142,5 +169,5 @@ import WebKit
           document.querySelector('[data-testid=attached-file]')?.textContent.includes('native-note.txt')
           """)) as? Bool == true
     }
-    print("Native macOS smoke passed: manual import, settings link, window reuse, minimized draft, panel docking, daemon recovery and new and existing session draft restoration")
+    print("Native macOS smoke passed: manual import, settings link, window reuse, minimized draft, New Session from a detached panel, panel docking, daemon recovery and new and existing session draft restoration")
 }

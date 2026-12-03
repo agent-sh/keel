@@ -7,6 +7,7 @@
 import { AppWindow, Keyboard } from "lucide-react";
 import { createElement } from "react";
 import { focusApproval } from "../lib/automation.ts";
+import { newSession } from "../lib/builtins.ts";
 import { registerCommand, runCommand } from "../lib/keys.ts";
 import { pasteKey } from "../lib/paste-key.ts";
 import { broughtHere, hexOf, mayCollect, pathParts, shell, shellSaving, soloWindow, type ShellTold } from "../lib/shell.ts";
@@ -76,6 +77,7 @@ if (host) {
     // The paste keys, which the app took from the engine: the paste goes where the owner is.
     if (detail?.paste) void pasteKey();
     if (detail?.importSessions) runCommand("import-sessions");
+    else if (detail?.command === "new-session" && detail.sourceSession) void newSession(detail.sourceSession);
     else if (detail?.command === "new-session" || detail?.command === "import-sessions") runCommand(detail.command);
     // The text size keys every desktop app has: one scale, the page's own setting.
     if (detail?.scale === "reset") setScale(1);

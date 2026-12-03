@@ -162,13 +162,15 @@ import WebKit
         }
     }
 
+    private func place(of child: (opening: String, window: NSWindow), at base: URL) -> String? {
+        // Until WebKit commits the first navigation, its URL can still be nil.
+        guard let current = (child.window.contentView as? WKWebView)?.url else { return child.opening }
+        return Navigation.place(current, at: base)
+    }
+
     private func sessionWindow(_ path: String) {
         guard let base = daemon?.base, let url = URL(string: path, relativeTo: base)?.absoluteURL else { return }
-        // Until WebKit has committed the first navigation, its URL can still be nil.
-        if let existing = extraWindows.first(where: { entry in
-            guard let current = (entry.window.contentView as? WKWebView)?.url else { return entry.opening == path }
-            return Navigation.place(current, at: base) == path
-        }) {
+        if let existing = extraWindows.first(where: { place(of: $0, at: base) == path }) {
             bringForward(existing.window)
             return
         }
@@ -239,7 +241,15 @@ import WebKit
         view.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('keel-shell', {detail: action}))", arguments: ["action": body], in: nil, in: .page, completionHandler: nil)
     }
     @objc private func settings() { bringForward(); tell(["open": "/settings"]) }
-    @objc private func newSession() { bringForward(); tell(["command": "new-session"]) }
+    @objc private func newSession() {
+        var action = ["command": "new-session"]
+        if let child = extraWindows.first(where: { $0.window === NSApp.keyWindow }),
+           let base = daemon?.base, let path = place(of: child, at: base), path.hasPrefix("/s/") {
+            action["sourceSession"] = String(path.dropFirst(3).prefix { $0 != "?" })
+        }
+        bringForward()
+        tell(action)
+    }
     @objc private func importSessions() { bringForward(); tell(["command": "import-sessions"]) }
 
     private func menus() {

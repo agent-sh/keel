@@ -11,7 +11,9 @@ import { shell } from "./shell.ts";
 import { DESK_QUERY } from "./phone.ts";
 import { getSafetyModes, safety } from "./safety.ts";
 import { archive } from "./sessops.ts";
-import { actions, getState, reportError, ensureModels } from "./store.ts";
+import { actions, api, getState, reportError, ensureModels } from "./store.ts";
+import { splitId } from "./fleet-ids.ts";
+import type { Session } from "../../../src/core/types.ts";
 import { leafOf, lineage } from "../../../src/core/tree.ts";
 import { getUI, navigate, notePick, savePref, setScale, setTheme, setUI, stepScale, type ThemePref } from "./ui.ts";
 import { resolveModelArg } from "./picker.ts";
@@ -43,8 +45,21 @@ const newIn = (ws?: string) => {
 // A new session starts where the owner is working: in the folder of the session on
 // screen. Not from a session on another machine (its folder is not one of this
 // machine's) or one whose folder is gone; from the start page the folder chosen there stays.
-export const newSession = () => {
-  const s = current();
+let newSessionRequest = 0;
+export const newSession = async (source?: string) => {
+  const request = ++newSessionRequest;
+  const route = getUI().route;
+  let s = source ? getState().sessions[source] : current();
+  if (source && !s && !splitId(source)) {
+    // A detached child or archived session may be outside the main window's list.
+    try {
+      const { session } = await api<{ session: Session }>(`/api/sessions/${encodeURIComponent(source)}?events=0`);
+      s = getState().sessions[source] ?? session;
+    } catch (error) {
+      if ((error as { status?: number }).status !== 404) reportError(error, { at: "new session folder", id: source });
+    }
+    if (request !== newSessionRequest || getUI().route !== route) return;
+  }
   newIn(s && !s.machine && !s.workspace_gone ? s.workspace : undefined);
 };
 // The last turn's reply on the branch on screen (a previewed one included),
@@ -114,7 +129,7 @@ registerCommand(
   { id: "palette", label: "Search sessions and commands", group: "General", keys: "mod+k", inInput: true, over: () => getUI().palette, run: () => setUI({ palette: !getUI().palette }) },
   { id: "shortcuts", label: "Keyboard shortcuts", group: "General", keys: "mod+/", inInput: true, over: () => getUI().shortcuts, run: () => setUI({ shortcuts: !getUI().shortcuts }) },
   // (In the desktop app the key every app has for it: a browser tab cannot take that one.)
-  { id: "new-session", label: "New session", group: "Sessions", keys: shell ? "mod+n mod+shift+o" : "mod+shift+o", inInput: true, words: "start create", run: newSession },
+  { id: "new-session", label: "New session", group: "Sessions", keys: shell ? "mod+n mod+shift+o" : "mod+shift+o", inInput: true, words: "start create", run: () => newSession() },
   { id: "new-here", label: "New session in this folder", group: "Sessions", words: "clear fresh", when: () => !!current(), run: () => newIn(current()!.workspace) },
   { id: "next-session", label: "Next session", group: "Sessions", keys: "mod+shift+]", inInput: true, run: () => step(1) },
   { id: "prev-session", label: "Previous session", group: "Sessions", keys: "mod+shift+[", inInput: true, run: () => step(-1) },
@@ -191,7 +206,7 @@ slash.add(
     },
   },
   { id: "clear", label: "Start fresh in this folder", run: (_a, { session }) => newIn(session?.workspace) },
-  { id: "new", label: "New session", run: newSession },
+  { id: "new", label: "New session", run: () => newSession() },
   { id: "rename", label: "Rename this session", hint: "<title>", when: ({ session }) => !!session, run: (arg, { session }) => { if (session && arg) return actions.patch(session.id, { title: arg }).then(() => {}); } },
   { id: "archive", label: "Archive this session", when: ({ session }) => !!session, run: (_a, { session }) => { actions.patch(session!.id, { archived: true }).catch(reportError); navigate({ name: "new" }); } },
   { id: "stop", label: "Stop the turn", when: ({ session }) => session?.phase === "working", run: (_a, { session }) => actions.interrupt(session!.id).then(() => {}) },
