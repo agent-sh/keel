@@ -75,7 +75,8 @@ if (host) {
     if (detail?.reloaded === "stopped") setUI({ shellNote: "This window stopped and was loaded again. It may have run out of memory. Your sessions went on in Keel." });
     // The paste keys, which the app took from the engine: the paste goes where the owner is.
     if (detail?.paste) void pasteKey();
-    if (detail?.command === "new-session" || detail?.command === "import-sessions") runCommand(detail.command);
+    if (detail?.importSessions) runCommand("import-sessions");
+    else if (detail?.command === "new-session" || detail?.command === "import-sessions") runCommand(detail.command);
     // The text size keys every desktop app has: one scale, the page's own setting.
     if (detail?.scale === "reset") setScale(1);
     else if (detail?.scale) stepScale(detail.scale === "up" ? 1 : -1);
