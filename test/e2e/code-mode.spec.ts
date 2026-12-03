@@ -10,6 +10,55 @@ async function openProgram(page: Page) {
   return row.getByTestId("code-calls");
 }
 
+test("a folded program loads its successful reads when opened", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses the scripted Claude profile to read eight instrument files");
+  const workspace = mkdtempSync(info.outputPath() + "-history-");
+  const marker = "instrument reading in the saved output";
+  const observations = Array.from({ length: 240 }, (_, i) => `${i} ${marker} ${"x".repeat(120)}`).join("\n");
+  try {
+    for (let i = 0; i < 8; i++) writeFileSync(join(workspace, `observation-${i}.txt`), observations);
+    const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Instrument readings" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+      await page.goto(`/s/${session.id}`);
+      const code = [
+        `const folder = ${JSON.stringify(workspace)};`,
+        'for (let i = 0; i < 8; i++) await tools.Read({file_path: `${folder}/observation-${i}.txt`});',
+        'return "finished";',
+      ].join("\n");
+      await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+      await page.keyboard.press("Enter");
+      await endsAre(page, 1);
+      const historyPath = `${base}/code-calls`;
+      const views: (string | null)[] = [];
+      page.on("request", r => {
+        const url = new URL(r.url());
+        if (url.pathname === historyPath) views.push(url.searchParams.get("view"));
+      });
+      const history = page.waitForResponse(r => new URL(r.url()).pathname === historyPath);
+      await page.reload();
+      const program = page.locator('[data-testid="tool-call"][data-tool="run_code"]');
+      await expect(program.getByTestId("code-call-count")).toHaveText("8 calls");
+      await expect(program.getByRole("button").first()).toHaveAttribute("aria-expanded", "false");
+      const response = await history;
+      const folded = await response.body();
+      const whole = await (await request.get(`${base}/code-calls?parent=${encodeURIComponent((await program.getAttribute("data-call"))!)}`)).body();
+      console.log(`Code Mode history body: ${folded.length} bytes folded, ${whole.length} bytes in full.`);
+      expect(whole.toString()).toContain(marker);
+      expect(folded.length).toBeLessThan(whole.length / 20);
+      expect(folded.toString()).not.toContain(marker);
+      expect(views.length).toBeGreaterThan(0);
+      expect(views.every(view => view === "summary")).toBe(true);
+      const inner = (await openProgram(page)).getByTestId("tool-call");
+      await expect(inner).toHaveCount(8);
+      await inner.first().getByRole("button").first().click();
+      await expect(inner.first()).toContainText(marker);
+      await shoot(page, "code-mode-saved-read");
+    } finally { await request.delete(base); }
+  } finally { rmSync(workspace, { recursive: true, force: true }); }
+});
+
 test("Grok searches the session catalog inside Code Mode and calls its result", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses the scripted Grok profile and a local MCP server");
   const workspace = mkdtempSync(info.outputPath() + "-search-");

@@ -5,8 +5,12 @@ import { registerHooks } from "../../engine/hooks.ts";
 import { registerShared } from "../../tools/registry.ts";
 import { RUN_CODE, runCodeTool, type CodeCall } from "../../tools/codemode.ts";
 import type { Deps, RouteModule } from "../app.ts";
+import { readsOf } from "../reads.ts";
 
-const json = (data: unknown, status = 200) => Response.json(data, { status });
+// Successful calls contribute only their identity and position to a folded program.
+// The other rows carry the original result so the page can explain how each call ended.
+const foldedRow = `CASE WHEN data ->> '$.result.type' = 'tool_result' AND COALESCE(data ->> '$.result.is_error', 0) = 0
+  THEN json_object('id', id, 'seq', seq) ELSE data END`;
 
 // What the page keeps of one call's input and result: the model never reads
 // these rows, the owner does, so a long read is cut for the page only.
@@ -50,12 +54,15 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
 
   return {
     "/api/sessions/:id/code-calls": {
-      GET: (req: any) => {
-        const parent = new URL(req.url).searchParams.get("parent");
-        const rows = parent
-          ? store.db.query<{ data: string }, [string, string]>("SELECT data FROM code_calls WHERE session_id = ? AND parent = ? ORDER BY seq").all(req.params.id, parent)
-          : store.db.query<{ data: string }, [string]>("SELECT data FROM code_calls WHERE session_id = ? ORDER BY parent, seq").all(req.params.id);
-        return json({ calls: rows.map((r) => JSON.parse(r.data)) });
+      GET: async (req: any) => {
+        const query = new URL(req.url).searchParams;
+        const parent = query.get("parent");
+        const row = query.get("view") === "summary" ? foldedRow : "data";
+        const match = parent ? "session_id = ? AND parent = ?" : "session_id = ?";
+        const rows = await readsOf(store).sql<{ data: string }>(`SELECT ${row} AS data FROM code_calls WHERE ${match} ORDER BY parent, seq`,
+          parent ? [req.params.id, parent] : [req.params.id]);
+        // Each row was already encoded on write. Keep the stored JSON intact on the way to the page.
+        return new Response(`{"calls":[${rows.map(r => r.data).join(",")}]}`, { headers: { "content-type": "application/json" } });
       },
     },
   };

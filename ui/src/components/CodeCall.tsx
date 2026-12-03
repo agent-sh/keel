@@ -1,8 +1,7 @@
 import { Collapsible } from "@base-ui/react/collapsible";
-import { Braces } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ToolResultBlock, ToolUseBlock } from "../../../src/core/types.ts";
-import { useCodeCalls, type CodeCall } from "../lib/codemode.ts";
+import { detailed, useCodeCalls, type CodeCall } from "../lib/codemode.ts";
 import { marksAgain, marksOf, useMarked } from "../lib/marks.ts";
 import { callHeld, callKey, letGo, useHeld, useLetGoUnseen } from "../lib/held.ts";
 import { useCallsLive } from "../lib/call-live.ts";
@@ -20,7 +19,6 @@ const PEEK = 3;
 // of its own; opened, it shows its code, every call it made and what it printed, the only part the
 // model read.
 export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
-  const calls = useCodeCalls(live ? undefined : sessionId, use.id);
   const code = String((use.input as any)?.code ?? "");
   const out = resultText(result);
   const state = live ? "live" : !result ? "running" : result.is_error ? "error" : "ok";
@@ -32,11 +30,13 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
   const held = callHeld(use.id, !result && !live);
   const setOpen = (to: boolean) => { pick(to); if (!to) letGo(callKey(use.id)); };
   const open = picked ?? ((!result && !live) || held);
+  const { rows, failed: historyFailed, retry } = useCodeCalls(live ? undefined : sessionId, use.id, open);
+  const calls = useMemo(() => rows.filter(detailed), [rows]);
   const root = useRef<HTMLDivElement>(null);
   useLetGoUnseen(root, callKey(use.id), held);
   const firstLine = code.split("\n").find((l) => l.trim() && !l.trim().startsWith("//"))?.trim() ?? "";
   // What the policy says of the calls it made is asked for as they come.
-  useEffect(() => { if (sessionId && event && calls.length) marksAgain(sessionId, event); }, [sessionId, event, calls.length]);
+  useEffect(() => { if (sessionId && event && rows.length) marksAgain(sessionId, event); }, [sessionId, event, rows.length]);
   const marked = useMarked(sessionId, useMemo(() => [use, ...calls], [use, calls]));
   // Its own marks stand on its line while it asks the owner (its approval card is open), as a call's do;
   // a program that ran without asking says nothing of them.
@@ -65,9 +65,9 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
         </span>
         <span className="k-line-end">
           <Apart />
-          {calls.length > 0 && (
+          {rows.length > 0 && (
             <span className="k-line-count" data-testid="code-call-count">
-              {calls.length} call{calls.length === 1 ? "" : "s"}{ends.map(([tone, text]) => <span key={tone} className="k-line-state" data-tone={tone}>, {text}</span>)}
+              {rows.length} call{rows.length === 1 ? "" : "s"}{ends.map(([tone, text]) => <span key={tone} className="k-line-state" data-tone={tone}>, {text}</span>)}
             </span>
           )}
           {(state === "running" || state === "live") && <span className="k-line-run" aria-label="running" />}
@@ -82,6 +82,8 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
       )}
       <Collapsible.Panel className="k-tool-panel overflow-hidden">
         <pre className="m-2.5 max-h-72 overflow-auto rounded-md border border-line bg-code p-2.5 font-mono text-caption leading-[1.55] whitespace-pre-wrap break-all text-fg" data-testid="code-source">{code}</pre>
+        {historyFailed && <button type="button" className="k-line-more k-line-more-open" onClick={retry}>Couldn’t load tool calls. Retry</button>}
+        {!historyFailed && rows.length > calls.length && <div role="status" className="mx-2.5 text-caption text-muted">Loading tool calls…</div>}
         {calls.length > 0 && (
           <div className="k-quote mx-2.5 flex flex-col gap-1.5" data-testid="code-calls">
             {calls.map((c) => inner(c, false))}
