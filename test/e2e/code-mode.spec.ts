@@ -80,12 +80,15 @@ test("Code Mode keeps downloadable tool files in the transcript after reload", a
     try {
       await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
       let liveFiles: string[] = [];
-      page.on("websocket", ws => ws.on("framereceived", ({ payload }) => {
-        const f = JSON.parse(String(payload));
-        if (f.t === "feature" && f.name === "code_call" && f.session_id === session.id && f.data.tool === name && f.data.ended) {
-          liveFiles = f.data.result.shown?.files?.map((file: { name: string }) => file.name) ?? [];
-        }
-      }));
+      page.on("websocket", ws => {
+        if (new URL(ws.url()).pathname !== "/ws") return;
+        ws.on("framereceived", ({ payload }) => {
+          const f = JSON.parse(String(payload));
+          if (f.t === "feature" && f.name === "code_call" && f.session_id === session.id && f.data.tool === name && f.data.ended) {
+            liveFiles = f.data.result.shown?.files?.map((file: { name: string }) => file.name) ?? [];
+          }
+        });
+      });
       await page.goto(`/s/${session.id}`);
       const code = `await tools.call(${JSON.stringify(name)}, {});\nreturn "Report collected.";`;
       await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);

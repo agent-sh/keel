@@ -511,7 +511,13 @@ function shared(list: Src[]): string[] {
     }
     // (A button that reads as a chip and says its state in words is pressed, not switched: it carries no thumb.)
     for (const m of src.matchAll(/(?<![[\w-])role=["']switch["']|<Switch\.Root\b/g)) { const t = tag(src, m.index! + 1); if (!/\bk-switch\b/.test(t) && !/data-testid="start-in-worktree"/.test(t)) out.push(at(s, lineOf(src, m.index!), "a switch without k-switch")); }
-    if (!rail.has(s.file)) for (const m of src.matchAll(/(?<![[\w-])aria-current=/g)) if (!/\bk-picked\b/.test(tag(src, m.index!))) out.push(at(s, lineOf(src, m.index!), "a current row without k-picked"));
+    if (!rail.has(s.file)) for (const m of src.matchAll(/(?<![[\w-])aria-current=/g)) {
+      const element = tag(src, m.index!);
+      // A button navigating a controlled region shows the current scroll location.
+      const scrollButton = /^<button\b/.test(element) && /\baria-controls=/.test(element)
+        && /\baria-current=\{[^}]*\?\s*["']location["']\s*:\s*undefined\}/.test(element);
+      if (!scrollButton && !/\bk-picked\b/.test(element)) out.push(at(s, lineOf(src, m.index!), "a current row without k-picked"));
+    }
   }
   return out;
 }
@@ -932,6 +938,7 @@ test("each check refuses what it is for", () => {
   expect(shared(tsx('<h3 className="mt-2 text-micro font-medium uppercase tracking-wide text-faint">Tools</h3>'))).toHaveLength(1);
   expect(shared(tsx('<button role="switch" aria-checked={on} className="relative h-5 w-9 rounded-full" />'))).toHaveLength(1);
   expect(shared(tsx('<button aria-current={on ? "true" : undefined} className={cn("flex", on && "bg-hover")} />'))).toHaveLength(1);
+  expect(shared(tsx('<button aria-controls={id} aria-current={on ? "location" : undefined} />'))).toEqual([]);
   // A state word written out: a label, a line that leads with one, a retired word, a count in a state surface.
   expect(stateLiterals(tsx('const LABEL = { running: "Running", waiting: "Waiting" };'))).toHaveLength(2);
   expect(stateLiterals(tsx('<span>Asks you</span>\n<b title="Needs you" />\nconst t = `Failed: ${why}`;'))).toHaveLength(3);

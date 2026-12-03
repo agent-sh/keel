@@ -50,7 +50,8 @@ test("a running command moves behind its call from the card, the key and the ter
   await expect(control).toBeVisible();
   // Its key is in its tooltip: no key caps stand beside a running command. With nothing printed yet it is one quiet
   // line, not an empty box.
-  await expect(control).toHaveAttribute("title", /\(Ctrl Alt B\)$/);
+  const macKeys = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+  await expect(control).toHaveAttribute("title", macKeys ? /\(⌃ ⌥ B\)$/ : /\(Ctrl Alt B\)$/);
   await expect(card.getByTestId("move-keys")).toHaveCount(0);
   const silent = card.getByTestId("live-output");
   await expect(silent).toHaveText("No output yet");
