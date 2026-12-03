@@ -91,7 +91,7 @@ export const declareAsksOwner = (...names: string[]) => { for (const n of names)
 export const asksOwner = (name: string) => ownerAsking.has(name) || [...byFamily.values(), shared].some((l) => l.some((t) => t.name === name && t.asksOwner));
 
 // The provider-neutral way to deferred tools, replaced by ToolSearch where tools load natively.
-const SEARCH_PAIR = new Set(["search_tools", "mcp_call"]);
+const SEARCH_PAIR = new Set(["search_tools", "search_tool", "mcp_call"]);
 
 // The stand-in build of the upgrade e2e (src/core/build.ts): its tools as that build would have them.
 const asBuilt = (list: Tool[]): Tool[] => {

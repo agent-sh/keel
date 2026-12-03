@@ -88,7 +88,7 @@ export async function unknownToolHint(name: string, tools: Tool[], session?: str
   const search = tools.find((x) => x.search || x.name === TOOL_SEARCH)?.name;
   if (t && call) return ` It is ${t.mcp ? `the tool ${t.name} of the MCP server ${t.server}` : `the tool ${t.qualified}`}, which is not loaded as a tool of its own here: run it with mcp_call {"tool": "${t.qualified}", "arguments": {...}}.`;
   if (t && search) return ` Load it first with ${search} "select:${nativeName(t)}", then call it by that name.`;
-  if (name.startsWith("mcp__")) return call ? " No connected MCP server offers it: find MCP tools with search_tools and run them with mcp_call." : search ? ` No connected MCP server offers it: find MCP tools with ${search}.` : "";
+  if (name.startsWith("mcp__")) return call ? ` No connected MCP server offers it: find MCP tools with ${tools.some((x) => x.name === "search_tool") ? "search_tool" : "search_tools"} and run them with mcp_call.` : search ? ` No connected MCP server offers it: find MCP tools with ${search}.` : "";
   return "";
 }
 

@@ -1,7 +1,59 @@
 import { expect, test } from "./isolate.ts";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
+
+test("Grok searches the session catalog inside Code Mode and calls its result", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses the scripted Grok profile and a local MCP server");
+  const workspace = mkdtempSync(info.outputPath() + "-search-");
+  const server = `arithmetic${Date.now()}`;
+  const name = `${server}__add`;
+  try {
+    expect((await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--large-schema"] } })).ok()).toBe(true);
+    const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:grok-stand-in", workspace, title: "Grok tool discovery" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      expect((await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } })).ok()).toBe(true);
+      await page.goto(`/s/${session.id}`);
+      const profile = await (await request.get(`${base}/profile`)).json();
+      expect(profile.eager_tools).toContain("search_tool");
+      expect(profile.eager_tools).not.toContain("search_tools");
+      const send = async (code: string, count: number) => {
+        await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+        await page.keyboard.press("Enter");
+        await expect(page.getByTestId("turn-end")).toHaveCount(count, { timeout: 30_000 });
+        const events = (await (await request.get(base)).json()).events;
+        const result = events.filter((e: any) => e.kind === "tool_result").at(-1).data.results[0];
+        expect(result.is_error, String(result.content)).toBeFalsy();
+        return result.content as string;
+      };
+      const search = `const find = async (query, limit) => JSON.parse(await tools.search_tool({query, limit}));`;
+      const code = [search,
+        `if ((await find(${JSON.stringify(name)}, 0)).results.length) throw Error("zero limit returned tools");`,
+        `const page = await find(${JSON.stringify(name)}, 1);`,
+        `const [hit] = page.results[0].tools;`,
+        `if (!["ready", "partial"].includes(page.status) || page.total_hidden_tools < 2 || page.results[0].server !== "${server}") throw Error("Wrong catalog metadata");`,
+        `if (hit.tool_name !== ${JSON.stringify(name)} || !hit.input_schema.required.includes("a")) throw Error("Wrong name or schema");`,
+        `return await tools[hit.tool_name]({a: 17, b: 25});`,
+      ].join("\n");
+      const answer = await send(code, 1);
+      expect(answer.trim()).toBe("42");
+      await expect(page.getByTestId("code-calls").locator('[data-tool="search_tool"]').first()).toContainText(name);
+      await shoot(page, "grok-search-tool");
+      const wide = await send([search, `const p = await find("select:${name},${server}__large", null);`,
+        `if (!p.results.some(g => g.tools.some(t => t.tool_name === "${name}"))) throw Error("Small result lost");`,
+        `return p.result_file;`].join("\n"), 2);
+      const saved = JSON.parse(readFileSync(wide.trim(), "utf8"));
+      const large = saved.results.find((g: any) => g.server === server).tools.find((t: any) => t.tool_name === `${server}__large`);
+      expect(large.input_schema.properties.input.description.length).toBeGreaterThan(30_000);
+      expect((await request.post(`${base}/mcp/${server}/off`, { data: { off: true } })).ok()).toBe(true);
+      expect((await send(`${search}\nreturn (await find("select:${name}", null)).results.length;`, 3)).trim()).toBe("0");
+    } finally { await request.delete(base); }
+  } finally {
+    await request.delete(`/api/mcp/servers/${server}`);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
 
 test("code mode dispatches each MCP call once under the session's tool profile", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "needs scripted families on both native and compatibility tool routes");

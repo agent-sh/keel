@@ -15,6 +15,16 @@ export const OUTPUT_CAP = 30_000;
 // tenth between the two as room, as it always did).
 export async function spill(text: string, dir: string, label: string, cap = OUTPUT_CAP, head = 0.6): Promise<string> {
   if (text.length <= cap) return text;
+  const saved = await saveSpill(text, dir, label);
+  text = saved.text;
+  const [a, b] = cut(cap, head);
+  const start = text.slice(0, a), end = text.slice(-b);
+  const lines = text.split("\n").length;
+  return `${start}\n\n[... ${text.length - start.length - end.length} chars cut; full output (${lines} lines) saved to ${saved.path} ...]\n\n${end}`;
+}
+
+// Structured tools keep the same full result on disk and can return valid JSON inline.
+export async function saveSpill(text: string, dir: string, label: string) {
   mkdirSync(dir, { recursive: true });
   // The file keeps placeholders, as the stored result does.
   text = conceal(text);
@@ -30,10 +40,7 @@ export async function spill(text: string, dir: string, label: string, cap = OUTP
       if ((e as NodeJS.ErrnoException).code !== "EEXIST" || n >= 8) throw e;
     }
   }
-  const [a, b] = cut(cap, head);
-  const start = text.slice(0, a), end = text.slice(-b);
-  const lines = text.split("\n").length;
-  return `${start}\n\n[... ${text.length - start.length - end.length} chars cut; full output (${lines} lines) saved to ${path} ...]\n\n${end}`;
+  return { path, text };
 }
 
 // The characters kept from the start and from the end of a result cut to `cap`.

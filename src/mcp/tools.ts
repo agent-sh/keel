@@ -1,11 +1,10 @@
-// search_tools and mcp_call: the two eager tools that reach every deferred
-// tool (MCP servers' tools, built-ins under "web" and "mcp"). A search returns
-// one line per hit and the schema only for the hits shown, so finding a tool
-// costs a few hundred tokens instead of every server's schemas on every request.
+// The eager search tool and mcp_call reach MCP servers and deferred built-ins.
+// Only the schemas a search finds enter its result. Grok receives grouped JSON.
 import { registerHooks } from "../engine/hooks.ts";
 import { catalogSources, catalogTools, judgedOf, registerCatalog, toolScorer, stale, surfaced, turnedOff, unavailableNote, type CatalogTool, type Judged } from "../tools/catalog.ts";
 export { score } from "../tools/catalog.ts";
 import { registerShared } from "../tools/registry.ts";
+import { OUTPUT_CAP, saveSpill } from "../tools/spill.ts";
 import { fail, ok, type Tool } from "../tools/types.ts";
 import { resourceText, type McpManager } from "./manager.ts";
 
@@ -19,8 +18,21 @@ function compactSchema(s: Record<string, unknown>) {
   return JSON.stringify(rest);
 }
 
+function searchHits(all: CatalogTool[], query: string) {
+  if (query.startsWith("select:")) {
+    return query.slice(7).split(",").flatMap((name) => {
+      const tool = byName(all, name.trim());
+      return tool ? [{ tool, score: 1000 }] : [];
+    });
+  }
+  const score = toolScorer(query);
+  return all.map((tool) => ({ tool, score: score(tool) })).filter((h) => h.score > 0)
+    .sort((a, b) => b.score - a.score || a.tool.qualified.localeCompare(b.tool.qualified));
+}
+
 const SearchTools: Tool = {
   name: "search_tools",
+  families: ["claude", "gpt", "gemini", "other"],
   readOnly: true,
   description:
     "Find tools that are not loaded yet: MCP servers' tools and built-ins (web fetch and search, MCP resources and prompts). " +
@@ -50,24 +62,57 @@ const SearchTools: Tool = {
       const lines = [...by].sort().map(([s, n]) => `${s}: ${n} tool${n > 1 ? "s" : ""}`);
       return ok(`${all.length} tools on ${by.size} servers:\n${lines.join("\n")}${note}\nSearch with words to see tools and schemas.`);
     }
-    let hits: CatalogTool[];
-    if (query.startsWith("select:")) {
-      const want = query.slice(7).split(",").map((s) => s.trim()).filter(Boolean);
-      hits = want.map((w) => byName(all, w)).filter(Boolean) as CatalogTool[];
-    } else {
-      const score = toolScorer(query);
-      hits = all
-        .map((t) => ({ t, s: score(t) }))
-        .filter((x) => x.s > 0)
-        .sort((a, b) => b.s - a.s || a.t.qualified.localeCompare(b.t.qualified))
-        .map((x) => x.t);
-    }
-    const page = hits.slice(offset, offset + limit);
+    const hits = searchHits(all, query);
+    const page = hits.slice(offset, offset + limit).map((h) => h.tool);
     surfaced(page, ctx?.sessionId);
     if (!page.length) return ok(`No tool matches "${query}"${offset ? ` at offset ${offset}` : ""} among ${all.length}.${note}`);
     const more = hits.length > offset + limit ? `\n${hits.length - offset - limit} more: search again with offset ${offset + limit}.` : "";
     const body = page.map((t) => `${t.qualified}: ${oneLine(t.description)}\n  input: ${compactSchema(t.input_schema)}`).join("\n");
     return ok(`${page.length} of ${hits.length} matching tools. Run one with mcp_call {"tool": "<name>", "arguments": {...}}.\n\n${body}${more}${note}`);
+  },
+};
+
+// Grok Build 1.0.97 returns JSON grouped by server. A program can use tool_name
+// directly, including when a single query returns tools from several servers.
+const GrokSearch: Tool = {
+  name: "search_tool", families: ["grok"], readOnly: true, resultCap: OUTPUT_CAP,
+  description: "Find deferred tools by keyword or select:<names>. Returns JSON with matching tool_name and input_schema grouped by server. Call a hit with mcp_call, or tools[hit.tool_name](args) in run_code. Partial status means servers are still connecting.",
+  input_schema: {
+    type: "object", required: ["query"], properties: {
+      query: { type: "string", description: "Keywords for the server and action, or select:<names>." },
+      limit: { type: ["integer", "null"], minimum: 0, maximum: 255, default: 5 },
+    },
+  },
+  async run(input, ctx) {
+    const query = String(input.query).trim();
+    const limit = Number(input.limit ?? 5);
+    if (!Number.isInteger(limit) || limit < 0 || limit > 255) return fail("limit must be a whole number from 0 to 255.");
+    const all = (await catalogTools(ctx.sessionId)).filter((t) => !t.hidden);
+    const hits = query && limit ? searchHits(all, query).slice(0, limit) : [];
+    const pending = catalogSources(ctx.sessionId).flatMap((s) => s.pending?.() ?? []);
+    const note = [pending.length ? `Still connecting: ${pending.join(", ")}.` : "", unavailableNote(ctx.sessionId)].filter(Boolean).join(" ") || null;
+    const keys = { total_hidden_tools: all.length, status: pending.length ? "partial" : "ready" };
+    const rows = hits.map(({ tool, score }) => ({
+      server: tool.server, hit: { tool_name: tool.qualified, description: tool.description, score, input_schema: tool.input_schema },
+    }));
+    const encode = (items: typeof rows, note: string | null, result_file?: string) => JSON.stringify({
+      results: [...Map.groupBy(items, (r) => r.server)].map(([server, group]) => ({ server, tools: group.map((r) => r.hit) })),
+      ...keys, note, result_file,
+    });
+    const full = encode(rows, note);
+    surfaced(hits.map((h) => h.tool), ctx.sessionId);
+    if (full.length <= OUTPUT_CAP) return ok(full);
+    const saved = await saveSpill(full, ctx.spillDir, "search_tool");
+    const overflow = `${note ? oneLine(note, 1000) + " " : ""}Full search results are in result_file.`;
+    let room = OUTPUT_CAP - encode([], overflow, saved.path).length;
+    const inline = rows.filter(({ server, hit }) => {
+      // Charging the server wrapper for every hit is an upper bound even for escaped names.
+      const chars = JSON.stringify({ server, tools: [hit] }).length + 1;
+      if (chars > room) return false;
+      room -= chars;
+      return true;
+    });
+    return ok(encode(inline, overflow, saved.path));
   },
 };
 
@@ -84,7 +129,7 @@ function unknownTool(name: string, all: CatalogTool[], session?: string): string
   const near = all.map((x) => ({ x, s: score(x) })).filter((h) => h.s > 0).sort((a, b) => b.s - a.s).slice(0, 3);
   const pending = catalogSources(session).flatMap((s) => s.pending?.() ?? []);
   const down = unavailableNote(session);
-  return `No tool named ${name}.${near.length ? ` Closest: ${near.map((h) => h.x.qualified).join(", ")}.` : ""}${pending.length ? ` Still connecting: ${pending.join(", ")}; search again shortly.` : ""}${down ? ` ${down}` : ""} Find tools with search_tools.`;
+  return `No tool named ${name}.${near.length ? ` Closest: ${near.map((h) => h.x.qualified).join(", ")}.` : ""}${pending.length ? ` Still connecting: ${pending.join(", ")}; search again shortly.` : ""}${down ? ` ${down}` : ""} Use your tool search to find the name.`;
 }
 
 // What the gate judged for a call: if the server is reloaded while the card
@@ -107,11 +152,11 @@ const McpCall: Tool = {
     // run, the server may know it.
     return { name, readOnly: false, input: args, cls: { kind: "refused" as const, why: unknownTool(name, all, session) } };
   },
-  description: "Run a tool found with search_tools, by its full name (server__tool), with its arguments as an object.",
+  description: "Run a discovered tool by its full name (server__tool), with its arguments as an object.",
   input_schema: {
     type: "object",
     properties: {
-      tool: { type: "string", description: "Full tool name from search_tools, e.g. github__create_issue" },
+      tool: { type: "string", description: "Full tool name from your search, e.g. github__create_issue" },
       arguments: { type: "object", description: "The tool's arguments, per its input schema" },
     },
     required: ["tool"],
@@ -191,7 +236,7 @@ function builtins(m: McpManager): CatalogTool[] {
 const FIRST_CONNECT_WAIT_MS = 10_000;
 
 export function installMcpTools(m: McpManager) {
-  registerShared(SearchTools, McpCall);
+  registerShared(SearchTools, GrokSearch, McpCall);
   registerCatalog({ name: "mcp", tools: async () => builtins(m) });
   // One frozen line per session so the model knows the servers exist.
   registerHooks({
@@ -201,7 +246,7 @@ export function installMcpTools(m: McpManager) {
       const lines = s.map((x) => `- ${x.name}${x.same_as ? `: same as ${x.same_as}` : x.instructions ? `: ${oneLine(x.instructions, 200)}` : ""}`);
       return {
         name: "MCP servers are connected", data: lines.join("\n"),
-        text: s.length ? `MCP servers are connected; their tools are deferred: load them with your tool search tool (ToolSearch, or search_tools and mcp_call):\n${lines.join("\n")}` : "",
+        text: s.length ? `MCP servers are connected; find their deferred tools with the tool search offered in this session:\n${lines.join("\n")}` : "",
       };
     },
   });

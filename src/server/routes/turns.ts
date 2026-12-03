@@ -209,7 +209,7 @@ export const turnRoutes: RouteModule = (deps) => {
           system: { tokens: tokens("system"), blocks: rows.flatMap((r, i) => (r.section === "system" ? [{ key: r.key, label: r.label, tokens: sized[i]! }] : [])) },
           tools: {
             tokens: tokens("tools"),
-            groups: carried.tools.map((g) => { const i = rows.findIndex((r) => r.section === "tools" && r.key === g.key); return { key: g.key, label: g.label, kind: g.kind, tools: g.tools, carried: g.carried, tokens: sized[i]!, save: saving(g, carried.native) }; }),
+            groups: carried.tools.map((g) => { const i = rows.findIndex((r) => r.section === "tools" && r.key === g.key); return { key: g.key, label: g.label, kind: g.kind, tools: g.tools, carried: g.carried, tokens: sized[i]!, save: saving(g, carried.native, info?.family === "grok" ? "search_tool" : "search_tools") }; }),
           },
           messages: { tokens: tokens("messages"), rows: rows.flatMap((r, i) => (r.section === "messages" && r.bytes ? [{ key: r.key, label: r.label, tokens: sized[i]! }] : [])) },
         };

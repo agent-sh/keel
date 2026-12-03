@@ -56,9 +56,9 @@ export function originClass(data: { origin?: unknown; kind?: unknown; agent_id?:
 export type ToolGroup = { key: string; label: string; kind: "builtin" | "mcp" | "catalog"; tools: number; carried: number; bytes: number };
 
 // What a group's row says about saving its tokens, or nothing when there is nothing to save.
-export function saving(g: Pick<ToolGroup, "kind" | "tools" | "carried">, native: boolean): string {
+export function saving(g: Pick<ToolGroup, "kind" | "tools" | "carried">, native: boolean, search = "search_tools"): string {
   if (g.kind === "builtin") return "";
-  if (!native) return "Reached through search_tools and mcp_call: none of it is in the request.";
+  if (!native) return `Reached through ${search} and mcp_call: none of it is in the request.`;
   if (!g.carried) return "";
   return g.kind === "mcp"
     ? `${g.carried} of ${g.tools} loaded by tool search and carried until the context is compacted or cleared. Turn the server off in Customize > MCP servers to drop them.`
