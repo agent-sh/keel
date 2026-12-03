@@ -34,7 +34,10 @@ CREATE TABLE IF NOT EXISTS code_calls (
   parent TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, seq);`);
   const save = (sessionId: string, c: CodeCall) => {
-    const row: CodeCall = { ...c, input: clipInput(c.input), result: clipResult(c.result) };
+    // Apply the transcript's policy to complete values before clipping for the page.
+    // The recorder's copy is separate from the result the program is about to use.
+    const result = c.result && store.redact(sessionId, "tool_result", c.result);
+    const row: CodeCall = { ...c, input: clipInput(store.redact(sessionId, "assistant", c.input)), result: clipResult(result) };
     try {
       store.db.query("INSERT INTO code_calls (id, session_id, parent, seq, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data")
         .run(c.id, sessionId, c.parent, c.seq, JSON.stringify(row));

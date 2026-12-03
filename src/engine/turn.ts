@@ -3979,14 +3979,23 @@ export class Engine {
       this.verdicts.set(none, "failed");
       return none;
     }
-    const nestedCall = (offered: Tool[], use: ToolUseBlock, { signal, programResult }: Pick<ToolContext, "signal" | "programResult">, take?: (out: ToolOutput, input: any) => ToolOutput) => {
+    const nestedCall = async (offered: Tool[], use: ToolUseBlock, { signal, programResult }: Pick<ToolContext, "signal" | "programResult">, take?: (out: ToolOutput, input: any) => ToolOutput) => {
       // Tracked under the call of the turn whose program made it (a drain asks what it waits on).
       const top = ctx.nestedIn ?? u.id;
       const key = `${ctx.sessionId}:${top}`;
       const mine = this.nested.get(key) ?? new Set<string>();
       this.nested.set(key, mine.add(use.id));
-      return this.runTool(session, offered, use, { ...ctx, nestedIn: top, mcpInputFile: undefined, signal, programResult }, take)
-        .finally(() => { mine.delete(use.id); if (!mine.size && this.nested.get(key) === mine) this.nested.delete(key); });
+      try {
+        const result = await this.runTool(session, offered, use, { ...ctx, nestedIn: top, mcpInputFile: undefined, signal, programResult }, take);
+        const shown = this.shown.get(use.id);
+        // The program's transcript keeps the same display details as a direct call.
+        // Its child process receives only the output selected by runProgram.
+        return programResult && shown !== undefined ? { ...result, shown } : result;
+      } finally {
+        this.shown.delete(use.id);
+        mine.delete(use.id);
+        if (!mine.size && this.nested.get(key) === mine) this.nested.delete(key);
+      }
     };
     const callTool: NonNullable<ToolContext["callTool"]> = (name, input, id, signal = ctx.signal, programResult) => {
       // Nested calls have no question card of their own, and the program can
@@ -4022,7 +4031,6 @@ export class Engine {
           resolved = parsed;
           return { content: "Read the MCP input file." };
         });
-        this.shown.delete(readId);
         if (read.is_error) {
           const r = { ...read, tool_use_id: u.id };
           const verdict = this.verdicts.get(read);

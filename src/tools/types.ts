@@ -78,7 +78,7 @@ export type ToolContext = {
   // Set by the engine: runs another tool of the session as a call of its own
   // (gate, hooks, dispatch, under the id given), for a tool that calls tools (run_code).
   // `signal`: the call's own, for a program that went on past its turn (the turn's does not stop it).
-  callTool?: (name: string, input: any, id: string, signal?: AbortSignal, programResult?: ToolContext["programResult"]) => Promise<ToolResultBlock>;
+  callTool?: (name: string, input: any, id: string, signal?: AbortSignal, programResult?: ToolContext["programResult"]) => Promise<RecordedToolResult>;
   // Set by the engine: whether the session's tool set offers this tool (a hint names only what the model has).
   offers?: (name: string) => boolean;
   // Set by the engine: long content read by the session's reader model with a
@@ -109,6 +109,8 @@ export type ToolContext = {
 // owner's answers to a question, by question), stored on the tool_result event
 // and never sent to a model.
 export type ToolOutput = { content: string | (TextBlock | ImageBlock | ToolRefBlock)[]; is_error?: boolean; shown?: unknown };
+// A program's nested call as the owner sees it in the transcript.
+export type RecordedToolResult = ToolResultBlock & { shown?: unknown };
 
 // What a call of a tool does, for the permission gate: declared by the tool,
 // never read off its input. readOnly tools only read: nothing changes outside

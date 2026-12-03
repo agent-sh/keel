@@ -11,6 +11,95 @@ async function openProgram(page: Page) {
   return row.getByTestId("code-calls");
 }
 
+test("Code Mode keeps downloadable tool files in the transcript after reload", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses a scripted model and a local MCP server returning three binary files");
+  const workspace = mkdtempSync(info.outputPath() + "-files-");
+  const server = `reports${Date.now()}`, name = `${server}__fetch`;
+  try {
+    const added = await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/blobs-mcp.ts")] } });
+    expect(added.ok()).toBe(true);
+    const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:gpt-stand-in", workspace, title: "Quarterly report files" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+      let liveFiles: string[] = [];
+      page.on("websocket", ws => ws.on("framereceived", ({ payload }) => {
+        const f = JSON.parse(String(payload));
+        if (f.t === "feature" && f.name === "code_call" && f.session_id === session.id && f.data.tool === name && f.data.ended) {
+          liveFiles = f.data.result.shown?.files?.map((file: { name: string }) => file.name) ?? [];
+        }
+      }));
+      await page.goto(`/s/${session.id}`);
+      const code = `await tools.call(${JSON.stringify(name)}, {});\nreturn "Report collected.";`;
+      await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+      await page.keyboard.press("Enter");
+      await endsAre(page, 1);
+      await expect.poll(() => liveFiles).toEqual(["quarterly.pdf", `${name}.png`, `${name}.wav`]);
+      const { events } = await (await request.get(base)).json();
+      expect(events.find((e: any) => e.kind === "tool_result").data.results[0].content).toBe("Report collected.");
+      for (const reload of [false, true]) {
+        if (reload) await page.reload();
+        const call = (await openProgram(page)).locator(`[data-tool="${name}"]`);
+        const trigger = call.getByRole("button").first();
+        if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
+        const files = call.getByTestId("result-file");
+        await expect(files).toHaveCount(3);
+        await expect(files.first()).toHaveAttribute("download", "quarterly.pdf");
+        const formats = [[".pdf", "%PDF-"], [".png", "\x89PNG"], [".wav", "RIFF"]] as const;
+        for (const [i, [ext, signature]] of formats.entries()) {
+          const file = files.nth(i);
+          const filename = await file.getAttribute("download");
+          await expect(call.getByRole("link", { name: `Download ${filename} (` })).toHaveCount(1);
+          const extension = file.getByText(ext, { exact: true });
+          await expect(extension).toBeVisible();
+          expect(await extension.evaluate(el => el.getBoundingClientRect().right <= el.parentElement!.getBoundingClientRect().right + 1)).toBe(true);
+          const response = await request.get((await file.getAttribute("href"))!);
+          expect(response.ok()).toBe(true);
+          expect((await response.body()).subarray(0, signature.length).toString("latin1")).toBe(signature);
+        }
+      }
+      await shoot(page, "code-mode-report-files");
+      await page.getByTestId("composer").fill("script:find collected quarterly.pdf");
+      await page.keyboard.press("Enter");
+      await endsAre(page, 2);
+      await expect(page.getByTestId("assistant-text").last()).toContainText(/Report collected\.\s+Not in the request\./);
+    } finally {
+      await request.delete(base);
+    }
+  } finally {
+    await request.delete(`/api/mcp/servers/${server}`);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test("Code Mode redacts nested call inputs and results in the transcript", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses a scripted Claude model reading a local fixture");
+  const workspace = mkdtempSync(info.outputPath() + "-private-");
+  const sample = "ghp_" + "a1B2c3".repeat(6);
+  writeFileSync(join(workspace, `${sample}.txt`), `Fixture value ${sample}`);
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`/s/${session.id}`);
+    // The program builds this synthetic value locally. It first appears in the nested call.
+    const code = `const name = "ghp_" + "a1B2c3".repeat(6) + ".txt";\nawait tools.Read({file_path: ${JSON.stringify(workspace + "/")} + name});\nreturn "Read the fixture.";`;
+    await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+    await page.keyboard.press("Enter");
+    await endsAre(page, 1);
+    const { calls } = await (await request.get(`${base}/code-calls`)).json();
+    expect(calls).toHaveLength(1);
+    const call = calls[0];
+    expect(call.result.is_error).toBeFalsy();
+    expect(call.input.file_path).toMatch(/\[secret:[a-f0-9]+\]\.txt$/);
+    expect(call.result.content).toMatch(/Fixture value \[secret:[a-f0-9]+\]/);
+    expect(JSON.stringify(call)).not.toContain(sample);
+  } finally {
+    await request.delete(base);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("Code Mode filters complete MCP surveys while the transcript keeps a preview", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses scripted native and compatibility profiles and a local survey MCP server");
   const workspace = mkdtempSync(info.outputPath() + "-survey-");

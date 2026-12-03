@@ -447,14 +447,17 @@ function GenericCall({ use, result, live, sessionId, cwd, kind, input, lead, aut
           {saved && sessionId && saved.length > 0 && (
             // The binary parts of the result, saved as files the model can open (src/tools/blob.ts).
             <div className="flex flex-wrap gap-2" data-testid="result-files">
-              {saved.map((f) => (
-                <a key={f.path} href={`/api/sessions/${sessionId}/saved/${encodeURIComponent(f.path.split("/").pop()!)}`} download={f.name} data-testid="result-file" title={`${f.path}, ${f.media_type}`}
-                  className="flex h-10 max-w-64 items-center gap-2 rounded-lg border border-line bg-raised px-3 text-ui shadow-1 hover:border-line-strong">
+              {saved.map((f) => {
+                const dot = f.name.lastIndexOf(".");
+                const stem = dot > 0 ? f.name.slice(0, dot) : f.name;
+                const extension = f.name.slice(stem.length);
+                return <a key={f.path} href={`/api/sessions/${sessionId}/saved/${encodeURIComponent(f.path.split("/").pop()!)}`} download={f.name} data-testid="result-file" title={`${f.path}, ${f.media_type}`}
+                  aria-label={`Download ${f.name} (${fmtSize(f.size)})`} className="flex h-10 min-w-0 max-w-64 items-center gap-2 rounded-lg border border-line bg-raised px-3 text-ui shadow-1 hover:border-line-strong">
                   <FileText className="size-4 shrink-0 text-muted" />
-                  <span className="min-w-0 truncate">{f.name}</span>
+                  <span className="flex min-w-0"><span className="truncate">{stem}</span><span className="shrink-0">{extension}</span></span>
                   <span className="shrink-0 text-micro tabular-nums text-faint">{fmtSize(f.size)}</span>
-                </a>
-              ))}
+                </a>;
+              })}
             </div>
           )}
         </div>

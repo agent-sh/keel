@@ -19,7 +19,7 @@ import type { ToolResultBlock } from "../core/types.ts";
 import { logDir, shq } from "./shell.ts";
 import { codeJob, endCodeJob, sessionScope, sessionVars, toolEnv, UNREAD_CAP, type Job } from "./jobs.ts";
 import { spill } from "./spill.ts";
-import { fail, ok, type Tool, type ToolContext, type ToolOutput } from "./types.ts";
+import { fail, ok, type RecordedToolResult, type Tool, type ToolContext, type ToolOutput } from "./types.ts";
 import { appendFileSync } from "node:fs";
 import { pump } from "../core/proc.ts";
 import { begin } from "../admin/activity.ts";
@@ -133,7 +133,7 @@ export function resultText(r: ToolResultBlock): string {
 }
 
 // One call a program made, as the owner's page shows it under the program.
-export type CodeCall = { id: string; parent: string; seq: number; tool: string; input: any; result?: ToolResultBlock; started: number; ended?: number };
+export type CodeCall = { id: string; parent: string; seq: number; tool: string; input: any; result?: RecordedToolResult; started: number; ended?: number };
 
 export type CodeRecorder = { start(sessionId: string, c: CodeCall): void; end(sessionId: string, c: CodeCall): void };
 
@@ -188,7 +188,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
       void (async () => {
         const c: CodeCall = { id: `${ctx.callId}~${n}`, parent: ctx.callId ?? "", seq: n, tool: String(m.tool), input: m.input ?? {}, started: Date.now() };
         timed(() => `run_code: storing a call of the program (${c.tool})`, () => rec.start(ctx.sessionId, c));
-        let r: ToolResultBlock;
+        let r: RecordedToolResult;
         const format = m.format === "structured" ? "structured" : "text";
         let saved: { visible: string; value?: string } | undefined;
         if (c.tool === RUN_CODE) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "A program cannot start another program." };
