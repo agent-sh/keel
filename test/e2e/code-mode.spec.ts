@@ -73,6 +73,52 @@ test("Code Mode filters complete MCP surveys while the transcript keeps a previe
   }
 });
 
+test("Code Mode reads structured rows alongside a server note", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses a local server that returns rows and an independent text note");
+  const workspace = mkdtempSync(info.outputPath() + "-structured-");
+  const server = `field${Date.now()}`, name = `${server}__observations`;
+  const note = "Readings include provisional stations.";
+  try {
+    const added = await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--observations", "--survey-note"] } });
+    expect(added.ok()).toBe(true);
+    for (const family of ["claude", "gpt", "gemini", "grok"]) {
+      const { session } = await (await request.post("/api/sessions", { data: { model: `scripted:${family}-stand-in`, workspace, title: "Provisional station readings" } })).json();
+      const base = `/api/sessions/${session.id}`;
+      try {
+        await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+        await page.goto(`/s/${session.id}`);
+        const code = `const {rows} = await tools.call(${JSON.stringify(name)}, {count:6000}, {result:"structured"});\nreturn "Flagged station " + rows.find(r => r.note.startsWith("field-note")).station;`;
+        const composer = page.getByTestId("composer");
+        await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+        await page.keyboard.press("Enter");
+        await endsAre(page, 1);
+        const { events } = await (await request.get(base)).json();
+        const result = events.find((e: any) => e.kind === "tool_result").data.results[0];
+        expect(result.content).toBe("Flagged station 3001");
+        const { calls } = await (await request.get(`${base}/code-calls`)).json();
+        expect(calls).toHaveLength(1);
+        expect(calls[0].result.content).toContain(note);
+        const full = readFileSync(savedAt(calls[0].result.content)!, "utf8");
+        expect(JSON.parse(full.slice(0, full.indexOf("\n"))).rows).toHaveLength(6000);
+        console.log(`${family}: ${Buffer.byteLength(full)} bytes in the saved call, ${Buffer.byteLength(result.content)} bytes returned.`);
+        await composer.fill("script:find Flagged field-note-cedar-482");
+        await page.keyboard.press("Enter");
+        await endsAre(page, 2);
+        await expect(page.getByTestId("assistant-text").last()).toContainText(/Flagged station 3001\s+Not in the request\./);
+        if (family === "grok") {
+          await shoot(page, "code-mode-structured-rows");
+          const inner = (await openProgram(page)).getByTestId("tool-call");
+          await inner.getByRole("button").first().click();
+          await expect(inner).toContainText(note);
+        }
+      } finally { await request.delete(base); }
+    }
+  } finally {
+    await request.delete(`/api/mcp/servers/${server}`);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("a noisy Code Mode program delivers its return value within the session's output budget", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses a scripted model to inspect the tool result in its next turn");
   const workspace = mkdtempSync(info.outputPath() + "-readings-");

@@ -3979,23 +3979,23 @@ export class Engine {
       this.verdicts.set(none, "failed");
       return none;
     }
-    const nestedCall = (offered: Tool[], use: ToolUseBlock, { signal, programSpill }: Pick<ToolContext, "signal" | "programSpill">, take?: (out: ToolOutput, input: any) => ToolOutput) => {
+    const nestedCall = (offered: Tool[], use: ToolUseBlock, { signal, programResult }: Pick<ToolContext, "signal" | "programResult">, take?: (out: ToolOutput, input: any) => ToolOutput) => {
       // Tracked under the call of the turn whose program made it (a drain asks what it waits on).
       const top = ctx.nestedIn ?? u.id;
       const key = `${ctx.sessionId}:${top}`;
       const mine = this.nested.get(key) ?? new Set<string>();
       this.nested.set(key, mine.add(use.id));
-      return this.runTool(session, offered, use, { ...ctx, nestedIn: top, mcpInputFile: undefined, signal, programSpill }, take)
+      return this.runTool(session, offered, use, { ...ctx, nestedIn: top, mcpInputFile: undefined, signal, programResult }, take)
         .finally(() => { mine.delete(use.id); if (!mine.size && this.nested.get(key) === mine) this.nested.delete(key); });
     };
-    const callTool: NonNullable<ToolContext["callTool"]> = (name, input, id, signal = ctx.signal, programSpill) => {
+    const callTool: NonNullable<ToolContext["callTool"]> = (name, input, id, signal = ctx.signal, programResult) => {
       // Nested calls have no question card of their own, and the program can
       // exit without awaiting its calls. Ask in a top-level call instead.
       if (tools.some((t) => t.name === name && t.asksOwner)) return Promise.resolve({
         type: "tool_result", tool_use_id: id, is_error: true,
         content: `${name} cannot wait for the owner inside run_code. Call it directly outside the program.`,
       });
-      return nestedCall(tools, { type: "tool_use", id, name, input }, { signal, programSpill });
+      return nestedCall(tools, { type: "tool_use", id, name, input }, { signal, programResult });
     };
     // Resolve the file once, through the session's own Grok reader. The MCP
     // gate then binds the original call id to the exact arguments it reviewed.

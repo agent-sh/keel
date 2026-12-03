@@ -21,8 +21,8 @@ const until = async (what: string, f: () => boolean, ms = 8000) => {
 
 test("a program respects a changed result, a failure, and the spill limit in UTF-8 bytes", async () => {
   const c = ctx();
-  c.callTool = async (name, _input, id, _signal, onSpill) => {
-    onSpill!("visible preview", name === "Oversize" ? "界".repeat(350_000) : "original rows");
+  c.callTool = async (name, _input, id, _signal, program) => {
+    program!.capture("visible preview", name === "Oversize" ? "界".repeat(350_000) : "original rows");
     return { type: "tool_result", tool_use_id: id, content: name === "Changed" ? "hook replacement" : "visible preview", is_error: name === "Failed" };
   };
   const o = await runProgram(`
@@ -30,6 +30,28 @@ test("a program respects a changed result, a failure, and the spill limit in UTF
     return calls.map(c => c.status === "fulfilled" ? c.value : c.reason.name + ": " + c.reason.message).join("\\n");
   `, c, rec);
   expect(o.returned).toBe("hook replacement\nToolError: visible preview\nvisible preview");
+});
+
+test("structured calls distinguish empty, missing, changed, failed and oversized results", async () => {
+  const c = ctx();
+  const names: string[] = [];
+  c.callTool = async (name, _input, id, _signal, program) => {
+    names.push(name);
+    expect(program!.format).toBe("structured");
+    if (name !== "Missing") program!.capture("visible", name === "Large" ? JSON.stringify("界".repeat(350_000)) : "null");
+    return { type: "tool_result", tool_use_id: id, content: name === "Changed" ? "hook replacement" : name === "Failed" ? "permission denied" : "visible", is_error: name === "Failed" };
+  };
+  const o = await runProgram(`
+    const read = name => tools.call(name, {}, {result:"structured"});
+    const all = await Promise.allSettled(["Empty", "Missing", "Changed", "Failed", "Large"].map(read)
+      .concat(tools.call("Unused", {}, {result:"xml"})));
+    return JSON.stringify(all.map(r => r.status === "fulfilled" ? r.value : r.reason.name + ": " + r.reason.message));
+  `, c, rec);
+  expect(JSON.parse(o.returned)).toEqual([
+    null, expect.stringMatching(/^ToolError: .*no accessible structured/), expect.stringMatching(/^ToolError: .*changed/),
+    "ToolError: permission denied", expect.stringMatching(/^ToolError: .*exceeds 1 MiB/), expect.stringMatching(/^ToolError: result must be/),
+  ]);
+  expect(names).toEqual(["Empty", "Missing", "Changed", "Failed", "Large"]);
 });
 
 test("a program that went on in the background writes what it prints to the job's log as it prints", async () => {

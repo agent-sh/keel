@@ -14,7 +14,7 @@ const observations = process.argv.includes("--observations");
 if (observations) tools.push({
   name: "observations", description: "Return the station readings for a survey.", annotations: { readOnlyHint: true },
   inputSchema: { type: "object", properties: { count: { type: "integer" } }, required: ["count"] },
-  outputSchema: { type: "object", properties: { rows: { type: "array" } }, required: ["rows"] },
+  ...(process.argv.includes("--survey-note") ? {} : { outputSchema: { type: "object", properties: { rows: { type: "array" } }, required: ["rows"] } }),
 });
 if (process.argv.includes("--large-schema")) tools.push({ name: "large", description: "Large schema fixture", inputSchema: { type: "object", properties: { input: { type: "string", description: "field documentation ".repeat(2000) } } } });
 // --down-unless=FILE: it will not start while FILE is missing (a server that is down until the owner fixes it).
@@ -66,6 +66,7 @@ function handle(m: any) {
         const rows = Array.from({ length: count }, (_, i) => ({
           station: i + 1, note: i === Math.floor(count / 2) ? "field-note-cedar-482" : "Routine station observation. ".repeat(3),
         }));
+        if (process.argv.includes("--survey-note")) return reply({ structuredContent: { rows }, content: [{ type: "text", text: "Readings include provisional stations." }] });
         // The server's text formatter writes the same JSON with the row keys sorted.
         const text = JSON.stringify({ rows }, ["rows", "note", "station"]);
         return reply({ structuredContent: { rows }, content: [{ type: "text", text }] });

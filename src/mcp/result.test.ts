@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getConcealer, setConcealer } from "../core/conceal.ts";
 import { McpClient } from "./client.ts";
 import { McpManager } from "./manager.ts";
 import { toOutput } from "./result.ts";
@@ -66,6 +67,31 @@ test("structured content that does not conform, or is missing, is an error namin
   expect(none).toEqual({ content: "w__get declares an output schema, and its result has no structured content.\nWhat it sent:\n22 degrees", is_error: true });
   // A tool's own error result is not held to the schema.
   expect(await toOutput({ content: [{ type: "text", text: "no such city" }], isError: true }, ctx, "w__get", weather)).toEqual({ content: "no such city", is_error: true });
+});
+
+test("structured program calls publish the concealed JSON and retain the server's note", async () => {
+  const calls: [string, string][] = [];
+  const program = { ...ctx, sessionId: "survey", programResult: { format: "structured", capture: (visible: string, value: string) => calls.push([visible, value]) } };
+  const before = getConcealer();
+  setConcealer({ text: text => text.replaceAll("fixture-private-value", "[hidden]"), pairs: () => [] });
+  try {
+    const content = [{ type: "text" as const, text: "Provisional reading." }];
+    const result = { structuredContent: { reading: "fixture-private-value" }, content };
+    for (const schema of [undefined, { type: "object" }]) {
+      const out = await toOutput(result, program, "survey", schema);
+      const visible = '{"reading":"[hidden]"}\nProvisional reading.';
+      expect(out.content).toBe(visible);
+      expect(calls.pop()).toEqual([visible, '{"reading":"[hidden]"}']);
+    }
+    expect((await toOutput(result, ctx, "survey")).content).toBe("Provisional reading.");
+    await toOutput({ structuredContent: null, content }, program, "survey");
+    expect(calls.pop()).toEqual(["null\nProvisional reading.", "null"]);
+    await toOutput({ content }, program, "survey");
+    await toOutput({ ...result, isError: true }, program, "survey");
+    await toOutput(result, program, "survey", { type: "array" });
+    await toOutput({ ...result, content: [{ type: "image", mimeType: "image/png", data: "AAAA" }] }, program, "survey");
+    expect(calls).toEqual([]);
+  } finally { setConcealer(before); }
 });
 
 test("a call is checked against the output schema its tool was listed with", async () => {

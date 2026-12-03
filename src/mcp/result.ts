@@ -1,4 +1,5 @@
 import type { ImageBlock, TextBlock } from "../core/types.ts";
+import { conceal } from "../core/conceal.ts";
 import { spill } from "../tools/spill.ts";
 import { base64Blob, blobType, plain, saveBlob, sizeWords, type SavedFile } from "../tools/blob.ts";
 import type { ToolContext, ToolOutput } from "../tools/types.ts";
@@ -31,7 +32,8 @@ export async function toOutput(r: McpCallResult, ctx: ToolContext, label: string
   const images: ImageBlock[] = [];
   const files: SavedFile[] = [];
   const schema = outputSchema && !r.isError ? outputSchema : undefined;
-  const serialized = schema && r.structuredContent !== undefined ? JSON.stringify(r.structuredContent) : undefined;
+  const structured = ctx.programResult?.format === "structured" && !r.isError;
+  const serialized = (schema || structured) && r.structuredContent !== undefined ? JSON.stringify(r.structuredContent) : undefined;
   // The bytes as a file, and the words that name it: what it is, its type and size, and where it is.
   // No folder to keep it in, or one that cannot be written: the words say that instead of a path.
   const keep = async (what: string, data: Buffer, declared: string | undefined, from?: string): Promise<{ words: string; file?: SavedFile }> => {
@@ -73,14 +75,18 @@ export async function toOutput(r: McpCallResult, ctx: ToolContext, label: string
     if (r.structuredContent === undefined) wrong = `${label} declares an output schema, and its result has no structured content.`;
     else if (problems.length) wrong = `${label} returned structured content that does not match its output schema: ${problems.join("; ")}.`;
   }
-  if (serialized !== undefined) texts.unshift(serialized);
+  // Put the requested value in the visible result as well, so hooks and the owner
+  // see the same data as the program along with the server's other text.
+  const json = structured && serialized !== undefined ? conceal(serialized, ctx.sessionId) : serialized;
+  if (json !== undefined) texts.unshift(json);
   else if (!texts.length && r.structuredContent !== undefined) texts.push(JSON.stringify(r.structuredContent));
   const body = texts.join("\n");
   const is_error = r.isError || !!wrong || undefined;
-  const programSpill = !is_error && !images.length ? ctx.programSpill : undefined;
-  const budget = programSpill ? ctx.inline : undefined;
+  const program = !is_error && !images.length ? ctx.programResult : undefined;
+  const budget = program ? ctx.inline : undefined;
   const text = await spill(wrong ? `${wrong}${body ? `\nWhat it sent:\n${body}` : ""}` : body || (images.length ? "" : "(no output)"),
-    ctx.spillDir, label, budget?.cap, budget?.head, programSpill);
+    ctx.spillDir, label, budget?.cap, budget?.head, program?.format === "text" ? program.capture : undefined);
+  if (program?.format === "structured" && json !== undefined) program.capture(text, json);
   const shown = files.length ? { files } : undefined;
   if (!images.length) return { content: text, is_error, ...(shown ? { shown } : {}) };
   const blocks: (TextBlock | ImageBlock)[] = [...(text ? [{ type: "text" as const, text }] : []), ...images];
