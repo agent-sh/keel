@@ -16,6 +16,7 @@
 // Read only or Plan). A command hook marked `async` or `asyncRewake` runs in
 // the background: its words wait for the session's next turn, and an
 // asyncRewake one that exits with code 2 wakes the session.
+import { mcpFields } from "../core/mcp-call.ts";
 import { configRefused, sessionFoldersOf } from "../core/named-config.ts";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -398,7 +399,10 @@ export function namesOf(tool: string, input: any, via?: string): string[] {
   const t = tacitToolCall(tool, input);
   if (t) out.push(t.tool_name);
   if (via && via !== tool) out.push(via);
-  if (via === "mcp_call" && !tool.startsWith("mcp__")) out.push(`mcp__${tool}`);
+  if (mcpFields(via)) {
+    out.push(via === "use_tool" ? "mcp_call" : "use_tool");
+    if (!tool.startsWith("mcp__")) out.push(`mcp__${tool}`);
+  }
   if (/^(run_code|keel__run_on)$/.test(tool) || (/^monitor$/i.test(tool) && input?.command)) out.push("Bash");
   if (/^(edit|replace|multi_edit|multiedit|apply_patch)$/i.test(tool)) out.push("Edit");
   if (/^(write|write_file)$/i.test(tool)) out.push("Write");

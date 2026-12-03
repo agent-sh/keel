@@ -145,6 +145,7 @@ test("driving another session or Keel itself is the owner's", async () => {
   const card = { tool: "session_message", kind: "drive", summary: "to Docs: rebuild", input: { to: "s2", text: "rebuild" }, risk: "low" as const };
   expect(ownerClass(card)?.cls).toBe("authority");
   expect(ownerClass({ ...card, tool: "mcp_call", kind: "other", input: { tool: "keel__session_send", arguments: {} } })?.cls).toBe("authority");
+  expect(ownerClass({ ...card, tool: "use_tool", kind: "other", input: { tool_name: "keel__session_send", tool_input: {} } })?.cls).toBe("authority");
 });
 
 test("a card the helper may answer takes its allow once, recorded as the helper's on the instruction, and nothing more", async () => {

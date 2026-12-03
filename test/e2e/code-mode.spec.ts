@@ -55,6 +55,60 @@ test("Grok searches the session catalog inside Code Mode and calls its result", 
   }
 });
 
+test("Grok runs its native use_tool through the session approval", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses the scripted Grok profile and a local echo MCP server");
+  const workspace = mkdtempSync(info.outputPath() + "-use-");
+  const server = `grok${Date.now()}`;
+  const name = `${server}__echo`;
+  try {
+    expect((await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts")] } })).ok()).toBe(true);
+    const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:grok-stand-in", workspace, title: "Grok MCP approval" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      const profile = await (await request.get(`${base}/profile`)).json();
+      expect(profile.eager_tools).toContain("use_tool");
+      expect(profile.eager_tools).not.toContain("mcp_call");
+      expect((await request.put(`${base}/permissions`, { data: { mode: "ask", sandbox: "off" } })).ok()).toBe(true);
+      await page.goto(`/s/${session.id}`);
+      const send = async (tool: string, input: object) => {
+        await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: tool, input }])}`);
+        await page.keyboard.press("Enter");
+      };
+      const result = async (turn: number) => {
+        await expect(page.getByTestId("turn-end")).toHaveCount(turn, { timeout: 30_000 });
+        return (await (await request.get(base)).json()).events.filter((e: any) => e.kind === "tool_result").at(-1).data.results[0];
+      };
+      const input = { tool_name: name, tool_input: { text: "gannet" } };
+      await send("use_tool", input);
+      const card = page.getByTestId("approval").first();
+      await expect(card).toContainText(name);
+      await expect(card).toContainText("gannet");
+      await shoot(page, "grok-use-tool-approval");
+      await card.getByTestId("allow-once").click();
+      expect((await result(1)).content).toContain("echo: gannet");
+      await send("use_tool", { tool_name: name, tool_input: { text: "heron" } });
+      await expect(card).toContainText("heron");
+      await card.getByTestId("deny").click();
+      await page.getByTestId("deny-reason").fill("Skip this echo");
+      await page.getByTestId("deny-send").click();
+      expect(await result(2)).toMatchObject({ is_error: true, content: expect.stringContaining("Skip this echo") });
+      await send("use_tool", { ...input, file: "other.json" });
+      expect(await result(3)).toMatchObject({ is_error: true, content: expect.stringContaining("`file` is not a field") });
+      expect((await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } })).ok()).toBe(true);
+      await send("run_code", { code: `return await tools.use_tool(${JSON.stringify(input)});` });
+      expect((await result(4)).content.trim()).toBe("echo: gannet");
+      expect((await request.post(`${base}/mcp/${server}/off`, { data: { off: true } })).ok()).toBe(true);
+      await send("use_tool", input);
+      const off = await result(5);
+      expect(off.is_error).toBe(true);
+      expect(off.content).toContain("turned off for this session");
+    } finally { await request.delete(base); }
+  } finally {
+    await request.delete(`/api/mcp/servers/${server}`);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("Grok chooses between MCP servers offering the same tool", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses the scripted Grok profile and two local MCP servers");
   const workspace = mkdtempSync(info.outputPath() + "-names-");

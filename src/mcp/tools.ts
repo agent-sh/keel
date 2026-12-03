@@ -1,11 +1,13 @@
-// The eager search tool and mcp_call reach MCP servers and deferred built-ins.
+// Each family's search and call tools reach MCP servers and deferred built-ins.
 // Only the schemas a search finds enter its result. Grok receives grouped JSON.
+import { mcpInvocation } from "../core/mcp-call.ts";
 import { registerHooks } from "../engine/hooks.ts";
 import { catalogSources, catalogTools, judgedOf, registerCatalog, toolScorer, stale, surfaced, turnedOff, unavailableNote, type CatalogTool, type Judged } from "../tools/catalog.ts";
 export { score } from "../tools/catalog.ts";
 import { registerShared } from "../tools/registry.ts";
 import { OUTPUT_CAP, saveSpill } from "../tools/spill.ts";
 import { fail, ok, type Tool } from "../tools/types.ts";
+import { inputProblem } from "../tools/validate.ts";
 import { resourceText, type McpManager } from "./manager.ts";
 
 const oneLine = (s: string, n = 160) => {
@@ -74,7 +76,7 @@ const SearchTools: Tool = {
 // directly, including when a single query returns tools from several servers.
 const GrokSearch: Tool = {
   name: "search_tool", families: ["grok"], readOnly: true, resultCap: OUTPUT_CAP,
-  description: "Find deferred tools by keyword or select:<names>. Returns JSON with matching tool_name and input_schema grouped by server. Call a hit with mcp_call, or tools[hit.tool_name](args) in run_code. Partial status means servers are still connecting.",
+  description: "Find deferred tools by keyword or select:<names>. Returns JSON with matching tool_name and input_schema grouped by server. Call a hit with use_tool({tool_name, tool_input}), or tools[hit.tool_name](args) in run_code. Partial status means servers are still connecting.",
   input_schema: {
     type: "object", required: ["query"], properties: {
       query: { type: "string", description: "Keywords for the server and action, or select:<names>." },
@@ -150,19 +152,43 @@ function unknownTool(name: string, all: CatalogTool[], session?: string): string
 // waits and the tool changes, the owner's answer was for another tool.
 const judged = new WeakMap<object, Judged>();
 
+function dispatch(via: "mcp_call" | "use_tool"): Pick<Tool, "target" | "run"> {
+  async function lookup(input: any, session?: string) {
+    const { name, args } = mcpInvocation(via, input)!;
+    // Hooks and programmatic callers can supply a fresh envelope. Validate it
+    // before resolving the target, including on the last lookup before the RPC.
+    const problem = via === "use_tool"
+      ? inputProblem(GrokUse, input) ?? (typeof input?.tool_name !== "string" || !name.trim() ? "use_tool needs a tool_name from search_tool." : undefined)
+      : undefined;
+    const tool = problem ?? resolveCall(await catalogTools(session), name, session);
+    return { name, args, tool };
+  }
+  return {
+    async target(input, session) {
+      const { name, args, tool: t } = await lookup(input, session);
+      if (typeof t === "string") return { name, readOnly: false, input: args, cls: { kind: "refused" as const, why: t } };
+      const j = judgedOf(t);
+      if (input && typeof input === "object") judged.set(input, j);
+      return { name: t.qualified, readOnly: !!t.readOnly, input: args, source: t.source, shape: j.shape, cls: t.judge ? await t.judge(args) : undefined };
+    },
+    async run(input, ctx) {
+      const { args, tool: t } = await lookup(input, ctx?.sessionId);
+      if (typeof t === "string") return fail(t);
+      const why = stale(judged.get(input), t, t.qualified, "Search for it again");
+      if (why) return fail(why);
+      if (typeof args !== "object" || Array.isArray(args)) return fail("arguments must be an object.");
+      const required: string[] = (t.input_schema as any).required ?? [];
+      const missing = required.filter((k) => (args as any)[k] === undefined);
+      if (missing.length) return fail(`${t.qualified} needs ${missing.join(", ")}. Input schema: ${compactSchema(t.input_schema)}`);
+      const deny = ctx.authorizationError?.();
+      if (deny) return fail(deny);
+      return t.run(args, ctx);
+    },
+  };
+}
+
 const McpCall: Tool = {
-  name: "mcp_call",
-  readOnly: false,
-  async target(input, session) {
-    const name = String(input?.tool ?? "");
-    const all = await catalogTools(session);
-    const t = resolveCall(all, name, session);
-    const args = input?.arguments ?? {};
-    if (typeof t === "string") return { name, readOnly: false, input: args, cls: { kind: "refused" as const, why: t } };
-    const j = judgedOf(t);
-    if (input && typeof input === "object") judged.set(input, j);
-    return { name: t.qualified, readOnly: !!t.readOnly, input: args, source: t.source, shape: j.shape, cls: t.judge ? await t.judge(args) : undefined };
-  },
+  name: "mcp_call", families: ["claude", "gpt", "gemini", "other"], readOnly: false,
   description: "Run a discovered tool by its full name (server__tool), with its arguments as an object.",
   input_schema: {
     type: "object",
@@ -173,22 +199,17 @@ const McpCall: Tool = {
     required: ["tool"],
     additionalProperties: false,
   },
-  async run(input, ctx) {
-    const name = String(input.tool ?? "");
-    const all = await catalogTools(ctx?.sessionId);
-    const t = resolveCall(all, name, ctx?.sessionId);
-    if (typeof t === "string") return fail(t);
-    const why = stale(judged.get(input), t, t.qualified, "Search for it again");
-    if (why) return fail(why);
-    const args = input.arguments ?? {};
-    if (typeof args !== "object" || Array.isArray(args)) return fail("arguments must be an object.");
-    const required: string[] = (t.input_schema as any).required ?? [];
-    const missing = required.filter((k) => (args as any)[k] === undefined);
-    if (missing.length) return fail(`${t.qualified} needs ${missing.join(", ")}. Input schema: ${compactSchema(t.input_schema)}`);
-    const deny = ctx.authorizationError?.();
-    if (deny) return fail(deny);
-    return t.run(args, ctx);
+  ...dispatch("mcp_call"),
+};
+
+const GrokUse: Tool = {
+  name: "use_tool", families: ["grok"], readOnly: false,
+  description: "Call a tool found with search_tool. Give its tool_name and the complete tool_input object matching its input schema.",
+  input_schema: {
+    type: "object", required: ["tool_name", "tool_input"], additionalProperties: false,
+    properties: { tool_name: { type: "string" }, tool_input: { type: "object", additionalProperties: true } },
   },
+  ...dispatch("use_tool"),
 };
 
 // Resources and prompts as deferred built-ins under the server name "mcp".
@@ -247,7 +268,7 @@ function builtins(m: McpManager): CatalogTool[] {
 const FIRST_CONNECT_WAIT_MS = 10_000;
 
 export function installMcpTools(m: McpManager) {
-  registerShared(SearchTools, GrokSearch, McpCall);
+  registerShared(SearchTools, GrokSearch, McpCall, GrokUse);
   registerCatalog({ name: "mcp", tools: async () => builtins(m) });
   // One frozen line per session so the model knows the servers exist.
   registerHooks({

@@ -3,6 +3,7 @@
 // turn waits on. Cards, grants and modes are stored. A card a restart left
 // open (a crash, a kill, a stop) stays open: the continued turn runs its call
 // again and waits on the same card, and an answer given before that is kept.
+import { mcpInvocation } from "../core/mcp-call.ts";
 import { heldFile } from "../core/store-files.ts";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
@@ -115,13 +116,15 @@ const cwdOf = (call: ToolCall) => call.tool.cwdOf?.(call.ctx, call.input);
 // The tools that reach the web by themselves, outside any sandbox: a web
 // fetch takes a method and a body, so it can send as well as read. A session
 // whose network is off gets none of them (the readers only for local files).
-// `name` is the tool's own; mcp_call is judged by the tool it calls.
+// A dispatcher is judged by the tool and arguments it forwards.
 const WEB_TOOLS = new Set(["webfetch", "websearch", "web_fetch", "web_search", "google_web_search"]);
 export function webRefusal(name: string, input: any): string | null {
-  const inner = name === "mcp_call" ? String(input?.tool ?? "") : name;
+  const call = mcpInvocation(name, input);
+  const inner = call?.name ?? name;
   const bare = inner.replace(/^mcp__/, "").split("__").pop()!.toLowerCase();
   if (WEB_TOOLS.has(bare)) return `Refused: this session has no network, and ${inner} reaches the web. Work from the files you have.`;
-  if (inner === "AskReaders" && Array.isArray(input?.urls) && input.urls.length) return "Refused: this session has no network, and AskReaders fetches the urls it is given. Ask about local files (paths) only.";
+  const urls = (call?.args ?? input)?.urls;
+  if (inner === "AskReaders" && Array.isArray(urls) && urls.length) return "Refused: this session has no network, and AskReaders fetches the urls it is given. Ask about local files (paths) only.";
   return null;
 }
 export const classifyCall = (call: ToolCall): CallClass => classify(call.tool, call.input, cwdOf(call) ?? call.ctx.cwd);
@@ -434,10 +437,11 @@ export class Gate {
     const web = this.webCall(name, input);
     // A search's result is the web's index; a page read with a plain GET is the page's own text (provenance.ts, `listed`).
     if (web) return { ...("search" in web.use ? { listed: true } : web.use.links && (web.use.public?.(web.input, () => false) ?? true) ? { linked: true } : {}), where: `a ${name} result` };
-    const tool = name === "mcp_call" ? String(input?.tool ?? "") : name;
+    const call = mcpInvocation(name, input);
+    const tool = call?.name ?? name;
     const server = serverOf(tool);
     if (server && !OWN_SERVERS.has(server)) {
-      const shape = webShape(tool, name === "mcp_call" ? input?.arguments : input);
+      const shape = webShape(tool, call?.args ?? input);
       return { ...(shape ? ("search" in shape ? { listed: true } : { linked: true }) : {}), where: `a ${tool} result` };
     }
     // A file the head of a pull request from a fork wrote is read as outside content: the addresses and branches it
@@ -568,9 +572,10 @@ export class Gate {
   }
   // A stored call as the web tool it is: a dispatcher's call (mcp_call) is its tool's.
   private webCall(name: string, input: any): { use: WebUse; input: any } | undefined {
-    if (name === "mcp_call") {
-      const use = this.webUse(String(input?.tool ?? ""), true);
-      return use ? { use, input: input?.arguments ?? {} } : undefined;
+    const call = mcpInvocation(name, input);
+    if (call) {
+      const use = this.webUse(call.name, true);
+      return use ? { use, input: call.args } : undefined;
     }
     const use = this.webUse(name);
     return use ? { use, input: input ?? {} } : undefined;
@@ -1839,7 +1844,7 @@ export class Gate {
     // A turn PR Steward started merges, approves and pushes nowhere but its own branch, in every mode (src/steward/guard.ts).
     const stewarded = stewards.of?.(session.id);
     if (stewarded) {
-      const r = cls.kind === "shell" ? stewardCommand(cls.command, stewarded) : stewardTool(name === "mcp_call" ? String(call.input?.tool ?? "") : name, stewarded);
+      const r = cls.kind === "shell" ? stewardCommand(cls.command, stewarded) : stewardTool(mcpInvocation(name, call.input)?.name ?? name, stewarded);
       if (r) return (this.ruled(session, call, "pr steward"), { deny: r });
     }
     const mode = this.perm(session.id).mode;

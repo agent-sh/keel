@@ -70,14 +70,15 @@ test("server names cannot take a built-in's name or make two tools' full names c
 // An owner's answer is for the server source it was given for: a server
 // replaced under the same name, with the same description, schema and read
 // flag but another endpoint or credentials, does not inherit it.
-test("an answer waiting on a card runs only on the source it was given for (native and mcp_call)", async () => {
+test("each dispatcher's waiting approval binds to the source and schema it showed", async () => {
   const { Store } = await import("../core/store.ts");
   const { Bus } = await import("../core/bus.ts");
   const { Gate } = await import("../safety/gate.ts");
   const { withCatalog } = await import("../tools/defer.ts");
   installMcpTools({ configured: () => [] } as any);
   const results: Record<string, { error: boolean; runs: string[]; text: string }> = {};
-  for (const profile of ["native", "dispatcher"] as const)
+  const profiles = ["native", "mcp_call", "use_tool"] as const;
+  for (const profile of profiles)
     for (const change of ["unchanged", "source", "schema", "removed"] as const) {
       const dir = mkdtempSync(join(tmpdir(), "keel-mcp-bind-"));
       const store = new Store(join(dir, "state")), bus = new Bus(), g = new Gate(store, bus);
@@ -92,8 +93,10 @@ test("an answer waiting on a card runs only on the source it was given for (nati
       });
       const put = (src: string, type?: string) => registerCatalog({ name: "fixture", tools: async () => [make(src, type)], known: () => [make(src, type)] });
       put("A");
-      const tool = profile === "native" ? (await withCatalog([], "claude", [])).find((t) => t.name === "mcp__fixture__act")! : toolsFor("gpt").find((t) => t.name === "mcp_call")!;
-      const input = profile === "native" ? { value: 1 } : { tool: "fixture__act", arguments: { value: 1 } };
+      const tool = profile === "native" ? (await withCatalog([], "claude", [])).find((t) => t.name === "mcp__fixture__act")!
+        : toolsFor(profile === "use_tool" ? "grok" : "gpt").find((t) => t.name === profile)!;
+      const args = { value: 1 };
+      const input = profile === "native" ? args : profile === "use_tool" ? { tool_name: "fixture__act", tool_input: args } : { tool: "fixture__act", arguments: args };
       const ctx = { sessionId: s.id, cwd: dir, signal: new AbortController().signal, seen: new Map(), spillDir: join(dir, "spill") };
       const shown = new Promise<any>((res) => { const off = bus.on((f: any) => { if (f.name === "approval" && f.data?.state === "pending") { off(); res(f.data); } }); });
       const pending = g.beforeTool(s, { id: crypto.randomUUID(), tool, input, ctx } as any);
@@ -109,7 +112,7 @@ test("an answer waiting on a card runs only on the source it was given for (nati
       unregisterCatalog("fixture");
       store.db.close();
     }
-  for (const p of ["native", "dispatcher"]) {
+  for (const p of profiles) {
     expect(results[`${p}/unchanged`]).toMatchObject({ error: false, runs: ["A"] });
     expect(results[`${p}/source`]).toMatchObject({ error: true, runs: [] });
     expect(results[`${p}/source`]!.text).toContain("another source");
@@ -141,7 +144,7 @@ test("an always grant for an MCP tool covers the source it was given for, not a 
   store.db.close();
 });
 
-test("both catalog dispatchers recheck permission after resolving a tool", async () => {
+test("catalog dispatchers recheck permission after resolving a tool", async () => {
   const { withCatalog } = await import("../tools/defer.ts");
   installMcpTools({ configured: () => [] } as any);
   const workspace = mkdtempSync(join(tmpdir(), "keel-mcp-dispatch-"));
@@ -153,7 +156,8 @@ test("both catalog dispatchers recheck permission after resolving a tool", async
   try {
     const native = (await withCatalog([], "claude", [])).find((t) => t.name === "mcp__dispatch_fixture__note")!;
     const dispatcher = toolsFor("gpt").find((t) => t.name === "mcp_call")!;
-    for (const [tool, input] of [[native, {}], [dispatcher, { tool: fixture.qualified, arguments: {} }]] as const) {
+    const grok = toolsFor("grok").find((t) => t.name === "use_tool")!;
+    for (const [tool, input] of [[native, {}], [dispatcher, { tool: fixture.qualified, arguments: {} }], [grok, { tool_name: fixture.qualified, tool_input: {} }]] as const) {
       let allowed = true;
       beforeLookup = async () => {};
       await tool.target!(input);
@@ -163,7 +167,11 @@ test("both catalog dispatchers recheck permission after resolving a tool", async
       beforeLookup = async () => { allowed = false; };
       expect(await tool.run(input, ctx)).toEqual({ content: "Permission changed", is_error: true });
     }
-    expect(runs).toBe(2);
+    for (const input of [{ tool_name: fixture.qualified }, { tool_name: fixture.qualified, tool_input: {}, file: "args.json" }]) {
+      expect((await grok.target!(input))?.cls?.kind).toBe("refused");
+      expect((await grok.run(input, {} as any)).is_error).toBe(true);
+    }
+    expect(runs).toBe(3);
   } finally {
     unregisterCatalog("dispatch_fixture");
   }

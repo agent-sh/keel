@@ -48,6 +48,7 @@
 // The card as stored and the session's place in, a class or null out
 // (delegate.test.ts). The place (`localPlace`) is what this machine's disk says
 // of the paths: where links lead, which file is executable, what a path names.
+import { mcpInvocation } from "../core/mcp-call.ts";
 import { lstatSync, statSync } from "node:fs";
 import { basename, relative } from "node:path";
 import { name as base, unwrap, type RiskRule } from "./risk-words.ts";
@@ -106,7 +107,7 @@ export function ownerClass(a: CardIn, isHelperSession = false, place?: Place): {
   if (auth) return say("authority", rule);
   // Driving another session (a message, an answer, a model command) or Keel itself (its sessions, machines, agents,
   // records): what it sets going is not on this card.
-  const inner = a.tool === "mcp_call" && a.input && typeof a.input === "object" ? String((a.input as { tool?: unknown }).tool ?? "") : "";
+  const inner = mcpInvocation(a.tool, a.input)?.name ?? "";
   if (a.kind === "drive" || /^keel__/.test(a.tool) || /^keel__/.test(inner)) return say("authority", `it drives another session or Keel itself (${inner || a.tool})`);
   const risks = new Set(f.risks ?? []);
   // What the command or the tool says it does names the class first; the rules' risk classes after it.
@@ -415,7 +416,7 @@ function gitCommand(args: string[]): { verb?: string; config?: true } {
 // command line, a database's deletions, and code handed to a tool that runs commands.
 const RUNS_WORDS = /(^|[^a-z])(shell|exec|execute|command|terminal|bash|script|eval|run_code|run_command|repl)([^a-z]|$)/i;
 export function valuesClass(tool: string, input: unknown): Hit {
-  const runs = RUNS_WORDS.test(tool) || (tool === "mcp_call" && RUNS_WORDS.test(String((input as { tool?: unknown } | undefined)?.tool ?? "")));
+  const runs = RUNS_WORDS.test(tool) || RUNS_WORDS.test(mcpInvocation(tool, input)?.name ?? "");
   for (const v of stringsOf(input)) {
     if (SQL_DROPS.test(v)) return { cls: "delete", what: `${tool}: ${v.slice(0, 160)}` };
     const hit = shellClass(v);
@@ -443,7 +444,7 @@ export function stringsOf(v: unknown, out: string[] = []): string[] {
 
 // A tool's name split into its words (an MCP call is named by the tool it calls), lower case.
 export function toolWords(tool: string, input: unknown): string[] {
-  const inner = tool === "mcp_call" && input && typeof input === "object" ? String((input as { tool?: unknown }).tool ?? "") : "";
+  const inner = mcpInvocation(tool, input)?.name ?? "";
   return `${tool} ${inner}`.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 }
 const SPEND_WORDS = new Set(["purchase", "buy", "checkout", "pay", "payment", "payments", "charge", "subscribe", "subscription", "rent", "rental", "order", "topup", "billing"]);

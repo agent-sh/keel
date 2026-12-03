@@ -10,6 +10,7 @@
 // connection and plain facts, and imports nothing of the daemon. A page of
 // calls costs the loop the gathering of those facts and nothing else: the
 // events are read here, and every command is parsed here.
+import { mcpFields, mcpInvocation } from "../core/mcp-call.ts";
 import type { Database } from "bun:sqlite";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -172,7 +173,7 @@ export function marksOf(db: Database, a: MarkArgs): Record<string, CallMark[]> {
     ...(a.machine ? {} : { own: () => (own ??= { home: a.home, config: a.config, bins: a.bins, land: (x: string) => [...new Set([x, join(realOf(dirname(x)), basename(x)), realOf(x)])] }) }),
   });
   const marksFor = (u: Use): CallMark[] => {
-    const key = `${a.session}\n${u.id}\n${settled.get(u.id) ?? ""}\n${rulesKey}\n${u.name === a.mcpCall || !tools.has(u.name) ? mcpKey : ""}`;
+    const key = `${a.session}\n${u.id}\n${settled.get(u.id) ?? ""}\n${rulesKey}\n${mcpFields(u.name, a.mcpCall) || !tools.has(u.name) ? mcpKey : ""}`;
     const had = kept.get(key);
     if (had) return had;
     const marks = judge(u, a, tools, folders, settled.get(u.id), facts);
@@ -211,11 +212,11 @@ export function classOf(u: { id: string; name: string; input: any }, a: Pick<Mar
   // A tool of an MCP server, by its own name or through the dispatcher: a
   // read where the session's servers say so now, else a tool that may change
   // things, with the paths its input names.
-  const viaCall = u.name === a.mcpCall;
+  const viaCall = mcpInvocation(u.name, input, a.mcpCall);
   const t = viaCall ? undefined : tools.get(u.name);
   if (viaCall || !t) {
-    const name = viaCall ? String(input.tool ?? "") : u.name;
-    const args = viaCall ? input.arguments ?? {} : input;
+    const name = viaCall?.name ?? u.name;
+    const args = viaCall?.args ?? input;
     const known = a.mcp.find((x) => x.qualified === name || `mcp__${x.qualified}` === name) ?? (viaCall ? a.mcp.find((x) => x.name === name) : undefined);
     if (known?.readOnly) return { name, cls: { kind: "read" } };
     const paths = pathsNamed(args);

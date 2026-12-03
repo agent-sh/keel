@@ -19,6 +19,7 @@
 //   for the answer, but the session's next request waits for it, so the rule
 //   is in the request the model answers by acting (tacit.ts). A change's
 //   result is held, so its rule is in that result.
+import { mcpInvocation } from "../core/mcp-call.ts";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { readOnlyCommand } from "../safety/shell.ts";
@@ -45,10 +46,8 @@ export function tacitToolCall(tool: string, args: any): { tool_name: string; too
     const p = s("file_path", "path", "absolute_path");
     return p ? { tool_name: "Write", tool_input: { file_path: p } } : null;
   }
-  if (lower === "mcp_call") {
-    const q = s("tool");
-    return q ? { tool_name: `mcp__${q}`, tool_input: args?.arguments ?? {} } : null;
-  }
+  const call = mcpInvocation(lower, args);
+  if (call) return call.name ? { tool_name: `mcp__${call.name}`, tool_input: call.args } : null;
   // An MCP tool called by its own name: the store matches areas on it, and logs its own tools.
   if (lower.startsWith("mcp__")) return { tool_name: tool, tool_input: args ?? {} };
   return null;

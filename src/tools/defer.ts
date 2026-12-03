@@ -10,6 +10,7 @@
 // Families and wires without this (GPT on Responses, Gemini, Claude through a
 // route that refuses it) keep the provider-neutral pair search_tools/mcp_call
 // and every built-in eager.
+import { mcpFields } from "../core/mcp-call.ts";
 import { testBuild } from "../core/build.ts";
 import { SessionMap } from "../core/session-map.ts";
 import type { Message } from "../core/types.ts";
@@ -84,11 +85,12 @@ export async function unknownToolHint(name: string, tools: Tool[], session?: str
   const off = leftOutOf(session)?.get(name);
   if (off !== undefined) return ` ${notOffered(name, off)}`;
   const t = (await catalogTools(session)).find((c) => !c.hidden && (nativeName(c) === name || c.qualified === name));
-  const call = tools.some((x) => x.name === "mcp_call");
+  const call = tools.find((x) => mcpFields(x.name))?.name;
+  const fields = mcpFields(call);
   const search = tools.find((x) => x.search || x.name === TOOL_SEARCH)?.name;
-  if (t && call) return ` It is ${t.mcp ? `the tool ${t.name} of the MCP server ${t.server}` : `the tool ${t.qualified}`}, which is not loaded as a tool of its own here: run it with mcp_call {"tool": "${t.qualified}", "arguments": {...}}.`;
+  if (t && fields) return ` It is ${t.mcp ? `the tool ${t.name} of the MCP server ${t.server}` : `the tool ${t.qualified}`}, which is not loaded as a tool of its own here: run it with ${call} {"${fields.name}": "${t.qualified}", "${fields.args}": {...}}.`;
   if (t && search) return ` Load it first with ${search} "select:${nativeName(t)}", then call it by that name.`;
-  if (name.startsWith("mcp__")) return call ? ` No connected MCP server offers it: find MCP tools with ${tools.some((x) => x.name === "search_tool") ? "search_tool" : "search_tools"} and run them with mcp_call.` : search ? ` No connected MCP server offers it: find MCP tools with ${search}.` : "";
+  if (name.startsWith("mcp__")) return call ? ` No connected MCP server offers it: find MCP tools with ${tools.some((x) => x.name === "search_tool") ? "search_tool" : "search_tools"} and run them with ${call}.` : search ? ` No connected MCP server offers it: find MCP tools with ${search}.` : "";
   return "";
 }
 

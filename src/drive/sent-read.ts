@@ -8,6 +8,7 @@
 // it, starting at any word, has a kept key. That counts more prompts as the model's than hold a whole sent text (a
 // prompt sharing RUN words with a send, or a word with a one-word send), which only loses an owner prompt's mark:
 // the safe side.
+import { mcpFields } from "../core/mcp-call.ts";
 import type { Database } from "bun:sqlite";
 import { outsideText } from "./text.ts";
 
@@ -85,7 +86,8 @@ export function sentOf(db: Database, a: { texts: string[] }): boolean[] {
 // drive's only when its `to` is an id of the agent view's, `<harness>:<key>` (a title with a colon counts too, which
 // errs on the side of holding).
 function sentWords(name: unknown, input: any): string | undefined {
-  if (name === "mcp_call") [name, input] = [input?.tool ?? input?.name, input?.arguments];
+  const fields = mcpFields(name);
+  if (fields) [name, input] = [input?.[fields.name] ?? (name === "mcp_call" ? input?.name : undefined), input?.[fields.args]];
   if (name === "keel__session_send" && !(typeof input?.to === "string" && input.to.includes(":"))) return undefined;
   if (name === "keel__session_model") return typeof input?.model === "string" ? `/model ${input.model}` : undefined;
   const k = typeof name === "string" ? SENDS[name] : undefined;
@@ -132,11 +134,13 @@ function clippedWords(tool: string, clipped: string): string[] {
   const at = (path: string[]) => all.filter((s) => s.path.length === path.length && s.path.every((p, i) => p === path[i]));
   let base: string[] = [];
   let fields = [...new Set(Object.values(SENDS))];
-  if (tool === "mcp_call") {
-    base = ["arguments"];
-    const named = [...at(["tool"]), ...at(["name"])].map((s) => s.value).find((n) => SENDS[n]);
+  const dispatch = mcpFields(tool);
+  if (dispatch) {
+    base = [dispatch.args];
+    const names = [...at([dispatch.name]), ...(tool === "mcp_call" ? at(["name"]) : [])];
+    const named = names.map((s) => s.value).find((n) => SENDS[n]);
     if (named) fields = [SENDS[named]!];
-    else if ([...at(["tool"]), ...at(["name"])].some((s) => !s.cut)) return []; // another tool
+    else if (names.some((s) => !s.cut)) return []; // another tool
   } else if (SENDS[tool]) fields = [SENDS[tool]!];
   else return [];
   const out: string[] = [];

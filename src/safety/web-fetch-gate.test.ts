@@ -7,7 +7,7 @@ import { Store } from "../core/store.ts";
 import type { Session } from "../core/types.ts";
 import type { ToolCall } from "../engine/hooks.ts";
 import { toolsFor, webUse } from "../tools/registry.ts";
-import { Gate } from "./gate.ts";
+import { Gate, webRefusal } from "./gate.ts";
 
 // The gate's reading of the web addresses a session has seen, with the real tools' own declarations (the registry's),
 // over a scratch store: what a fetch of an address is judged as after the events the session has.
@@ -95,6 +95,13 @@ test("mcp_call takes a server's tool by its own name: WebFetch through it is not
   say(t, "x");
   callTool(t, "mcp_call", { tool: "web__webfetch", arguments: { url: "https://pages.example/a" } }, priv);
   expect(await judged(t, copy)).toBe("read");
+  const grok = session();
+  say(grok, "x");
+  const input = { tool_name: "web__webfetch", tool_input: { url: "https://pages.example/a" } };
+  callTool(grok, "use_tool", input, priv);
+  expect(await judged(grok, copy)).toBe("read");
+  expect(webRefusal("use_tool", input)).toContain("this session has no network");
+  expect(webRefusal("use_tool", { tool_name: "AskReaders", tool_input: { urls: [copy] } })).toContain("no network");
   // The catalog's tool called directly under its full name, as a family without the built-in pair does, is the same tool.
   const u = session();
   say(u, "x");

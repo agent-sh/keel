@@ -108,15 +108,18 @@ test("a tool known only by name, a tool run through the dispatcher and a command
   expect(table([
     { id: "by-name", name: "mcp__fs__write_file", input: { path: join(home, ".bashrc"), content: "x" } },
     { id: "by-call", name: "mcp_call", input: { tool: "fs__write_file", arguments: { path: join(home, ".ssh/authorized_keys"), content: "x" } } },
+    { id: "by-use", name: "use_tool", input: { tool_name: "fs__write_file", tool_input: { path: join(home, ".ssh/authorized_keys"), content: "x" } } },
     { id: "gone", name: "mcp__old__write", input: { path: join(home, ".gitconfig") } },
     { id: "words", name: "exec_command", input: { cmd: ["bash", "-lc", "git push --force origin main"] } },
     // A read by the server's own word of today, and a write that names nothing of the owner's: no mark.
     { id: "read", name: "mcp__fs__read_file", input: { path: join(home, ".bashrc") } },
     { id: "read-call", name: "mcp_call", input: { tool: "fs__read_file", arguments: { path: join(home, ".bashrc") } } },
+    { id: "read-use", name: "use_tool", input: { tool_name: "fs__read_file", tool_input: { path: join(home, ".bashrc") } } },
     { id: "write-in", name: "mcp__fs__write_file", input: { path: "notes.md" } },
   ], { mcp })).toEqual({
     "by-name": ["risk: a login or shell start file"],
     "by-call": ["risk: remote login keys or settings"],
+    "by-use": ["risk: remote login keys or settings"],
     gone: ["risk: git's own configuration"],
     words: ["risk: rewrites or deletes history on a remote"],
   });

@@ -1,6 +1,7 @@
 // A call of an MCP server that failed because the server is down or signed out: a line under it offers
 // to bring the server back from here (Reconnect, or Sign in for a server that needs one). Keel never runs
 // the call again; once the server is ready, the session's model is told with its next input.
+import { mcpInvocation } from "../../../src/core/mcp-call.ts";
 import { useEffect, useState } from "react";
 import type { ToolResultBlock, ToolUseBlock } from "../../../src/core/types.ts";
 import type { McpServerState } from "../../../src/mcp/manager.ts";
@@ -8,7 +9,7 @@ import { api, failed } from "../lib/store.ts";
 
 // The server a call is of: `mcp_call`'s tool, or the call's own name (`server__tool`, or `mcp__server__tool`).
 export function serverOfCall(use: ToolUseBlock): string | null {
-  const raw = use.name === "mcp_call" ? String((use.input as { tool?: unknown } | undefined)?.tool ?? "") : use.name;
+  const raw = mcpInvocation(use.name, use.input)?.name ?? use.name;
   const name = raw.startsWith("mcp__") && raw.slice(5).includes("__") ? raw.slice(5) : raw;
   const at = name.indexOf("__");
   return at > 0 ? name.slice(0, at) : null;

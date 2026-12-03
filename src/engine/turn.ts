@@ -3937,7 +3937,10 @@ export class Engine {
       };
     };
     if (ctx.signal.aborted) return interrupted();
-    const tool = tools.find((t) => t.name === u.name);
+    // Existing Grok programs can still call their original dispatcher. Its
+    // schema and checks apply, and the session must offer its replacement.
+    const tool = tools.find((t) => t.name === u.name)
+      ?? (u.name === "mcp_call" && tools.some((t) => t.name === "use_tool") ? sharedTool("mcp_call") : undefined);
     // A tool an upgrade took away while the session ran says so: the model called it before.
     if (!tool) {
       // A name that is another tool's by case or as its job's alias in another harness runs as that
@@ -3961,6 +3964,9 @@ export class Engine {
         const native = tools.find((t) => t.catalog === u.name)
           ?? tools.find((t) => t.catalog && u.name === `mcp__${t.catalog}` && t.name === nativeName({ qualified: t.catalog, mcp: true }));
         if (native) return this.runTool(session, tools, { ...u, name: native.name }, ctx);
+        if (tools.some((t) => t.name === "use_tool")) {
+          return this.runTool(session, tools, { ...u, name: "use_tool", input: { tool_name: u.name, tool_input: u.input } }, ctx);
+        }
         if (tools.some((t) => t.name === "mcp_call")) {
           return this.runTool(session, tools, { ...u, name: "mcp_call", input: { tool: u.name, arguments: u.input } }, ctx);
         }

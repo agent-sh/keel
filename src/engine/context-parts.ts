@@ -58,7 +58,7 @@ export type ToolGroup = { key: string; label: string; kind: "builtin" | "mcp" | 
 // What a group's row says about saving its tokens, or nothing when there is nothing to save.
 export function saving(g: Pick<ToolGroup, "kind" | "tools" | "carried">, native: boolean, search = "search_tools"): string {
   if (g.kind === "builtin") return "";
-  if (!native) return `Reached through ${search} and mcp_call: none of it is in the request.`;
+  if (!native) return `Reached through ${search} and ${search === "search_tool" ? "use_tool" : "mcp_call"}: none of it is in the request.`;
   if (!g.carried) return "";
   return g.kind === "mcp"
     ? `${g.carried} of ${g.tools} loaded by tool search and carried until the context is compacted or cleared. Turn the server off in Customize > MCP servers to drop them.`

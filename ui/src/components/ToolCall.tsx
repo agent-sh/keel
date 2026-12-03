@@ -1,3 +1,4 @@
+import { mcpInvocation } from "../../../src/core/mcp-call.ts";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Ansi } from "./Ansi.tsx";
 import { ArrowDownToLine, Brain, Check, Circle, CircleDot, FileText, Link2, RotateCcw, SquareTerminal, X } from "lucide-react";
@@ -89,7 +90,7 @@ function summary(kind: ToolKind, name: string, input: any, cwd?: string): string
     case "fetch": return input.url ?? input.prompt ?? "";
     case "skill": return [input.skill ?? input.name, input.args ?? input.arguments].filter(Boolean).join(" ");
     // A dispatcher names its tool; a tool called by its own name shows its input.
-    case "mcp": return name === "search_tool" || name === "search_tools" || name === "ToolSearch" ? `search ${input.query ?? ""}` : input.tool ?? (JSON.stringify(input).slice(0, 120) || name);
+    case "mcp": return name === "search_tool" || name === "search_tools" || name === "ToolSearch" ? `search ${input.query ?? ""}` : mcpInvocation(name, input)?.name || input.tool || (JSON.stringify(input).slice(0, 120) || name);
     case "plan": return planSummary(planItems(name, input));
     default: return toolSummary(name, input) ?? fleetSummary(name, input) ?? JSON.stringify(input).slice(0, 120);
   }

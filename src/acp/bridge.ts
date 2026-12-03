@@ -10,6 +10,7 @@
 // session/request_permission and elicitation/create toward the client).
 // A client that advertises `subagents` sees the agents of a session it holds
 // as child sessions (src/acp/subagents.ts says what is sent for one).
+import { mcpInvocation } from "../core/mcp-call.ts";
 import { INPUT_LABEL, inputKind } from "../core/inputs.ts";
 import { contextTokens } from "../engine/compact.ts";
 import { questions } from "../../ui/src/lib/tools.ts";
@@ -54,7 +55,8 @@ export function toolTitle(name: string, input: Json): string {
   if (cmd) return input?.description ? `${input.description}` : cmd.length > 120 ? cmd.slice(0, 119) + "…" : cmd;
   const path = s(input?.file_path) || s(input?.path) || s(input?.absolute_path);
   if (path) return `${name} ${path}`;
-  if (name === "mcp_call" && input?.tool) return `${input.tool}`;
+  const call = mcpInvocation(name, input);
+  if (call?.name) return call.name;
   const q = s(input?.pattern) || s(input?.query) || s(input?.url);
   return q ? `${name} ${q}` : name;
 }

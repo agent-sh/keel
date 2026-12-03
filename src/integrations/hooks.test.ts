@@ -40,7 +40,8 @@ test("a repository's hook pin covers the scripts it runs and holds in its worktr
 });
 
 test("hook matchers and agents' disallowed tools see every name a call answers to", () => {
-  expect(namesOf("github__create_issue", {}, "mcp_call")).toEqual(["github__create_issue", "mcp_call", "mcp__github__create_issue"]);
+  expect(namesOf("github__create_issue", {}, "mcp_call")).toEqual(["github__create_issue", "mcp_call", "use_tool", "mcp__github__create_issue"]);
+  expect(namesOf("github__create_issue", {}, "use_tool")).toEqual(["github__create_issue", "use_tool", "mcp_call", "mcp__github__create_issue"]);
   expect(namesOf("Monitor", { command: "tail -f log" })).toContain("Bash");
   expect(namesOf("Monitor", { ws: { url: "wss://x" } })).not.toContain("Bash");
   expect(namesOf("run_code", { code: "1" })).toContain("Bash");

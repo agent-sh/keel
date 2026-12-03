@@ -8,6 +8,7 @@
 // A call whose result was an error did not change anything and is left out. A write inside the folder is
 // a candidate only: whether the snapshot held it depends on the folder's ignore files, which the loop asks
 // of git (`Touched`, src/server/routes/rewind-reach.ts).
+import { mcpFields } from "../core/mcp-call.ts";
 import type { Database } from "bun:sqlite";
 import { relative, resolve } from "node:path";
 import { contains } from "../core/paths.ts";
@@ -193,8 +194,8 @@ export function ledgerOf(db: Database, a: LedgerAsk): Ledger {
         if (!own.some((d) => contains(d, p))) say("outside", `wrote ${shown(p, a.home)}`);
         else if (contains(a.workspace, p) && p !== a.workspace) touched.push({ ...at, tool: name, path: relative(a.workspace, p), how: "wrote" });
       }
-    } else if (cls.kind === "other" && (u.name === a.mcpCall || (!tools.has(u.name) && u.name.startsWith("mcp__")))) {
-      const known = a.mcp.find((x) => x.qualified === name || `mcp__${x.qualified}` === name) ?? (u.name === a.mcpCall ? a.mcp.find((x) => x.name === name) : undefined);
+    } else if (cls.kind === "other" && (mcpFields(u.name, a.mcpCall) || (!tools.has(u.name) && u.name.startsWith("mcp__")))) {
+      const known = a.mcp.find((x) => x.qualified === name || `mcp__${x.qualified}` === name) ?? (mcpFields(u.name, a.mcpCall) ? a.mcp.find((x) => x.name === name) : undefined);
       if (!known?.hinted && !known?.readOnly) say("mcp", `${name.replace(/^mcp__/, "")}${known ? "" : " (its server does not say it only reads)"}`);
     }
   }

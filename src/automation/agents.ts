@@ -1,3 +1,4 @@
+import { mcpFields } from "../core/mcp-call.ts";
 import { crossingIn, routeOf, RouteRefused, sayCrossing } from "../safety/content-routes.ts";
 import { allowedOnly, allows, providerOf } from "../safety/route-rule.ts";
 import type { Database } from "bun:sqlite";
@@ -2988,7 +2989,7 @@ export function resolveInTree(sessionId: string, target: string): AgentRecord {
 }
 
 const VERDICT_TOOL = "keel__verdict";
-const SEARCHES = new Set(["ToolSearch", "tool_search", "search_tools"]);
+const SEARCHES = new Set(["ToolSearch", "tool_search", "search_tools", "search_tool"]);
 
 // Tool lists hold at call time; the request keeps the parent's tool list so
 // the cached prefix is shared.
@@ -3008,7 +3009,7 @@ export function gate(sessionId: string, toolName: string, input?: any, names: st
   if (names.includes(VERDICT_TOOL) || (SEARCHES.has(toolName) && JSON.stringify(input ?? {}).includes(VERDICT_TOOL))) return undefined;
   const entry = (list: string[], n: string) => list.find((t) => toolOfEntry(t).toLowerCase() === n.toLowerCase());
   // A dispatched tool (mcp_call) is in the list when the dispatcher, or the tool it runs by either of its names, is.
-  const own = [toolName, names[0]!, ...names.filter((n) => n.startsWith("mcp__"))];
+  const own = [toolName, names[0]!, ...names.filter((n) => n.startsWith("mcp__") || (mcpFields(toolName) && mcpFields(n)))];
   if (def.tools && !own.some((n) => def.tools!.some((t) => grantOfEntry(t)?.toLowerCase() === n.toLowerCase()))) {
     const named = own.map((n) => entry(def.tools!, n)).find(Boolean);
     const why = named ? `; its definition's tools entry ${named} grants no ${toolOfEntry(named)}: a specifier in tools is read for Agent only, so list ${toolOfEntry(named)} itself to allow it` : "";
