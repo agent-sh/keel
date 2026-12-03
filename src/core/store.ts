@@ -506,7 +506,6 @@ export class Store {
   owedSaid?: (e: Error) => void;
   private inLockedOut = false;
   private flushing = false;
-  private busyFrom = 0;
   private later: { what: string; write: () => void; records: OwedRecord[]; filed: boolean }[] = [];
   // The file's writes, one after another; `journalFailed`: why one of them was not made.
   private journalled: Promise<void> = Promise.resolve();
@@ -835,20 +834,18 @@ export class Store {
     // (And one that ends without the write lock it waited for is told to whoever watches the lock's holder: `lockedOut`.)
     // The wait for the write lock is a fifth of a second at a time, made again (true) while its
     // holder is not known to stand still, for thirty seconds in all.
-    labelled(this.db, (e, tries) => {
+    labelled(this.db, (e, elapsedMs) => {
       // (A disk with no room: said to whoever keeps the store's state, once.)
       if (diskFull(e)) { try { this.full?.(); } catch {} return false; }
       if (!busyWrite(e) || this.inLockedOut) return false;
-      const now = Date.now();
-      // (This write's wait began one wait ago, when it was first tried.)
-      if (tries === 0) this.busyFrom = now - BUSY_MS;
+      // SQLite can spend longer than busy_timeout on the first lock attempt, particularly on macOS.
       this.inLockedOut = true;
       let out = false;
-      try { out = this.lockedOut?.(now - this.busyFrom) === true; } catch {} finally { this.inLockedOut = false; }
+      try { out = this.lockedOut?.(elapsedMs) === true; } catch {} finally { this.inLockedOut = false; }
       // The store takes no writes from here: this write is told so, as the ones after it are (not that the lock was not had).
       if (out) return refusedError();
       if (this.flushing || this.refusing) return false;
-      return now - this.busyFrom < BUSY_ALL_MS;
+      return elapsedMs < BUSY_ALL_MS;
     });
     this.readOwedKey();
     // The event tree (edit, fork, branches) and per-session settings. One
