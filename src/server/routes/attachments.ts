@@ -2,8 +2,12 @@
 // (src/engine/attachments.ts). Not tied to a session, so a new session's first
 // prompt can carry them too.
 import { join } from "node:path";
+import { constants } from "node:fs";
+import { lstat, open } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { ATTACHMENT_MAX, attachmentPath, saveAttachmentStream, servedType, setAttachmentsRoot, TOO_LARGE } from "../../engine/attachments.ts";
 import { savedFilePath } from "../../tools/blob.ts";
+import { spillDownloadName } from "../../tools/spill-note.ts";
 import type { RouteModule } from "../app.ts";
 
 const json = (data: unknown, status = 200) => Response.json(data, { status });
@@ -11,6 +15,30 @@ const json = (data: unknown, status = 200) => Response.json(data, { status });
 export const attachmentRoutes: RouteModule = ({ store }) => {
   setAttachmentsRoot(store.stateDir);
   return {
+    "/api/sessions/:id/output/:name": {
+      GET: async (req: any) => {
+        const { id, name } = req.params as { id: string; name: string };
+        const download = spillDownloadName(name);
+        const root = join(store.stateDir, "spill");
+        const path = download && savedFilePath(root, id, name, "output");
+        if (!path) return json({ error: "no such output" }, 404);
+        const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW).catch(() => null);
+        if (!file) return json({ error: "no such output" }, 404);
+        try {
+          const stat = await file.stat();
+          const current = savedFilePath(root, id, name, "output");
+          const entry = current === path ? await lstat(path) : undefined;
+          if (!stat.isFile() || stat.dev !== entry?.dev || stat.ino !== entry?.ino) throw new Error("output changed");
+          return new Response(Readable.toWeb(file.createReadStream()) as unknown as ReadableStream, { headers: {
+            "content-type": "text/plain; charset=utf-8", "content-length": String(stat.size),
+            "content-disposition": `attachment; filename="${download}"`, "x-content-type-options": "nosniff",
+          } });
+        } catch {
+          await file.close();
+          return json({ error: "no such output" }, 404);
+        }
+      },
+    },
     // A file a tool's result saved for the session (src/tools/blob.ts), as the transcript offers it.
     // The name is one plain file name of the session's own folder.
     "/api/sessions/:id/saved/:name": {

@@ -6,7 +6,7 @@
 // retention removes it with the rest, and the page serves it from there.
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { basename, join, sep } from "node:path";
+import { basename, join } from "node:path";
 
 // The extension of each type, one place (a type is read without its
 // parameters).
@@ -174,18 +174,20 @@ export function base64Blob(text: string): { bytes: Buffer; mime?: string } | und
 }
 
 // The file a saved name is, or undefined: one plain file name in the session's
-// own `files/` folder, a regular file that is not a link, whose real path is
-// inside that folder. A session's own commands can plant a link, a directory or
-// a pipe there; none is served.
-export function savedFilePath(spillRoot: string, id: string, name: string): string | undefined {
+// own files folder (or its root for a text output). Only a regular file at
+// the expected real path can be served.
+export function savedFilePath(spillRoot: string, id: string, name: string, location: "files" | "output" = "files"): string | undefined {
   if (!/^[\w.-]+$/.test(name) || name.startsWith(".") || !/^[\w-]+$/.test(id)) return undefined;
   try {
-    const folder = join(spillRoot, id, "files");
+    const session = join(spillRoot, id);
+    if (!lstatSync(session).isDirectory()) return undefined;
+    const folder = location === "files" ? join(session, "files") : session;
     if (!lstatSync(folder).isDirectory()) return undefined; // lstat: a link to a folder is not the folder
     const path = join(folder, name);
     if (!lstatSync(path).isFile()) return undefined;
     const real = realpathSync(path);
-    return real.startsWith(realpathSync(folder) + sep) ? real : undefined;
+    const expected = join(realpathSync(spillRoot), id, location === "files" ? "files" : "", name);
+    return real === expected ? real : undefined;
   } catch { return undefined; }
 }
 

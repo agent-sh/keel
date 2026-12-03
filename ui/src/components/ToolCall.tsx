@@ -2,6 +2,7 @@ import { mcpInvocation } from "../../../src/core/mcp-call.ts";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Ansi } from "./Ansi.tsx";
 import { ToolOutputText } from "./ToolOutputText.tsx";
+import { SavedOutput } from "./SavedOutput.tsx";
 import { ArrowDownToLine, Brain, Check, Circle, CircleDot, FileText, Link2, RotateCcw, SquareTerminal, X } from "lucide-react";
 import { BACKGROUND_COMMAND_KEYS, MOVABLE, moveToBackground } from "../lib/background.ts";
 import { keyLabel } from "../lib/keys.ts";
@@ -168,23 +169,6 @@ function DiagnosticsRows({ d }: { d: ResultDiagnostics }) {
   );
 }
 
-// A result that was cut names the file with all of it ("saved to <path>").
-// Whether the storage retention has removed that file since: asked once per
-// result that names one, so the call says what became of it.
-const SAVED = /saved to:? (\/\S+?\.(?:txt|log|md))/g;
-function useSpillRemoved(sessionId: string | undefined, out: string): boolean {
-  const [gone, setGone] = useState(false);
-  const paths = useMemo(() => [...new Set([...out.matchAll(SAVED)].map((m) => m[1]!))], [out]);
-  useEffect(() => {
-    if (!sessionId || !paths.length) return setGone(false);
-    let live = true;
-    api<{ removed: string[] }>("/api/storage/retention/removed", { method: "POST", body: JSON.stringify({ session_id: sessionId, paths }) })
-      .then((r) => { if (live) setGone(r.removed.length > 0); }, () => {});
-    return () => { live = false; };
-  }, [sessionId, paths]);
-  return gone;
-}
-
 export function ToolCall({ use: asked, result, live, sessionId, cwd, lead, auto, peek, quiet, event, named }: Props) {
   const hook = hookOf(result);
   // Every call shows the input that ran.
@@ -226,7 +210,6 @@ function GenericCall({ use, result, live, sessionId, cwd, kind, input, lead, aut
   const images = resultImages(result);
   const saved = (result as (ToolResultBlock & { shown?: { files?: SavedFile[] } }) | undefined)?.shown?.files;
   const instructionEdits = instructionEditsOf(result);
-  const spillGone = useSpillRemoved(sessionId, out);
   const refused = useBlocked(sessionId).find((b) => b.calls?.includes(use.id));
   // With no result it runs only while its session works, and waits while its approval card is open.
   const mine = useMemo(() => (result || live ? NO_CALLS : [{ id: use.id }]), [result, live, use.id]);
@@ -426,7 +409,7 @@ function GenericCall({ use, result, live, sessionId, cwd, kind, input, lead, aut
           {!isShell && !plan && out && (!files || state === "error") && (
             <ToolOutputText text={out} failed={result?.is_error && !ended} />
           )}
-          {spillGone && <p className="text-caption text-faint" data-testid="spill-removed">The full output this result names was removed by the storage retention. Run the command again to get it.</p>}
+          {out && <SavedOutput sessionId={sessionId} tool={use.name} text={out} />}
           {nested.map((n) => (
             <details key={n.path} className="rounded-md border border-line bg-sunken" data-testid="nested-instructions">
               <summary className="cursor-pointer px-2.5 py-1.5 text-caption text-muted">Instructions loaded: <span className="font-mono">{shortPath(n.path, cwd)}</span></summary>

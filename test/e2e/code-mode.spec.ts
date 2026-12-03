@@ -346,16 +346,32 @@ test("a noisy Code Mode program delivers its return value within the session's o
       const output = events.find((e: any) => e.kind === "tool_result").data.results[0].content as string;
       const saved = readFileSync(savedAt(output)!, "utf8");
       console.log(`Code Mode kept ${Buffer.byteLength(saved)} bytes on disk and carried ${Buffer.byteLength(output)} bytes in the tool result.`);
-      await composer.fill("script:find station-37 sample-private-row-91");
-      await page.keyboard.press("Enter");
-      await endsAre(page, 2);
-      await expect(page.getByTestId("assistant-text").last()).toHaveText(/station-37 checked\s+Not in the request\./);
       expect(output.length).toBeLessThan(12_000);
       expect(output.trimEnd()).toMatch(/station-37 checked$/);
       expect(saved).toContain("[5 more bytes of printed output were not kept]");
       expect(saved).not.toContain("\uFFFD");
       expect(saved.trimEnd()).toMatch(/station-37 checked$/);
+      const transfers: string[] = [];
+      page.on("request", req => { if (new URL(req.url()).pathname.startsWith(`${base}/output/`)) transfers.push(req.url()); });
+      await page.reload();
+      await openProgram(page);
+      const download = page.getByRole("link", { name: "Save full output" });
+      await expect(download).toHaveAttribute("download", "run_code-output.txt");
+      expect(transfers).toHaveLength(0);
+      await download.focus();
+      const saving = page.waitForEvent("download", { timeout: 10_000 });
+      await page.keyboard.press("Enter");
+      const result = await saving;
+      expect(result.suggestedFilename()).toBe("run_code-output.txt");
+      const destination = join(workspace, result.suggestedFilename());
+      await result.saveAs(destination);
+      expect(readFileSync(destination, "utf8")).toBe(saved);
+      await download.scrollIntoViewIfNeeded();
       await shoot(page, "code-mode-station-summary");
+      await composer.fill("script:find station-37 sample-private-row-91");
+      await page.keyboard.press("Enter");
+      await endsAre(page, 2);
+      await expect(page.getByTestId("assistant-text").last()).toHaveText(/station-37 checked\s+Not in the request\./);
     } finally { await request.delete(base); }
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
@@ -427,7 +443,7 @@ test("Grok searches the session catalog inside Code Mode and calls its result", 
       const send = async (code: string, count: number) => {
         await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
         await page.keyboard.press("Enter");
-        await expect(page.getByTestId("turn-end")).toHaveCount(count, { timeout: 30_000 });
+        await endsAre(page, count);
         const events = (await (await request.get(base)).json()).events;
         const result = events.filter((e: any) => e.kind === "tool_result").at(-1).data.results[0];
         expect(result.is_error, String(result.content)).toBeFalsy();
@@ -452,6 +468,12 @@ test("Grok searches the session catalog inside Code Mode and calls its result", 
       const saved = JSON.parse(readFileSync(wide.trim(), "utf8"));
       const large = saved.results.find((g: any) => g.server === server).tools.find((t: any) => t.tool_name === `${server}__large`);
       expect(large.input_schema.properties.input.description.length).toBeGreaterThan(1 << 20);
+      const wideCall = (await openProgram(page)).locator('[data-tool="search_tool"]');
+      const wideTrigger = wideCall.getByRole("button").first();
+      if ((await wideTrigger.getAttribute("aria-expanded")) !== "true") await wideTrigger.click();
+      const wideDownload = wideCall.getByRole("link", { name: "Save full output" });
+      await expect(wideDownload).toHaveAttribute("download", "search_tool-output.txt");
+      expect(await (await request.get((await wideDownload.getAttribute("href"))!)).json()).toEqual(saved);
       const selectType = `return await tools.search_tool({query:"select:${server}__large"}, {result:"structured",pointer:"/results/0/tools/0/input_schema/properties/input/type"});`;
       const type = await send(selectType, 3);
       expect(type).toBe("string");
@@ -461,6 +483,13 @@ test("Grok searches the session catalog inside Code Mode and calls its result", 
       const full = readFileSync(savedAt(selected[0].result.content)!, "utf8");
       expect(JSON.parse(full).results[0].tools[0]).toEqual(large);
       console.log(`Grok tool discovery: ${Buffer.byteLength(full)} saved bytes, ${Buffer.byteLength(type)} bytes in the program result.`);
+      const catalogCall = (await openProgram(page)).locator('[data-tool="search_tool"]');
+      const catalogTrigger = catalogCall.getByRole("button").first();
+      if ((await catalogTrigger.getAttribute("aria-expanded")) !== "true") await catalogTrigger.click();
+      const download = catalogCall.getByRole("link", { name: "Save full output" });
+      await expect(download).toHaveAttribute("download", "search_tool-output.txt");
+      expect(await (await request.get((await download.getAttribute("href"))!)).text()).toBe(full);
+      await download.scrollIntoViewIfNeeded();
       await shoot(page, "grok-search-field");
       await page.getByTestId("composer").fill("script:find catalog-field-cedar");
       await page.keyboard.press("Enter");

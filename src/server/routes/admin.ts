@@ -11,7 +11,7 @@
 // GET   /api/storage/retention             { settings, due, proposed? }: spilled output and usage records past the owner's
 //                                          retention; while none is set, what the proposed one would list
 // POST  /api/storage/retention             { spill_before_ms?, usage_before_ms?, egress_before_ms?, sessions? } from a listing -> { removed, due }
-// POST  /api/storage/retention/removed     { session_id, paths } -> { removed }: which of them the retention removed
+// POST  /api/storage/retention/removed     { session_id, paths } -> { removed, outputs }: expired paths and downloadable text outputs
 // GET   /api/backups                       { backups, settings, owed }
 // POST  /api/backups                       a backup now -> { backup }
 // GET   /api/daemon                        status: pid, uptime, running turns, draining, restart_failed
@@ -20,7 +20,9 @@
 // POST  /api/report                        { session_id?, note?, dry_run? } -> { includes, path?, summary }
 import { checkpointerOf } from "../../core/checkpoint.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { savedFilePath } from "../../tools/blob.ts";
+import { spillDownloadName } from "../../tools/spill-note.ts";
 import { Awake } from "../../admin/awake.ts";
 import { Daemon } from "../../admin/daemon.ts";
 import { restarts } from "../../admin/life.ts";
@@ -248,7 +250,15 @@ export const adminRoutes: RouteModule = (deps) => {
       POST: async (req: Request) => {
         const b = (await body(req)) ?? {};
         if (typeof b.session_id !== "string" || !/^[\w-]+$/.test(b.session_id) || !Array.isArray(b.paths)) return json({ error: "the body is { session_id, paths }" }, 400);
-        return json({ removed: retention.removedOf(b.session_id, b.paths.slice(0, 50)) });
+        const paths = b.paths.slice(0, 50).filter((p: unknown): p is string => typeof p === "string");
+        const root = join(store.stateDir, "spill");
+        const outputs = paths.flatMap((p: string) => {
+          const name = basename(p);
+          const download = spillDownloadName(name);
+          if (!download || p !== join(root, b.session_id, name) || !savedFilePath(root, b.session_id, name, "output")) return [];
+          return [{ name, download }];
+        });
+        return json({ removed: retention.removedOf(b.session_id, paths), outputs });
       },
     },
 

@@ -108,6 +108,11 @@ test("storage, cleanup and backups", async ({ page, request }) => {
   await expect.poll(() => readFileSync(jobLog, "utf8")).toContain("from the command");
   const newOut = join(spill, "2-bash-new.txt");
   writeFileSync(newOut, "y".repeat(100));
+  const legacy = await request.post("/api/storage/retention/removed", { data: { session_id: kept.id, paths: [newOut] } });
+  expect((await legacy.json()).outputs).toEqual([{ name: "2-bash-new.txt", download: "bash-new-output.txt" }]);
+  const legacyFile = await request.get(`/api/sessions/${kept.id}/output/2-bash-new.txt`);
+  expect(legacyFile.headers()["content-disposition"]).toBe('attachment; filename="bash-new-output.txt"');
+  expect(await legacyFile.text()).toBe("y".repeat(100));
   for (const f of [oldOut, jobLog]) utimesSync(f, past / 1000, past / 1000);
   const ledger = new DatabaseSync(join(state_dir, "keel.db"));
   ledger.exec("PRAGMA busy_timeout = 5000");
@@ -163,6 +168,7 @@ test("storage, cleanup and backups", async ({ page, request }) => {
   const cutRow = page.getByTestId("tool-call").first();
   await cutRow.getByRole("button").first().click();
   await expect(cutRow.getByTestId("spill-removed")).toHaveText("The full output this result names was removed by the storage retention. Run the command again to get it.");
+  await expect(cutRow.getByRole("link", { name: "Save full output" })).toHaveCount(0);
   await shoot(page, "storage-03f-output-removed");
   // The Terminal panel still lists the command, and says where its output went.
   await openPanel(page, "terminal");

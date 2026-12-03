@@ -267,5 +267,36 @@ import WebKit
     }
     let platform = try await session.evaluateJavaScript("window.keelBoardPlatform") as? String
     guard platform == "desktop" else { throw failure("The embedded board reported \(platform ?? "unknown") in the Mac app") }
-    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, docking, daemon recovery, draft restoration, attachment Save and Cancel, replacement, download failure and MCP App desktop context")
+
+    _ = try await session.callAsyncJavaScript("""
+      const permissions = await fetch('/api/sessions/' + id + '/permissions', {method:'PUT', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({mode:'full-auto', sandbox:'off'})});
+      if (!permissions.ok) throw Error(await permissions.text());
+      const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code',input:{code:"return 'Station reading '.repeat(4000) + 'end';"}}])})});
+      if (!response.ok) throw Error(await response.text());
+      """, arguments: ["id": id], in: nil, contentWorld: .page)
+    try await wait("the program's saved output to appear") {
+        try await session.evaluateJavaScript("""
+          if (!document.querySelector('[data-tool="run_code"]')) document.querySelector('[data-testid=work-fold][aria-expanded=false]')?.click();
+          document.querySelector('[data-tool="run_code"] button[aria-expanded=false]')?.click();
+          !!document.querySelector('[data-tool="run_code"] a[download="run_code-output.txt"]')
+          """) as? Bool == true
+    }
+    func clickOutput() async throws {
+        _ = try await session.evaluateJavaScript("setTimeout(() => document.querySelector('[data-tool=\"run_code\"] a[download]').click(), 0)")
+    }
+    try await clickOutput()
+    try await wait("the program output's native Save sheet") { sessionWindow.attachedSheet is NSSavePanel }
+    guard let outputPanel = sessionWindow.attachedSheet as? NSSavePanel, outputPanel.nameFieldStringValue == "run_code-output.txt" else {
+        throw failure("The Save sheet did not suggest the tool output's name")
+    }
+    outputPanel.cancel(nil)
+    try await wait("the output Save sheet to close") { sessionWindow.attachedSheet == nil }
+    let resultURL = workspace.appendingPathComponent("Station readings.txt")
+    let expected = Data((String(repeating: "Station reading ", count: 4000) + "end").utf8)
+    delegate.nextDownloadDestination = resultURL
+    try await clickOutput()
+    try await wait("all the saved program output on disk") { (try? Data(contentsOf: resultURL)) == expected }
+    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, docking, daemon recovery, draft restoration, attachment Save and Cancel, replacement, download failure, MCP App desktop context and saved Code Mode output")
 }

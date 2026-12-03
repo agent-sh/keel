@@ -1,5 +1,6 @@
 import { Collapsible } from "@base-ui/react/collapsible";
 import { ToolOutputText } from "./ToolOutputText.tsx";
+import { SavedOutput } from "./SavedOutput.tsx";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ToolResultBlock, ToolUseBlock } from "../../../src/core/types.ts";
 import { detailed, useCodeCalls, type CodeCall } from "../lib/codemode.ts";
@@ -90,9 +91,10 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
           </div>
         )}
         {out && (
-          <div className="m-2.5">
-            <div className="mb-1 text-micro text-faint">Returned to the model</div>
+          <div className="m-2.5 flex flex-col gap-1.5">
+            <div className="text-micro text-faint">Returned to the model</div>
             <ToolOutputText text={out} failed={result?.is_error} testid="code-output" />
+            <SavedOutput sessionId={sessionId} tool={use.name} text={out} />
           </div>
         )}
         {!out && <div className="h-2.5" />}
