@@ -81,7 +81,7 @@ if [ "${1:-}" != "__inside" ]; then
     PATH="$path" HOME="$root/home" TMPDIR="$root/tmp" LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}"
     KEEL_SMOKE_ROOT="$root" KEEL_BIN="$bin"
     # No keyring and no credential helper, whatever this machine has.
-    KEEL_KEYRING_SERVICE=keel-scratch-empty KEEL_CRED_GET="$(PATH=/usr/bin:/bin type -P false)"
+    KEEL_SYSTEM_KEYRING=off KEEL_KEYRING_SERVICE=keel-scratch-empty KEEL_CRED_GET="$(PATH=/usr/bin:/bin type -P false)"
     DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus XDG_RUNTIME_DIR="$root/home/run"
     KEEL_DESKTOP_NOTIFY=off
     # The daemon is thrown away with its folder: the scopes of its commands end by themselves, killed or not.

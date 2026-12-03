@@ -282,7 +282,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
 
   const keyHint = form?.key === "none" ? "Nothing is sent: a local server, or a gateway that signs requests itself."
     : form?.key === "env" ? "The daemon reads this variable from its environment."
-    : setup?.keyring.ready === false ? "This machine has no system keyring: use a variable instead."
+    : setup?.keyring.ready === false ? "Keel can read a named entry through the credential helper. To supply a new key, use a variable or enable the system keyring."
     : `Saved in the system keyring (service ${setup?.keyring.service ?? "keel-bun"}); the file holds only the name.`;
 
   return (

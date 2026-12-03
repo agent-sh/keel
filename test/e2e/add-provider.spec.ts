@@ -78,6 +78,7 @@ test("add an OpenAI-compatible endpoint, test it, probe it, price it, use it", a
     if (keychainCancelled || !need.keyring.ready) {
       await expect(dlg).toContainText("the keyring did not take the key");
       await expect(dlg).toContainText("export it in a variable and name that instead");
+      if (!need.keyring.ready) await expect(dlg).toContainText("Keel can read a named entry through the credential helper.");
       expect((await request.get(`/api/providers/endpoints/${id}`)).status()).toBe(404);
       await shoot(page, "add-provider-03-no-keyring");
       test.skip(true, keychainCancelled ? "macOS cancelled the Keychain write: verified refusal and no saved endpoint" : "needs a writable system keyring: verified refusal and no saved endpoint");

@@ -26,6 +26,8 @@ function credGet(): string {
 // Keys the owner saved through Keel live in the system keyring (Secret
 // Service, macOS Keychain, Windows Credential Manager) under this service.
 export const keyringService = () => process.env.KEEL_KEYRING_SERVICE || "keel-bun";
+// A separate HOME or service name still reaches the user's macOS Keychain.
+const systemKeyringOff = () => process.env.KEEL_SYSTEM_KEYRING === "off";
 
 // A headless Linux box (no display) has no one to answer a keyring's unlock
 // prompt: Bun.secrets.get on a locked collection then waits on that prompt and
@@ -39,7 +41,10 @@ export const KEYRING_WAIT_MS = 1500;
 
 // The keyring read, replaceable by a test.
 export const keyringRead = {
-  get: (service: string, name: string): Promise<string | null> => Bun.secrets.get({ service, name }),
+  async get(service: string, name: string): Promise<string | null> {
+    if (systemKeyringOff()) throw new Error("System keyring access is disabled.");
+    return Bun.secrets.get({ service, name });
+  },
 };
 
 // Entries whose last read did not answer in time: the keyring is locked.
@@ -76,6 +81,7 @@ async function ownKeyring(name: string): Promise<string | null> {
 
 // Saves a key to the system keyring; the value is never written anywhere else.
 export async function saveKey(name: string, value: string) {
+  if (systemKeyringOff()) throw new Error("System keyring access is disabled.");
   await Bun.secrets.set({ service: keyringService(), name, value });
   cache.delete(name);
   missing.delete(name);
@@ -83,6 +89,7 @@ export async function saveKey(name: string, value: string) {
 
 export async function deleteKey(name: string): Promise<boolean> {
   cache.delete(name);
+  if (systemKeyringOff()) return false;
   try { return await Bun.secrets.delete({ service: keyringService(), name }); } catch { return false; }
 }
 
@@ -107,7 +114,6 @@ export async function key(src: KeySource): Promise<string | null> {
   const stored = await ownKeyring(src.cred);
   const out = stored ?? await helper(src.cred);
   if (!out) {
-    cache.delete(src.cred);
     missing.set(src.cred, Date.now());
     return null;
   }
@@ -163,7 +169,7 @@ export function shown(src: KeySource): string {
   if (src.env && process.env[src.env]) return `$${src.env}`;
   if (!src.cred) return "no key";
   const last = cache.get(src.cred);
-  if (last) return `${last.source} ${src.cred}`;
+  if (last && !missing.has(src.cred)) return `${last.source} ${src.cred}`;
   return locked.has(src.cred) ? `keyring ${src.cred} is locked` : `keyring ${src.cred}`;
 }
 

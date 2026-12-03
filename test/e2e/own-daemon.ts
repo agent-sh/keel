@@ -121,7 +121,7 @@ export const bareEnv = (home: string): Record<string, string> => {
   mkdirSync(join(home, "run"), { recursive: true, mode: 0o700 });
   return {
     PATH: cleanPath(), TMPDIR: process.env.TMPDIR || join(home, "tmp"), LANG: "C.UTF-8", HOME: home, XDG_RUNTIME_DIR: join(home, "run"),
-    [STRAY_MARK]: runId(), KEEL_KEYRING_SERVICE: "keel-scratch-empty", KEEL_CRED_GET: existsSync("/usr/bin/false") ? "/usr/bin/false" : "/bin/false", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent/bus", KEEL_DESKTOP_NOTIFY: "off",
+    [STRAY_MARK]: runId(), KEEL_SYSTEM_KEYRING: "off", KEEL_KEYRING_SERVICE: "keel-scratch-empty", KEEL_CRED_GET: existsSync("/usr/bin/false") ? "/usr/bin/false" : "/bin/false", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent/bus", KEEL_DESKTOP_NOTIFY: "off",
     // The home has no git identity; sessions commit in scratch repositories.
     GIT_AUTHOR_NAME: "Keel spec", GIT_AUTHOR_EMAIL: "spec@example.invalid", GIT_COMMITTER_NAME: "Keel spec", GIT_COMMITTER_EMAIL: "spec@example.invalid",
   };

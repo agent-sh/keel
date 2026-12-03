@@ -124,7 +124,7 @@ scratch() {
 #!/usr/bin/env bash
 # Stands in for the keel program the shell starts: the scratch daemon of this check.
 cd "$REPO" && exec env -i PATH="$(dirname "$(command -v bun)"):/usr/local/bin:/usr/bin:/bin" HOME="$D/home" ${TMPDIR:+TMPDIR="$TMPDIR"} LANG=C.UTF-8 \\
-  KEEL_KEYRING_SERVICE=keel-scratch-empty KEEL_DESKTOP_NOTIFY=off DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus XDG_RUNTIME_DIR="$D/home/run" KEEL_CRED_GET=/bin/false \\
+  KEEL_SYSTEM_KEYRING=off KEEL_KEYRING_SERVICE=keel-scratch-empty KEEL_DESKTOP_NOTIFY=off DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus XDG_RUNTIME_DIR="$D/home/run" KEEL_CRED_GET=/bin/false \\
   KEEL_DEV_DIR="$D/dev" KEEL_SCRIPTED_PROVIDER=1 KEEL_DEFAULT_MODEL=scripted:stand-in-strict KEEL_SERVER_NAME=desktop-e2e KEEL_BIN="$KEEL" bash scripts/dev.sh $PORT
 EOF
   chmod +x "$D/keel"

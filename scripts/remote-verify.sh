@@ -231,8 +231,8 @@ cd "$wt"
 clean=(env -i
   HOME="$here/home" PATH="$(dirname "$BUN"):/usr/local/bin:/usr/bin:/bin" TMPDIR="$here/tmp" LANG=C.UTF-8 TERM=dumb
   KEEL_CONFIG_DIR="$here/config" KEEL_CRED_GET=/bin/false TACIT_BIN=/bin/false
-  # No keyring, whatever this host has: it is reached through the session bus, by the account and not by the home.
-  KEEL_KEYRING_SERVICE=keel-scratch-empty DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus XDG_RUNTIME_DIR="$here/home/run"
+  # Account services can outlive a scratch home.
+  KEEL_SYSTEM_KEYRING=off KEEL_KEYRING_SERVICE=keel-scratch-empty DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus XDG_RUNTIME_DIR="$here/home/run"
   KEEL_DESKTOP_NOTIFY=off
   # Stores of the host's folder, shared by its runs: Bun's package cache and the browsers.
   BUN_INSTALL_CACHE_DIR="$base/bun-cache" PLAYWRIGHT_BROWSERS_PATH="$base/ms-playwright")

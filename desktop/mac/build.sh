@@ -58,7 +58,7 @@ if [[ $mode == test ]]; then
     rm -rf "$stage"
   }
   trap clean_test EXIT
-  env -i PATH="$PATH" HOME="$stage/home" USER="$USER" KEEL_STATE_DIR="$stage/state" KEEL_WORKSPACE="$stage/workspace" KEEL_URL="http://127.0.0.1:$port" /bin/bash -c '
+  env -i PATH="$PATH" HOME="$stage/home" USER="$USER" KEEL_SYSTEM_KEYRING=off KEEL_CRED_GET=/usr/bin/false KEEL_STATE_DIR="$stage/state" KEEL_WORKSPACE="$stage/workspace" KEEL_URL="http://127.0.0.1:$port" /bin/bash -c '
     set -euo pipefail
     bun scripts/scratch-env.ts "$1/standins" > "$1/test-env.sh"
     source "$1/test-env.sh"

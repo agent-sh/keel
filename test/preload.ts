@@ -97,6 +97,7 @@ const scratch: Record<string, string> = {
   // No test looks a key up in the owner's keyring or runs their credential
   // helper: both answer "no key" at once (the helper took seconds at times,
   // and a test that named a made-up key timed out waiting for it).
+  KEEL_SYSTEM_KEYRING: "off",
   KEEL_KEYRING_SERVICE: "keel-test-empty",
   KEEL_CRED_GET: existsSync("/usr/bin/false") ? "/usr/bin/false" : "/bin/false",
 };

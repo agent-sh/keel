@@ -3,7 +3,7 @@
 // the keyring, never to a file), and probing what a model can do.
 import { catalogTemplates, LOCAL_SERVERS, scanLocal, testEndpoint } from "../../providers/connect.ts";
 import { checkEndpoint, endpoints, endpointsDir, moveEndpoint, providersFile, removeEndpoint, writeEndpoint, type EndpointConfig } from "../../providers/config.ts";
-import { deleteKey, keyringService, saveKey } from "../../providers/creds.ts";
+import { deleteKey, keyringRead, keyringService, saveKey } from "../../providers/creds.ts";
 import { EndpointProvider } from "../../providers/endpoint.ts";
 import { probe, type Cap } from "../../providers/probe.ts";
 import type { RouteModule } from "../app.ts";
@@ -24,7 +24,7 @@ function pick(id: string, b: any): EndpointConfig {
 }
 
 const keyringReady = async () => {
-  try { await Bun.secrets.get({ service: keyringService(), name: "keel-keyring-check" }); return true; } catch { return false; }
+  try { await keyringRead.get(keyringService(), "keel-keyring-check"); return true; } catch { return false; }
 };
 
 export const providerSetupRoutes: RouteModule = ({ providers, errors }) => {
