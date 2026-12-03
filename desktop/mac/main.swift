@@ -25,6 +25,10 @@ import WebKit
     private var ready = false
     private var pending: [String: Any]?
     private var reconnecting = false
+    private var downloads: [ObjectIdentifier: AttachmentDownload] = [:]
+    #if KEEL_DESKTOP_TEST
+    var nextDownloadDestination: URL?
+    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         menus()
@@ -207,9 +211,52 @@ import WebKit
     func download(_ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, decisionHandler: @escaping (WKDownload.RedirectPolicy) -> Void) { decisionHandler(.cancel) }
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
         guard let parent = download.webView?.window, let base = daemon?.base, let url = response.url, Navigation.sameOrigin(url, base), url.path.hasPrefix("/api/") else { completionHandler(nil); return }
+        let name = (suggestedFilename as NSString).lastPathComponent
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            completionHandler(nil)
+            downloadError(name, failure("The local Keel daemon returned HTTP \(http.statusCode)."), in: parent)
+            return
+        }
+        func selected(_ url: URL?) {
+            guard let url else { completionHandler(nil); return }
+            do {
+                let save = try AttachmentDownload(to: url)
+                downloads[ObjectIdentifier(download)] = save
+                completionHandler(save.incoming)
+            } catch {
+                completionHandler(nil)
+                downloadError(url.lastPathComponent, error, in: parent)
+            }
+        }
+        #if KEEL_DESKTOP_TEST
+        if let destination = nextDownloadDestination {
+            nextDownloadDestination = nil
+            selected(destination)
+            return
+        }
+        #endif
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = (suggestedFilename as NSString).lastPathComponent
-        panel.beginSheetModal(for: parent) { choice in completionHandler(choice == .OK ? panel.url : nil) }
+        panel.nameFieldStringValue = name
+        panel.beginSheetModal(for: parent) { choice in selected(choice == .OK ? panel.url : nil) }
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let save = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        do { try save.finish() }
+        catch { downloadError(save.destination.lastPathComponent, error, in: download.webView?.window) }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        guard let save = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        save.discard()
+        downloadError(save.destination.lastPathComponent, error, in: download.webView?.window)
+    }
+
+    private func downloadError(_ name: String, _ error: Error, in parent: NSWindow?) {
+        let alert = NSAlert()
+        alert.messageText = "Couldn’t save “\(name)”."
+        alert.informativeText = error.localizedDescription
+        alert.beginSheetModal(for: parent ?? window)
     }
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {

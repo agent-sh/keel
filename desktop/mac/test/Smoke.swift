@@ -195,7 +195,14 @@ import WebKit
     try await wait("the file on the sent message") {
         try await session.evaluateJavaScript("document.querySelector('[data-testid=message-file]')?.download") as? String == name
     }
-    _ = try await session.evaluateJavaScript("setTimeout(() => document.querySelector('[data-testid=message-file]').click(), 0)")
+    let target = workspace.appendingPathComponent(name)
+    let previous = Data("existing local contents".utf8)
+    let attachment = Data("native draft contents".utf8)
+    try previous.write(to: target, options: .withoutOverwriting)
+    func clickAttachment() async throws {
+        _ = try await session.evaluateJavaScript("setTimeout(() => document.querySelector('[data-testid=message-file]').click(), 0)")
+    }
+    try await clickAttachment()
     try await wait("the session's native Save sheet") { sessionWindow.attachedSheet is NSSavePanel }
     guard let save = sessionWindow.attachedSheet as? NSSavePanel, save.nameFieldStringValue == name else {
         throw failure("The Save sheet did not suggest the selected attachment's name")
@@ -203,5 +210,36 @@ import WebKit
     save.cancel(nil)
     try await wait("the Save sheet to close on Cancel") { sessionWindow.attachedSheet == nil }
     guard try await session.evaluateJavaScript("location.pathname") as? String == path else { throw failure("Cancelling the download left the session") }
-    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, panel docking, daemon recovery, draft restoration and the sent attachment's Save sheet")
+    guard try Data(contentsOf: target) == previous else { throw failure("Cancelling changed the existing file") }
+
+    // Drive the native WebKit transfer after the Save panel's decision, in the test's own workspace.
+    for url in [target, workspace.appendingPathComponent("New attachment.txt")] {
+        delegate.nextDownloadDestination = url
+        try await clickAttachment()
+        try await wait("the exact downloaded bytes in \(url.lastPathComponent)") { (try? Data(contentsOf: url)) == attachment }
+    }
+    let interrupted = try AttachmentDownload(to: target)
+    try Data("partial download".utf8).write(to: interrupted.incoming)
+    interrupted.discard()
+    guard try Data(contentsOf: target) == attachment, !FileManager.default.fileExists(atPath: interrupted.incoming.deletingLastPathComponent().path) else {
+        throw failure("An interrupted replacement damaged the existing file or left its partial download")
+    }
+    let changed = try AttachmentDownload(to: target)
+    try previous.write(to: changed.incoming)
+    let edit = Data("local edit during download".utf8)
+    try edit.write(to: target)
+    var refusedEdit = false
+    do { try changed.finish() } catch { refusedEdit = true }
+    guard refusedEdit, try Data(contentsOf: target) == edit, !FileManager.default.fileExists(atPath: changed.incoming.deletingLastPathComponent().path) else {
+        throw failure("A replacement lost a concurrent edit or left its temporary file")
+    }
+
+    _ = try await session.evaluateJavaScript("""
+      const missing = document.createElement('a'); missing.download = 'missing.txt'; missing.href = '/api/attachments/00000000-0000-4000-8000-000000000000?name=missing.txt';
+      document.body.append(missing); setTimeout(() => { missing.click(); missing.remove(); }, 0);
+      """)
+    try await wait("a native failure sheet on the originating session") { sessionWindow.attachedSheet != nil }
+    guard let errorSheet = sessionWindow.attachedSheet, !(errorSheet is NSSavePanel) else { throw failure("A failed HTTP response opened a Save sheet") }
+    sessionWindow.endSheet(errorSheet)
+    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, docking, daemon recovery, draft restoration, attachment Save and Cancel, replacement and download failure")
 }
