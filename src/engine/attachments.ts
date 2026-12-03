@@ -150,7 +150,7 @@ export async function saveAttachmentStream(body: ReadableStream<Uint8Array>, nam
 export function servedType(path: string, name: string, declared?: string): string {
   const byName = Bun.file(name).type || Bun.file(path).type;
   if (byName && byName !== "application/octet-stream") return byName;
-  if (declared && TEXT_MEDIA.test(declared) && "text" in attachmentText({ type: "attachment", id: "", name, media_type: declared, size: 0 }, read(path))) return "text/plain;charset=utf-8";
+  if (declared && TEXT_MEDIA.test(declared) && "text" in attachmentText({ type: "attachment", id: "", name, media_type: declared, size: 0 }, path)) return "text/plain;charset=utf-8";
   return "application/octet-stream";
 }
 
@@ -173,8 +173,9 @@ const textType = (a: AttachmentBlock) =>
 // A text file's characters, by the one decoder (core/text.ts) with the
 // charset the upload declared. Decoding is strict here: bytes that are not
 // text, or not valid in their encoding, give a reason instead.
-function attachmentText(a: AttachmentBlock, bytes: Uint8Array): { text: string } | { why: string } {
+function attachmentText(a: AttachmentBlock, path: string): { text: string } | { why: string } {
   if (!textType(a)) return { why: "it is not text" };
+  const bytes = read(path);
   const enc = textEncoding(bytes, a.charset).encoding;
   // A zero byte in UTF-8 text marks a binary file; UTF-16 holds them by design.
   if (!enc.startsWith("utf-16") && bytes.subarray(0, 8000).includes(0)) return { why: "it is not text" };
@@ -223,9 +224,8 @@ export function resolveAttachments(messages: Message[], info: Pick<ModelInfo, "p
       note(path);
       // The original of an image stored scaled down: its path, for the model's tools.
       if (a.scaled) return { type: "text", text: `[The image before this was scaled from ${a.scaled.from.join("x")} to ${a.scaled.to.join("x")} to fit the providers' image limits; the original is at ${path}.]` };
-      const bytes = read(path);
-      if (a.media_type === "application/pdf" && info.pdf) return { type: "document", media_type: a.media_type, data: bytes.toString("base64"), name: a.name };
-      const t = a.media_type === "application/pdf" || a.size > TEXT_INLINE ? undefined : attachmentText(a, bytes);
+      if (a.media_type === "application/pdf" && info.pdf) return { type: "document", media_type: a.media_type, data: read(path).toString("base64"), name: a.name };
+      const t = a.media_type === "application/pdf" || a.size > TEXT_INLINE ? undefined : attachmentText(a, path);
       if (t && "text" in t) return { type: "text", text: `<attached-file name="${a.name}" path="${path}">\n${t.text}\n</attached-file>` };
       // A PDF the listing does not say either way about is not sent inline, and
       // the note says support is unverified rather than missing.
