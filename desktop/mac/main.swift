@@ -1,13 +1,27 @@
 import AppKit
 import WebKit
 
+@MainActor private final class PageView: WKWebView {
+    private var windowTitle: NSKeyValueObservation?
+
+    func attach(to window: NSWindow) {
+        window.contentView = self
+        window.makeFirstResponder(self)
+        let fallback = window.title
+        windowTitle = observe(\.title, options: [.initial, .new]) { page, _ in
+            if let title = page.title, !title.isEmpty { page.window?.title = title }
+            else { page.window?.title = fallback }
+        }
+    }
+}
+
 @MainActor final class KeelApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 790), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     private let message = NSTextField(wrappingLabelWithString: "Starting Keel…")
     private let retry = NSButton(title: "Try Again", target: nil, action: nil)
     private var daemon: LocalDaemon?
     private var mainView: WKWebView?
-    private var extraWindows: [NSWindow] = []
+    private var extraWindows: [(opening: String, window: NSWindow)] = []
     private var ready = false
     private var pending: [String: Any]?
     private var reconnecting = false
@@ -22,17 +36,17 @@ import WebKit
         window.delegate = self
         retry.target = self
         retry.action = #selector(connect)
-        #if KEEL_DESKTOP_TEST
-        window.orderBack(nil)
-        #else
         bringForward()
-        #endif
         connect()
     }
 
-    private func bringForward() {
-        #if !KEEL_DESKTOP_TEST
-        window.makeKeyAndOrderFront(nil)
+    private func bringForward(_ target: NSWindow? = nil) {
+        let shown = target ?? window
+        if shown.isMiniaturized { shown.deminiaturize(nil) }
+        #if KEEL_DESKTOP_TEST
+        shown.orderBack(nil)
+        #else
+        shown.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         #endif
     }
@@ -43,10 +57,11 @@ import WebKit
         if let route = urls.compactMap(Navigation.deepLink).last { bringForward(); tell(["open": route]) }
     }
     func windowWillClose(_ notification: Notification) {
-        if let closing = notification.object as? NSWindow { extraWindows.removeAll { $0 === closing } }
+        if let closing = notification.object as? NSWindow { extraWindows.removeAll { $0.window === closing } }
     }
 
     private func status(_ text: String, failed: Bool = false) {
+        window.title = "Keel"
         message.stringValue = text
         message.alignment = .center
         message.font = .systemFont(ofSize: 15)
@@ -77,8 +92,7 @@ import WebKit
                     case .ready:
                         let view = makeView(main: true)
                         mainView = view
-                        window.contentView = view
-                        window.makeFirstResponder(view)
+                        view.attach(to: window)
                         view.load(URLRequest(url: local.base.appendingPathComponent("/")))
                         return
                     case .occupied: throw failure("Another service answers at \(local.base.absoluteString). Check the Keel daemon address.")
@@ -92,7 +106,7 @@ import WebKit
         }
     }
 
-    private func makeView(main: Bool) -> WKWebView {
+    private func makeView(main: Bool) -> PageView {
         let config = WKWebViewConfiguration()
         let controller = config.userContentController
         controller.add(self, name: "keel")
@@ -113,7 +127,7 @@ import WebKit
         }
         """
         controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        let view = WKWebView(frame: .zero, configuration: config)
+        let view = PageView(frame: .zero, configuration: config)
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsBackForwardNavigationGestures = true
@@ -143,16 +157,25 @@ import WebKit
     }
 
     private func sessionWindow(_ path: String) {
-        guard extraWindows.count < 12, let url = URL(string: path, relativeTo: daemon?.base)?.absoluteURL else { return }
+        guard let base = daemon?.base, let url = URL(string: path, relativeTo: base)?.absoluteURL else { return }
+        // Until WebKit has committed the first navigation, its URL can still be nil.
+        if let existing = extraWindows.first(where: { entry in
+            guard let current = (entry.window.contentView as? WKWebView)?.url else { return entry.opening == path }
+            return Navigation.place(current, at: base) == path
+        }) {
+            bringForward(existing.window)
+            return
+        }
+        guard extraWindows.count < 12 else { return }
         let view = makeView(main: false)
         let child = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 680), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         child.title = "Keel Session"
         child.isReleasedWhenClosed = false
         child.delegate = self
-        child.contentView = view
-        extraWindows.append(child)
+        view.attach(to: child)
+        extraWindows.append((opening: path, window: child))
         child.center()
-        child.makeKeyAndOrderFront(nil)
+        bringForward(child)
         view.load(URLRequest(url: url))
     }
 
@@ -255,7 +278,11 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--check-paths"
         application.setActivationPolicy(.accessory)
         Task { @MainActor in
             do { try await checkDesktop(); NSApp.terminate(nil) }
-            catch { FileHandle.standardError.write(Data("Mac desktop smoke: \(error.localizedDescription)\n".utf8)); exit(1) }
+            catch {
+                let detail = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String
+                FileHandle.standardError.write(Data("Mac desktop smoke: \(detail ?? error.localizedDescription)\n".utf8))
+                exit(1)
+            }
         }
         #else
         application.setActivationPolicy(.regular)

@@ -33,5 +33,49 @@ import WebKit
     try await wait("the Settings deep link") {
         try await view.evaluateJavaScript("location.pathname === '/settings/elsewhere'") as? Bool == true
     }
-    print("Native macOS smoke passed: bundled daemon, workbench, File > Import Sessions…, empty session list and settings deep link")
+    try await wait("the native Settings window title") { view.window?.title == "Settings - Keel" }
+
+    guard let id = try await view.callAsyncJavaScript("""
+      const response = await fetch('/api/sessions', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({title:'Window check',model:'scripted:stand-in'})});
+      if (!response.ok) throw Error('Could not create the test session: ' + (await response.text()));
+      return (await response.json()).session.id;
+      """, arguments: [:], in: nil, contentWorld: .page) as? String else { throw failure("The test session has no id") }
+    let path = "/s/\(id)"
+    func openPlaces(_ paths: [String]) async throws {
+        _ = try await view.callAsyncJavaScript("for (const path of paths) window.keelShell.post({t:'window', path})", arguments: ["paths": paths], in: nil, contentWorld: .page)
+    }
+    func detached() -> [WKWebView] {
+        NSApp.windows.filter { $0.isVisible || $0.isMiniaturized }.compactMap { $0.contentView as? WKWebView }.filter { $0 !== view }
+    }
+    try await openPlaces([path, path])
+    try await wait("the named session window") {
+        detached().contains { $0.window?.title.contains("Window check") == true }
+    }
+    guard detached().count == 1, let session = detached().first, let sessionWindow = session.window else { throw failure("Opening a session twice created duplicate windows") }
+    try await wait("the detached session's composer") {
+        try await session.evaluateJavaScript("!!document.querySelector('[data-testid=composer]')") as? Bool == true
+    }
+    _ = try await session.evaluateJavaScript("""
+      const box = document.querySelector('[data-testid=composer]');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, 'Still typing');
+      box.dispatchEvent(new Event('input', {bubbles:true}));
+      """)
+    sessionWindow.miniaturize(nil)
+    try await wait("the session to minimize") { sessionWindow.isMiniaturized }
+    let panelPath = path + "?panel=files"
+    try await openPlaces([path, panelPath, panelPath])
+    try await wait("the named Files panel") {
+        detached().contains { $0.window?.title.contains("Window check - Files") == true }
+    }
+    guard detached().count == 2, !sessionWindow.isMiniaturized,
+          try await session.evaluateJavaScript("document.querySelector('[data-testid=composer]').value") as? String == "Still typing",
+          let panel = detached().first(where: { $0 !== session }) else { throw failure("Reopening lost the draft, left the window minimized or duplicated the panel") }
+    _ = try await panel.evaluateJavaScript("document.querySelector('[data-testid=panel-dock-here]').click()")
+    try await wait("the panel to dock") { detached().count == 1 }
+    try await openPlaces([panelPath])
+    try await wait("the docked panel to reopen in a new window") {
+        detached().contains { $0 !== panel && $0.window?.title.contains("Window check - Files") == true }
+    }
+    print("Native macOS smoke passed: manual import, settings link, window titles, session and panel reuse, minimized draft recovery and panel docking")
 }

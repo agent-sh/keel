@@ -60,7 +60,8 @@ if [[ $mode == test ]]; then
   trap clean_test EXIT
   env -i PATH="$PATH" HOME="$stage/home" USER="$USER" KEEL_STATE_DIR="$stage/state" KEEL_WORKSPACE="$stage/workspace" KEEL_URL="http://127.0.0.1:$port" /bin/bash -c '
     set -euo pipefail
-    source <(bun scripts/scratch-env.ts "$1/standins")
+    bun scripts/scratch-env.ts "$1/standins" > "$1/test-env.sh"
+    source "$1/test-env.sh"
     exec "$2/Contents/MacOS/Keel"
   ' _ "$stage" "$test_app"
   curl --fail --silent "http://127.0.0.1:$port/api/health" >/dev/null

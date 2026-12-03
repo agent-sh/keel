@@ -9,11 +9,12 @@ struct LocalDaemon {
     let state: URL
     let workspace: URL
     let agent: URL?
+    private let home: URL
     private static let http = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
 
     init() throws {
         let env = ProcessInfo.processInfo.environment
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        home = env["HOME"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser
         state = env["KEEL_STATE_DIR"].map { URL(fileURLWithPath: $0) } ?? URL(fileURLWithPath: env["XDG_STATE_HOME"] ?? home.appendingPathComponent(".local/state").path).appendingPathComponent("keel-bun")
         workspace = env["KEEL_WORKSPACE"].map { URL(fileURLWithPath: $0) } ?? home
         func note(_ url: URL) -> String? {
@@ -64,13 +65,13 @@ struct LocalDaemon {
             child.currentDirectoryURL = workspace
             // Finder supplies a minimal PATH. Agent tools installed with Homebrew or in ~/.local/bin should work here too.
             var env = ProcessInfo.processInfo.environment
-            let extra = [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path, "/opt/homebrew/bin", "/usr/local/bin"]
+            let extra = [home.appendingPathComponent(".local/bin").path, "/opt/homebrew/bin", "/usr/local/bin"]
             let path = (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin").components(separatedBy: ":")
             env["PATH"] = (path + extra.filter { !path.contains($0) }).joined(separator: ":")
             child.environment = env
         }
         child.standardInput = FileHandle.nullDevice
-        let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Keel")
+        let logs = home.appendingPathComponent("Library/Logs/Keel")
         try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         let file = logs.appendingPathComponent("desktop-launch.log")
         if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
