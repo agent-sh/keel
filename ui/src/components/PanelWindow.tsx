@@ -33,11 +33,16 @@ export function PanelWindow({ id, panel }: { id: string; panel: string }) {
   const release = useRef<() => void>(() => {});
   useEffect(() => {
     if (!navigator.locks?.request) return;
-    void navigator.locks.request(lockName(id, panel), () => new Promise<void>((done) => { release.current = done; }));
-    if (typeof BroadcastChannel === "undefined") return;
-    const c = new BroadcastChannel(DOCK_CHANNEL);
-    c.onmessage = (e) => {
-      if ((e.data as { dock?: string } | null)?.dock !== lockName(id, panel)) return;
+    const name = lockName(id, panel);
+    const c = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(DOCK_CHANNEL);
+    let closed = false;
+    void navigator.locks.request(name, () => new Promise<void>((done) => {
+      if (closed) { done(); return; }
+      release.current = done;
+      c?.postMessage({ opened: name });
+    }));
+    if (c) c.onmessage = (e) => {
+      if ((e.data as { dock?: string } | null)?.dock !== name) return;
       release.current();
       setDocked(true);
       // The app closes the window it popped out; a tab the page opened closes itself. Any other
@@ -45,7 +50,7 @@ export function PanelWindow({ id, panel }: { id: string; panel: string }) {
       if (shell) shell.post({ t: "dock" });
       else window.close();
     };
-    return () => c.close();
+    return () => { closed = true; release.current(); c?.close(); };
   }, [id, panel]);
 
   const dock = () => { release.current(); setDocked(true); if (shell) shell.post({ t: "dock" }); else window.close(); };

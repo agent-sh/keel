@@ -62,6 +62,7 @@ if [[ $mode == test ]]; then
     set -euo pipefail
     bun scripts/scratch-env.ts "$1/standins" > "$1/test-env.sh"
     source "$1/test-env.sh"
+    bun test/e2e/fixtures/dev-site.ts "$KEEL_WORKSPACE/Focused project"
     exec "$2/Contents/MacOS/Keel"
   ' _ "$stage" "$test_app"
   curl --fail --silent "http://127.0.0.1:$port/api/health" >/dev/null

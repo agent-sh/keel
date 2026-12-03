@@ -2,8 +2,8 @@ import AppKit
 import WebKit
 
 @MainActor func checkDesktop() async throws {
-    let limit = ContinuousClock.now + .seconds(40)
     func wait(_ what: String, for probe: () async throws -> Bool) async throws {
+        let limit = ContinuousClock.now + .seconds(40)
         while ContinuousClock.now < limit {
             if try await probe() { return }
             try await Task.sleep(for: .milliseconds(100))
@@ -314,5 +314,80 @@ import WebKit
     try await wait("the program to report running in the background") { try await backgroundState() == "running in background" }
     try Data().write(to: release)
     try await wait("the background failure in the native transcript") { try await backgroundState() == "failed in background" }
-    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, docking, daemon recovery, draft restoration, attachment Save and Cancel, replacement, download failure, MCP App desktop context, saved Code Mode output and background program status")
+
+    // The preview has an opaque origin. Have the fixture report what this WebKit frame actually drew.
+    let script = workspace.appendingPathComponent("app.js")
+    let report = """
+
+    addEventListener('message', event => {
+      if (event.source !== parent || event.data !== 'read-preview') return;
+      const h = document.querySelector('h1');
+      parent.postMessage({preview: [h.textContent, getComputedStyle(h).color, document.querySelector('#d')?.textContent,
+        ...Array.from(document.querySelectorAll('.ws'), p => p.textContent)]}, '*');
+    });
+    """
+    try (String(contentsOf: script, encoding: .utf8) + report).write(to: script, atomically: true, encoding: .utf8)
+    func previewIn(_ page: WKWebView) async throws -> Bool {
+        try await page.evaluateJavaScript("""
+          (() => {
+            const frame = document.querySelector('[data-testid=preview-frame]');
+            if (!frame) return false;
+            if (!window.keelReadsPreview) {
+              window.keelReadsPreview = true;
+              addEventListener('message', e => {
+                if (e.source === document.querySelector('[data-testid=preview-frame]')?.contentWindow && Array.isArray(e.data?.preview))
+                  window.keelPreview = {source:e.source, values:e.data.preview};
+              });
+            }
+            frame.contentWindow.postMessage('read-preview', '*');
+            const seen = window.keelPreview;
+            return seen?.source === frame.contentWindow && JSON.stringify(seen.values) === JSON.stringify([
+              'Portal works','rgb(13, 148, 136)','fetched through the portal','hello from the dev server','echo ping test-hmr'
+            ]);
+          })()
+          """) as? Bool == true
+    }
+    func deleteSession() async throws {
+        _ = try await view.callAsyncJavaScript("""
+          const response = await fetch('/api/sessions/' + id, {method:'DELETE'});
+          if (!response.ok) throw Error(await response.text());
+          """, arguments: ["id": id], in: nil, contentWorld: .page)
+    }
+    do {
+        _ = try await session.callAsyncJavaScript("""
+          const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'Bash', input:{command:'bun serve.ts 0', run_in_background:true}}])})});
+          if (!response.ok) throw Error(await response.text());
+          document.querySelector('[data-testid=panel-menu]').click();
+          """, arguments: ["id": id], in: nil, contentWorld: .page)
+        try await wait("the Preview entry in Panels") {
+            try await session.evaluateJavaScript("!!document.querySelector('[data-testid=panel-pick-preview]')") as? Bool == true
+        }
+        _ = try await session.evaluateJavaScript("document.querySelector('[data-testid=panel-pick-preview]').click()")
+        try await wait("the scratch server's port in Preview") {
+            try await session.evaluateJavaScript("!!document.querySelector('[data-testid=preview-port]')") as? Bool == true
+        }
+        _ = try await session.evaluateJavaScript("document.querySelector('[data-testid=preview-port]').click()")
+        try await wait("the styled preview, fetch and hot-reload socket in the session") { try await previewIn(session) }
+        _ = try await session.evaluateJavaScript("document.querySelector('[data-testid=panel-popout]').click()")
+        try await wait("the selected server in its own Preview window") {
+            guard let preview = detached().first(where: { $0.window?.title.contains("Window check - Preview") == true }) else { return false }
+            return try await previewIn(preview)
+        }
+        _ = try await session.evaluateJavaScript("document.querySelector('[data-testid=panel-dock]').click()")
+        try await wait("the selected server docked back in its session") { try await previewIn(session) }
+        _ = try await session.evaluateJavaScript("document.querySelector('[data-testid=preview-port]').click()")
+        try await wait("the preview to close") {
+            try await session.evaluateJavaScript("!document.querySelector('[data-testid=preview-frame]')") as? Bool == true
+        }
+    } catch {
+        if let state = try? await session.evaluateJavaScript("""
+          JSON.stringify({visibility:document.visibilityState, texts:document.querySelector('[data-testid=side-panel]')?.innerText,
+            frame:!!document.querySelector('[data-testid=preview-frame]'), rendered:window.keelPreview?.values})
+          """) { print("Session preview when the check failed: \(state)") }
+        try? await deleteSession()
+        throw error
+    }
+    try await deleteSession()
+    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, docking, daemon recovery, draft restoration, attachment Save and Cancel, replacement, download failure, MCP App desktop context, saved Code Mode output, background program status and session Preview with live assets and WebSocket across windows")
 }

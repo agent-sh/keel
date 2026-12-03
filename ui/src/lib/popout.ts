@@ -6,7 +6,6 @@
 // go, however the window ended (its close button, a crash, the app quitting): no message can be lost. A
 // lock is shared by the windows of one origin, which is all they are.
 import { useSyncExternalStore } from "react";
-import { every } from "./clock.ts";
 import { shell } from "./shell.ts";
 
 const GRACE_MS = 1500; // a window that was loaded again lets go of its lock for a moment
@@ -35,20 +34,20 @@ async function watch(name: string) {
   change();
   const end = () => { watching.delete(name); out.delete(name); docking.delete(name); change(); };
   const opened = await new Promise<boolean>((done) => {
-    const since = Date.now();
-    let stop = () => {};
-    let busy = false;
-    const look = async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        if (await held(name)) { stop(); done(true); } else if (Date.now() - since > OPEN_MS) { stop(); done(false); }
-      } finally { busy = false; }
+    // The window we just opened can cover this page. Learn when it holds its lock even while this page's clocks are paused.
+    const channel = new BroadcastChannel(DOCK_CHANNEL);
+    const finish = (ok: boolean) => {
+      clearTimeout(timer);
+      channel.close();
+      done(ok);
     };
-    stop = every(250, () => void look());
-    void look();
+    const timer = setTimeout(() => finish(false), OPEN_MS);
+    channel.onmessage = (e) => { if (e.data?.opened === name) finish(true); };
+    void held(name).then((ok) => { if (ok) finish(true); }, () => {});
   });
   if (!opened) return end();
+  // Dock back may have been pressed before the new window could receive it.
+  if (docking.has(name)) sendDock(name);
   for (;;) {
     await navigator.locks.request(name, () => {});
     if (!docking.has(name)) await new Promise((r) => setTimeout(r, GRACE_MS));
@@ -75,6 +74,10 @@ export async function recover(session: string) {
 export function dockBack(session: string, panel: string) {
   const name = lockName(session, panel);
   if (watching.has(name)) docking.add(name);
+  sendDock(name);
+}
+
+function sendDock(name: string) {
   const c = new BroadcastChannel(DOCK_CHANNEL);
   c.postMessage({ dock: name });
   c.close();

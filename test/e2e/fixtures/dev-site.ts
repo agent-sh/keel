@@ -20,3 +20,5 @@ export function writeSite(SITE: string) {
     "  websocket: { open(ws) { ws.send('hello from the dev server'); }, message(ws, m) { ws.send('echo ' + m); } } });",
   ].join("\n"));
 }
+
+if (import.meta.main) writeSite(process.argv[2]!);

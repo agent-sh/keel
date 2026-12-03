@@ -16,10 +16,16 @@ type Port = { port: number; pid: number; process: string; open: boolean; point?:
 type Range = { from: number; to: number };
 
 export function PreviewPanel({ session }: { session: Session }) {
+  return <SessionPreview key={session.id} session={session} />;
+}
+
+function SessionPreview({ session }: { session: Session }) {
   const [ports, setPorts] = useState<Port[] | null>(null);
   // The ten ports this session's commands are given in $KEEL_PORT, when its sandbox is off.
   const [range, setRange] = useState<Range | null>(null);
-  const [shown, setShown] = useState<number | null>(null);
+  // A detached or reloaded panel resumes the owner's selection only if the daemon still has that portal open.
+  const selectionKey = `keel.preview.port.${session.id}`;
+  const [shown, setShown] = useState<number | null>(() => Number(localStorage.getItem(selectionKey)) || null);
   const [n, setN] = useState(0);
   const frame = useRef<HTMLIFrameElement>(null);
   // A session of another daemon: its daemon lists the ports (through the
@@ -54,6 +60,8 @@ export function PreviewPanel({ session }: { session: Session }) {
     if (!r) return;
     setPorts(r.ports.map(local));
     setShown(open ? port : null);
+    if (open) localStorage.setItem(selectionKey, String(port));
+    else localStorage.removeItem(selectionKey);
     setN((x) => x + 1);
   };
   const cur = ports?.find((p) => p.port === shown && p.open);

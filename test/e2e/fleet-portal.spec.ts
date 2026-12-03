@@ -54,10 +54,19 @@ test("portal: the session's dev server in the preview, assets and fetch inside, 
     }).toPass({ timeout: 15_000 });
     await shoot(page, "fleet-portal-02-picked");
 
+    // A page reload keeps the chosen server and uses the daemon's current portal URL.
+    await page.reload();
+    await openPanel(page, "preview");
+    await expect(frame.locator("#d")).toHaveText("fetched through the portal");
+
     // Closed, the same address is gone.
     const url = (await (await request.get(`/api/sessions/${s.id}/portal`)).json()).ports.find((p: any) => p.port === PORT).url;
     await port.click();
     expect((await request.get(url)).status()).toBe(404);
+    await page.reload();
+    await openPanel(page, "preview");
+    await expect(port).toBeVisible();
+    await expect(page.getByTestId("preview-frame")).toHaveCount(0);
 
     const errors = (await (await request.get("/api/errors")).json()).errors;
     expect(errors.slice(0, errors.length - errorsBefore).filter((e: any) => e.source !== "provider")).toEqual([]);
