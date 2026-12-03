@@ -4,7 +4,7 @@ import { delimiter, join } from "node:path";
 import { expect, test } from "./isolate.ts";
 import { emptyKeel } from "./peer.ts";
 import { bareEnv } from "./own-daemon.ts";
-import { SCRIPTED, shoot } from "./shots.ts";
+import { endsAre, SCRIPTED, shoot } from "./shots.ts";
 
 test("Grok workspace calls keep their native format on a paired machine", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses a scripted Grok session on a second daemon");
@@ -15,6 +15,7 @@ test("Grok workspace calls keep their native format on a paired machine", async 
   mkdirSync(bin);
   symlinkSync(rg!, join(bin, "rg"));
   const peer = await emptyKeel(dir, { PATH: [bin, bareEnv(dir).PATH].join(delimiter) });
+  const server = `grokpeer${Date.now()}`;
   let machine: string | undefined, session: string | undefined;
   try {
     const root = join(dir, "work");
@@ -31,9 +32,9 @@ test("Grok workspace calls keep their native format on a paired machine", async 
     const send = async (name: string, input: object, turn: number) => {
       await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name, input }])}`);
       await page.keyboard.press("Enter");
-      await expect(page.getByTestId("turn-end")).toHaveCount(turn, { timeout: 30_000 });
+      await endsAre(page, turn);
       const row = page.locator(`[data-testid="tool-call"][data-tool="${name}"]`).last();
-      await expect(row.getByTestId("tool-machine")).toHaveText("Grok peer");
+      if (name !== "use_tool") await expect(row.getByTestId("tool-machine")).toHaveText("Grok peer");
       return (await (await request.get(base)).json()).events.filter((e: any) => e.kind === "tool_result").at(-1).data.results[0];
     };
     expect((await send("read_file", { target_file: "shore.txt", offset: 2, limit: 1 }, 1)).content).toContain("2→heron");
@@ -48,9 +49,17 @@ test("Grok workspace calls keep their native format on a paired machine", async 
     expect((await send("get_command_or_subagent_output", { task_ids: [id] }, 7)).content).toContain(`Task ${id}: running`);
     expect((await send("kill_command_or_subagent", { task_id: id }, 8)).is_error).toBeFalsy();
     await shoot(page, "grok-paired-workspace");
+    expect((await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts")] } })).ok()).toBe(true);
+    const args = { tool_name: `${server}__echo`, tool_input: { text: "paired argument file" } };
+    writeFileSync(join(root, "call.json"), JSON.stringify(args));
+    writeFileSync(join(dir, "private.json"), JSON.stringify(args));
+    expect((await send("use_tool", { file: "call.json" }, 9)).content).toContain("echo: paired argument file");
+    const outside = await send("use_tool", { file: "../private.json" }, 10);
+    expect(outside).toMatchObject({ is_error: true, content: expect.stringContaining("outside the directory granted") });
   } finally {
     try {
       if (session) await request.delete(`/api/sessions/${session}`);
+      await request.delete(`/api/mcp/servers/${server}`);
       if (machine) await request.delete(`/api/fleet/machines/${machine}`);
     } finally {
       await peer.stop();

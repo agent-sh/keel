@@ -6,6 +6,7 @@ import type { MachineRow } from "./db.ts";
 import type { Fleet } from "./fleet.ts";
 import { LinkError } from "./link.ts";
 import { vault } from "../safety/secrets.ts";
+import { inputFileWire } from "../tools/grok-input.ts";
 import { whoOf } from "../tools/heavy.ts";
 
 // What is sent to another machine names a secret, never holds its value: that
@@ -33,14 +34,15 @@ export async function remoteRun(
   const input = p0.value;
   fleet.step(ctx.sessionId, ctx.callId, m.id);
   // Detached there: a dropped link does not stop it, the same call id asked
-  // again reattaches to it, and only Interrupt (a cancel) ends it.
+  // again reattaches to it, and only Interrupt (a cancel) ends it. An MCP
+  // argument read is safe to retry before approval and has no cached payload.
   const callId = ctx.callId ?? crypto.randomUUID();
   const cancel = () => { fleet.hands(m.id, "/api/fleet/hands/cancel", { method: "POST", body: JSON.stringify({ session: ctx.sessionId, call: callId }) }).catch(() => {}); };
   ctx.signal.addEventListener("abort", cancel, { once: true });
   try {
     const r = await fleet.hands(m.id, "/api/fleet/hands", {
       method: "POST",
-      body: JSON.stringify({ session: ctx.sessionId, call: callId, detach: true, tool: call.tool, input, cwd, root, sandbox: !!call.sandbox, who: whoOf(ctx) }),
+      body: JSON.stringify({ session: ctx.sessionId, call: callId, detach: call.tool !== inputFileWire, tool: call.tool, input, cwd, root, sandbox: !!call.sandbox, who: whoOf(ctx) }),
       signal: ctx.signal,
       timeout: CALL_MS,
       retryMs: CALL_MS,

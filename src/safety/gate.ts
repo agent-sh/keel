@@ -434,6 +434,8 @@ export class Gate {
   // Whether what a call brings back is outside content, and how a card names it: a page or a search result, an MCP
   // server's answer (any server but Keel's own), the output of curl, wget or gh.
   private outsideSource(name: string, input: any): { listed?: boolean; linked?: boolean; where: string } | undefined {
+    // History holds the file reference. Its contents may since have changed.
+    if (name === "use_tool" && (input?.file || input?.tool_input_file)) return { where: "a tool result from a file-backed MCP call" };
     const web = this.webCall(name, input);
     // A search's result is the web's index; a page read with a plain GET is the page's own text (provenance.ts, `listed`).
     if (web) return { ...("search" in web.use ? { listed: true } : web.use.links && (web.use.public?.(web.input, () => false) ?? true) ? { linked: true } : {}), where: `a ${name} result` };
@@ -2358,6 +2360,7 @@ export class Gate {
     const changed = from === undefined ? undefined : `A hook of yours changed this call. The model asked for: ${(shellText(from) ?? JSON.stringify(from) ?? "").slice(0, 300)}`;
     // A call an app asked for, not the model: the card names who asks.
     const asker = call.ctx.asker ? `${call.ctx.asker} asks to use ${name}.` : undefined;
+    const file = call.ctx.mcpInputFile ? `Arguments loaded from ${call.ctx.mcpInputFile}. Edits made after the read apply to future calls.` : undefined;
     const parked = this.recovered(session.id, call, once);
     // A new card is about to open: the owner's PermissionRequest hooks first.
     // A deny refuses the call. An allow answers the card where a PreToolUse
@@ -2373,7 +2376,7 @@ export class Gate {
     }
     const a: Approval = parked ?? {
       id: crypto.randomUUID(), session_id: session.id, call_id: call.id, tool: name, kind: cls.kind as Approval["kind"],
-      summary, cut: ask.cut, notice: [asker, ask.notice, changed].filter(Boolean).join(" ") || undefined,
+      summary, cut: ask.cut, notice: [asker, file, ask.notice, changed].filter(Boolean).join(" ") || undefined,
       // Cards of one reply are made in the same millisecond: each gets a later time than the one before, so they list in call order.
       input: clip(call.input), input_sha: this.shaOf(session.id, call.input), ...inputLen(call.input), risk: ask.risk, why: ask.why, suggest: ask.suggest, state: "pending", created: (this.lastCard = Math.max(Date.now(), this.lastCard + 1)), reply: call.ctx.reply,
       opened_mode: this.perm(session.id).mode, opened_build: restarts()?.last().build_id,

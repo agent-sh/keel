@@ -8,8 +8,8 @@ import type { McpServerState } from "../../../src/mcp/manager.ts";
 import { api, failed } from "../lib/store.ts";
 
 // The server a call is of: `mcp_call`'s tool, or the call's own name (`server__tool`, or `mcp__server__tool`).
-export function serverOfCall(use: ToolUseBlock): string | null {
-  const raw = mcpInvocation(use.name, use.input)?.name ?? use.name;
+export function serverOfCall(use: ToolUseBlock, resolvedMcp?: string): string | null {
+  const raw = mcpInvocation(use.name, use.input)?.name || resolvedMcp || use.name;
   const name = raw.startsWith("mcp__") && raw.slice(5).includes("__") ? raw.slice(5) : raw;
   const at = name.indexOf("__");
   return at > 0 ? name.slice(0, at) : null;
@@ -27,7 +27,7 @@ const servers = () => {
 type Said = { kind: "down"; server: McpServerState } | { kind: "busy"; server: McpServerState } | { kind: "back"; name: string } | { kind: "still"; server: McpServerState; why: string };
 
 export function McpReconnect({ use, result, sessionId }: { use: ToolUseBlock; result?: ToolResultBlock; sessionId?: string }) {
-  const name = result?.is_error && sessionId ? serverOfCall(use) : null;
+  const name = result?.is_error && sessionId ? serverOfCall(use, (result as { shown?: { mcpTool?: string } }).shown?.mcpTool) : null;
   const [said, setSaid] = useState<Said | null>(null);
   useEffect(() => {
     if (!name) return;

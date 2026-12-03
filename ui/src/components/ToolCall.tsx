@@ -68,7 +68,9 @@ const LABEL: Partial<Record<ToolKind, [string, string, string]>> = {
 const NAMED_CHARS = 48;
 type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; sessionId?: string; cwd?: string; lead?: ReactNode; auto?: boolean; peek?: boolean; quiet?: boolean; event?: string; named?: boolean };
 
-function summary(kind: ToolKind, name: string, input: any, cwd?: string): string {
+type McpFileShown = { mcpTool?: string; mcpInputFile?: string };
+
+function summary(kind: ToolKind, name: string, input: any, cwd?: string, shown?: McpFileShown): string {
   switch (kind) {
     // The command itself: what the model calls it is the model's word for it (the line's tooltip).
     case "shell": return (commandOf(input) ?? "").split("\n").find((l) => l.trim())?.trim() ?? "";
@@ -90,7 +92,13 @@ function summary(kind: ToolKind, name: string, input: any, cwd?: string): string
     case "fetch": return input.url ?? input.prompt ?? "";
     case "skill": return [input.skill ?? input.name, input.args ?? input.arguments].filter(Boolean).join(" ");
     // A dispatcher names its tool; a tool called by its own name shows its input.
-    case "mcp": return name === "search_tool" || name === "search_tools" || name === "ToolSearch" ? `search ${input.query ?? ""}` : mcpInvocation(name, input)?.name || input.tool || (JSON.stringify(input).slice(0, 120) || name);
+    case "mcp": {
+      if (name === "search_tool" || name === "search_tools" || name === "ToolSearch") return `search ${input.query ?? ""}`;
+      const tool = mcpInvocation(name, input)?.name || shown?.mcpTool || input.tool;
+      const path = name === "use_tool" && (shown?.mcpInputFile ?? input.file ?? input.tool_input_file);
+      if (typeof path === "string") return `${tool ? `${tool} from ` : "From "}${shortPath(path, cwd)}`;
+      return tool || (JSON.stringify(input).slice(0, 120) || name);
+    }
     case "plan": return planSummary(planItems(name, input));
     default: return toolSummary(name, input) ?? fleetSummary(name, input) ?? JSON.stringify(input).slice(0, 120);
   }
@@ -289,7 +297,7 @@ function GenericCall({ use, result, live, sessionId, cwd, kind, input, lead, aut
   // (Not for a command of another harness's the owner denied on its card: its line says it was asked, never what it would do.)
   const note = kind === "shell" && !ledger && state !== "unrun" && answered?.state !== "denied" && typeof input.description === "string" ? input.description.trim() : "";
   // (A plan update that was not applied says so as its verb, with the reason under its line: no state word, no step.)
-  const what = rejected ? "" : waits ? `for ${waitsFor}, up to ${fmtWait(Number(input.timeout_ms ?? 300_000))}` : plan ? (planNow ? planNow.active ?? planNow.text : plan.length && planDone === plan.length ? "Every step done" : plan.length ? "Not started" : "No steps") : summary(kind, use.name, input, cwd);
+  const what = rejected ? "" : waits ? `for ${waitsFor}, up to ${fmtWait(Number(input.timeout_ms ?? 300_000))}` : plan ? (planNow ? planNow.active ?? planNow.text : plan.length && planDone === plan.length ? "Every step done" : plan.length ? "Not started" : "No steps") : summary(kind, use.name, input, cwd, (result as { shown?: McpFileShown } | undefined)?.shown);
   const more = kind === "shell" ? moreLines(use) : 0;
   // The command's start under the model's words: cut by the row's end, and said to go on when it has more lines.
   const head = note && (state !== "waiting" || named) ? `${what}${more ? " …" : ""}` : "";

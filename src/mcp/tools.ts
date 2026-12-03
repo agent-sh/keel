@@ -7,7 +7,7 @@ export { score } from "../tools/catalog.ts";
 import { registerShared } from "../tools/registry.ts";
 import { OUTPUT_CAP, saveSpill } from "../tools/spill.ts";
 import { fail, ok, type Tool } from "../tools/types.ts";
-import { inputProblem } from "../tools/validate.ts";
+import { grokUse } from "../tools/grok-input.ts";
 import { resourceText, type McpManager } from "./manager.ts";
 
 const oneLine = (s: string, n = 160) => {
@@ -157,9 +157,8 @@ function dispatch(via: "mcp_call" | "use_tool"): Pick<Tool, "target" | "run"> {
     const { name, args } = mcpInvocation(via, input)!;
     // Hooks and programmatic callers can supply a fresh envelope. Validate it
     // before resolving the target, including on the last lookup before the RPC.
-    const problem = via === "use_tool"
-      ? inputProblem(GrokUse, input) ?? (typeof input?.tool_name !== "string" || !name.trim() ? "use_tool needs a tool_name from search_tool." : undefined)
-      : undefined;
+    const form = via === "use_tool" ? grokUse(input) : undefined;
+    const problem = form && ("error" in form ? form.error : "path" in form ? "Read the MCP input file through the session before dispatch." : undefined);
     const tool = problem ?? resolveCall(await catalogTools(session), name, session);
     return { name, args, tool };
   }
@@ -204,10 +203,18 @@ const McpCall: Tool = {
 
 const GrokUse: Tool = {
   name: "use_tool", families: ["grok"], readOnly: false,
-  description: "Call a tool found with search_tool. Give its tool_name and the complete tool_input object matching its input schema.",
+  description: "Call a discovered tool. Give tool_name with tool_input (an object) or tool_input_file (a path to its arguments), or file (a path to an object with tool_name and tool_input). Files must be complete UTF-8 JSON, up to 8 MiB. The session checks the read and the resolved tool call.",
   input_schema: {
-    type: "object", required: ["tool_name", "tool_input"], additionalProperties: false,
-    properties: { tool_name: { type: "string" }, tool_input: { type: "object", additionalProperties: true } },
+    type: "object", additionalProperties: false,
+    properties: {
+      tool_name: { type: "string" }, tool_input: { type: "object", additionalProperties: true },
+      tool_input_file: { type: "string", minLength: 1 }, file: { type: "string", minLength: 1 },
+    },
+    oneOf: [
+      { required: ["tool_name", "tool_input"], maxProperties: 2 },
+      { required: ["tool_name", "tool_input_file"], maxProperties: 2 },
+      { required: ["file"], maxProperties: 1 },
+    ],
   },
   ...dispatch("use_tool"),
 };

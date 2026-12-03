@@ -6,6 +6,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { confine, sandboxStatus } from "../safety/sandbox.ts";
 import { atCwd, contains, realOf } from "../core/paths.ts";
+import { fileId } from "../tools/files.ts";
+import { argumentReader, inputFileWire } from "../tools/grok-input.ts";
 import { peerTool } from "../tools/registry.ts";
 import type { ToolContext, ToolOutput } from "../tools/types.ts";
 import { dropCallEnv, setCallEnv } from "../tools/jobs.ts";
@@ -33,7 +35,7 @@ export const WORKSPACE_TOOLS = new Set([
   "Bash", "TaskStop", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep",
   "exec_command", "write_stdin", "apply_patch", "view_image",
   "run_shell_command", "read_file", "write_file", "replace", "glob", "grep_search", "list_directory",
-  "grok:read_file", "run_terminal_command", "search_replace", "grep", "write", "kill_command_or_subagent", "get_command_or_subagent_output",
+  "grok:read_file", inputFileWire, "run_terminal_command", "search_replace", "grep", "write", "kill_command_or_subagent", "get_command_or_subagent_output",
 ]);
 
 const PATH_KEYS = ["file_path", "target_file", "absolute_path", "path", "notebook_path", "dir_path", "cwd", "workdir", "directory"];
@@ -93,21 +95,25 @@ export async function runHands(q: HandsRequest, spillRoot: string, signal: Abort
   if (!WORKSPACE_TOOLS.has(q.tool)) return { content: `${q.tool} does not run on another machine.`, is_error: true };
   // A plain read_file from an older caller is Gemini's. Grok's wire name
   // selects its own input schema and line format, including on retries.
-  const tool = peerTool(q.tool);
+  const base = peerTool(q.tool === inputFileWire ? "grok:read_file" : q.tool);
+  const tool = base && q.tool === inputFileWire ? argumentReader(base) : base;
   if (!tool) return { content: `This machine has no tool ${q.tool}.`, is_error: true };
   if (q.sandbox && !sandboxStatus().available) return { content: `The session is sandboxed and this machine cannot sandbox commands (${sandboxStatus().reason}): nothing ran.`, is_error: true };
   if (!q.root || !existsSync(q.root)) return { content: `The granted directory ${q.root} does not exist on this machine.`, is_error: true };
   const spillDir = join(spillRoot, q.session);
-  const out = outsideRoot(q.input, q.cwd, q.root, tool.readOnly ? spillDir : undefined);
+  // Keep the exact path and inode used for the private argument read's fence.
+  const file = q.tool === inputFileWire && typeof q.input?.target_file === "string" ? realOf(atCwd(q.cwd, q.input.target_file)) : undefined;
+  let input = file ? { ...q.input, target_file: file } : q.input;
+  const out = outsideRoot(input, q.cwd, q.root, tool.readOnly ? spillDir : undefined);
   if (out.length) return { content: `Error [OUTSIDE_WORKSPACE]: ${out.join(", ")} is outside the directory granted on this machine (${q.root}).`, is_error: true };
+  const pin = file ? { judged: [file], looked: { [file]: fileId(file) } } : undefined;
   const seen = seenBySession.get(q.session) ?? new Map();
   seenBySession.set(q.session, seen);
   const callId = typeof q.call === "string" && q.call ? q.call : crypto.randomUUID();
   const ctx: ToolContext = {
-    sessionId: q.session, cwd: q.cwd, signal, seen, spillDir, callId, heavyWho: q.who === "agent" ? "agent" : "session",
+    ...pin, sessionId: q.session, cwd: q.cwd, signal, seen, spillDir, callId, heavyWho: q.who === "agent" ? "agent" : "session",
     wrapSpawn: q.sandbox ? (argv) => confine(argv, { sandbox: "workspace-write", network: false }, q.root, undefined, readOptsFor(sandboxScope(q.root))) : undefined,
   };
-  let input = q.input;
   if (tool.kind === "shell" && input && typeof input === "object") {
     const r = namedSecrets(input, SHELL_FIELDS);
     if ("error" in r) return { content: r.error, is_error: true };

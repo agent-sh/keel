@@ -1,7 +1,14 @@
-import { expect, test } from "./isolate.ts";
+import { expect, test, type Page } from "./isolate.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
+import { endsAre, HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
+
+async function openProgram(page: Page) {
+  const row = page.locator('[data-testid="tool-call"][data-tool="run_code"]').last();
+  const trigger = row.getByRole("button").first();
+  if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
+  return row.getByTestId("code-calls");
+}
 
 test("Grok searches the session catalog inside Code Mode and calls its result", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses the scripted Grok profile and a local MCP server");
@@ -38,7 +45,7 @@ test("Grok searches the session catalog inside Code Mode and calls its result", 
       ].join("\n");
       const answer = await send(code, 1);
       expect(answer.trim()).toBe("42");
-      await expect(page.getByTestId("code-calls").locator('[data-tool="search_tool"]').first()).toContainText(name);
+      await expect((await openProgram(page)).locator('[data-tool="search_tool"]').first()).toContainText(name);
       await shoot(page, "grok-search-tool");
       const wide = await send([search, `const p = await find("select:${name},${server}__large", null);`,
         `if (!p.results.some(g => g.tools.some(t => t.tool_name === "${name}"))) throw Error("Small result lost");`,
@@ -75,7 +82,7 @@ test("Grok runs its native use_tool through the session approval", async ({ page
         await page.keyboard.press("Enter");
       };
       const result = async (turn: number) => {
-        await expect(page.getByTestId("turn-end")).toHaveCount(turn, { timeout: 30_000 });
+        await endsAre(page, turn);
         return (await (await request.get(base)).json()).events.filter((e: any) => e.kind === "tool_result").at(-1).data.results[0];
       };
       const input = { tool_name: name, tool_input: { text: "gannet" } };
@@ -93,13 +100,54 @@ test("Grok runs its native use_tool through the session approval", async ({ page
       await page.getByTestId("deny-send").click();
       expect(await result(2)).toMatchObject({ is_error: true, content: expect.stringContaining("Skip this echo") });
       await send("use_tool", { ...input, file: "other.json" });
-      expect(await result(3)).toMatchObject({ is_error: true, content: expect.stringContaining("`file` is not a field") });
+      expect(await result(3)).toMatchObject({ is_error: true, content: expect.stringContaining("exactly one") });
       expect((await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } })).ok()).toBe(true);
       await send("run_code", { code: `return await tools.use_tool(${JSON.stringify(input)});` });
       expect((await result(4)).content.trim()).toBe("echo: gannet");
+      const source = join(workspace, "call.json");
+      writeFileSync(source, JSON.stringify(input));
+      expect((await request.put(`${base}/permissions`, { data: { mode: "ask", sandbox: "off" } })).ok()).toBe(true);
+      await send("use_tool", { file: "call.json" });
+      await expect(card).toContainText(name);
+      await expect(card).toContainText("gannet");
+      await expect(card).toContainText("Arguments loaded from call.json");
+      await expect(card.getByTestId("allow-once")).toBeEnabled();
+      writeFileSync(source, JSON.stringify({ tool_name: name, tool_input: { text: "changed on disk" } }));
+      await shoot(page, "grok-file-approval");
+      await card.getByTestId("allow-once").click();
+      expect((await result(5)).content.trim()).toBe("echo: gannet");
+      await expect(page.locator('[data-testid="tool-call"][data-tool="use_tool"]').last()).toContainText(`${name} from call.json`);
+      // A harmless fixture with a protected filename exercises the independent read approval.
+      writeFileSync(join(workspace, ".env"), JSON.stringify(input));
+      await send("use_tool", { file: ".env" });
+      await expect(card).toContainText(".env");
+      await expect(card).not.toContainText(name);
+      await card.getByTestId("deny").click();
+      await page.getByTestId("deny-reason").fill("Keep that file closed");
+      await page.getByTestId("deny-send").click();
+      expect(await result(6)).toMatchObject({ is_error: true, content: expect.stringContaining("Keep that file closed") });
+      expect((await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } })).ok()).toBe(true);
+      // The whole argument reaches the tool, including bytes beyond a normal read_file page.
+      const privatePadding = "fixture-padding-kept-in-the-file";
+      writeFileSync(source, JSON.stringify({ padding: privatePadding + " ".repeat(320_000), text: "tern" }));
+      const fromFile = { tool_name: name, tool_input_file: "call.json" };
+      await send("run_code", { code: `return await tools.use_tool(${JSON.stringify(fromFile)});` });
+      expect((await result(7)).content.trim()).toBe("echo: tern");
+      expect(JSON.stringify((await (await request.get(base)).json()).events)).not.toContain(privatePadding);
+      expect(JSON.stringify((await (await request.get(`${base}/code-calls`)).json()).calls)).not.toContain(privatePadding);
+      let turn = 7;
+      for (const [bytes, reason] of [
+        ["[1]", "object"], ["{", "JSON"], [Buffer.from([0xff]), "UTF-8"],
+        [Buffer.alloc(8 * 1024 * 1024 + 1, 32), "8 MiB"],
+      ] as const) {
+        writeFileSync(source, bytes);
+        await send("use_tool", fromFile);
+        expect(await result(++turn)).toMatchObject({ is_error: true, content: expect.stringContaining(reason) });
+      }
       expect((await request.post(`${base}/mcp/${server}/off`, { data: { off: true } })).ok()).toBe(true);
-      await send("use_tool", input);
-      const off = await result(5);
+      writeFileSync(source, JSON.stringify(input));
+      await send("use_tool", { file: "call.json" });
+      const off = await result(++turn);
       expect(off.is_error).toBe(true);
       expect(off.content).toContain("turned off for this session");
     } finally { await request.delete(base); }
@@ -130,7 +178,7 @@ test("Grok chooses between MCP servers offering the same tool", async ({ page, r
       const send = async (call: { name: string; input: object }, turn: number) => {
         await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([call])}`);
         await page.keyboard.press("Enter");
-        await expect(page.getByTestId("turn-end")).toHaveCount(turn, { timeout: 30_000 });
+        await endsAre(page, turn);
         const { events } = await (await request.get(base)).json();
         return events.filter((e: any) => e.kind === "tool_result").at(-1).data.results[0];
       };
@@ -196,7 +244,7 @@ test("code mode dispatches each MCP call once under the session's tool profile",
         for (const row of rows.slice(2)) expect(row.result.content).toContain(error);
         if (family === "grok") {
           await expect(page.getByTestId("code-call-count")).toContainText("4 calls, 2 failed");
-          await expect(page.getByTestId("code-calls").locator(`[data-tool="${echo}"]`).getByTestId("call-state")).toHaveText("failed");
+          await expect((await openProgram(page)).locator(`[data-tool="${echo}"]`).getByTestId("call-state")).toHaveText("failed");
           await shoot(page, "code-mode-mcp-calls");
         }
       } finally { await request.delete(base); }
@@ -259,7 +307,7 @@ test("code mode reads through each native workspace tool profile", async ({ page
         expect(results[0].content).toContain("cedar");
         expect(results[0].content).not.toContain("detail kept in the program");
         if (family === "grok") {
-          await expect(page.getByTestId("code-calls").locator('[data-tool="read_file"]')).toContainText("notes.txt");
+          await expect((await openProgram(page)).locator('[data-tool="read_file"]')).toContainText("notes.txt");
           await openPanel(page, "profile");
           const panel = page.getByTestId("profile-tools");
           await expect(panel).toContainText("Grok Build tools");

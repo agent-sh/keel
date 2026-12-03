@@ -50,7 +50,8 @@ import { isDeferError, keepReferenced, loadsNatively, nativeName, referenced, re
 import { catalogReady } from "../tools/catalog.ts";
 import type { ToolGroup } from "./context-parts.ts";
 import { allHooks, cacheBreaks, hookChanged, type TurnHooks, type CutState, type CutTurn, type ExternalTurn, type SystemBlock, type ToolAuthorization, type ToolCall } from "./hooks.ts";
-import type { Tool, ToolContext } from "../tools/types.ts";
+import { argumentReader, fileInvocation, grokUse, type InlineUse } from "../tools/grok-input.ts";
+import type { Tool, ToolContext, ToolOutput } from "../tools/types.ts";
 import { READER_OUTPUT, READER_SYSTEM, readerChoices, type Material } from "./reader.ts";
 import { trialModel } from "./model-trial.ts";
 import { readBudget, readMaterial, readSource, smallModels, type ReaderHost, type ReadOpts, type ReadOutcome } from "./readers.ts";
@@ -3926,7 +3927,7 @@ export class Engine {
   // The calls a program has out, by session and the turn's call that runs the program.
   private nested = new Map<string, Set<string>>();
 
-  private async runTool(session: Session, tools: Tool[], u: ToolUseBlock, ctx: ToolContext): Promise<ToolResultBlock> {
+  private async runTool(session: Session, tools: Tool[], u: ToolUseBlock, ctx: ToolContext, consume?: (out: ToolOutput, input: any) => ToolOutput): Promise<ToolResultBlock> {
     // Built when the stop comes: a stop for a daemon restart says so, any other stop names who made it
     // (`running`: the tool had started, so it may have partly run).
     const interrupted = (running = false): ToolResultBlock => {
@@ -3978,6 +3979,15 @@ export class Engine {
       this.verdicts.set(none, "failed");
       return none;
     }
+    const nestedCall = (offered: Tool[], use: ToolUseBlock, signal?: AbortSignal, take?: (out: ToolOutput, input: any) => ToolOutput) => {
+      // Tracked under the call of the turn whose program made it (a drain asks what it waits on).
+      const top = ctx.nestedIn ?? u.id;
+      const key = `${ctx.sessionId}:${top}`;
+      const mine = this.nested.get(key) ?? new Set<string>();
+      this.nested.set(key, mine.add(use.id));
+      return this.runTool(session, offered, use, { ...ctx, nestedIn: top, mcpInputFile: undefined, ...(signal ? { signal } : {}) }, take)
+        .finally(() => { mine.delete(use.id); if (!mine.size && this.nested.get(key) === mine) this.nested.delete(key); });
+    };
     const callTool = (name: string, input: any, id: string, signal?: AbortSignal): Promise<ToolResultBlock> => {
       // Nested calls have no question card of their own, and the program can
       // exit without awaiting its calls. Ask in a top-level call instead.
@@ -3985,14 +3995,49 @@ export class Engine {
         type: "tool_result", tool_use_id: id, is_error: true,
         content: `${name} cannot wait for the owner inside run_code. Call it directly outside the program.`,
       });
-      // Tracked under the call of the turn whose program made it (a drain asks what it waits on).
-      const top = ctx.nestedIn ?? u.id;
-      const key = `${ctx.sessionId}:${top}`;
-      const mine = this.nested.get(key) ?? new Set<string>();
-      this.nested.set(key, mine.add(id));
-      return this.runTool(session, tools, { type: "tool_use", id, name, input }, { ...ctx, nestedIn: top, ...(signal ? { signal } : {}) })
-        .finally(() => { mine.delete(id); if (!mine.size && this.nested.get(key) === mine) this.nested.delete(key); });
+      return nestedCall(tools, { type: "tool_use", id, name, input }, signal);
     };
+    // Resolve the file once, through the session's own Grok reader. The MCP
+    // gate then binds the original call id to the exact arguments it reviewed.
+    if (u.name === "use_tool") {
+      const form = grokUse(u.input);
+      if ("path" in form) {
+        const reader = tools.find((t) => t.peerName === "grok:read_file");
+        const failed = (content: string): ToolResultBlock => {
+          const r: ToolResultBlock = { type: "tool_result", tool_use_id: u.id, content, is_error: true };
+          this.verdicts.set(r, "failed");
+          return r;
+        };
+        if (!reader) return failed("File-backed use_tool requires read_file to be available in this session.");
+        let resolved: InlineUse | undefined;
+        let source = form.path;
+        const readId = `${u.id}:input`;
+        const readUse: ToolUseBlock = { type: "tool_use", name: reader.name, id: readId, input: { target_file: form.path } };
+        const read = await nestedCall([argumentReader(reader)], readUse, ctx.signal, (out, input) => {
+          if (out.is_error) return out;
+          if (typeof out.content !== "string") return { content: "MCP input must be a UTF-8 JSON file.", is_error: true };
+          const parsed = fileInvocation(form, out.content);
+          if ("error" in parsed) return { content: parsed.error, is_error: true };
+          source = input.target_file;
+          resolved = parsed;
+          return { content: "Read the MCP input file." };
+        });
+        this.shown.delete(readId);
+        if (read.is_error) {
+          const r = { ...read, tool_use_id: u.id };
+          const verdict = this.verdicts.get(read);
+          if (verdict) this.verdicts.set(r, verdict);
+          return r;
+        }
+        if (!resolved) return failed("The session did not read the MCP input file.");
+        const result = await this.runTool(session, tools, { ...u, input: resolved }, { ...ctx, mcpInputFile: source });
+        if (!ctx.nestedIn) {
+          const shown = this.shown.get(u.id);
+          this.shown.set(u.id, { ...(shown && typeof shown === "object" ? shown : {}), mcpTool: resolved.tool_name, mcpInputFile: source });
+        }
+        return result;
+      }
+    }
     const offers = (name: string) => tools.some((t) => t.name === name);
     const call: ToolCall = { id: u.id, tool, input: normalised(tool, u.input ?? {}), ctx: { ...ctx, callId: u.id, callTool, offers } };
     // An interrupt answers at once, whether or not a gate or the tool honors the signal.
@@ -4145,8 +4190,9 @@ export class Engine {
       dispatched = run;
       // After a stop the tool may still fail on its way out; that is expected.
       run.catch(() => {});
-      const out = await Promise.race([run, stopped]);
-      if (!out) return ran(interrupted(true), "interrupted");
+      const raw = await Promise.race([run, stopped]);
+      if (!raw) return ran(interrupted(true), "interrupted");
+      const out = consume ? consume(raw, input) : raw;
       // No tool stores more text than the cap (its own, when it bounds its
       // result itself): the rest is in a file the result names. An image
       // enters the history within what every provider takes.
