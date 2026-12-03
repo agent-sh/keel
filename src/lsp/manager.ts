@@ -17,6 +17,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { git } from "../core/git.ts";
 import { track } from "../mcp/procs.ts";
+import { darwinPids, darwinResidentBytes } from "../tools/darwin-jobs.ts";
 import { LspClient, readDoc } from "./client.ts";
 import { changedLines, type Diag, diffDiagnostics, type FileDiff } from "./diff.ts";
 import { configMark, type Def, definitions, findCommand, languageOf, rootFor, serves, type ServerOverride, startRule } from "./servers.ts";
@@ -88,6 +89,11 @@ function rssTreeMb(pid: number): number {
   const walk = (p: number) => {
     if (seen.has(p) || seen.size > 500) return;
     seen.add(p);
+    if (process.platform === "darwin") {
+      kb += darwinResidentBytes(p) / 1024;
+      for (const child of darwinPids(p)) walk(child);
+      return;
+    }
     kb += Number(/^VmRSS:\s+(\d+)/m.exec(proc(`/proc/${p}/status`))?.[1] ?? 0);
     let tids: string[] = [];
     try { tids = readdirSync(`/proc/${p}/task`); } catch { return; }

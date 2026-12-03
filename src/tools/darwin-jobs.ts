@@ -22,14 +22,15 @@ function load() {
 let library: ReturnType<typeof load> | undefined;
 const native = () => (library ??= load()).symbols;
 
-export function darwinPids(): Int32Array {
+// All processes of this user, or just the direct children of a given process.
+export function darwinPids(parent?: number): Int32Array {
   const lib = native();
-  const uid = process.getuid!();
-  const bytes = lib.proc_listpids(4 /* PROC_UID_ONLY */, uid, null, 0);
-  if (bytes <= 0) return new Int32Array();
-  let pids = new Int32Array(Math.ceil(bytes / 4) + 32);
+  const kind = parent === undefined ? 4 /* PROC_UID_ONLY */ : 6 /* PROC_PPID_ONLY */;
+  const id = parent ?? process.getuid!();
+  const capacity = parent === undefined ? Math.ceil(lib.proc_listpids(kind, id, null, 0) / 4) + 32 : 16;
+  let pids = new Int32Array(capacity);
   for (;;) {
-    const used = lib.proc_listpids(4, uid, ptr(pids), pids.byteLength);
+    const used = lib.proc_listpids(kind, id, ptr(pids), pids.byteLength);
     if (used < pids.byteLength) return pids.subarray(0, Math.max(0, used) / 4);
     pids = new Int32Array(pids.length * 2);
   }
@@ -62,6 +63,10 @@ async function readProcessTable() {
 }
 
 const usage = Buffer.alloc(144); // struct rusage_info_v1
+export function darwinResidentBytes(pid: number): number {
+  if (native().proc_pid_rusage(pid, 1 /* RUSAGE_INFO_V1 */, ptr(usage)) !== 0) return 0;
+  return Number(usage.readBigUInt64LE(64)); // ri_resident_size
+}
 let msPerTick: number | undefined;
 export function darwinCpuMs(pid: number): number | undefined {
   const lib = native();

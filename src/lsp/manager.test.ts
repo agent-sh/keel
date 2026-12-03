@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { born } from "../mcp/procs.ts";
 import { LspManager, repoBetween, repoDiffers, repoHead, type Perm } from "./manager.ts";
 
 const standin = join(import.meta.dir, "../../test/e2e/fixtures/lsp-standin.ts");
@@ -28,14 +29,17 @@ const until = async (f: () => boolean) => { for (let i = 0; i < 100 && !f(); i++
 test("the servers together hold no more than the daemon gives them: the least recently used ends first", async () => {
   const ws = mkdtempSync(join(tmpdir(), "keel-lsp-total-"));
   let budget = 100_000;
-  const m = manager({ maxMemoryMb: () => budget });
+  // Each client sees a small launcher as its server PID. Most memory belongs to the child.
+  const m = manager({ maxMemoryMb: () => budget, confine: (argv) => ({ argv: ["sh", "-c", '"$@"; exit $?', "launcher", ...argv] }) });
   try {
     expect((await edit(m, ws, "a.one", "c1"))!.files[0]!.diff.added).toHaveLength(1);
     await Bun.sleep(20);
     expect((await edit(m, ws, "a.two", "c2"))!.files[0]!.diff.added).toHaveLength(1);
     const t = m.totals();
     expect(t.alive).toBe(2);
-    expect(t.rss_mb).toBeGreaterThan(10); // two real processes, measured
+    const launchers = ["one", "two"].map(id => running(m, ws, id)[0]!.pid!);
+    const launcherKb = launchers.reduce((kb, pid) => kb + Number(execFileSync("ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" }).trim()), 0);
+    expect(t.rss_mb).toBeGreaterThan(launcherKb / 1024 + 10);
     // Within the budget nothing ends.
     m.sweep();
     expect(m.totals().alive).toBe(2);
@@ -61,10 +65,12 @@ test("a server whose folder is gone (a removed worktree) is ended at the next sw
     await edit(m, ws, "a.one", "c1");
     expect(m.totals().alive).toBe(1);
     const pid = running(m, ws, "one")[0]!.pid!;
+    const started = born(pid);
+    expect(started).not.toBeNull();
     rmSync(ws, { recursive: true, force: true });
     m.sweep();
     expect(await until(() => m.totals().alive === 0)).toBe(true);
-    expect(await until(() => !existsSync(`/proc/${pid}`))).toBe(true);
+    expect(await until(() => born(pid) !== started)).toBe(true);
     // An edit named in the folder that is gone starts nothing.
     await m.before({ id: "s1", workspace: ws }, perm, "c2", [join(ws, "b.one")]);
     expect(m.totals().alive).toBe(0);
