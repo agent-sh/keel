@@ -64,7 +64,7 @@ export type ToolContext = {
   nestedIn?: string;
   // A Code Mode call can read the complete text of its spill, or explicitly request
   // the server's structured value. An error or a change to the visible result takes precedence.
-  programResult?: { format: "text" | "structured"; capture: (visible: string, value: string) => void };
+  programResult?: { format: "text" | "structured"; pointer?: string; capture: (visible: string, value: string | undefined) => void };
   // Where the call stands in the model's reply: the reply's event and the call's index in it (set by the
   // engine). The calls are judged side by side; a card keeps this place so cards list in the model's order.
   reply?: { seq: number; index: number };

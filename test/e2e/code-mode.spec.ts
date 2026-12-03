@@ -235,6 +235,28 @@ test("Code Mode reads structured rows alongside a server note", async ({ page, r
           const parent = page.locator('[data-testid="tool-call"][data-tool="run_code"]').last();
           await expect(parent.getByRole("button", { name: "End of output", exact: true })).toHaveCount(1);
         }
+        // Ask for one field from a response too large to send into the program whole.
+        const options = '{result:"structured", pointer:"/rows/6000/station"}';
+        const read = family === "claude" || family === "gemini"
+          ? `tools.call(${JSON.stringify(name)}, {count:12000}, ${options})`
+          : `tools[${JSON.stringify(name)}]({count:12000}, ${options})`;
+        await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code: `return await ${read};` } }])}`);
+        await page.keyboard.press("Enter");
+        await endsAre(page, 3);
+        const projected = (await (await request.get(base)).json()).events.filter((e: any) => e.kind === "tool_result").at(-1).data.results[0];
+        expect(projected.is_error, projected.content).toBeFalsy();
+        expect(projected.content).toBe("6001");
+        const last = (await (await request.get(`${base}/code-calls`)).json()).calls.find((c: any) => c.input.count === 12000);
+        const saved = readFileSync(savedAt(last.result.content)!, "utf8");
+        expect(Buffer.byteLength(saved)).toBeGreaterThan(1 << 20);
+        expect(saved).toContain(note);
+        expect(JSON.parse(saved.split("\n")[0]!).rows).toHaveLength(12000);
+        console.log(`${family}: ${Buffer.byteLength(saved)} recorded bytes, ${Buffer.byteLength(projected.content)} bytes in the field result.`);
+        if (family === "grok") await shoot(page, "code-mode-selected-field");
+        await composer.fill("script:find 6001 provisional");
+        await page.keyboard.press("Enter");
+        await endsAre(page, 4);
+        await expect(page.getByTestId("assistant-text").last()).toContainText(/6001\s+Not in the request\./);
       } finally { await request.delete(base); }
     }
   } finally {

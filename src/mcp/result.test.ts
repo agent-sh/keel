@@ -70,8 +70,8 @@ test("structured content that does not conform, or is missing, is an error namin
 });
 
 test("structured program calls publish the concealed JSON and retain the server's note", async () => {
-  const calls: [string, string][] = [];
-  const program = { ...ctx, sessionId: "survey", programResult: { format: "structured", capture: (visible: string, value: string) => calls.push([visible, value]) } };
+  const calls: [string, string | undefined][] = [];
+  const program = { ...ctx, sessionId: "survey", programResult: { format: "structured", capture: (visible: string, value: string | undefined) => calls.push([visible, value]) } };
   const before = getConcealer();
   setConcealer({ text: text => text.replaceAll("fixture-private-value", "[hidden]"), pairs: () => [] });
   try {
@@ -86,6 +86,15 @@ test("structured program calls publish the concealed JSON and retain the server'
     expect((await toOutput(result, ctx, "survey")).content).toBe("Provisional reading.");
     await toOutput({ structuredContent: null, content }, program, "survey");
     expect(calls.pop()).toEqual(["null\nProvisional reading.", "null"]);
+    const fields = { "": null, "a/b": { "~1": ["fixture-private-value", false] }, "%20": 0 };
+    const kept = '{"":null,"a/b":{"~1":["[hidden]",false]},"%20":0}';
+    for (const [pointer, expected] of [
+      ["", kept], ["/", "null"], ["/a~1b/~01/0", '"[hidden]"'], ["/a~1b/~01/1", "false"], ["/%20", "0"],
+      ["/a~1b/~01/01", undefined], ["/a~1b/~01/2", undefined], ["/a~1b/~01/length", undefined], ["/missing", undefined],
+    ]) {
+      await toOutput({ structuredContent: fields, content }, { ...program, programResult: { ...program.programResult, pointer } }, "survey");
+      expect(calls.pop()).toEqual([`${kept}\nProvisional reading.`, expected]);
+    }
     await toOutput({ content }, program, "survey");
     await toOutput({ ...result, isError: true }, program, "survey");
     await toOutput(result, program, "survey", { type: "array" });

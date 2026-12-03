@@ -69,13 +69,13 @@ const call = (tool, input, options) => new Promise((resolve, reject) => {
   if (format !== "text" && format !== "structured") return reject(new ToolError("result must be 'text' or 'structured'."));
   const id = ++seq;
   pending.set(id, { resolve, reject, format });
-  process.send({ call: id, tool: String(tool), input: input ?? {}, format });
+  process.send({ call: id, tool: String(tool), input: input ?? {}, format, pointer: options?.pointer });
 });
 globalThis.tools = new Proxy({}, {
   get(_, name) {
     if (typeof name !== "string" || name === "then") return undefined;
     if (name === "call") return call;
-    return (input) => call(name, input);
+    return (input, options) => call(name, input, options);
   },
 });
 // The daemon went away (a restart, a crash): nothing reads this program's calls or its end any more.
@@ -184,20 +184,25 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         return;
       }
       if (typeof m?.call !== "number") return;
+      const pointer = m.pointer;
+      if (pointer !== undefined && (m.format !== "structured" || typeof pointer !== "string" || (pointer !== "" && !pointer.startsWith("/")) || /~(?![01])/.test(pointer))) {
+        try { proc.send({ id: m.call, ok: false, output: 'pointer requires result:"structured" and an RFC 6901 JSON Pointer such as "/rows/0".' }); } catch {}
+        return;
+      }
       const n = ++calls;
       void (async () => {
         const c: CodeCall = { id: `${ctx.callId}~${n}`, parent: ctx.callId ?? "", seq: n, tool: String(m.tool), input: m.input ?? {}, started: Date.now() };
         timed(() => `run_code: storing a call of the program (${c.tool})`, () => rec.start(ctx.sessionId, c));
         let r: RecordedToolResult;
         const format = m.format === "structured" ? "structured" : "text";
-        let saved: { visible: string; value?: string } | undefined;
+        let saved: { visible: string; missing: boolean; value?: string } | undefined;
         if (c.tool === RUN_CODE) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "A program cannot start another program." };
         else if (!ctx.callTool) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "Tools cannot be called from here." };
         else {
           r = await ctx.callTool(c.tool, c.input, c.id, signal, {
-            format,
+            format, pointer,
             capture(visible, value) {
-              saved = { visible, value: value.length <= KEPT && Buffer.byteLength(value) <= KEPT ? value : undefined };
+              saved = { visible, missing: value === undefined, value: value !== undefined && value.length <= KEPT && Buffer.byteLength(value) <= KEPT ? value : undefined };
             },
           }).catch((e) => ({ type: "tool_result" as const, tool_use_id: c.id, is_error: true, content: `Tool failed: ${(e as Error).message}` }));
         }
@@ -212,7 +217,8 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         let ok = !r.is_error;
         if (ok && format === "structured" && matched?.value === undefined) {
           ok = false;
-          output = matched ? "The structured result exceeds 1 MiB. See the recorded tool result for its preview and saved file."
+          output = matched?.missing ? "No accessible value at that JSON Pointer in the structured result."
+            : matched ? "The structured result exceeds 1 MiB. Request a smaller field with a JSON Pointer or read the saved output named in the recorded result."
             : saved ? "The tool result was changed after the call. Its structured value is unavailable."
             : "This call has no accessible structured MCP result. Its text output is recorded with the call.";
         }
@@ -323,7 +329,7 @@ export function runCodeTool(rec: CodeRecorder): Tool {
       "Each call goes through the same permissions as a direct call and is shown to the owner as its own call; the program itself is checked like a shell command of this session and runs in its sandbox. " +
       "The code is the body of an async function: `await` and `return` work at the top level; run independent calls together with `Promise.all`. " +
       "Only what the program prints (`console.log`), its command output, and the value it returns come back to you. Return your final answer: it is kept separately when logs fill up. The tool results it reads stay out of your context, so filter, count and summarize in code. " +
-      "Successful text-only MCP responses up to 1 MiB are available in full inside the program when Keel spills them; larger responses carry a preview and the saved path. Use `await tools.call(name, input, {result:\"structured\"})` to get the server's JSON value separately from its notes (up to 1 MiB); unavailable values throw ToolError. " +
+      "Text-only MCP responses up to 1 MiB arrive whole; larger ones carry a preview and saved path. `await tools[name](input, {result:\"structured\"})` returns the server's JSON separately from its notes. Add `pointer:\"/rows/0\"` to select a field by JSON Pointer. The 1 MiB limit applies to the selected value; unavailable values throw ToolError. " +
       "Use it to batch several calls into one step or to cut large results down; make single calls directly. " +
       "A program still running at its timeout (default 120000 ms, max 600000) goes on in the background instead of being killed: you get its ID and what it printed so far, " +
       "and its end wakes you with what it printed since and its value, so do not wait for it or run it again. Its calls still go through the same permissions.",

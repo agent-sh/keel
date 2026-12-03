@@ -38,20 +38,23 @@ test("structured calls distinguish empty, missing, changed, failed and oversized
   c.callTool = async (name, _input, id, _signal, program) => {
     names.push(name);
     expect(program!.format).toBe("structured");
-    if (name !== "Missing") program!.capture("visible", name === "Large" ? JSON.stringify("界".repeat(350_000)) : "null");
+    if (name !== "Missing") program!.capture("visible", name === "Large" ? JSON.stringify("界".repeat(350_000)) : name === "MissingField" ? undefined : "null");
     return { type: "tool_result", tool_use_id: id, content: name === "Changed" ? "hook replacement" : name === "Failed" ? "permission denied" : "visible", is_error: name === "Failed" };
   };
   const o = await runProgram(`
     const read = name => tools.call(name, {}, {result:"structured"});
     const all = await Promise.allSettled(["Empty", "Missing", "Changed", "Failed", "Large"].map(read)
-      .concat(tools.call("Unused", {}, {result:"xml"})));
+      .concat(tools.call("Unused", {}, {result:"xml"}), tools.MissingField({}, {result:"structured", pointer:"/reading"}),
+        tools.Unused({}, {pointer:"/reading"}), tools.Unused({}, {result:"structured", pointer:"reading"}),
+        tools.Unused({}, {result:"structured", pointer:"/bad~escape"})));
     return JSON.stringify(all.map(r => r.status === "fulfilled" ? r.value : r.reason.name + ": " + r.reason.message));
   `, c, rec);
   expect(JSON.parse(o.returned)).toEqual([
     null, expect.stringMatching(/^ToolError: .*no accessible structured/), expect.stringMatching(/^ToolError: .*changed/),
     "ToolError: permission denied", expect.stringMatching(/^ToolError: .*exceeds 1 MiB/), expect.stringMatching(/^ToolError: result must be/),
+    expect.stringMatching(/^ToolError: No accessible value/), ...Array(3).fill(expect.stringMatching(/^ToolError: pointer requires/)),
   ]);
-  expect(names).toEqual(["Empty", "Missing", "Changed", "Failed", "Large"]);
+  expect(names).toEqual(["Empty", "Missing", "Changed", "Failed", "Large", "MissingField"]);
 });
 
 test("a program that went on in the background writes what it prints to the job's log as it prints", async () => {

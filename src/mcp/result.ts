@@ -14,6 +14,18 @@ function sameJson(text: string, value: unknown, serialized: string): boolean {
   try { return equalJson(JSON.parse(text), value); } catch { return false; }
 }
 
+// RFC 6901 string form. A JSON null is a value. A missing member or array index has no value.
+function selectedJson(root: unknown, pointer: string): string | undefined {
+  let value = root;
+  for (const part of pointer.slice(1).split("/")) {
+    const key = part.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (value === null || typeof value !== "object" || !Object.hasOwn(value, key)) return;
+    if (Array.isArray(value) && !/^(0|[1-9]\d*)$/.test(key)) return;
+    value = (value as Record<string, unknown>)[key];
+  }
+  return JSON.stringify(value);
+}
+
 // An MCP tool result as a tool output: text parts joined (long text spilled to
 // a file), images kept as images, binary parts (an embedded resource's blob,
 // audio, a long base64 text) saved as files under the session's spill folder
@@ -86,7 +98,16 @@ export async function toOutput(r: McpCallResult, ctx: ToolContext, label: string
   const budget = program ? ctx.inline : undefined;
   const text = await spill(wrong ? `${wrong}${body ? `\nWhat it sent:\n${body}` : ""}` : body || (images.length ? "" : "(no output)"),
     ctx.spillDir, label, budget?.cap, budget?.head, program?.format === "text" ? program.capture : undefined);
-  if (program?.format === "structured" && json !== undefined) program.capture(text, json);
+  if (program?.format === "structured" && json !== undefined) {
+    let selected: string | undefined = json;
+    if (program.pointer) {
+      // Select from exactly the JSON the transcript can keep. Reuse the parsed MCP value
+      // when concealment did not change it, so a small field needs no second full parse.
+      try { selected = selectedJson(json === serialized ? r.structuredContent : JSON.parse(json), program.pointer); }
+      catch { selected = undefined; }
+    }
+    program.capture(text, selected);
+  }
   const shown = files.length ? { files } : undefined;
   if (!images.length) return { content: text, is_error, ...(shown ? { shown } : {}) };
   const blocks: (TextBlock | ImageBlock)[] = [...(text ? [{ type: "text" as const, text }] : []), ...images];
