@@ -62,3 +62,13 @@ test("deferred tools whose names only differ by a character the wire refuses sta
     unregisterCatalog("fixture");
   }
 });
+
+// A literal field inside a keyword query identifies the tool that accepts it. Plain prose and
+// an inherited object key don't turn into hits, even if some other tool has a generic “name” input.
+test("tool search recognizes a compound input name inside a query", async () => {
+  const { score } = await import("./catalog.ts");
+  const tool = { qualified: "rows__list", name: "list", description: "Reads a table.", input_schema: { properties: { maxRows: {}, name: {} } } };
+  expect(score(tool, "limit by `maxRows`")).toBeGreaterThan(0);
+  expect(score(tool, "choose name")).toBe(0);
+  expect(score(tool, "constructor")).toBe(0);
+});

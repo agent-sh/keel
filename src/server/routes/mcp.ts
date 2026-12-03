@@ -21,8 +21,7 @@ import { configPath, readConfig, serverFromJson, type McpServerConfig } from "..
 import { endpoint, importHome } from "../../mcp/sources.ts";
 import { access, connectorConfig, ghSignedIn, keelName, LOCAL, localPath, REGISTRY, searchRegistry, SUGGESTED } from "../../mcp/connectors.ts";
 import { homeDir } from "../../core/paths.ts";
-import { catalogSources, catalogTools, sessionOff } from "../../tools/catalog.ts";
-import { score } from "../../mcp/tools.ts";
+import { catalogSources, catalogTools, sessionOff, toolScorer } from "../../tools/catalog.ts";
 import { gate, presence } from "./permissions.ts";
 import { hookMcp } from "../../integrations/hooks.ts";
 import * as activity from "../../automation/activity.ts";
@@ -602,7 +601,8 @@ export const mcpRoutes: RouteModule = (deps) => {
         if (!Number.isFinite(offset) || !Number.isFinite(limit)) return bad("offset and limit are numbers");
         const q = u.get("q") ?? "";
         const all = (await catalogTools()).filter((t) => !t.hidden);
-        const hits = all.map((t) => ({ t, s: score(t, q) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s).map((x) => x.t);
+        const score = toolScorer(q);
+        const hits = all.map((t) => ({ t, s: score(t) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s).map((x) => x.t);
         const tools = hits.slice(offset, offset + limit).map((t) => ({ server: t.server, name: t.name, qualified_name: t.qualified, description: t.description, input_schema: t.input_schema }));
         const pending = catalogSources().flatMap((s) => s.pending?.() ?? []);
         return json({

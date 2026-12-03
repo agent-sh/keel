@@ -141,20 +141,43 @@ const words = (s: string) =>
     .split(/[^a-z0-9]+/)
     .filter(Boolean);
 
-// Name hits weigh more than description hits; an exact name wins outright.
-export function score(t: Pick<CatalogTool, "qualified" | "name" | "description">, query: string): number {
-  const q = query.toLowerCase().trim();
-  if (!q) return 1;
-  if (t.qualified.toLowerCase() === q || t.name.toLowerCase() === q) return 1000;
-  const name = new Set([...words(t.qualified), ...words(t.name)]);
-  const desc = words(t.description);
-  let s = 0;
-  for (const w of words(q)) {
-    if (name.has(w)) s += 10;
-    else if ([...name].some((n) => n.startsWith(w) || w.startsWith(n))) s += 5;
-    const d = desc.filter((x) => x === w || (w.length > 3 && x.startsWith(w))).length;
-    s += Math.min(d, 3) * 2;
-  }
-  if (t.qualified.toLowerCase().includes(q)) s += 15;
-  return s;
+type SearchableTool = Pick<CatalogTool, "qualified" | "name" | "description"> & Partial<Pick<CatalogTool, "input_schema">>;
+
+// Prepare the query once for the whole catalog. A literal parameter name can find a tool even
+// when its description doesn't mention the parameter. In prose, only compound identifiers count
+// as field names, so words such as “name” and “type” don't boost unrelated tools.
+export function toolScorer(query: string): (t: SearchableTool) => number {
+  const phrase = query.trim().toLowerCase();
+  const terms = words(phrase);
+  const identifiers = query.match(/[\p{L}\p{N}_-]+/gu) ?? [];
+  const fields = new Set([query.trim(), ...identifiers.filter((id) => identifiers.length === 1 || /[a-z][A-Z]|[_-]/.test(id))]);
+  return (t) => {
+    if (!phrase) return 1;
+    const qualified = t.qualified.toLowerCase();
+    if (qualified === phrase || t.name.toLowerCase() === phrase) return 1000;
+    const names = new Set(words(t.qualified));
+    if (t.name !== t.qualified) for (const word of words(t.name)) names.add(word);
+    const description = words(t.description);
+    let value = qualified.includes(phrase) ? 15 : 0;
+    const properties = t.input_schema?.properties;
+    if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+      for (const field of fields) if (Object.hasOwn(properties, field)) value += 20;
+    }
+    for (const term of terms) {
+      if (names.has(term)) value += 10;
+      else {
+        for (const name of names) if (name.startsWith(term) || term.startsWith(name)) { value += 5; break; }
+      }
+      let matches = 0;
+      for (const word of description) {
+        if (word === term || (term.length > 3 && word.startsWith(term))) {
+          value += 2;
+          if (++matches === 3) break;
+        }
+      }
+    }
+    return value;
+  };
 }
+
+export function score(t: SearchableTool, query: string): number { return toolScorer(query)(t); }

@@ -13,7 +13,7 @@
 import { testBuild } from "../core/build.ts";
 import { SessionMap } from "../core/session-map.ts";
 import type { Message } from "../core/types.ts";
-import { catalogReady, catalogTools, judgedOf, score, stale, surfaced, turnedOff, unavailableNote, type CatalogTool, type Judged } from "./catalog.ts";
+import { catalogReady, catalogTools, judgedOf, toolScorer, stale, surfaced, turnedOff, unavailableNote, type CatalogTool, type Judged } from "./catalog.ts";
 import { fail, type Tool, type ToolOutput } from "./types.ts";
 
 export const TOOL_SEARCH = "ToolSearch";
@@ -209,7 +209,7 @@ export function gptToolSearch(builtins: (sessionId?: string) => Tool[]): Tool {
     input_schema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Search query for deferred tools." },
+        query: { type: "string", description: "Keywords or an input parameter name." },
         limit: { type: "number", description: "Maximum number of tools to return. Defaults to 8." },
       },
       required: ["query"],
@@ -232,7 +232,7 @@ export function toolSearch(builtins: (sessionId?: string) => Tool[]): Tool {
         "searched: every MCP server's tools (named mcp__<server>__<tool>) and these built-ins: " + names.join(", ") + ". " +
         "Once loaded, a tool is called directly by its name like any other tool. Query forms: \"select:Read,mcp__github__create_issue\" " +
         "loads exact names; \"+slack send\" requires \"slack\" in the name and ranks by the rest; other words are matched against " +
-        "names and descriptions. An empty query lists the deferred tools by server.";
+        "names, descriptions and literal input parameter names. An empty query lists the deferred tools by server.";
     },
     input_schema: {
       type: "object",
@@ -246,8 +246,11 @@ export function toolSearch(builtins: (sessionId?: string) => Tool[]): Tool {
     async run(input, ctx): Promise<ToolOutput> {
       const query = String(input?.query ?? "").trim();
       const limit = Math.min(Math.max(Number(input?.max_results) || 5, 1), 20);
-      const own = builtins(ctx?.sessionId).map((t) => ({ name: t.name, qualified: t.name, description: t.description, server: "built-in", hidden: false }));
-      const cat = (await catalogTools(ctx?.sessionId)).map((t) => ({ name: nativeName(t), qualified: nativeName(t), description: t.description, server: t.server, hidden: !!t.hidden }));
+      const own = builtins(ctx?.sessionId).map((t) => ({ name: t.name, qualified: t.name, description: t.description, input_schema: t.input_schema, server: "built-in", hidden: false }));
+      const cat = (await catalogTools(ctx?.sessionId)).map((t) => {
+        const name = nativeName(t);
+        return { name, qualified: name, description: t.description, input_schema: t.input_schema, server: t.server, hidden: !!t.hidden };
+      });
       // A hidden tool answers an exact name only (its call says why it is off).
       // A tool the session's requests leave out is not one it can load (src/engine/tool-fit.ts).
       const off = leftOutOf(ctx?.sessionId);
@@ -272,9 +275,10 @@ export function toolSearch(builtins: (sessionId?: string) => Tool[]): Tool {
         const m = /^\+(\S+)\s*(.*)$/.exec(query);
         const need = m?.[1]?.toLowerCase();
         const rest = m ? m[2]! : query;
+        const score = toolScorer(rest || need!);
         hits = pool
           .filter((t) => !need || t.name.toLowerCase().includes(need))
-          .map((t) => ({ t, s: score(t, rest || need!) }))
+          .map((t) => ({ t, s: score(t) }))
           .filter((x) => x.s > 0)
           .sort((a, b) => b.s - a.s || a.t.name.localeCompare(b.t.name))
           .map((x) => x.t);

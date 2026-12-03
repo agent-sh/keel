@@ -56,7 +56,8 @@ test("mcp schemas: a server with tools a provider refuses works end to end", asy
     // stand-in takes them, and the calls reach the server as it names its parameters.
     await page.goto(`/s/${session.id}`);
     await page.getByTestId("composer").fill(calls([
-      { name: "ToolSearch", input: { query: "select:mcp__shapes__pick,mcp__shapes__cells" } },
+      { name: "ToolSearch", input: { query: "select:mcp__shapes__pick" } },
+      { name: "ToolSearch", input: { query: "unit price", max_results: 1 } },
       { name: "mcp__shapes__pick", input: { name: "kettle" } },
       { name: "mcp__shapes__cells", input: { unit_price: "4.20" } },
     ]));
@@ -64,6 +65,11 @@ test("mcp schemas: a server with tools a provider refuses works end to end", asy
     await ends(1);
     const ends1 = (await events(request, session.id)).filter((e) => e.kind === "turn_end");
     expect(ends1.at(-1).data.reason).not.toBe("error");
+    const loads = (await events(request, session.id)).filter((e) => e.kind === "tool_result")
+      .flatMap((e) => e.data.results.flatMap((r: any) => Array.isArray(r.content) ? r.content.filter((c: any) => c.type === "tool_reference").map((c: any) => c.tool_name) : []));
+    expect(loads).toEqual(["mcp__shapes__pick", "mcp__shapes__cells"]);
+    const lookup = await (await request.get("/api/mcp/search?q=unit%20price&limit=1")).json();
+    expect(lookup.tools[0]?.qualified_name).toBe("shapes__cells");
     const got = await results(request, session.id);
     // (A result may carry more after it: a memory hook's lines.)
     expect(got.some((r) => r.startsWith('pick got {"name":"kettle"}'))).toBe(true);
@@ -95,14 +101,15 @@ test("mcp schemas: a server with tools a provider refuses works end to end", asy
 
     // A schema the provider still refuses (it names the tool by its position): sent once more with
     // that tool declared without its parameters, and the turn goes on.
-    const errorsBefore = (await (await request.get("/api/errors")).json()).errors.filter((e: any) => /input_schema/.test(e.message)).length;
+    const schemaRefusals = async () => (await (await request.get("/api/errors")).json()).errors
+      .filter((e: any) => e.message.includes("tools.") && e.message.includes("input_schema"))
+      .reduce((total: number, e: any) => total + (e.count ?? 1), 0);
+    const errorsBefore = await schemaRefusals();
     await page.getByTestId("composer").fill("script:refuse-schema echo");
     await page.keyboard.press("Enter");
     await ends(3);
     await expect(page.getByTestId("assistant-text").last()).toContainText("The tool mcp__shapes__echo was declared without its parameters, after 1 refusal of its schema.");
-    const refused = (await (await request.get("/api/errors")).json()).errors.filter((e: any) => /input_schema/.test(e.message));
-    expect(refused.length).toBe(errorsBefore + 1);
-    expect(refused.at(-1).message).toContain("tools.");
+    expect(await schemaRefusals()).toBe(errorsBefore + 1);
     // Recorded in the session's failures too, and the next turn does not ask the provider again.
     await expect.poll(async () => ((await (await request.get(`/api/errors?session=${session.id}`)).json()).failures ?? []).filter((g: any) => g.cls === "tool schema refused").length).toBe(1);
     await page.getByTestId("composer").fill("script:refuse-schema echo again");

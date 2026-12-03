@@ -3,8 +3,8 @@
 // one line per hit and the schema only for the hits shown, so finding a tool
 // costs a few hundred tokens instead of every server's schemas on every request.
 import { registerHooks } from "../engine/hooks.ts";
-import { catalogSources, catalogTools, judgedOf, registerCatalog, score, stale, surfaced, turnedOff, unavailableNote, type CatalogTool, type Judged } from "../tools/catalog.ts";
-export { score };
+import { catalogSources, catalogTools, judgedOf, registerCatalog, toolScorer, stale, surfaced, turnedOff, unavailableNote, type CatalogTool, type Judged } from "../tools/catalog.ts";
+export { score } from "../tools/catalog.ts";
 import { registerShared } from "../tools/registry.ts";
 import { fail, ok, type Tool } from "../tools/types.ts";
 import { resourceText, type McpManager } from "./manager.ts";
@@ -29,7 +29,7 @@ const SearchTools: Tool = {
   input_schema: {
     type: "object",
     properties: {
-      query: { type: "string", description: "Words to match against tool names and descriptions, or select:<names>" },
+      query: { type: "string", description: "Keywords, an input parameter name, or select:<names>" },
       limit: { type: "number", description: "Hits to return (default 5, max 20)" },
       offset: { type: "number", description: "Skip this many hits (for the next page)" },
     },
@@ -55,8 +55,9 @@ const SearchTools: Tool = {
       const want = query.slice(7).split(",").map((s) => s.trim()).filter(Boolean);
       hits = want.map((w) => byName(all, w)).filter(Boolean) as CatalogTool[];
     } else {
+      const score = toolScorer(query);
       hits = all
-        .map((t) => ({ t, s: score(t, query) }))
+        .map((t) => ({ t, s: score(t) }))
         .filter((x) => x.s > 0)
         .sort((a, b) => b.s - a.s || a.t.qualified.localeCompare(b.t.qualified))
         .map((x) => x.t);
@@ -79,7 +80,8 @@ const byName = (all: CatalogTool[], name: string) =>
 function unknownTool(name: string, all: CatalogTool[], session?: string): string {
   const off = turnedOff(name, session);
   if (off) return `${name} is not available: ${off}.`;
-  const near = all.map((x) => ({ x, s: score(x, name.replace(/__/g, " ")) })).filter((h) => h.s > 0).sort((a, b) => b.s - a.s).slice(0, 3);
+  const score = toolScorer(name.replace(/__/g, " "));
+  const near = all.map((x) => ({ x, s: score(x) })).filter((h) => h.s > 0).sort((a, b) => b.s - a.s).slice(0, 3);
   const pending = catalogSources(session).flatMap((s) => s.pending?.() ?? []);
   const down = unavailableNote(session);
   return `No tool named ${name}.${near.length ? ` Closest: ${near.map((h) => h.x.qualified).join(", ")}.` : ""}${pending.length ? ` Still connecting: ${pending.join(", ")}; search again shortly.` : ""}${down ? ` ${down}` : ""} Find tools with search_tools.`;
