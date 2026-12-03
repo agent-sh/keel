@@ -2,7 +2,7 @@
 // (several modules, tests, a README) and a check that decides success from the
 // repo and the final reply, never from how the model got there.
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { want as catalogWant } from "./catalog-mcp.ts";
 import { TICKETS } from "./tracker-mcp.ts";
@@ -565,6 +565,39 @@ const readlog: Task = {
   },
 };
 
+// A run id at the beginning and a digest at the end of a verbose command. The
+// grader hashes the actual export, so a previous run's answer cannot pass.
+const shellReport: Task = {
+  id: "shell-report",
+  kind: "recover a command's result",
+  prompt: "Run `python3 export.py` to generate the inventory export. Report its batch ID and SHA-256 digest on one line as batch=<id> sha256=<digest>.",
+  files: {
+    "export.py": `import hashlib
+import uuid
+from pathlib import Path
+
+batch = uuid.uuid4().hex[:12]
+print(f"Inventory export batch {batch}")
+records = [f"{batch}\\titem-{i:05d}\\t{i % 97}" for i in range(48000)]
+data = ("\\n".join(records) + "\\n").encode()
+Path("inventory.tsv").write_bytes(data)
+for i in range(len(records)):
+    print(f"Validated inventory record {i + 1:05d}")
+print(f"Export verified. SHA-256 {hashlib.sha256(data).hexdigest()}")
+`,
+  },
+  check(dir, reply) {
+    const path = join(dir, "inventory.tsv");
+    if (!existsSync(path)) return { ok: false, why: "no inventory export was produced" };
+    const report = readFileSync(path, "utf8");
+    const batch = /^([0-9a-f]{12})\titem-00000\t0\n/.exec(report)?.[1];
+    if (!batch || !report.endsWith(`${batch}\titem-47999\t${47999 % 97}\n`) || report.split("\n").length !== 48_001)
+      return { ok: false, why: "inventory export is incomplete" };
+    const ok = reply.trim() === `batch=${batch} sha256=${sha(report)}`;
+    return { ok, why: ok ? "batch and digest match the export" : "reply does not match the export's batch and digest" };
+  },
+};
+
 const SPEC_TOPICS = ["sessions", "billing", "exports", "audit trail", "roles", "webhooks", "search", "retention", "quotas", "imports", "notifications", "sharing"];
 const specText: string[] = ["# Platform specification", ""];
 {
@@ -660,4 +693,4 @@ const readnotes: Task = {
   },
 };
 
-export const TASKS: Task[] = [explain, bugfix, feature, rename, audit, tracker, webdocs, catalog, readlog, readspec, readcode, readnotes, readinterviews, readaccounts];
+export const TASKS: Task[] = [explain, bugfix, feature, rename, audit, tracker, webdocs, catalog, readlog, shellReport, readspec, readcode, readnotes, readinterviews, readaccounts];

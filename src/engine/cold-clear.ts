@@ -20,6 +20,7 @@
 // a branch from before the note has the whole results again, and a request on
 // a warm cache never sees a change.
 import type { StoredEvent, ToolResultBlock } from "../core/types.ts";
+import { savedAt } from "../tools/spill.ts";
 
 // A result shorter than this stays: the stub is about 250 characters, and a
 // small result is often what the model acts on.
@@ -72,9 +73,7 @@ export function textOnly(c: Content): string | undefined {
   return s;
 }
 
-// The file a cut result already names (spill, the shell tool).
-const SAVED = /chars cut; full output \(\d+ lines\) saved to (\S+) \.\.\.\]|Full output saved to: (\S+)/;
-export const savedAt = (text: string): string | undefined => { const m = SAVED.exec(text); return m?.[1] ?? m?.[2]; };
+export { savedAt };
 
 const FIELDS = ["command", "cmd", "file_path", "path", "pattern", "url", "query", "name", "description"];
 const brief = (s: string) => { const one = s.replace(/\s+/g, " ").trim(); return one.length > 100 ? `${one.slice(0, 100)}...` : one; };

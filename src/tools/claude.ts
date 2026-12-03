@@ -1,6 +1,7 @@
 // The tool profile Claude models are trained on: Claude Code's current names,
 // argument shapes and result wording (code.claude.com/docs/en/tools-reference).
 import { realOf } from "../core/paths.ts";
+import { shellPreview } from "../core/shell-preview.ts";
 import { heldWrite } from "../core/store-files.ts";
 import { abs, editFile, editShown, fileOf, globFiles, guardOverwrite, hold, mtime, mtimeOf, readFile, ripgrep, writeFile } from "./files.ts";
 import { CLAUDE_RAW } from "./reading.ts";
@@ -78,11 +79,9 @@ const Bash: Tool = {
       const why = r.job.stopReason ? `Command ${r.job.stopReason}` : r.job.oom ? `${memoryWords(r.job.oom, r.job.oomCap)} Exit code ${r.exitCode ?? "unknown"}.` : r.signal ? `Killed by ${r.signal}` : `Exit code ${r.exitCode}`;
       return fail(`${why}\n${headTail(out, INLINE_FAIL)}${note}`.trimEnd());
     }
-    if (out.length > INLINE_OK) {
-      return ok(`Output too large (${(out.length / 1024).toFixed(1)}KB). Full output saved to: ${r.job.log}\n\nPreview (first ${PREVIEW / 1000}KB):\n${out.slice(0, PREVIEW)}\n...${note}`);
-    }
     // (Exit 1 of a search or a compare is no match: not a failure, and the status stays in the result.)
-    return ok((out || "(no output)") + (r.exitCode === 1 ? "\nExit code 1 (no match)" : "") + note);
+    const text = out.length > INLINE_OK ? shellPreview(out, r.job.readOff, r.job.log) : out || "(no output)";
+    return ok(text + (r.exitCode === 1 ? "\nExit code 1 (no match)" : "") + note);
   },
 };
 

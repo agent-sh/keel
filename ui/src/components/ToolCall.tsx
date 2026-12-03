@@ -20,6 +20,7 @@ import { callHeld, callKey, letGo, useHeld, useLetGoUnseen } from "../lib/held.t
 import { useAuto } from "../lib/automation.ts";
 import { STATE_WORD } from "../../../src/core/state-words.ts";
 import { commandOf } from "../../../src/core/command.ts";
+import { readShellPreview } from "../../../src/core/shell-preview.ts";
 import { ThoughtMark } from "./Work.tsx";
 import { elapsed, useNow } from "./Mark.tsx";
 import { CallDiff, type CallFile } from "./DiffView.tsx";
@@ -507,7 +508,7 @@ function callFiles(kind: ToolKind, use: ToolUseBlock, cwd?: string, start?: numb
 }
 
 // Where a result was cut to fit: the command's whole output is in its log.
-const TOO_LARGE = /^Output too large \(([\d.]+ ?KB)\)\. Full output saved to: \S+\n\nPreview \(first ([\d.]+ ?KB)\):\n([\s\S]*?)\n\.\.\.\n?([\s\S]*)$/;
+const TOO_LARGE = /^Output too large \(([\d.]+ ?KB)\)\. Full output saved to: [^\r\n]+\n\nPreview \(first ([\d.]+ ?KB)\):\n([\s\S]*?)\n\.\.\.\n?([\s\S]*)$/;
 const CUT = /\n\n\[\.\.\. (\d+) (?:characters|chars) cut[^\]]*\]\n\n/;
 
 // The output of a command, in the program's own colors (a test run's red and green): a failed
@@ -524,11 +525,25 @@ const movable = (name: string, input: any) => MOVABLE.has(name) && !input?.run_i
 
 function Terminal({ name, input, command, onLine, out, running, movable: canMove, held, failed, sessionId, callId, quiet = "No output." }: { name: string; input: any; command: string; onLine: boolean; out: string; running?: boolean; movable?: boolean; held?: boolean; failed?: boolean; sessionId?: string; callId?: string; quiet?: string }) {
   const body = shellBody(name, out).trimEnd();
-  const big = TOO_LARGE.exec(body);
-  const cut = big ? null : CUT.exec(body);
-  const shown = big ? big[3]! : body;
+  const preview = useMemo(() => readShellPreview(body), [body]);
+  const big = preview ? null : TOO_LARGE.exec(body);
+  const cut = preview || big ? null : CUT.exec(body);
+  const [edge, setEdge] = useState<"beginning" | "end">("end");
+  const shown = preview ? preview[edge] : big ? big[3]! : body;
+  const note = preview?.note ?? big?.[4];
   const [whole, setWhole] = useState(false);
   const box = useRef<HTMLPreElement>(null);
+  const following = running || (held && !!callId && !!tails.get(callId)?.text);
+  const showEdges = !whole && !(following && sessionId && callId) ? preview : null;
+  useLayoutEffect(() => {
+    const pre = box.current;
+    if (!pre || !showEdges) return;
+    const position = () => { pre.scrollTop = edge === "end" ? pre.scrollHeight : 0; };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(pre);
+    return () => observer.disconnect();
+  }, [showEdges, edge, shown]);
   // The row under a running command that can move keeps its place while the call is held open after it ends: it says so
   // there, so the lines above do not drop by its height at the moment the command ends (lib/held.ts keeps a held call as it stood).
   const barred = useRef(false);
@@ -546,17 +561,17 @@ function Terminal({ name, input, command, onLine, out, running, movable: canMove
       )}
       {name === "write_stdin" && input.chars && <pre className="border-b border-line px-2.5 py-1.5 text-accent-ink">{JSON.stringify(input.chars)}</pre>}
       {/* A held call goes on showing what its follower showed; one whose follower never got a line shows its result. */}
-      {(running || (held && !!callId && !!tails.get(callId)?.text)) && sessionId && callId ? <CallLog sessionId={sessionId} callId={callId} follow ended={!running} failed={failed} quiet={quiet} />
+      {following && sessionId && callId ? <CallLog sessionId={sessionId} callId={callId} follow ended={!running} failed={failed} quiet={quiet} />
         : whole && sessionId && callId ? <CallLog sessionId={sessionId} callId={callId} onLeave={() => setWhole(false)} />
         : shown ? (
-          <Copyable text={() => stripAnsiText(shown)} label="Copy the output" testid="copy-output">
+          <Copyable text={() => stripAnsiText(shown)} label={showEdges ? `Copy the ${edge} of the output` : "Copy the output"} testid="copy-output">
             {cut ? (
               <pre ref={box} className="max-h-80 overflow-auto px-2.5 py-2 pr-16 whitespace-pre-wrap break-all text-muted">
                 <Ansi text={shown.slice(0, cut.index)} />
                 <span className="k-out-gap" data-testid="output-gap">{Number(cut[1]).toLocaleString("en-US")} characters not shown here</span>
                 <Ansi text={shown.slice(cut.index + cut[0].length)} />
               </pre>
-            ) : <pre ref={box} className="max-h-80 overflow-auto px-2.5 py-2 pr-16 whitespace-pre-wrap break-all text-muted"><Ansi text={shown} /></pre>}
+            ) : <pre ref={box} className={cn(showEdges ? "max-h-48 break-words" : "max-h-80 break-all", "overflow-auto px-2.5 py-2 pr-16 whitespace-pre-wrap text-muted")}><Ansi text={shown} /></pre>}
           </Copyable>
         ) : !running && <p className="px-2.5 py-2 pr-16 font-sans text-faint" data-testid="no-output">{quiet}</p>}
       {running && canMove && sessionId && callId ? (
@@ -572,13 +587,19 @@ function Terminal({ name, input, command, onLine, out, running, movable: canMove
       )}
       {/* The command is on the call's line: its copy button stands with the output's. */}
       {!above && command && <CopyButton text={command} label="Copy the command" testid="copy-command" icon={<SquareTerminal />} className="k-copy-corner k-copy-second" />}
-      {(big || cut) && !whole && !running && !held && (
+      {(showEdges || ((big || cut) && !whole && !running && !held)) && (
         <div className="k-out-more" data-testid="output-more">
-          <span>{big ? `The first ${big[2]} of ${big[1]} of output.` : "The start and the end of a long output."}</span>
-          {sessionId && callId && <button type="button" data-testid="output-whole" onClick={() => setWhole(true)} className="k-out-link">Show the whole output</button>}
+          {showEdges ? <>
+            <div className="k-out-edges" role="group" aria-label="Output excerpt">
+              <button type="button" aria-pressed={edge === "beginning"} onClick={() => setEdge("beginning")}>Beginning</button>
+              <button type="button" aria-pressed={edge === "end"} onClick={() => setEdge("end")}>End</button>
+            </div>
+            <span title={`${showEdges.bytes.toLocaleString()} bytes`}>{fmtSize(showEdges.bytes)}</span>
+          </> : <span>{big ? `The first ${big[2]} of ${big[1]} of output.` : "The start and the end of a long output."}</span>}
+          {sessionId && callId && <button type="button" data-testid="output-whole" onClick={() => setWhole(true)} className="k-out-link">{showEdges ? "Open full log" : "Show the whole output"}</button>}
         </div>
       )}
-      {big?.[4]?.trim() && <pre className="border-t border-line px-2.5 py-1.5 whitespace-pre-wrap break-all text-faint">{big[4].trim()}</pre>}
+      {note?.trim() && <pre className="border-t border-line px-2.5 py-1.5 whitespace-pre-wrap break-all text-faint">{note.trim()}</pre>}
     </div>
   );
 }

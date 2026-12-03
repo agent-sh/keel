@@ -40,7 +40,11 @@ const cut = (cap: number, head: number): [number, number] =>
 
 const NOTE_ROOM = 2_000;
 // The line a cut output names its file with (spill's, and the shell tool's for an output too large).
-const SAVED = /chars cut; full output \(\d+ lines\) saved to \S+ \.\.\.\]|Full output saved to: \S+/;
+const SAVED = /chars cut; full output \(\d+ lines\) saved to ([^\r\n]+?) \.\.\.\]|Full output saved to: ([^\r\n]+)/;
+export function savedAt(text: string): string | undefined {
+  const m = SAVED.exec(text);
+  return m?.[1] ?? m?.[2];
+}
 
 // The one cap every tool's result is held to, enforced by the engine on what
 // a tool returned (the tool may have cut its output already: a result within
@@ -62,7 +66,7 @@ export async function capResult<B extends { type: string }>(content: string | B[
   const hold = async (text: string) => {
     if (text.length <= cap) return text;
     // Cut and saved by the tool itself already (an MCP result): cut again, the line naming its file would go.
-    if (keep === sized && text.length <= OUTPUT_CAP + NOTE_ROOM && SAVED.test(text)) return text;
+    if (keep === sized && text.length <= OUTPUT_CAP + NOTE_ROOM && savedAt(text)) return text;
     if (dir) return spill(text, dir, label, keep.cap, keep.head);
     const [a, b] = cut(keep.cap, keep.head);
     const head = text.slice(0, a), tail = text.slice(-b);

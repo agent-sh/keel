@@ -94,7 +94,7 @@ test("nothing is cleared when the gain is small, and a result already cleared is
 
 test("a result that a cut already saved to a file names that file, and no second copy is written", () => {
   seq = 0;
-  const cutText = `${big(2000)}\n\n[... 9000 chars cut; full output (120 lines) saved to /spill/s/1-Bash-ab.txt ...]\n\n${big(2000)}`;
+  const cutText = `${big(2000)}\n\n[... 9000 chars cut; full output (120 lines) saved to /spill with spaces/s/1-Bash-ab.txt ...]\n\n${big(2000)}`;
   const l: StoredEvent[] = [ev("user", { text: "go" }), ...step("a", "Bash", { command: "cargo test" }, cutText)];
   for (let i = 0; i < KEEP_NEWEST; i++) l.push(...step(`n${i}`, "Read", { file_path: `/n${i}` }, "tiny"));
   l.push(ev("user", { text: "again" }));
@@ -102,7 +102,7 @@ test("a result that a cut already saved to a file names that file, and no second
   expect(pick.ids).toEqual(["a"]);
   expect(pick.files).toEqual([]);
   const m = toMessages([...l, ev("note", { kind: "cleared", text: "x", ids: ["a"], dir: "/spill/s", chars: 1 })]);
-  expect(resultText(m, "a")).toContain("/spill/s/1-Bash-ab.txt");
+  expect(resultText(m, "a")).toContain("/spill with spaces/s/1-Bash-ab.txt");
   expect(resultText(m, "a")).toContain("Bash cargo test");
 });
 

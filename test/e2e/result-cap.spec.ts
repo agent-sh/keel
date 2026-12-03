@@ -42,3 +42,43 @@ test("a result past the cap is kept as its head, its tail and a file", async ({ 
   await expect(call).toContainText("saved to");
   await shoot(page, "result-cap-01");
 });
+
+test("a long Bash log opens at its verdict and keeps its beginning and full log", async ({ page, request }, info) => {
+  const workspace = info.outputPath("inventory");
+  mkdirSync(workspace, { recursive: true });
+  const session = (await (await request.post("/api/sessions", { data: { model: MODEL, workspace, title: "Inventory reconciliation" } })).json()).session;
+  await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto" } });
+  const report = "inventory-report.log";
+  const start = "Reconciliation batch NW-817 · warehouse 04";
+  const verdict = "Verified 48,000 inventory records · 0 mismatches";
+  const rows = Array.from({ length: 48_000 }, (_, i) => `Validated inventory record ${String(i + 1).padStart(5, "0")}`);
+  const output = [start, ...rows, verdict, ""].join("\n");
+  writeFileSync(join(session.workspace, report), output);
+  const calls = [{ name: "Bash", input: { command: `cat ${report}`, description: "Read the inventory reconciliation report" } }];
+  await request.post(`/api/sessions/${session.id}/messages`, { data: { text: `script:calls ${JSON.stringify(calls)}` } });
+  const events = async () => (await (await request.get(`/api/sessions/${session.id}`)).json()).events as any[];
+  await expect.poll(async () => (await events()).some(e => e.kind === "turn_end"), { timeout: 30_000 }).toBe(true);
+  await page.goto(`/s/${session.id}`);
+  const call = page.getByTestId("tool-call").first();
+  await call.locator(".k-line").click();
+  await expect(call.getByTestId("output-more")).toBeVisible();
+  await shoot(page, "inventory-log");
+
+  const result = (await events()).filter(e => e.kind === "tool_result")[0].data.results[0].content;
+  expect(result).toContain(start);
+  expect(result).toContain(verdict);
+  expect(result).toContain(`${Buffer.byteLength(output)} bytes`);
+  expect(result).not.toContain(rows[24_000]);
+  expect(result.length).toBeLessThan(2_500);
+  const pre = call.getByTestId("terminal").locator("pre").last();
+  await expect(pre).toContainText(verdict);
+  await expect(call.getByRole("button", { name: "End", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await call.getByRole("button", { name: "Beginning", exact: true }).click();
+  await expect(pre).toContainText(start);
+  await call.getByTestId("output-whole").click();
+  await expect(call.getByTestId("whole-output")).toContainText(rows[150]!);
+  await call.getByTestId("output-leave").click();
+  await expect(pre).toContainText(start);
+  await call.getByRole("button", { name: "End", exact: true }).click();
+  await expect(pre).toContainText(verdict);
+});
