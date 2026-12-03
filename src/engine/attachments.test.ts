@@ -53,6 +53,12 @@ test("a PDF the listing says nothing about is unverified, not unsupported", () =
   const messages: Message[] = [{ role: "user", content: [a] }];
   expect(inspectAttachments(messages, { name: "M", pdf: true })[0]!.content[0]).toBe(a);
   expect(inspectAttachments(messages, { name: "M", pdf: false })).toEqual(resolveAttachments(messages, { name: "M", pdf: false }));
+  // Another upload of those bytes can declare text. Its inline read and a
+  // later PDF request each get the representation their reference calls for.
+  expect(sent(pdf, "text/plain")).toContain("%PDF-1.4 fixture");
+  expect(resolveAttachments(messages, { name: "M", pdf: true })[0]!.content[0]).toEqual({
+    type: "document", media_type: "application/pdf", name: "B.pdf", data: Buffer.from(pdf).toString("base64"),
+  });
 });
 
 // An upload as a stream of chunks, where a page cannot time it: what is on the

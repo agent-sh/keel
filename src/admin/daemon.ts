@@ -10,7 +10,8 @@ import { flushAll } from "../automation/core.ts";
 import { buildInfo } from "../core/build.ts";
 import { handLock } from "../core/daemon-lock.ts";
 import { relaunchArgv } from "../core/relaunch.ts";
-import { Rest } from "../core/rest.ts";
+import { releaseAll, Rest } from "../core/rest.ts";
+import { clearAttachmentCache } from "../engine/attachment-cache.ts";
 import { collected, type Collector, wholeDue } from "../core/collector.ts";
 import { startTimes } from "../core/start-trace.ts";
 import { addAdmission } from "../server/admission.ts";
@@ -269,7 +270,11 @@ export class Daemon {
       collected.left_bytes = last.left;
     }, { every: 1000 });
     // Memory given back: once no turn has run for a minute, and when its unit's bound is passed (src/core/rest.ts).
-    const rest = (this.rest = new Rest({ store: this.deps.store, say: (line) => this.deps.errors.capture("server", Object.assign(new Error(line), { stack: undefined }), { at: "memory pressure" }, { group: "memory pressure" }) }));
+    const rest = (this.rest = new Rest({
+      store: this.deps.store,
+      release: () => { clearAttachmentCache(); releaseAll(); },
+      say: (line) => this.deps.errors.capture("server", Object.assign(new Error(line), { stack: undefined }), { at: "memory pressure" }, { group: "memory pressure" }),
+    }));
     beats.join("memory", (now) => rest.tick(watch.running(), now), { every: 1000, due: () => rest.due() });
     // A stall that began when the loop was idle, seen by the watcher alone.
     sight.onHeld = (ms) => void monitor.unsaid(ms);

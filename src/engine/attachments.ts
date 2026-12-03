@@ -15,6 +15,7 @@ import { chunks } from "../core/proc.ts";
 import { decodeText, textEncoding } from "../core/text.ts";
 import type { AttachmentBlock, Message } from "../core/types.ts";
 import type { ModelInfo } from "../providers/types.ts";
+import { clearAttachmentCache, forgetAttachment, readAttachment } from "./attachment-cache.ts";
 import { withoutLocation } from "./exif-scrub.ts";
 
 export const ATTACHMENT_MAX = 20 * 1024 * 1024; // the same cap as the Rust Keel's uploads
@@ -29,7 +30,9 @@ let root = "";
 // way now is younger than that).
 const PART_KEEP_MS = 3_600_000;
 export const setAttachmentsRoot = (dir: string) => {
-  root = join(dir, "attachments");
+  const next = join(dir, "attachments");
+  if (next !== root) clearAttachmentCache();
+  root = next;
   const parts = join(root, ".tmp");
   if (!existsSync(parts)) return;
   for (const d of readdirSync(parts)) {
@@ -156,13 +159,15 @@ export async function saveAttachmentStream(body: ReadableStream<Uint8Array>, nam
 export function servedType(path: string, name: string, declared?: string): string {
   const byName = Bun.file(name).type || Bun.file(path).type;
   if (byName && byName !== "application/octet-stream") return byName;
-  if (declared && TEXT_MEDIA.test(declared) && "text" in attachmentText(read(path))) return "text/plain;charset=utf-8";
+  if (declared && TEXT_MEDIA.test(declared) && "text" in attachmentText(readFileSync(path))) return "text/plain;charset=utf-8";
   return "application/octet-stream";
 }
 
 // A stored file removed again: what an import wrote before it failed.
 export function dropAttachment(id: string) {
-  if (/^[0-9a-f]{64}$/.test(id)) rmSync(join(root, id), { recursive: true, force: true });
+  if (!/^[0-9a-f]{64}$/.test(id)) return;
+  rmSync(join(root, id), { recursive: true, force: true });
+  forgetAttachment(id);
 }
 
 export function attachmentPath(id: string): string | undefined {
@@ -195,7 +200,7 @@ export function storedAttachment(input: Partial<AttachmentBlock> | null): Attach
 
 function measureText(ref: AttachmentBlock, source: Uint8Array | string): AttachmentBlock {
   if (mayInlineText(ref)) {
-    const result = attachmentText(typeof source === "string" ? read(source) : source, ref.charset);
+    const result = attachmentText(typeof source === "string" ? readAttachment(ref.id, source) : source, ref.charset);
     ref.inline_text_bytes = "text" in result ? Buffer.byteLength(result.text) : 0;
   }
   return ref;
@@ -217,17 +222,6 @@ function attachmentText(bytes: Uint8Array, charset?: string): { text: string } |
   if (r.text.includes("\u0000")) return { why: "it is not text" };
   return { text: r.text };
 }
-
-const cache = new Map<string, Buffer>();
-const read = (path: string) => {
-  let b = cache.get(path);
-  if (!b) {
-    b = readFileSync(path);
-    if (cache.size > 64) cache.clear();
-    cache.set(path, b);
-  }
-  return b;
-};
 
 // The folders of the files a session was given by path, as its requests name
 // them: its commands read those in a sandbox, and no other session's.
@@ -264,9 +258,9 @@ function projectAttachments(messages: Message[], info: Pick<ModelInfo, "pdf" | "
       if (a.scaled) return { type: "text", text: `[The image before this was scaled from ${a.scaled.from.join("x")} to ${a.scaled.to.join("x")} to fit the providers' image limits; the original is at ${path}.]` };
       if (a.media_type === "application/pdf" && info.pdf) {
         if (purpose === "inspection") return a;
-        return { type: "document", media_type: a.media_type, data: read(path).toString("base64"), name: a.name };
+        return { type: "document", media_type: a.media_type, data: readAttachment(a.id, path, "base64"), name: a.name };
       }
-      const t = mayInlineText(a) ? attachmentText(read(path), a.charset) : { why: "it is not text" };
+      const t = mayInlineText(a) ? attachmentText(readAttachment(a.id, path), a.charset) : { why: "it is not text" };
       if ("text" in t) return { type: "text", text: `<attached-file name="${a.name}" path="${path}">\n${t.text}\n</attached-file>` };
       // A PDF the listing does not say either way about is not sent inline, and
       // the note says support is unverified rather than missing.

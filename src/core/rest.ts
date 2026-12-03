@@ -48,7 +48,7 @@ export type RestDeps = {
   clock?: () => number;
 };
 
-function releaseAll() {
+export function releaseAll() {
   const B = (globalThis as { Bun?: { gc(whole: boolean): void; shrink?: () => void } }).Bun;
   if (!B) return;
   // Twice: what the first collection's finalizers let go of is collected by the second.
