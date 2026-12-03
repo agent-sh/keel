@@ -9,6 +9,7 @@
 // exit code, and the next daemon adopts it (its output, its stop, the note to
 // the model when it ends). A PTY dies with the daemon that holds its terminal.
 import type { Subprocess } from "bun";
+import { darwinMark, darwinMarkName, darwinMarks, darwinMarksNow, darwinPids, darwinProcess, darwinWritesLog, openDarwinMark } from "./darwin-jobs.ts";
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -116,6 +117,8 @@ export type Handle = "id" | "num" | "pid";
 // The variable every process of a job carries, and its value for one job.
 const MARK = "KEEL_JOB";
 export const markOf = (j: { id: string; started: number }) => `${j.id}.${j.started}`;
+const mac = process.platform === "darwin";
+const processMark = (j: { id: string; started: number; stateId?: string }) => mac ? darwinMarkName(markOf(j), j.stateId) : markOf(j);
 // And the id of the state folder whose daemon started it. A record names the job's mark, so a record read
 // from a copy of a state folder (or one written to name another daemon's job) names the same mark as the
 // original: the folder's id is what the copy does not share. It is made from the spill folder itself (its
@@ -325,7 +328,6 @@ export function startJob(o: StartOpts): Job {
   const job = { id, num, sessionId: o.sessionId, command: conceal(o.command, o.sessionId), description: o.description && conceal(o.description, o.sessionId), cwd: o.cwd, pty: !!o.pty,
     log, started, background: !!o.background, readOff: 0, decoder: new TextDecoder(), callId: o.callId, by: o.by, handle: o.handle, stops: o.stops, traceFile: o.traceFile, slot: o.slot, stateId,
     ...(o.wrap ? {} : { unconfined: true as const }) } as Job;
-  startedHere.add(id);
   const unit = `keel-job-${id}-${Math.random().toString(36).slice(2, 8)}.scope`;
   // The owner's own command is his whatever its session's turn: no need to ask whether one is attended.
   const place: JobSlice = o.by === "owner" ? "owner" : jobSlice({ attended: attendedOf(o.sessionId) });
@@ -339,34 +341,40 @@ export function startJob(o: StartOpts): Job {
   const scoped = (a: string[]) => box.slice ? [...scopeHead(), `--slice=${SLICES[place]}`, `--unit=${unit}`, ...props, ...alone, ...maxRuntime(), "--", ...a] : a;
   // Known secret values never reach the log: its output is filtered on the way in.
   const pairs = secretPairs();
-  if (o.pty) {
-    const sc = pairs.length ? streamConcealer(pairs) : null;
-    job.proc = Bun.spawn(scoped(argv), {
-      cwd: o.cwd, env: { ...env, TERM: "xterm-256color" },
-      terminal: { cols: 200, rows: 50, data: (_t, d) => { try { appendFileSync(log, sc ? sc.push(d) : d); } catch {} } },
-    });
-    if (sc) void job.proc.exited.then(() => { try { appendFileSync(log, sc.end()); } catch {} });
-  } else {
-    // The wrapper sits outside any sandbox wrap: it writes the exit code next
-    // to the log, where a later daemon finds it. With secrets known, the
-    // output goes through a filter process of the same group, so it outlives
-    // a daemon restart as the command does; the values reach it in its
-    // environment only, and the command never sees that variable.
-    const fd = openSync(log, "a");
-    // A job in a scope of its own that failed asks its cgroup whether the kernel killed any of its processes for
-    // memory, while the scope is still there (it goes with its last process), and writes the count beside the code.
-    const exit = job.contain === "cgroup" ? OOM_EXIT : 'echo $c > "$0"';
-    const script = pairs.length
-      ? `p=$KEEL_CONCEAL; b=$KEEL_CONCEAL_BIN; f=$KEEL_CONCEAL_JS; unset KEEL_CONCEAL KEEL_CONCEAL_BIN KEEL_CONCEAL_JS; "$@" 2>&1 | KEEL_CONCEAL="$p" BUN_BE_BUN=1 "$b" -e "$f"; c=\${PIPESTATUS[0]}; ${exit}; exit $c`
-      : `"$@"; c=$?; ${exit}; exit $c`;
-    const wrapEnv = pairs.length ? { ...env, KEEL_CONCEAL: JSON.stringify(pairs), KEEL_CONCEAL_BIN: process.execPath, KEEL_CONCEAL_JS: FILTER_JS } : env;
-    try {
-      job.proc = Bun.spawn(scoped(["bash", "-c", script, exitPath(log), ...argv]), {
-        cwd: o.cwd, env: wrapEnv, stdin: "ignore", stdout: fd, stderr: fd, detached: true,
+  const tag = mac ? openDarwinMark(processMark(job)) : undefined;
+  try {
+    if (o.pty) {
+      const sc = pairs.length ? streamConcealer(pairs) : null;
+      job.proc = Bun.spawn(scoped(argv), {
+        cwd: o.cwd, env: { ...env, TERM: "xterm-256color" },
+        ...(tag === undefined ? {} : { stdio: ["ignore", "ignore", "ignore", tag] as const }),
+        terminal: { cols: 200, rows: 50, data: (_t, d) => { try { appendFileSync(log, sc ? sc.push(d) : d); } catch {} } },
       });
-    } finally { closeSync(fd); }
-  }
+      if (sc) void job.proc.exited.then(() => { try { appendFileSync(log, sc.end()); } catch {} });
+    } else {
+      // The wrapper sits outside any sandbox wrap: it writes the exit code next
+      // to the log, where a later daemon finds it. With secrets known, the
+      // output goes through a filter process of the same group, so it outlives
+      // a daemon restart as the command does; the values reach it in its
+      // environment only, and the command never sees that variable.
+      const fd = openSync(log, "a");
+      // A job in a scope of its own that failed asks its cgroup whether the kernel killed any of its processes for
+      // memory, while the scope is still there (it goes with its last process), and writes the count beside the code.
+      const exit = job.contain === "cgroup" ? OOM_EXIT : 'echo $c > "$0"';
+      const script = pairs.length
+        ? `p=$KEEL_CONCEAL; b=$KEEL_CONCEAL_BIN; f=$KEEL_CONCEAL_JS; unset KEEL_CONCEAL KEEL_CONCEAL_BIN KEEL_CONCEAL_JS; "$@" 2>&1 | KEEL_CONCEAL="$p" BUN_BE_BUN=1 "$b" -e "$f"; c=\${PIPESTATUS[0]}; ${exit}; exit $c`
+        : `"$@"; c=$?; ${exit}; exit $c`;
+      const wrapEnv = pairs.length ? { ...env, KEEL_CONCEAL: JSON.stringify(pairs), KEEL_CONCEAL_BIN: process.execPath, KEEL_CONCEAL_JS: FILTER_JS } : env;
+      try {
+        job.proc = Bun.spawn(scoped(["bash", "-c", script, exitPath(log), ...argv]), {
+          cwd: o.cwd, env: wrapEnv, detached: true,
+          stdio: tag === undefined ? ["ignore", fd, fd] : ["ignore", fd, fd, tag],
+        });
+      } finally { closeSync(fd); }
+    }
+  } finally { if (tag !== undefined) closeSync(tag); }
   // A PTY's record is history only: it never outlives its daemon to be adopted.
+  startedHere.add(id);
   job.boot = procStart(job.proc.pid);
   writeMeta(log, { ...meta(job, job.proc.pid), ...(o.pty ? { pty: true, reported: true } : {}) });
   job.pid = job.proc.pid;
@@ -458,10 +466,10 @@ function trim() {
   if (!over.length) return;
   const loose = over.filter((j) => j.contain !== "cgroup");
   trimming = true;
-  void (loose.length ? procfs.marks(loose.map(markOf)) : Promise.resolve(new Map<string, number[]>()))
+  void (loose.length ? procfs.marks(loose.map(processMark)) : Promise.resolve(new Map<string, number[]>()))
     .then((by) => {
       const self = selfLine();
-      for (const j of over) if (!(by.get(markOf(j)) ?? []).some((pid) => !self.has(pid) && lives(pid))) jobs.delete(j.id);
+      for (const j of over) if (!(by.get(processMark(j)) ?? []).some((pid) => !self.has(pid) && lives(pid))) jobs.delete(j.id);
     }, () => {})
     .finally(() => { trimming = false; if (again) { again = false; trim(); } });
 }
@@ -669,22 +677,28 @@ function patchMeta(log: string, patch: Partial<Meta>) {
   try { writeMeta(log, { ...JSON.parse(readFileSync(metaPath(log), "utf8")), ...patch }); } catch {}
 }
 
-// The start time of a process (Linux), so a reused pid is not taken for the job.
-// `procfs.stat` is the read (a test stands in for it).
-export const procfs = {
-  stat: (pid: number) => readFileSync(`/proc/${pid}/stat`, "utf8"), environ: (pid: number) => readFileSync(`/proc/${pid}/environ`),
-  marks: (wanted: string[]): Promise<Map<string, number[]>> => grepMarks(wanted),
-};
-const procName = (pid: number) => { try { const st = procfs.stat(pid); return st.slice(st.indexOf("(") + 1, st.lastIndexOf(")")); } catch { return undefined; } };
-function procStart(pid: number): string | undefined {
-  try { return procfs.stat(pid).split(") ").pop()!.split(" ")[19]; } catch { return undefined; }
+type Row = { state: string; ended: boolean; name: string; parent: number; group: number; session: number; start: string };
+function linuxProcess(pid: number): Row {
+  const st = readFileSync(`/proc/${pid}/stat`, "utf8");
+  const end = st.lastIndexOf(") ");
+  const f = st.slice(end + 2).split(" ");
+  return { state: f[0]!, ended: readStat(st) === "ended", name: st.slice(st.indexOf("(") + 1, end),
+    parent: Number(f[1]), group: Number(f[2]), session: Number(f[3]), start: f[19]! };
 }
+export const procfs = {
+  stat: (pid: number): Row | undefined => mac ? darwinProcess(pid) : linuxProcess(pid),
+  environ: (pid: number) => readFileSync(`/proc/${pid}/environ`), darwinMark,
+  marks: (wanted: string[]): Promise<Map<string, number[]>> => mac ? darwinMarks(wanted) : grepMarks(wanted),
+};
+function rowOf(pid: number): Row | undefined {
+  try { return procfs.stat(pid); } catch { return undefined; }
+}
+const procName = (pid: number) => rowOf(pid)?.name;
+const procStart = (pid: number) => rowOf(pid)?.start;
 function alive(m: Meta): boolean {
   try { process.kill(m.pid, 0); } catch (e: any) { if (e?.code !== "EPERM") return false; }
-  // One that has ended and stays until its parent reads its end (never, under a parent that does not) runs no more.
-  try { if (readStat(procfs.stat(m.pid)) === "ended") return false; } catch {}
-  const now = procStart(m.pid);
-  return !m.boot || !now || now === m.boot;
+  const now = rowOf(m.pid);
+  return !now || (!now.ended && (!m.boot || now.start === m.boot));
 }
 
 // A session's background commands changed: one started, went on in the
@@ -1008,18 +1022,32 @@ function scopeOfJob(m: Meta, cgroup: string): boolean {
 // is the job's own scope. A record whose process has ended names nothing to signal. A record of another
 // state folder (a copy, a restore, the folder moved to another disk) is refused only while something of it
 // could still be signalled: its process alive, or its scope running. Else it is history like any other.
-function notOurs(m: Meta, stateId: string | undefined): string | undefined {
+function notOurs(m: Meta, stateId: string | undefined, log?: string): string | undefined {
   if (typeof m.id !== "string" || !/^[\w-]+$/.test(m.id) || !Number.isInteger(m.pid) || m.pid <= 1 || typeof m.started !== "number") return "it names no job and process a daemon could have started";
   if (m.cgroup !== undefined && !scopeOfJob(m, m.cgroup)) return "the cgroup it names is not that job's scope";
   if (m.cgroup?.split("/").includes("..")) return "the cgroup it names is not that job's scope";
   const other = folderOf(m) !== undefined && folderOf(m) !== stateId;
   const scopeRuns = () => !!m.cgroup && existsSync(m.cgroup);
-  if (process.platform !== "linux") return other && !settled(m) ? COPIED : undefined;
+  if (mac && other && (!settled(m) || marksNow().has(darwinMarkName(markOf(m), m.state_id)))) return COPIED;
+  if (!mac && process.platform !== "linux") return other && !settled(m) ? COPIED : undefined;
   const now = procStart(m.pid);
   if (now === undefined) return other && scopeRuns() ? COPIED : undefined; // ended: nothing is signalled by pid
+  // Old Mac history has no birth time. Keep its transcript even if a new
+  // process now has that number. Group membership then requires a live marker.
+  if (mac && !m.boot && (settled(m) || m.pty)) return undefined;
+  if (!m.boot && mac && !other && log && !m.pty && darwinWritesLog(m.pid, log)) {
+    const leader = rowOf(m.pid);
+    if (leader?.start === now && leader.group === m.pid && leader.name === "bash") { m.boot = now; return undefined; }
+  }
   if (!m.boot) return `it does not say when process ${m.pid} started`;
   if (now !== m.boot) return other && scopeRuns() ? COPIED : undefined; // another process has the number now: the job has ended
   if (other) return COPIED;
+  if (mac) {
+    if (procfs.darwinMark(m.pid) === darwinMarkName(markOf(m), m.state_id)) return undefined;
+    // An ended command or zombie has already released its descriptors.
+    if (rowOf(m.pid)?.ended) return undefined;
+    return `process ${m.pid} was not started as that job (it does not carry the job's mark)`;
+  }
   let env: Buffer;
   try { env = procfs.environ(m.pid); } catch { return `process ${m.pid} cannot be read, so it cannot be told to be the job's`; }
   if (!hasEntry(env, `${MARK}=${markOf(m)}`)) return `process ${m.pid} was not started as that job (it does not carry the job's mark)`;
@@ -1144,13 +1172,13 @@ function* scanJobs(spillRoot: string, refused?: AdoptionRefusal): Generator<void
       counter = Math.max(counter, m.num ?? 0);
       if (jobs.has(m.id)) return;
       // (One still there, a moment from seeing its channel closed, is ended: the process the record names, by its start time.)
-      try { if (Number.isInteger(m.pid) && m.pid > 1 && m.boot && procStart(m.pid) === m.boot) process.kill(m.pid, "SIGKILL"); } catch {}
+      try { if (Number.isInteger(m.pid) && m.pid > 1 && m.boot && (!mac || procfs.darwinMark(m.pid) === darwinMarkName(markOf(m), m.state_id)) && procStart(m.pid) === m.boot) process.kill(m.pid, "SIGKILL"); } catch {}
       const j: Job = { ...baseOf(m, dir), pty: false, wake: m.wake, background: true, exited: Promise.resolve() };
       jobs.set(j.id, j);
       cut.push(j);
       return;
     }
-    const why = notOurs(m, stateId);
+    const why = notOurs(m, stateId, join(dir, `${m.id}.log`));
     if (why) { refused?.(join(dir, f), why); return; }
     counter = Math.max(counter, m.num ?? 0);
     if (jobs.has(m.id)) return;
@@ -1528,7 +1556,8 @@ function signalJob(j: Job, sig: NodeJS.Signals, more: Member[] = []) {
   const lead = procStart(pid);
   const reused = !!j.boot && lead !== undefined && lead !== j.boot;
   const rest = members(j);
-  const groupOk = !reused && (!j.boot || lead !== undefined || rest.some((m) => m.group === pid));
+  const leaderMatches = j.boot ? lead === j.boot : !mac || !!j.proc;
+  const groupOk = !reused && (leaderMatches || rest.some((m) => m.group === pid));
   // A daemon that is itself in the job's group (one the job started) signals the others one by one, never its own group.
   const own = [...selfLine()].some((p) => procTable().get(p)?.group === pid);
   if (groupOk && !own) try { process.kill(-pid, sig); } catch {
@@ -1540,7 +1569,9 @@ function signalJob(j: Job, sig: NodeJS.Signals, more: Member[] = []) {
   // are then signalled one by one, below.
   if (sig === "SIGKILL" && j.cgroup && !cgroupHoldsSelf(j.cgroup)) try { writeFileSync(`${j.cgroup}/cgroup.kill`, "1"); } catch {}
   for (const m of [...rest, ...more]) if ((own || m.group !== pid) && procStart(m.pid) === m.start && (!m.cg || inCgroup(m.pid, j.cgroup!))) try { process.kill(m.pid, sig); } catch {}
-  if (!rest.length && !more.length && (reused || (j.boot && lead === undefined))) gone(j);
+  // Bun still holds the exit status of a child we started. Its promise can
+  // settle after a synchronous stop check has already seen the PID disappear.
+  if (!j.proc && !rest.length && !more.length && (reused || (j.boot && lead === undefined))) gone(j);
 }
 
 // Stops each job; resolves with the ones a stop could not end (part of each still runs).
@@ -1560,7 +1591,6 @@ const inCgroup = (pid: number, cg: string) => { try { return readFileSync(`/proc
 
 // One read of every process's state, group, session and start time. The looks of one moment share
 // it (a stop of a dozen jobs polls each of them), so it is kept for less than a poll; `fresh` reads again.
-type Row = { state: string; parent: number; group: number; session: number; start: string };
 const TABLE_MS = 15;
 let table: { at: number; rows: Map<number, Row> } | undefined;
 function procTable(fresh = false): Map<number, Row> {
@@ -1570,23 +1600,16 @@ function procTable(fresh = false): Map<number, Row> {
   // (A read of every process's stat file: on a busy machine thousands, a timed section a stall names.)
   return timed(() => `reading the table of processes (${table?.rows.size ?? "?"} last time)`, () => {
     const rows = new Map<number, Row>();
-    let names: string[] = [];
-    try { names = readdirSync("/proc"); } catch {}
-    for (const n of names) {
-      if (!/^\d+$/.test(n)) continue;
-      const r = rowOf(Number(n));
-      if (r) rows.set(Number(n), r);
+    let pids: Iterable<number> = [];
+    if (mac) pids = darwinPids();
+    else try { pids = readdirSync("/proc").filter((n) => /^\d+$/.test(n)).map(Number); } catch {}
+    for (const pid of pids) {
+      const r = rowOf(pid);
+      if (r) rows.set(pid, r);
     }
     table = { at: Date.now(), rows };
     return rows;
   });
-}
-function rowOf(pid: number): Row | undefined {
-  try {
-    const st = procfs.stat(pid);
-    const f = st.slice(st.lastIndexOf(") ") + 2).split(" ");
-    return { state: f[0]!, parent: Number(f[1]), group: Number(f[2]), session: Number(f[3]), start: f[19]! };
-  } catch { return undefined; }
 }
 const dead = (r: Row | undefined) => !r || r.state === "Z" || r.state === "X";
 // Whether a process is alive and still the one it was (`start`: its start time when it was found).
@@ -1599,8 +1622,7 @@ function selfLine(): Set<number> {
   if (line && age >= 0 && age < 1000) return line.pids;
   const out = new Set<number>([process.pid]);
   for (let pid = process.pid, i = 0; pid > 1 && i < 64; i++) {
-    let ppid: number;
-    try { const st = procfs.stat(pid); ppid = Number(st.slice(st.lastIndexOf(") ") + 2).split(" ")[1]); } catch { break; }
+    const ppid = rowOf(pid)?.parent ?? 0;
     if (!(ppid > 0)) break;
     out.add(ppid);
     pid = ppid;
@@ -1614,7 +1636,7 @@ function selfLine(): Set<number> {
 // the scope yet, or a job with no scope). None of the group when its pid now
 // belongs to another process. `cgroup: false`: its group and session only (what
 // a terminal's end takes with it). What only carries the job's mark is looked
-// for apart (markedNow, markedSoon): that reads every process's environment.
+// for apart (markedNow, markedSoon): that reads the platform's process markers.
 type Member = { pid: number; group: number; start: string; cg?: boolean };
 function members(j: Job, o: { cgroup?: boolean; fresh?: boolean; rows?: Map<number, Row> } = {}): Member[] {
   const out: Member[] = [];
@@ -1630,18 +1652,25 @@ function members(j: Job, o: { cgroup?: boolean; fresh?: boolean; rows?: Map<numb
   const lead = rows.get(j.pid)?.start ?? procStart(j.pid);
   // The group and session are the job's only while its pid is still its own.
   if (j.boot && lead !== undefined && lead !== j.boot) return out;
+  // If an adopted Mac group's leader has gone, its number alone cannot identify
+  // its members. A descendant still holding the marker proves the group.
+  const proveGroup = mac && !j.proc && !ownStart(j) && (!j.boot || !lead || dead(rows.get(j.pid)));
+  const tag = proveGroup ? processMark(j) : undefined;
+  let proved = !proveGroup;
   for (const [pid, r] of rows) {
-    if (seen.has(pid) || self.has(pid) || dead(r) || (r.group !== j.pid && r.session !== j.pid)) continue;
+    if (dead(r) || (r.group !== j.pid && r.session !== j.pid)) continue;
+    if (!proved && procfs.darwinMark(pid) === tag) proved = true;
+    if (seen.has(pid) || self.has(pid)) continue;
     out.push({ pid, group: r.group, start: r.start });
   }
-  return out;
+  return proved ? out : out.filter((member) => member.cg);
 }
 
-// The processes that carry a job's mark in their environment and are in none of its group, session
+// The processes that carry a job's mark and are in none of its group, session
 // or cgroup: one that took a session of its own left the group, and where no cgroup holds the job
-// nothing else names it. Looking reads every process's environment, so it is made as seldom as the
-// truth allows: by one pass for every job asked about in the same moment, and off the loop where
-// the asker can wait (markedSoon: a stop, the look at what a stop left). With a cgroup nothing is read.
+// nothing else names it. A pass checks the processes for their marks (Linux environment or Darwin
+// descriptor), shared by every job asked about in the same moment. When the asker can wait, Linux
+// runs the pass off the loop and Darwin yields between batches. With a cgroup nothing is read.
 const MARKS_MS = 300;
 let marks: { at: number; by: Map<string, number[]> } | undefined;
 // Every marked process by its mark, read here and now (a call a restart cut is answered at once).
@@ -1649,9 +1678,10 @@ function marksNow(fresh = false): Map<string, number[]> {
   // (As the table of processes: one stamped after now is not shared.)
   const age = marks ? Date.now() - marks.at : -1;
   if (!fresh && marks && age >= 0 && age < MARKS_MS) return marks.by;
-  return timed(() => "reading every process's environment for jobs' marks", () => readMarks());
+  return timed(() => "looking up process markers for jobs", () => readMarks());
 }
 function readMarks(): Map<string, number[]> {
+  if (mac) { const by = darwinMarksNow(); marks = { at: Date.now(), by }; return by; }
   const by = new Map<string, number[]>();
   const head = Buffer.from(`${MARK}=`);
   let names: string[] = [];
@@ -1703,11 +1733,11 @@ const marked = (j: Job, pids: number[]): Member[] => {
   if (!pids.length) return [];
   const self = selfLine();
   const near = new Set(members(j).map((m) => m.pid));
-  return pids.flatMap((pid) => { const r = rowOf(pid); return dead(r) || self.has(pid) || near.has(pid) ? [] : [{ pid, group: r!.group, start: r!.start }]; });
+  return pids.flatMap((pid) => { const r = rowOf(pid); return dead(r) || self.has(pid) || near.has(pid) || (mac && procfs.darwinMark(pid) !== processMark(j)) ? [] : [{ pid, group: r!.group, start: r!.start }]; });
 };
 function markedSoon(j: Job): Promise<Member[]> {
   if (j.cgroup) return Promise.resolve([]);
-  const mark = markOf(j);
+  const mark = processMark(j);
   wanted.add(mark);
   pass ??= reading.then(() => Bun.sleep(MARK_WAIT_MS)).then(() => {
     const now = [...wanted];
@@ -1719,7 +1749,7 @@ function markedSoon(j: Job): Promise<Member[]> {
   });
   return pass.then((by) => marked(j, by.get(mark) ?? []), () => []);
 }
-const markedNow = (j: Job, fresh = false): Member[] => (j.cgroup ? [] : marked(j, marksNow(fresh).get(markOf(j)) ?? []));
+const markedNow = (j: Job, fresh = false): Member[] => (j.cgroup ? [] : marked(j, marksNow(fresh).get(processMark(j)) ?? []));
 // Everything alive of a job, read here and now.
 const aliveNow = (j: Job, fresh = false): Member[] => [...members(j, { fresh }), ...markedNow(j, fresh)];
 
@@ -1772,7 +1802,7 @@ export async function processesOf(list: Job[]): Promise<Map<string, JobProcess[]
   const out = new Map<string, JobProcess[]>();
   if (!list.length) return out;
   const loose = list.filter((j) => j.contain !== "cgroup");
-  const by = loose.length ? await procfs.marks(loose.map(markOf)).catch(() => new Map<string, number[]>()) : new Map<string, number[]>();
+  const by = loose.length ? await procfs.marks(loose.map(processMark)).catch(() => new Map<string, number[]>()) : new Map<string, number[]>();
   const rows = procTable(true);
   const self = selfLine();
   for (const j of list) {
@@ -1780,7 +1810,7 @@ export async function processesOf(list: Job[]): Promise<Map<string, JobProcess[]
     const ps: JobProcess[] = [];
     const add = (pid: number, start: string) => { if (!seen.has(pid) && !self.has(pid)) { seen.add(pid); ps.push({ pid, start, name: procName(pid) ?? "?" }); } };
     for (const m of members(j, { rows })) add(m.pid, m.start);
-    for (const pid of by.get(markOf(j)) ?? []) { const r = rows.get(pid) ?? rowOf(pid); if (!dead(r)) add(pid, r!.start); }
+    for (const pid of by.get(processMark(j)) ?? []) { const r = rows.get(pid) ?? rowOf(pid); if (!dead(r)) add(pid, r!.start); }
     if (ps.length) out.set(j.id, ps);
   }
   return out;
@@ -1900,7 +1930,7 @@ export function sessionLooseProcesses(): boolean {
 export async function sessionCallerPids(): Promise<Map<number, string>> {
   const marking = [...jobs.values()].filter((j) => j.by !== "owner" && (jobLive(j) || !j.markGone));
   const progs = livingHeld();
-  const wanted = [...marking.map(markOf), ...progs.map((h) => markOf(h))];
+  const wanted = [...marking.map(processMark), ...progs.map(processMark)];
   const by = wanted.length ? await procfs.marks(wanted).catch(() => new Map<string, number[]>()) : new Map<string, number[]>();
   const out = new Map<number, string>();
   const rows = procTable(true);
@@ -1909,14 +1939,14 @@ export async function sessionCallerPids(): Promise<Map<number, string>> {
   for (const j of marking) {
     const near = jobLive(j) ? members(j, { rows }) : [];
     for (const m of near) add(m.pid, j.sessionId);
-    const far = by.get(markOf(j)) ?? [];
+    const far = by.get(processMark(j)) ?? [];
     for (const pid of far) add(pid, j.sessionId);
     if (!near.length && !far.some((pid) => !dead(rows.get(pid))) && !running(j)) j.markGone = true;
   }
   for (const h of progs) {
     const near = heldPids(h);
     for (const pid of near) add(pid, h.sessionId);
-    const far = by.get(markOf(h)) ?? [];
+    const far = by.get(processMark(h)) ?? [];
     for (const pid of far) add(pid, h.sessionId);
     if (h.ended && !near.length && !far.some((pid) => !dead(rows.get(pid)))) h.gone = true;
   }

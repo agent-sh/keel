@@ -1,0 +1,110 @@
+import { dlopen, ptr } from "bun:ffi";
+import { closeSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+
+// Darwin's libproc ABI, from <libproc.h> and <sys/proc_info.h>.
+// Both supported Mac architectures use the same layouts. Check the returned
+// byte count before inspecting a structure (the process may have exited).
+function load() {
+  return dlopen("/usr/lib/libSystem.B.dylib", {
+    proc_listpids: { args: ["u32", "u32", "ptr", "i32"], returns: "i32" },
+    proc_pidinfo: { args: ["i32", "i32", "u64", "ptr", "i32"], returns: "i32" },
+    proc_pidfdinfo: { args: ["i32", "i32", "i32", "ptr", "i32"], returns: "i32" },
+    getsid: { args: ["i32"], returns: "i32" },
+    // libsystem_kernel's fixed-argument entry. libc's shm_open is variadic
+    // and takes mode on the stack on Apple Silicon; Bun FFI calls fixed ABIs.
+    __shm_open: { args: ["ptr", "i32", "i32"], returns: "i32" },
+    shm_unlink: { args: ["ptr"], returns: "i32" },
+  });
+}
+let library: ReturnType<typeof load> | undefined;
+const native = () => (library ??= load()).symbols;
+
+export function darwinPids(): Int32Array {
+  const lib = native();
+  const uid = process.getuid!();
+  const bytes = lib.proc_listpids(4 /* PROC_UID_ONLY */, uid, null, 0);
+  if (bytes <= 0) return new Int32Array();
+  let pids = new Int32Array(Math.ceil(bytes / 4) + 32);
+  for (;;) {
+    const used = lib.proc_listpids(4, uid, ptr(pids), pids.byteLength);
+    if (used < pids.byteLength) return pids.subarray(0, Math.max(0, used) / 4);
+    pids = new Int32Array(pids.length * 2);
+  }
+}
+
+const bsd = Buffer.alloc(136); // struct proc_bsdinfo
+export function darwinProcess(pid: number) {
+  const lib = native();
+  if (lib.proc_pidinfo(pid, 3 /* PROC_PIDTBSDINFO */, 0, ptr(bsd), bsd.length) !== bsd.length || bsd.readUInt32LE(12) !== pid) return undefined;
+  const state = bsd.readUInt32LE(4) === 5 /* SZOMB */ ? "Z" : "live";
+  return { state, ended: state === "Z", name: cString(bsd, 48, 16), parent: bsd.readUInt32LE(16),
+    group: bsd.readUInt32LE(100), session: lib.getsid(pid), start: `${bsd.readBigUInt64LE(120)}.${bsd.readBigUInt64LE(128)}` };
+}
+
+function cString(buf: Buffer, offset: number, length: number): string {
+  const end = buf.indexOf(0, offset);
+  return buf.toString("utf8", offset, end < 0 ? offset + length : Math.min(end, offset + length));
+}
+
+// A zero-length POSIX shared memory object, unlinked before spawn. Its name
+// remains readable through fd 3 in the child and descendants that inherit it,
+// even after setsid or a daemon restart. No process environments are read.
+export const darwinMarkName = (mark: string, stateId?: string) =>
+  `/keel-${createHash("sha256").update(`${stateId ?? ""}\0${mark}`).digest("hex").slice(0, 24)}`;
+
+export function openDarwinMark(name: string): number {
+  const lib = native();
+  const bytes = Buffer.from(`${name}\0`);
+  const fd = lib.__shm_open(ptr(bytes), 0x200 | 0x800 /* O_CREAT | O_EXCL | O_RDONLY */, 0o600);
+  if (fd < 0) throw new Error("Could not create the Mac job's process marker");
+  if (lib.shm_unlink(ptr(bytes)) !== 0) {
+    closeSync(fd);
+    throw new Error("Could not unlink the Mac job's process marker");
+  }
+  return fd;
+}
+
+const shm = Buffer.alloc(1192); // struct pshm_fdinfo
+export function darwinMark(pid: number): string | undefined {
+  if (native().proc_pidfdinfo(pid, 3, 5 /* PROC_PIDFDPSHMINFO */, ptr(shm), shm.length) !== shm.length) return undefined;
+  const name = cString(shm, 168, 32);
+  return name.startsWith("/keel-") ? name : undefined;
+}
+
+// A wrapper started by an older Mac daemon has no marker or saved birth time.
+// Its stdout still references its own log. Check that identity and group
+// before taking back a live wrapper. The exit sidecar remains readable.
+export function darwinWritesLog(pid: number, log: string): boolean {
+  const info = Buffer.alloc(176); // struct vnode_fdinfo
+  if (native().proc_pidfdinfo(pid, 1, 1 /* PROC_PIDFDVNODEINFO */, ptr(info), info.length) !== info.length) return false;
+  if (!(info.readUInt32LE(0) & 2 /* fi_openflags: FWRITE */)) return false;
+  try {
+    const st = statSync(log, { bigint: true });
+    return BigInt(info.readUInt32LE(24)) === BigInt.asUintN(32, st.dev) && info.readBigUInt64LE(32) === st.ino;
+  } catch { return false; }
+}
+
+function collect(by: Map<string, number[]>, pid: number, wanted?: Set<string>) {
+  const name = darwinMark(pid);
+  if (!name || (wanted && !wanted.has(name))) return;
+  const group = by.get(name);
+  if (group) group.push(pid);
+  else by.set(name, [pid]);
+}
+
+export function darwinMarksNow(): Map<string, number[]> {
+  const by = new Map<string, number[]>();
+  for (const pid of darwinPids()) collect(by, pid);
+  return by;
+}
+
+export async function darwinMarks(wanted: string[]): Promise<Map<string, number[]>> {
+  const by = new Map<string, number[]>(), names = new Set(wanted);
+  const pids = darwinPids();
+  for (let i = 0; i < pids.length; i++) {
+    if (i && i % 64 === 0) await new Promise<void>((done) => setImmediate(done));
+    collect(by, pids[i]!, names);
+  }
+  return by;
+}

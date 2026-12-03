@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dlopen, ptr } from "bun:ffi";
+import { darwinMarkName, darwinProcess } from "./darwin-jobs.ts";
+import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stopKind } from "../core/stops.ts";
 import { ackNotices, adoptJobs, adoptStats, awaited, cutCommand, drainNotices, endKey, hasNotice, jobEnded, findJob, jobsOf, procfs, running, startJob, stateIdFrom, stateIdOf, stopJob, takeUnread, toolEnv, waitJob, registerEnvDrop } from "./jobs.ts";
@@ -94,12 +96,13 @@ test("a read past the cap keeps the start and the end, and says what it left out
 // A synthetic pid: nothing is signalled for real.
 test("an adopted job whose process is a zombie has ended; one with a thread left still runs", async () => {
   const pid = 987654322;
-  const real = { kill: process.kill, stat: procfs.stat, environ: procfs.environ };
+  const real = { kill: process.kill, stat: procfs.stat, environ: procfs.environ, darwinMark: procfs.darwinMark };
   const started = Date.now();
   // (The process carries its job's mark, as one a daemon started does.)
   procfs.environ = (p: number) => (p === pid ? Buffer.from(`HOME=/\0KEEL_JOB=fixture-zombie.${started}\0`) : real.environ(p));
+  procfs.darwinMark = (p) => p === pid ? darwinMarkName(`fixture-zombie.${started}`) : real.darwinMark(p);
   let threads = 2;
-  procfs.stat = (p: number) => { if (p !== pid) return real.stat(p); const f = Array(50).fill("0"); f[0] = "Z"; f[17] = String(threads); f[19] = "100"; return `${pid} (fixture) ${f.join(" ")}`; };
+  procfs.stat = (p: number) => { if (p !== pid) return real.stat(p); return { state: "Z", ended: threads === 1, name: "fixture", parent: 1, group: pid, session: pid, start: "100" }; };
   process.kill = ((p: number, s: any = 0) => (Math.abs(p) === pid ? true : real.kill(p, s))) as typeof process.kill;
   const root = mkdtempSync(join(RUN, "jobs-zombie-"));
   const dir = join(root, "spill", "s-zombie", "jobs");
@@ -117,6 +120,7 @@ test("an adopted job whose process is a zombie has ended; one with a thread left
     process.kill = real.kill;
     procfs.stat = real.stat;
     procfs.environ = real.environ;
+    procfs.darwinMark = real.darwinMark;
   }
 });
 
@@ -126,8 +130,8 @@ test("an adopted job whose process is a zombie has ended; one with a thread left
 // A synthetic pid and a kill spy: nothing is signalled for real.
 test("a stop signals only the process the job started as", async () => {
   const pid = 987654321;
-  const stat = (start: string) => { const f = Array(50).fill("0"); f[19] = start; return `${pid} (fixture) ${f.join(" ")}`; };
-  const real = { kill: process.kill, stat: procfs.stat, environ: procfs.environ };
+  const stat = (start: string) => ({ state: "S", ended: false, name: "fixture", parent: 1, group: pid, session: pid, start });
+  const real = { kill: process.kill, stat: procfs.stat, environ: procfs.environ, darwinMark: procfs.darwinMark };
   for (const [name, atAdopt, atStop, signals] of [
     ["matched", "100", "100", ["SIGTERM"]],
     ["changed after adoption", "100", "200", []],
@@ -141,6 +145,7 @@ test("a stop signals only the process the job started as", async () => {
     const started = Date.now();
     writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, num: 900, sessionId: `s-${name}`, command: "nothing runs", cwd: root, started, background: true, pid, boot: "100" }));
     procfs.environ = (p: number) => (p === pid ? Buffer.from(`KEEL_JOB=${id}.${started}\0`) : real.environ(p));
+    procfs.darwinMark = (p) => p === pid ? darwinMarkName(`${id}.${started}`) : real.darwinMark(p);
     let start: string = atAdopt;
     let alive = true;
     const sent: string[] = [];
@@ -163,6 +168,7 @@ test("a stop signals only the process the job started as", async () => {
       process.kill = real.kill;
       procfs.stat = real.stat;
       procfs.environ = real.environ;
+      procfs.darwinMark = real.darwinMark;
     }
   }
 });
@@ -172,11 +178,11 @@ test("a stop signals only the process the job started as", async () => {
 // record written by hand cannot make the daemon signal another process. Synthetic pids and a kill
 // spy: nothing is signalled for real.
 test.skipIf(process.platform !== "linux")("a job's record that does not match its process is not adopted, and nothing is signalled for it", async () => {
-  const real = { kill: process.kill, stat: procfs.stat, environ: procfs.environ };
+  const real = { kill: process.kill, stat: procfs.stat, environ: procfs.environ, darwinMark: procfs.darwinMark };
   const pid = 987654400;
   const started = Date.now();
   const sent: string[] = [];
-  procfs.stat = (p: number) => { if (p < pid || p > pid + 9) return real.stat(p); const f = Array(50).fill("0"); f[19] = "100"; return `${p} (fixture) ${f.join(" ")}`; };
+  procfs.stat = (p: number) => { if (p < pid || p > pid + 9) return real.stat(p); return { state: "S", ended: false, name: "fixture", parent: 1, group: p, session: p, start: "100" }; };
   // Each process's environment: one carries another job's mark, one a mark that only begins like its job's, one its own.
   const envs: Record<number, string> = {
     [pid]: "HOME=/\0PATH=/bin\0",
@@ -224,6 +230,7 @@ test.skipIf(process.platform !== "linux")("a job's record that does not match it
     process.kill = real.kill;
     procfs.stat = real.stat;
     procfs.environ = real.environ;
+    procfs.darwinMark = real.darwinMark;
   }
 });
 
@@ -442,15 +449,32 @@ test("a stop the last daemon began and did not see through is finished by the ne
 // A daemon before this one, as a process of its own: it starts commands and is killed, or stops them and exits.
 // `env`: what decides how its commands are held (with no user manager to ask, the process group).
 async function daemonBefore(code: string, env: Record<string, string> = {}): Promise<number> {
-  const p = Bun.spawn(["bun", "-e", code], { stdout: "ignore", stderr: "inherit", env: { ...process.env, ...env } });
+  const p = Bun.spawn(["bun", "-e", code], { stdout: "ignore", stderr: "inherit", env: { ...process.env, ...env, ...(macFixture ? { PATH: `${RUN}:${process.env.PATH}` } : {}) } });
   return p.exited;
 }
 const JOBS = JSON.stringify(join(import.meta.dir, "jobs.ts"));
 // No systemd user manager is reached: a job is held by its process group, as on a machine without one.
 const GROUP = { DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent/bus", XDG_RUNTIME_DIR: mkdtempSync(join(process.env.TMPDIR ?? ".", "norun-")) };
 // The processes whose command line ends with one of these lengths of sleep (each test has its own).
-const ours = (line: string) => { try { return readlinkSync(`/proc/${line.trim().split(/\s+/)[0]}/cwd`).startsWith(`${RUN}/`); } catch { return false; } };
-const sleeping = (...lengths: string[]) => Bun.spawnSync(["ps", "-eo", "pid,args"], { stdout: "pipe" }).stdout.toString().split("\n").filter((l) => lengths.some((n) => l.trimEnd().endsWith(`sleep ${n}`)) && ours(l));
+const macFixture = process.platform === "darwin" ? dlopen("/usr/lib/libSystem.B.dylib", {
+  proc_pidinfo: { args: ["i32", "i32", "u64", "ptr", "i32"], returns: "i32" },
+}) : undefined;
+// macOS supplies the setsid system call through Perl's POSIX module.
+if (macFixture) writeFileSync(join(RUN, "setsid"), `#!/usr/bin/perl
+use POSIX ();
+POSIX::setsid() >= 0 or die "setsid: $!";
+exec { $ARGV[0] } @ARGV or die "exec: $!";
+`, { mode: 0o700 });
+function ours(line: string): boolean {
+  const pid = Number(line.trim().split(/\s+/)[0]);
+  if (macFixture) {
+    const cwd = Buffer.alloc(2352); // proc_vnodepathinfo.pvi_cdir.vip_path
+    if (macFixture.symbols.proc_pidinfo(pid, 9, 0, ptr(cwd), cwd.length) !== cwd.length) return false;
+    return cwd.toString("utf8", 152, cwd.indexOf(0, 152)).startsWith(`${RUN}/`);
+  }
+  try { return readlinkSync(`/proc/${pid}/cwd`).startsWith(`${RUN}/`); } catch { return false; }
+}
+const sleeping = (...lengths: string[]) => Bun.spawnSync(["ps", "-Aww", "-o", "pid=,args="], { stdout: "pipe" }).stdout.toString().split("\n").filter((l) => lengths.some((n) => l.trimEnd().endsWith(`sleep ${n}`)) && ours(l));
 const until = async (ok: () => boolean, ms = 8000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end; ) await Bun.sleep(50); return ok(); };
 
 test("a command in a terminal that ignores the hangup is not told it ended while it runs: what outlived the terminal is ended first", async () => {
@@ -973,6 +997,40 @@ test("a copy or a restore of a state folder keeps its ended commands; only what 
     expect(findJob("s-copied", "cp-2")?.log).toBe(join(copy, "spill", "s-copied", "jobs", "cp-2.log"));
   } finally {
     procfs.stat = real;
+  }
+});
+
+test.skipIf(process.platform !== "darwin")("a Mac upgrade recovers the old wrapper writing its log and keeps old history whose PID is now in use", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-upgrade-"));
+  const spill = join(root, "spill"), sessionId = "mac-upgrade", dir = join(spill, sessionId, "jobs");
+  mkdirSync(dir, { recursive: true });
+  const log = join(dir, "old-wrapper.log");
+  const fd = openSync(log, "a");
+  const child = (() => {
+    try { return Bun.spawn(["bash", "-c", '"$@"; c=$?; echo $c > "$0"; exit $c', `${log}.exit`, "sleep", "30"], { stdout: fd, stderr: fd, detached: true }); }
+    finally { closeSync(fd); }
+  })();
+  try {
+    const base = { sessionId, started: Date.now(), state_id: stateIdOf(spill), pid: child.pid, command: "sleep 30", cwd: root, background: true };
+    const record = (id: string, num: number, extra = {}) => writeFileSync(join(dir, `${id}.json`), JSON.stringify({ ...base, id, num, ...extra }));
+    record("old-wrapper", 10);
+    record("old-history", 11, { reported: true, ended: base.started - 1, exit_code: 7 });
+    record("wrong-mark", 12, { boot: darwinProcess(child.pid)!.start });
+    const refused: string[] = [];
+    expect(adoptJobs(spill, (_, why) => refused.push(why))).toBe(1);
+    expect(refused).toEqual([`process ${child.pid} was not started as that job (it does not carry the job's mark)`]);
+    const old = findJob(sessionId, "old-history")!;
+    expect(old.exitCode).toBe(7);
+    expect(await stopJob(old)).toEqual([]);
+    expect(child.exitCode).toBeNull();
+    const live = findJob(sessionId, "old-wrapper")!;
+    expect(live.boot).toBe(darwinProcess(child.pid)!.start);
+    expect(await stopJob(live)).toEqual([]);
+    await child.exited;
+    expect(running(live)).toBe(false);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) try { process.kill(-child.pid, "SIGKILL"); } catch {}
+    await child.exited;
   }
 });
 
