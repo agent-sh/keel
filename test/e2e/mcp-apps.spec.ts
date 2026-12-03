@@ -212,6 +212,21 @@ test("mcp apps: drawn beside the call, calling its own tools through the gate", 
   await expect(again.getByTestId("mcp-app-call")).toHaveCount(4);
   await expect(page.getByTestId("approval")).toHaveCount(0);
 
+  // Once the last view closes, reconnecting needs none of this board's stored result.
+  await page.getByTestId("new-session").click();
+  await expect(again).toHaveCount(0);
+  const boardPath = `/api/sessions/${session.id}/mcp-apps/${appId}`;
+  let boardReads = 0;
+  page.on("request", r => { if (new URL(r.url()).pathname === boardPath && r.method() === "GET") boardReads++; });
+  const synced = page.waitForResponse(r => new URL(r.url()).pathname === "/api/sessions" && r.ok());
+  await socket!.close({ code: 4000, reason: "test reconnect away from the board" });
+  await synced;
+  expect(boardReads).toBe(0);
+  await page.locator(`[data-testid="session-row"][data-session="${session.id}"]`).click();
+  await expect(again.getByTestId("mcp-app-call")).toHaveCount(4);
+  await expect(frame.locator("#first")).toHaveText("first: blue has 0 points");
+  expect(boardReads).toBe(1);
+
   const errors = (await (await request.get("/api/errors")).json()).errors as any[];
   expect(errors.length, JSON.stringify(errors.slice(0, 3).map((e) => e.message))).toBe(errorsBefore);
 });
