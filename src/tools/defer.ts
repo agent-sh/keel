@@ -215,7 +215,7 @@ export function gptToolSearch(builtins: (sessionId?: string) => Tool[]): Tool {
       required: ["query"],
       additionalProperties: false,
     },
-    run: (input, ctx) => inner.run({ query: String(input?.query ?? "").replace(/^select:/, ""), max_results: Number(input?.limit) || 8 }, ctx),
+    run: (input, ctx) => inner.run({ query: input?.query, max_results: Number(input?.limit) || 8 }, ctx),
   };
 }
 
@@ -262,7 +262,8 @@ export function toolSearch(builtins: (sessionId?: string) => Tool[]): Tool {
       let hits: typeof pool;
       if (query.startsWith("select:")) {
         const want = query.slice(7).split(",").map((s) => s.trim()).filter(Boolean);
-        hits = want.map((w) => all.find((t) => t.name === w) ?? all.find((t) => t.name.toLowerCase() === w.toLowerCase())).filter(Boolean) as typeof pool;
+        const named = want.map((w) => all.find((t) => t.name === w) ?? all.find((t) => t.name.toLowerCase() === w.toLowerCase()));
+        hits = [...new Set(named.filter((t) => t !== undefined))];
         const missing = want.filter((w) => !hits.some((h) => h.name.toLowerCase() === w.toLowerCase()));
         const notHere = missing.flatMap((w) => { const why = off?.get(w); return why === undefined ? [] : [notOffered(w, why)]; });
         if (!hits.length && notHere.length) return fail(notHere.join(" "));

@@ -19,7 +19,7 @@ test("tool names are unique across the eager tools and the keel catalog", () => 
 // each keeps its own native name whatever order the catalog lists them in.
 test("deferred tools whose names only differ by a character the wire refuses stay two tools", async () => {
   const { registerCatalog, unregisterCatalog } = await import("./catalog.ts");
-  const { nativeName, toolSearch, withCatalog } = await import("./defer.ts");
+  const { gptToolSearch, nativeName, toolSearch, withCatalog } = await import("./defer.ts");
   const tool = (name: string) => ({
     server: "fixture", name, qualified: `fixture__${name}`, mcp: true, description: `${name === "search_docs" ? "alpha" : "beta"} lookup`,
     input_schema: { type: "object" }, run: async () => ({ content: name }),
@@ -32,6 +32,10 @@ test("deferred tools whose names only differ by a character the wire refuses sta
       const declared = (await withCatalog([], "claude", [], (e) => reported.push(e.message))).filter((t) => t.name.startsWith("mcp__fixture__"));
       expect(declared.length).toBe(2);
       expect(reported).toEqual([]);
+      const first = declared[0]!.name;
+      const second = declared[1]!.name;
+      const exact = await gptToolSearch(() => []).run({ query: `select:${second},${second.toUpperCase()},${first}`, limit: 2 }, {} as any);
+      expect(exact.content).toEqual([second, first].map((tool_name) => ({ type: "tool_reference", tool_name })));
       const search = toolSearch(() => []);
       for (const [word, want] of [["alpha", "search_docs"], ["beta", "search.docs"]] as const) {
         const ref = ((await search.run({ query: word, max_results: 1 }, {} as any)).content as any[])[0].tool_name;

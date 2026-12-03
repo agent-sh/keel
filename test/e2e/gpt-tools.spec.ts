@@ -52,14 +52,17 @@ test("gpt tools: tool_search loads an MCP namespace, view_image", async ({ page,
 
     await page.goto(`/s/${session.id}`);
     await page.getByTestId("composer").fill(ask(
-      "Use your tool_search tool to find the echo MCP server's echo tool, then call it once with the text: namespace-ok. Reply with what it returned.",
-      calls([{ name: "tool_search", input: { query: "echo" } }, { name: "mcp__echo__echo", input: { text: "namespace-ok" } }]),
+      "Use tool_search with the query select:mcp__echo__echo to load that exact tool. Call it once with the text namespace-ok and reply with what it returned.",
+      calls([{ name: "tool_search", input: { query: "select:mcp__echo__echo" } }, { name: "mcp__echo__echo", input: { text: "namespace-ok" } }]),
     ));
     await page.keyboard.press("Enter");
     await ends(1);
     const first = await called();
     expect(first).toContain("tool_search");
     expect(first).toContain("mcp__echo__echo");
+    const loaded = (await events(request, session.id)).filter((e) => e.kind === "tool_result")
+      .flatMap((e) => e.data.results.flatMap((r: any) => Array.isArray(r.content) ? r.content.filter((c: any) => c.type === "tool_reference").map((c: any) => c.tool_name) : []));
+    expect(loaded).toEqual(["mcp__echo__echo"]);
     await expect(page.getByTestId("turn-end").last()).toBeVisible();
     await expect(page.locator("body")).toContainText("echo: namespace-ok");
     await shoot(page, "gpt-01-tool-search");
