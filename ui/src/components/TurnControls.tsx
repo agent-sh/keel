@@ -277,7 +277,7 @@ function DraftEstimate({ draft, modelId, model, info }: { draft: ComposerDraft; 
 
 // Tokens the next request carries against the model's listed window.
 // `above`: shown only once the context is that full (a phone's resting box keeps it out of the way until it matters).
-export const ContextMeter = memo(function ContextMeter({ sessionId, above, draft }: { sessionId: string; above?: number; draft?: React.RefObject<ComposerDraft> }) {
+export const ContextMeter = memo(function ContextMeter({ sessionId, above, readDraft }: { sessionId: string; above?: number; readDraft?: () => ComposerDraft }) {
   const all = useStore((s) => s.events[sessionId]);
   const session = useStore((s) => s.sessions[sessionId]);
   const models = useStore((s) => s.models);
@@ -368,7 +368,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, draft
   return (
     <Popover.Root onOpenChange={(next) => {
       setOpen(next);
-      setPreview(next && draft ? { ...draft.current } : null);
+      setPreview(next ? readDraft?.() ?? null : null);
     }}>
       <Popover.Trigger
         data-testid="context-meter"

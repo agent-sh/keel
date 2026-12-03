@@ -1,7 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { ArrowUp, ChevronDown, CornerDownRight, File as FileIcon, FileText, Folder, ListPlus, MousePointerClick, Paperclip, MessageSquare, Plus, Slash, SlidersHorizontal, Square, X } from "lucide-react";
-import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import type { PromptBlock, Session } from "../../../src/core/types.ts";
 import { slash, type SlashItem } from "../lib/extend.ts";
 import { completedPrompt, loadMcpPrompts } from "../lib/tools-ui.ts";
@@ -270,6 +270,13 @@ const SessionComposer = memo(function SessionComposer({
   const pointsKey = `keel.points.${sid ?? "new"}`;
   const [points, commitPoints] = useState<Point[]>(() => { try { return JSON.parse(localStorage.getItem(pointsKey) ?? "[]") as Point[]; } catch { return []; } });
   const pointed = useRef(points);
+  // The preview and the send take the same snapshot, including Point's notes
+  // and each crop's place among the pictures. Typing does not build the notes.
+  const readDraft = useCallback(() => {
+    const { text, images } = draft.current;
+    const points = pointed.current;
+    return { text: points.length ? withPoints(text, points, images.filter((a) => !a.file).map((a) => a.id)) : text, images };
+  }, []);
   const setPoints = (next: SetStateAction<Point[]>) => {
     commitPoints(pointed.current = typeof next === "function" ? next(pointed.current) : next);
     try { if (pointed.current.length) localStorage.setItem(pointsKey, JSON.stringify(pointed.current)); else localStorage.removeItem(pointsKey); } catch { /* a full store keeps them for this page only */ }
@@ -496,7 +503,7 @@ const SessionComposer = memo(function SessionComposer({
     keptText(key).then((was) => { if (live && was && !draft.current.text && !localStorage.getItem(key)) setText(was); });
     return () => { live = false; };
   }, [key]);
-  const unsent = !!text.trim() || images.length > 0;
+  const unsent = !!text.trim() || images.length > 0 || points.length > 0;
   const hasUnsent = unsent || saved.some((d) => d.state === "refused" || d.state === "parked" || d.state === "waiting");
   useEffect(() => (sid ? draftHere(sid, hasUnsent) : undefined), [hasUnsent, sid]);
   useEffect(() => {
@@ -1020,12 +1027,11 @@ const SessionComposer = memo(function SessionComposer({
   };
 
   const submitDraft = (queue: boolean, background: boolean) => {
-    const { text, images } = draft.current;
-    const pts = pointed.current;
+    const { text, images } = readDraft();
     const t = text.trim();
-    if (!t && !images.length && !pts.length) return;
+    if (!t && !images.length) return;
     const cmd = t.match(/^\/([\w:.-]+)(?:\s+([\s\S]*))?$/);
-    if (cmd && !images.length && !pts.length) {
+    if (cmd && !images.length && !pointed.current.length) {
       const typed = slashItems.find((i) => i.typed && (i.word ?? i.id) === cmd[1] && (!i.when || i.when(ctx)));
       const item = typed ?? slashItems.find((i) => i.id === cmd[1] && !i.typed);
       if (item && !item.typed) return runSlash(item, (cmd[2] ?? "").trim());
@@ -1038,8 +1044,7 @@ const SessionComposer = memo(function SessionComposer({
     setMenu(null);
     setNotice(null);
     ref.current?.focus();
-    // (What was pointed at goes as its notes under the words, each naming its picture among the message's images.)
-    void attempt({ id: crypto.randomUUID(), text: withPoints(text, pts, images.filter((a) => !a.file).map((a) => a.id)), images, queue, ...(background && { background }), state: "sending" }, true);
+    void attempt({ id: crypto.randomUUID(), text, images, queue, ...(background && { background }), state: "sending" }, true);
   };
   const latestSubmit = useRef(submitDraft);
   useLayoutEffect(() => { latestSubmit.current = submitDraft; });
@@ -1453,7 +1458,7 @@ const SessionComposer = memo(function SessionComposer({
         className={cn("block max-h-[40vh] w-full resize-none bg-transparent px-4 pt-2.5 text-base leading-normal outline-none max-md:text-read placeholder:text-faint max-md:pt-3 max-md:leading-relaxed", rest ? "k-rest-text pb-3 pr-2" : "pb-0.5 max-md:pb-2")}
       />
       {/* At rest a context that is nearly full still shows its ring: it is the one tool that warns. */}
-      {rest && sid && <span className="k-rest-ring absolute right-11 top-1/2 -translate-y-1/2" data-testid="rest-meter"><ContextMeter sessionId={sid} above={REST_RING} draft={draft} /></span>}
+      {rest && sid && <span className="k-rest-ring absolute right-11 top-1/2 -translate-y-1/2" data-testid="rest-meter"><ContextMeter sessionId={sid} above={REST_RING} readDraft={readDraft} /></span>}
       {/* At rest the tools are one tap away without raising the keyboard. */}
       {rest && (
         <button type="button" data-testid="composer-open" aria-label="Show the model and tools" onClick={() => setTapped(true)}
@@ -1484,7 +1489,7 @@ const SessionComposer = memo(function SessionComposer({
                     {sid && <Pickers.Speed sessionId={sid} />}
                     {sid && <Pickers.Fallback sessionId={sid} />}
                     {model && <Pickers.Limit model={model} />}
-                    {sid && <Pickers.Meter sessionId={sid} draft={draft} />}
+                    {sid && <Pickers.Meter sessionId={sid} readDraft={readDraft} />}
                     {/* The page as a picker (lib/point.ts): the row closes the popup and the next click names an element. */}
                     {!phoneLine && (
                       <Popover.Close data-testid="point" className="k-point-ask" title="Click an element of the page to name it in your message" onClick={() => void point()}>
@@ -1502,12 +1507,12 @@ const SessionComposer = memo(function SessionComposer({
           {!oneLine && sid && <Pickers.Speed sessionId={sid} />}
           {!oneLine && sid && <Pickers.Fallback sessionId={sid} />}
           {!oneLine && model && <Pickers.Limit model={model} />}
-          {!oneLine && short && !narrow && sid && <Pickers.Meter sessionId={sid} draft={draft} />}
+          {!oneLine && short && !narrow && sid && <Pickers.Meter sessionId={sid} readDraft={readDraft} />}
           {!short && status}
         </div>
         <div className="k-compose-send ml-auto flex shrink-0 items-center gap-1.5">
           {/* On a phone the ring stands with Send, out of what scrolls. */}
-          {!oneLine && (!short || narrow) && sid && <Pickers.Meter sessionId={sid} draft={draft} />}
+          {!oneLine && (!short || narrow) && sid && <Pickers.Meter sessionId={sid} readDraft={readDraft} />}
           {busy && onQueue && (
             <button
               ref={queueButton}

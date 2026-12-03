@@ -17,7 +17,10 @@ test("the Point key picks an element: the box gets a chip that names it and its 
   await workbench(page);
   await page.goto(`/s/${session.id}`);
   const box = page.getByTestId("composer-box");
-  await box.getByTestId("composer").click();
+  // On a Mac, Option-period in a text field enters punctuation. Use the
+  // shortcut from a control and check that Escape leaves its focus there.
+  const trigger = page.getByTestId("session-menu");
+  await trigger.focus();
   const sheet = page.getByTestId("point-sheet"), tag = page.locator(".k-point-tag");
 
   // The key opens the picker; the element under the pointer is outlined and named. Escape leaves, and nothing is in the box.
@@ -36,7 +39,7 @@ test("the Point key picks an element: the box gets a chip that names it and its 
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   await expect(box.getByTestId("point-chip")).toHaveCount(0);
-  await expect(page.getByTestId("composer")).toBeFocused();
+  await expect(trigger).toBeFocused();
 
   // The row in the box's + does the same. The click names the element and does not press it: its menu stays shut.
   await (await boxTools(page)).getByTestId("point").click();
@@ -59,8 +62,19 @@ test("the Point key picks an element: the box gets a chip that names it and its 
   await shoot(page, "point-02-chip");
 
   // The message: the owner's words, the note under them, and the picture as its image.
-  await page.getByTestId("composer").fill("script:say Noted.");
-  await page.keyboard.press("Enter");
+  const composer = page.getByTestId("composer");
+  await composer.fill("script:say Noted.");
+  const tools = await boxTools(page);
+  const [context] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith(`/api/sessions/${session.id}/context`) && r.ok()),
+    tools.getByTestId("context-meter").click(),
+  ]);
+  const { bytes_per_token } = await context.json();
+  const estimate = page.getByTestId("context-draft").getByTitle(/^Estimated draft size in tokens:/);
+  await expect(estimate).toBeVisible();
+  const title = await estimate.getAttribute("title");
+  await page.keyboard.press("Escape");
+  await composer.press("Enter");
   await expect(box.getByTestId("point-chip")).toHaveCount(0);
   const sent = page.getByTestId("user-message").last();
   await expect(sent.getByTestId("user-point")).toContainText("session-menu");
@@ -84,6 +98,8 @@ test("the Point key picks an element: the box gets a chip that names it and its 
   expect(user.images[0].media_type).toBe("image/png");
   // The picture is the element, at twice its size or more.
   const size = pngSize(user.images[0].data)!, shape = (await page.getByTestId("session-menu").boundingBox())!;
+  const tokens = Math.ceil(Buffer.byteLength(text) / bytes_per_token) + Math.ceil(size.w / 28) * Math.ceil(size.h / 28);
+  expect(title).toBe(`Estimated draft size in tokens: ${tokens.toLocaleString()}`);
   expect(size.w).toBeGreaterThanOrEqual(Math.floor(shape.width * 2));
   expect(Math.abs(size.w / size.h - shape.width / shape.height)).toBeLessThan(0.1);
   await shoot(page, "point-03-sent");
