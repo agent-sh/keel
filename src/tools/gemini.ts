@@ -104,24 +104,21 @@ const read_file: Tool = {
       if (limit !== undefined && limit < 1) return fail(`end_line ${e} is before start_line ${s}: no line is in that range. Leave end_line out to read on from start_line.`);
       if (Bun.file(h.io).size > WHOLE_FILE_BYTES) {
         // Too large to read whole: only the lines up to the range's end are read.
-        const r = await lineRange(p, { offset: s ?? 1, limit, number: false, signal: ctx.signal });
+        const r = await lineRange(p, { offset: s ?? 1, limit, form: GEMINI_RAW, signal: ctx.signal });
         if (r.stopped) return fail(`The read of ${p} was stopped before it reached line ${s ?? 1}.`);
         if (r.past) { ctx.seen.set(p, mtime(p)); return fail(`${p} has ${r.total} lines; line ${s} is past the end.`); }
-        return page(await textPage(p, ctx, mtime(p), r, { ...asked, numbered: false, first: s ?? 1, total: r.total }));
+        return page(await textPage(p, ctx, mtime(p), r, { ...asked, first: s ?? 1, total: r.total }));
       }
       const { text } = decodeText(new Uint8Array(await Bun.file(h.io).arrayBuffer()));
       // As a whole read says it: an empty file has no line 1 to be past.
       if (!text) { ctx.seen.set(p, mtime(p)); return ok(`${p} exists but is empty.`); }
-      const r = numbered(text, s ?? 1, limit, false);
+      const r = numbered(text, { offset: s, limit, form: GEMINI_RAW });
       // The same answer as for a file read in chunks: a start past the end is said, not an empty success.
       if (s && s > r.total) { ctx.seen.set(p, mtime(p)); return fail(`${p} has ${r.total} lines; line ${s} is past the end.`); }
-      return page(await textPage(p, ctx, mtime(p), r, { ...asked, numbered: false, first: s ?? 1, total: r.total }));
+      return page(await textPage(p, ctx, mtime(p), r, { ...asked, first: s ?? 1, total: r.total }));
       } finally { h.close(); }
     }
-    const r = await readFile(p, ctx, asked);
-    // (A reading keeps the numbers of the lines it shows: they say which lines are the file's own.)
-    if (typeof r.content === "string" && !r.error && !r.compiled) return { ...ok(r.content.replace(/^ *\d+\t/gm, "")), ...(r.shown ? { shown: r.shown } : {}) };
-    return { content: r.content, is_error: r.error, ...(r.shown ? { shown: r.shown } : {}) };
+    return page(await readFile(p, ctx, asked));
   },
 };
 

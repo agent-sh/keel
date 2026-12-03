@@ -1,7 +1,7 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "./isolate.ts";
-import { HAIKU, SCRIPTED, shoot } from "./shots.ts";
+import { ask, HAIKU, SCRIPTED, shoot } from "./shots.ts";
 
 // Feature: a file read through a reader. The model's Read of a long text file
 // comes back as its reader model's compiled reading, with the file's own
@@ -9,6 +9,49 @@ import { HAIKU, SCRIPTED, shoot } from "./shots.ts";
 // lines the reading did not show is refused with the read to make first,
 // and applied after it. The reader's request is booked to the session.
 const line = (n: number) => `export const v${n} = ${n}; // the value of line ${n}`;
+
+test("Gemini follows the next-page instruction and keeps numeric notebook output", async ({ page, request }) => {
+  const model = "scripted:gemini-stand-in";
+  const { models } = await (await request.get("/api/models")).json();
+  test.skip(!SCRIPTED || !models.some((m: { id: string }) => m.id === model), "needs a scripted Gemini model to follow the exact paging hint");
+  const parent = join(process.env.HOME!, ".cache/keel-work/bun/e2e-ws");
+  mkdirSync(parent, { recursive: true });
+  const ws = mkdtempSync(join(parent, "gemini-page-"));
+  const row = (n: number) => `${n}\t${"x".repeat(48)}`;
+  const file = join(ws, "table.tsv"), notebook = join(ws, "table.ipynb");
+  try {
+    writeFileSync(file, Array.from({ length: 2300 }, (_, i) => row(i + 1)).join("\n"));
+    writeFileSync(notebook, JSON.stringify({ cells: [{ cell_type: "code", source: "print(rows)", outputs: [{ text: "42\tanswer\n" }] }] }));
+    const { session } = await (await request.post("/api/sessions", { data: { workspace: ws, model } })).json();
+    await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto" } });
+    await page.goto(`/s/${session.id}`);
+    const results = async () => {
+      const { events } = await (await request.get(`/api/sessions/${session.id}`)).json();
+      return events.filter((e: { kind: string }) => e.kind === "tool_result").flatMap((e: { data: { results: { content: string }[] } }) => e.data.results.map(r => r.content));
+    };
+    const call = (file_path: string, range = {}) => ({ name: "read_file", input: { file_path, raw: true, ...range } });
+    await page.getByTestId("composer").fill(ask("Read the first page of table.tsv.", `script:calls ${JSON.stringify([call(file)])}`));
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("turn-end")).toHaveCount(1, { timeout: 90_000 });
+    const [first] = await results();
+    const hint = /Continue with (start_line) (\d+)\.$/.exec(first);
+    expect(hint).toBeTruthy();
+    const next = Number(hint![2]);
+    const body = first.slice(0, first.lastIndexOf("\n\nPARTIAL view:"));
+    expect(body.split("\n").at(-1)).toBe(row(next - 1));
+
+    await page.getByTestId("composer").fill(ask("Read the next two rows, then the notebook.", `script:calls ${JSON.stringify([call(file, { [hint![1]!]: next, end_line: next + 1 }), call(notebook)])}`));
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("turn-end")).toHaveCount(2, { timeout: 90_000 });
+    const [, second, cells] = await results();
+    expect(second).toBe(`${row(next)}\n${row(next + 1)}`);
+    expect(cells).toContain("42\tanswer");
+    await expect(page.getByTestId("assistant-text").last()).toContainText("42");
+    await shoot(page, "gemini-file-pages");
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
 
 test("a long file is read through the reader; raw is the file; an edit of lines not shown is held once", async ({ page, request }) => {
   test.skip(!SCRIPTED, "needs the scripted reader: what a real reader writes and marks cannot be told ahead");

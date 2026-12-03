@@ -152,9 +152,22 @@ export function rebase(known: Span[], before: string, after: string): Span[] {
 }
 
 // How a family reads a file itself: the words a reading and a refused edit name it by.
-export type RawForm = { how: string; range: (from: number, to: number, path: string) => string };
-export const CLAUDE_RAW: RawForm = { how: "Read it with raw: true (offset and limit name a range)", range: (a, b) => `Read with raw: true, offset ${a}, limit ${b - a + 1}` };
-export const GEMINI_RAW: RawForm = { how: "use read_file with raw: true (start_line and end_line name a range)", range: (a, b) => `read_file with raw: true, start_line ${a}, end_line ${b}` };
+export type RawForm = {
+  numbered: boolean;
+  startKey: "offset" | "start_line";
+  how: string;
+  range: (from: number, to: number, path: string) => string;
+};
+export const CLAUDE_RAW: RawForm = {
+  numbered: true, startKey: "offset",
+  how: "Read it with raw: true (offset and limit name a range)",
+  range: (a, b) => `Read with raw: true, offset ${a}, limit ${b - a + 1}`,
+};
+export const GEMINI_RAW: RawForm = {
+  numbered: false, startKey: "start_line",
+  how: "use read_file with raw: true (start_line and end_line name a range)",
+  range: (a, b) => `read_file with raw: true, start_line ${a}, end_line ${b}`,
+};
 
 // An edit of a file the session read through a reader: refused when it changes
 // lines the session does not have as they are, with the read to make first.

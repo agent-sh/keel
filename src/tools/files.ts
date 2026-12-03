@@ -295,12 +295,12 @@ export type ReadResult = { content: string | (TextBlock | ImageBlock)[]; error?:
 
 // A page of a text file as the read answers it: a reader's compiled reading of it by default, the page itself
 // when the caller asked for it (`raw`), when it is short, or when no reader gave a reading (said above it once).
-// `numbered`: the page's rows carry their line numbers; `first`: its first line.
+// `form`: how the tool presents rows and asks for another page; `first`: its first line.
 // `r`: the page as numbered() or lineRange() returned it: its text, and the note at its end (where to continue).
 export async function textPage(p: string, ctx: ToolContext, mtime: number, r: { body: string; partial: boolean; note: string },
-  o: { raw?: boolean; aim?: unknown; form?: RawForm; numbered?: boolean; first?: number; total?: number }): Promise<ReadResult> {
+  o: { raw?: boolean; aim?: unknown; form?: RawForm; first?: number; total?: number }): Promise<ReadResult> {
   const { body, partial, note } = r;
-  const page = pageOf(note ? body.slice(0, body.length - note.length - 2) : body, o.numbered !== false, Math.max(1, o.first ?? 1), o.total, note);
+  const page = pageOf(note ? body.slice(0, body.length - note.length - 2) : body, (o.form ?? CLAUDE_RAW).numbered, Math.max(1, o.first ?? 1), o.total, note);
   const via = await throughReader(p, ctx, page, { raw: o.raw, aim: o.aim, mtime, form: o.form });
   if ("content" in via) return { content: via.content, partial, compiled: true, shown: via.shown };
   const again = sawText(ctx, p, mtime, { from: page.first, to: page.last, whole: page.first <= 1 && !partial && o.total !== undefined && page.last >= o.total });
@@ -308,10 +308,11 @@ export async function textPage(p: string, ctx: ToolContext, mtime: number, r: { 
   return { content: via.note ? `${via.note}\n${body}` : body, partial, ...(again.length ? { shown: { reread: { of: again } } } : {}) };
 }
 
-// Lines `offset`.. of a text file, numbered from 1 (`N<tab>line`), cut to one
-// page; the result says where to continue.
-// (`note`: the last line of `body` when the page is partial, where to continue; else "".)
-export function numbered(text: string, offset = 1, limit?: number, number = true, maxChars = READ_CHARS): { body: string; partial: boolean; total: number; note: string } {
+type PageOptions = { offset?: number; limit?: number; form?: RawForm; maxChars?: number };
+
+// Lines `offset`.. in the tool's format, cut to one page; `note` says where to continue.
+export function numbered(text: string, options: PageOptions = {}): { body: string; partial: boolean; total: number; note: string } {
+  const { offset = 1, limit, form = CLAUDE_RAW, maxChars = READ_CHARS } = options;
   const lines = text.split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
   const total = lines.length;
@@ -323,7 +324,7 @@ export function numbered(text: string, offset = 1, limit?: number, number = true
   for (let i = start; i <= end; i++) {
     let l = lines[i - 1]!;
     if (l.length > LINE_CAP) l = l.slice(0, LINE_CAP) + ` [line cut at ${LINE_CAP} of ${l.length} chars]`;
-    const row = number ? `${i}\t${l}` : l; // compact: the padding cost ~5% of a read
+    const row = form.numbered ? `${i}\t${l}` : l; // compact: the padding cost ~5% of a read
     if (size + row.length > maxChars && out.length) break;
     out.push(row);
     size += row.length + 1;
@@ -331,7 +332,7 @@ export function numbered(text: string, offset = 1, limit?: number, number = true
   }
   let body = out.join("\n");
   const partial = last < total && (!limit || last < end);
-  const note = partial ? `PARTIAL view: lines ${start}-${last} of ${total}. Continue with offset ${last + 1}.` : "";
+  const note = partial ? `PARTIAL view: lines ${start}-${last} of ${total}. Continue with ${form.startKey} ${last + 1}.` : "";
   if (note) body += `\n\n${note}`;
   return { body, partial, total, note };
 }
@@ -346,10 +347,11 @@ const CHUNK = 64 * 1024;
 // lies beyond it); a page cut before that says where to continue without it.
 // `signal` stops a scan on its way to a far offset. (A limit below 1 is
 // refused by the tools before a file is read: readFile, read_file.)
-export async function lineRange(p: string, o: { offset?: number; limit?: number; number?: boolean; maxChars?: number; signal?: AbortSignal } = {}): Promise<{ body: string; partial: boolean; note: string; total?: number; past?: boolean; stopped?: boolean; bytes: number }> {
+export async function lineRange(p: string, o: PageOptions & { signal?: AbortSignal } = {}): Promise<{ body: string; partial: boolean; note: string; total?: number; past?: boolean; stopped?: boolean; bytes: number }> {
   const start = Math.max(1, o.offset ?? 1);
   const end = o.limit ? start - 1 + o.limit : Infinity;
   const maxChars = o.maxChars ?? READ_CHARS;
+  const form = o.form ?? CLAUDE_RAW;
   const out: string[] = [];
   let size = 0;
   let line = 1;   // the line being read
@@ -361,7 +363,7 @@ export async function lineRange(p: string, o: { offset?: number; limit?: number;
   const close = () => {
     if (line >= start) {
       const l = len > LINE_CAP ? `${head} [line cut at ${LINE_CAP} of ${len} chars]` : head;
-      const row = o.number === false ? l : `${line}\t${l}`;
+      const row = form.numbered ? `${line}\t${l}` : l;
       if (size + row.length > maxChars && out.length) return !(cut = true);
       out.push(row);
       size += row.length + 1;
@@ -412,7 +414,7 @@ export async function lineRange(p: string, o: { offset?: number; limit?: number;
   // Cut by its size before the range's end: where to go on, without the line count a whole read would take.
   // The file's scale is said by bytes instead: how far into it the page ends.
   const share = bytes > 0 ? `, ending ${Math.min(99, Math.max(1, Math.round((pos / bytes) * 100)))}% into the file's ${bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`}` : "";
-  const note = cut ? `PARTIAL view: lines ${start}-${last}${share}. Continue with offset ${last + 1}.` : "";
+  const note = cut ? `PARTIAL view: lines ${start}-${last}${share}. Continue with ${form.startKey} ${last + 1}.` : "";
   if (note) body += `\n\n${note}`;
   return { body, partial: cut, note, total, past: total !== undefined && start > total, stopped, bytes: pos };
 }
@@ -457,18 +459,19 @@ async function readHeld(p: string, ctx: ToolContext, o: ReadAsk): Promise<ReadRe
     return { content: `${p} is ${(st.size / 1024).toFixed(0)} KB, more than the context left can take (about ${ctx.room ?? 0} tokens). Read a range with offset and limit, or search it.`, error: true };
   }
   if (!o.large && !o.offset && !o.limit && st.size > WHOLE_FILE_BYTES) {
-    return { content: `${p} is ${(st.size / 1024).toFixed(0)} KB, over the ${WHOLE_FILE_BYTES / 1024} KB whole-file limit. Read a part with offset and limit, or search it.`, error: true };
+    const first = (o.form ?? CLAUDE_RAW).range(1, 50, p);
+    return { content: `${p} is ${(st.size / 1024).toFixed(0)} KB, over the ${WHOLE_FILE_BYTES / 1024} KB whole-file limit. Try ${first}, or search it.`, error: true };
   }
   if (!o.large && st.size > WHOLE_FILE_BYTES) {
     // A range of a file too large to read whole: only the lines up to the page's end are read.
-    const r = await lineRange(p, { offset: o.offset, limit: o.limit, signal: ctx.signal });
+    const r = await lineRange(p, { offset: o.offset, limit: o.limit, form: o.form, signal: ctx.signal });
     if (r.stopped) return { content: `The read of ${p} was stopped before it reached line ${Math.max(1, o.offset ?? 1)}.`, error: true };
     if (r.past) { ctx.seen.set(p, st.mtimeMs); return { content: `${p} has ${r.total} lines; offset ${o.offset} is past the end.`, error: true }; }
     return textPage(p, ctx, st.mtimeMs, r, { raw: o.raw, aim: o.aim, form: o.form, first: o.offset, total: r.total });
   }
   const { text } = decodeText(new Uint8Array(await f.arrayBuffer()));
   if (!text) { ctx.seen.set(p, st.mtimeMs); return { content: `${p} exists but is empty.` }; }
-  const r = numbered(text, o.offset, o.limit, true, o.large ? roomChars : READ_CHARS);
+  const r = numbered(text, { ...o, maxChars: o.large ? roomChars : READ_CHARS });
   if (o.offset && o.offset > r.total) { ctx.seen.set(p, st.mtimeMs); return { content: `${p} has ${r.total} lines; offset ${o.offset} is past the end.`, error: true }; }
   // (A read sized to the context left is a request for all of it: the file itself.)
   return textPage(p, ctx, st.mtimeMs, r, { raw: o.large ? true : o.raw, aim: o.aim, form: o.form, first: o.offset, total: r.total });
@@ -503,7 +506,7 @@ async function readPdf(p: string, ctx: ToolContext, pages?: string): Promise<Rea
     if (count > 10) return { content: `${p} has ${count} pages. Read it in ranges with pages, e.g. "1-5" (at most 20 at a time).`, error: true };
     const t = await run(["pdftotext", "-layout", "-enc", "UTF-8", at, "-"]);
     if (t.code !== 0) return { content: `pdftotext failed: ${t.err.trim()}`, error: true };
-    if (t.out.trim()) return { content: `PDF, ${count} pages, as text:\n\n${numbered(t.out, 1, undefined, false).body}` };
+    if (t.out.trim()) return { content: `PDF, ${count} pages, as text:\n\n${numbered(t.out, { form: { ...CLAUDE_RAW, numbered: false } }).body}` };
     pages = `1-${Math.max(1, count)}`; // a scan: no text layer, so look at it
   }
   const r = pageRange(pages, count);
