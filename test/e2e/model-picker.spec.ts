@@ -90,7 +90,7 @@ test("model picker: counts, exact ids, the default, recent picks, two hide rules
   test.skip(!ids.includes("scripted:stand-in-text"), "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");
   test.skip(def.startsWith("scripted:"), "the default is a scripted model");
   await request.post("/api/providers/choices", { data: { show_provider: "scripted", provider: "scripted", show: ["stand-in-text"] } });
-  const visible = (await (await request.get("/api/models")).json()).models.filter((m: any) => !m.hidden).length;
+  const visible = (await (await request.get("/api/models")).json()).models.filter((m: any) => !m.hidden && !m.unavailable && !m.same_as).length;
 
   await page.goto("/");
   await page.evaluate(() => localStorage.removeItem("keel.recentModels"));
@@ -400,6 +400,7 @@ test("model picker: the effort on each row, one Enter sets both", async ({ page,
     await expect(popup).toBeVisible();
     await expect(popup.getByTestId("effort-keys")).toBeVisible();
     // A query is being edited: plain Left moves the caret, Alt+Left sets the effort.
+    await expect(page.getByPlaceholder("Search models")).toBeFocused();
     await page.keyboard.type("Scripted backup");
     const row = popup.locator('[data-testid="model-option"][data-model="scripted:stand-in-backup"]').first();
     await expect(row).toHaveAttribute("data-highlighted", "");
@@ -420,6 +421,7 @@ test("model picker: the effort on each row, one Enter sets both", async ({ page,
     // With no query plain Right steps it; on the model in use that is an effort change alone.
     await page.keyboard.press("Alt+m");
     await expect(popup).toBeVisible();
+    await expect(page.getByPlaceholder("Search models")).toBeFocused();
     await page.keyboard.type("Scripted backup");
     await page.getByPlaceholder("Search models").fill("");
     const current = popup.locator('[data-testid="model-option"][data-model="scripted:stand-in-backup"]').first();
@@ -483,7 +485,7 @@ test("model picker: columns line up, long names are cut, agents' models fold", a
   await page.route(/\/api\/models(\?.*)?$/, async (route) => {
     const res = await route.fetch();
     const body = await res.json();
-    await route.fulfill({ response: res, json: { ...body, models: [...body.models, ...agents] } });
+    await route.fulfill({ response: res, json: { ...body, models: [...body.models.filter((m: any) => m.provider !== "acp"), ...agents] } });
   });
   const { session } = await (await request.post("/api/sessions", { data: { model: STAND_IN, title: "Columns", text: "Say hello.", settings: { effort: "high" } } })).json();
   try {

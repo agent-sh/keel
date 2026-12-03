@@ -116,7 +116,7 @@ export function buildGroups(o: {
 // matched while searching. Distinct models, so a favorite listed twice is one.
 export function countLabel(query: string, all: Item[], groups: Group[]): string {
   if (!query.trim()) {
-    const n = all.filter((i) => !i.hidden).length;
+    const n = all.filter((i) => !i.hidden && !i.unavailable).length;
     return `${n} available`;
   }
   const shown = new Set<string>(), hidden = new Set<string>();
