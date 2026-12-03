@@ -116,7 +116,7 @@ export function handsRoutes(deps: { spillRoot: string; capture: (err: unknown, c
         if (!/^[\w-]+$/.test(sid)) return bad("no session");
         switch (b.op) {
           case "list": return json({ jobs: listJobs(spillRoot, sid) });
-          case "log": return json({ log: readJobLog(spillRoot, sid, String(b.job ?? ""), Number(b.from ?? 0)) });
+          case "log": return json({ log: readJobLog(spillRoot, sid, String(b.job ?? ""), Number(b.from ?? 0), b.before) });
           case "stop": return json({ stopped: await stopOne(sid, String(b.job ?? "")) });
           case "background": return json({ moved: moveOne(sid, { job: b.job ? String(b.job) : undefined, call: b.call ? String(b.call) : undefined }) });
           case "run": {

@@ -16,8 +16,20 @@ Open http://127.0.0.1:47960.
 
 ### Running on macOS
 
-Build the CLI and web workbench on the Mac with the commands above. For a
-foreground session, `./dist/keel serve --workspace .` uses the default local
+Install the desktop app with Bun and the Xcode command-line tools on the Mac.
+
+```bash
+bun install --frozen-lockfile
+desktop/build.sh install
+open "$HOME/Applications/Keel.app"
+```
+
+Keel opens in its own Mac window. It connects to your local daemon or starts
+its bundled copy. Use **File > Import Sessions…** to preview an external
+conversation and import the one you choose. Live watching is opt-in under
+**Settings > Sessions elsewhere**.
+
+For a foreground CLI session, `./dist/keel serve --workspace .` uses the default local
 port. To run the daemon at login, install its user LaunchAgent from the
 location where you intend to keep the binary.
 
@@ -34,7 +46,7 @@ use `launchctl bootout "gui/$(id -u)/sh.agent.keel"`. For a foreground
 daemon, provider variables exported in your shell apply directly. A login
 agent gets its environment from launchd.
 
-On macOS the workbench opens in a browser. The GTK/Qt desktop shell,
+The Mac app uses AppKit and system WebKit. The GTK/Qt desktop shell,
 bubblewrap command sandbox and cgroup resource limits are Linux features.
 Keel's local shell commands on a Mac run with the permissions of your account.
 Settings > Resources shows the daemon's CPU and memory use on macOS. Detailed

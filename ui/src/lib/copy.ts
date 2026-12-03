@@ -6,13 +6,13 @@
 // In the desktop app the page has no clipboard of its own: the app writes
 // it, for a copy that was announced at the owner's press (lib/shell.ts).
 import { announce } from "./announce.ts";
-import { shell, shellCopy, shellCopying } from "./shell.ts";
+import { shellClipboard, shellCopy, shellCopying } from "./shell.ts";
 import { reportError } from "./store.ts";
 import { tipSay } from "./tips.ts";
 
 export const COPY_FAILED = "Copy failed";
 export async function copyText(text: string): Promise<void> {
-  if (shell) { shellCopying(); return shellCopy(text); }
+  if (shellClipboard) { shellCopying(); return shellCopy(text); }
   if (window.isSecureContext && navigator.clipboard?.writeText) {
     try { return await navigator.clipboard.writeText(text); } catch { /* the field below */ }
   }

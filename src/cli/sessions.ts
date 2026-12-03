@@ -697,7 +697,8 @@ const attach = command("attach", ATTACH_USAGE, { thoughts: { type: "boolean" } }
 const OPEN_USAGE = `keel open [DIR] [--resume ID] [--print-url] [-m MODEL]
   Opens the workbench on the directory's newest session (making one when it has none),
   or on the session named. In the desktop app when one is attached to the daemon (KEEL_DESKTOP, else
-  keel-desktop on the PATH), else the browser: KEEL_BROWSER, else the desktop's opener.`;
+  keel-desktop on the PATH). On macOS, the installed Keel.app opens local sessions.
+  KEEL_BROWSER selects a browser.`;
 
 const open = command("open", OPEN_USAGE, { resume: { type: "string" }, "print-url": { type: "boolean" }, model: { type: "string", short: "m" }, provider: { type: "string" } }, async (v, pos, c) => {
   let s: any;

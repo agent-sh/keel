@@ -15,7 +15,7 @@ import { isAbsolute } from "node:path";
 
 export type OutsideSettings = { enabled: boolean; exclude: string[]; days: number; stale_minutes: number };
 
-export const OUTSIDE_DEFAULTS: OutsideSettings = { enabled: true, exclude: [], days: 30, stale_minutes: 10 };
+export const OUTSIDE_DEFAULTS: OutsideSettings = { enabled: false, exclude: [], days: 30, stale_minutes: 10 };
 
 export function checkOutside(v: any): string | undefined {
   if (typeof v.enabled !== "boolean") return "enabled is true or false";

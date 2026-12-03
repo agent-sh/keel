@@ -15,6 +15,7 @@ test("a Codex session is answered in place: a send, its card, the reply in the s
   const listed = await (await request.get("/api/import/sessions?limit=1")).json();
   const home = listed.harnesses?.find((h: any) => h.harness === "codex")?.store as string | undefined;
   test.skip(!home || !home.includes("import/codex"), "needs a scratch Codex store (KEEL_IMPORT_CODEX_DIR) and the app-server stand-in (KEEL_CODEX_BIN)");
+  expect((await request.patch("/api/settings", { data: { outside: { enabled: true } } })).ok()).toBe(true);
   const watches = async () => (await (await request.get("/api/outside")).json()).watches as number;
   const tag = String(Date.now());
   const thread = `019a0e2e-0000-7000-8000-${tag.slice(-12).padStart(12, "0")}`;
@@ -199,6 +200,7 @@ test("a Claude Code session is answered in place: a send, its card, the reply in
   const listed = await (await request.get("/api/import/sessions?limit=1")).json();
   const root = listed.harnesses?.find((h: any) => h.harness === "claude")?.store as string | undefined;
   test.skip(!root || !root.includes("import/claude"), "needs a scratch Claude Code store (KEEL_IMPORT_CLAUDE_DIR) and the claude stand-in (KEEL_CLAUDE_BIN)");
+  expect((await request.patch("/api/settings", { data: { outside: { enabled: true } } })).ok()).toBe(true);
   const watches = async () => (await (await request.get("/api/outside")).json()).watches as number;
   const tag = String(Date.now());
   const id = `0c1a0e2e-0000-4000-8000-${tag.slice(-12).padStart(12, "0")}`;
@@ -349,6 +351,7 @@ test("an Antigravity session is followed read-only: no box and no holder in its 
   const listed = await (await request.get("/api/import/sessions?limit=1")).json();
   const home = listed.harnesses?.find((h: any) => h.harness === "agy")?.store as string | undefined;
   test.skip(!home || !home.includes("import/agy"), "needs a scratch Antigravity store (KEEL_IMPORT_AGY_DIR)");
+  expect((await request.patch("/api/settings", { data: { outside: { enabled: true } } })).ok()).toBe(true);
   const tag = String(Date.now());
   const id = `a9a9a9a9-0000-4000-8000-${tag.slice(-12).padStart(12, "0")}`;
   const cwd = join(process.env.HOME!, ".cache/keel-work/bun/e2e-ws", `outside-agy-${tag}`);
@@ -389,6 +392,7 @@ test("a Claude Code session a terminal holds is answered through that terminal",
   const listed = await (await request.get("/api/import/sessions?limit=1")).json();
   const root = listed.harnesses?.find((h: any) => h.harness === "claude")?.store as string | undefined;
   test.skip(!root || !root.includes("import/claude"), "needs a scratch Claude Code store (KEEL_IMPORT_CLAUDE_DIR)");
+  expect((await request.patch("/api/settings", { data: { outside: { enabled: true } } })).ok()).toBe(true);
   const tag = String(Date.now());
   const id = `0c1a7e2e-0000-4000-8000-${tag.slice(-12).padStart(12, "0")}`;
   const cwd = join(process.env.HOME!, ".cache/keel-work/bun/e2e-ws", `outside-terminal-${tag}`);

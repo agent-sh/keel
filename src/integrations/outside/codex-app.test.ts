@@ -56,7 +56,7 @@ function rig(opts: { holder?: () => Holder | undefined; realGate?: boolean; lock
   const bus = new Bus();
   const frames: Frame[] = [];
   bus.on((f) => void frames.push(f));
-  const settings = { ...OUTSIDE_DEFAULTS };
+  const settings = { ...OUTSIDE_DEFAULTS, enabled: true };
   let app: CodexApp | undefined;
   const o = new Outside({ store, bus, workspace: dir, settings: () => settings, viewed: () => true, ours: (id) => !!app?.ours(id) });
   o.start();

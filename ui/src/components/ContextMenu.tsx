@@ -2,7 +2,7 @@ import { Menu } from "@base-ui/react/menu";
 import { ClipboardPaste, Copy, ExternalLink, Link2, Scissors, TextSelect } from "lucide-react";
 import { useEffect, useState } from "react";
 import { copyOrSay } from "../lib/copy.ts";
-import { inShell, shell, shellPaste } from "../lib/shell.ts";
+import { inShell, shellClipboard, shellPaste } from "../lib/shell.ts";
 import { reportError } from "../lib/store.ts";
 import { itemClass, popupClass } from "./ui.tsx";
 
@@ -48,7 +48,7 @@ export function ContextMenuHost() {
   const copy = () => copyOrSay(at.picked);
   const cut = async () => { if (await copy()) document.execCommand("delete"); };
   // (In the desktop app the page has no clipboard of its own: the app reads it at this press.)
-  const paste = async () => { const text = shell ? (await shellPaste())?.text : await navigator.clipboard.readText(); if (text) document.execCommand("insertText", false, text); };
+  const paste = async () => { const text = shellClipboard ? (await shellPaste())?.text : await navigator.clipboard.readText(); if (text) document.execCommand("insertText", false, text); };
   const all = () => (at.field ? at.field.select() : document.execCommand("selectAll"));
   const writes = !!(at.field || at.editable) && !at.field?.readOnly && !at.field?.disabled;
   const anchor = { getBoundingClientRect: () => DOMRect.fromRect({ x: at.x, y: at.y, width: 0, height: 0 }) };

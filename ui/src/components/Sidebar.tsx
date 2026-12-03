@@ -1274,7 +1274,7 @@ function Index({ current }: { current: string | null }) {
             ? <p className="k-empty">All {hidden} sessions here are finished and hidden. <button type="button" className="k-link text-accent-ink underline-offset-2 hover:underline" onClick={() => setArrange({ hideDone: false })}>Show them</button></p>
             : tag
             ? <p className="k-empty" data-testid="tag-empty">No sessions match the tag {tag}. <button type="button" className="k-link text-accent-ink underline-offset-2 hover:underline" onClick={() => setTag(null)}>Show all</button></p>
-            : <p className="k-empty">{tab === "active" ? "Sessions you start show up here, grouped by folder." : "Archived sessions show up here. Restore one to bring it back."}</p>
+            : <p className="k-empty">{tab === "active" ? <>Your sessions appear here, grouped by folder. <button type="button" className="k-link text-accent-ink underline-offset-2 hover:underline" onClick={() => runCommand("import-sessions")}>Import a session…</button></> : "Archived sessions show up here. Restore one to bring it back."}</p>
         )}
         {sections.map((sec) => {
           const own = sec.machine === undefined ? grouped.filter((g) => !g.machine) : grouped.filter((g) => g.machine === sec.machine);

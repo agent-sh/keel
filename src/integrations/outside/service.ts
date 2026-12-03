@@ -291,16 +291,16 @@ export class Outside {
       if (this.d.copied?.(r.harness, r.source_id)) this.copiedNow(r.harness, r.source_id);
     }
     if (this.cfg.enabled) this.begin();
-    // A session that worked or waited when the daemon stopped is read again: it may have ended since.
-    for (const row of this.d.store.db.query<{ path: string; harness: OutsideHarness }, []>(
-      "SELECT o.path, o.harness FROM outside_sessions o JOIN sessions s ON s.id = o.session_id WHERE s.archived = 0 AND json_extract(s.outside, '$.state') != 'done'").all()) {
-      if (this.cfg.enabled && existsSync(row.path)) this.schedule(row.path, row.harness);
-    }
   }
 
   private begin() {
     if (this.stopped || this.on) return;
     this.on = true;
+    // Resume unfinished mirrors only when the owner enables watching.
+    for (const row of this.d.store.db.query<{ path: string; harness: OutsideHarness }, []>(
+      "SELECT o.path, o.harness FROM outside_sessions o JOIN sessions s ON s.id = o.session_id WHERE s.archived = 0 AND json_extract(s.outside, '$.state') != 'done'").all()) {
+      if (existsSync(row.path)) this.schedule(row.path, row.harness);
+    }
     const r = this.roots();
     this.root(r.claude, (dir) => this.claudeRoot(dir));
     this.root(r.codex, (dir) => this.codexDir(dir, 0, false));
@@ -525,7 +525,7 @@ export class Outside {
   // A project folder's own transcripts (a session's subagents are in folders below it: not watched).
   private claudeProject(dir: string) {
     this.keep(dir, () => this.freshIn(dir, (x) => x.endsWith(".jsonl")),
-      () => this.watchDir(dir, (event, name) => { if (event === "change" && name.endsWith(".jsonl")) this.schedule(join(dir, name), "claude"); }));
+      () => this.watchDir(dir, (_event, name) => { if (name.endsWith(".jsonl")) this.schedule(join(dir, name), "claude"); }));
   }
 
   // Codex keeps sessions/<year>/<month>/<day>/rollout-*.jsonl; a resumed session writes to its old file.
@@ -534,9 +534,9 @@ export class Outside {
   private codexDir(dir: string, depth: number, made: boolean) {
     const name = (d: number) => d === 0 ? "" : d === 1 ? basename(dir) : d === 2 ? `${basename(dirname(dir))}-${basename(dir)}` : `${basename(dirname(dirname(dir)))}-${basename(dirname(dir))}-${basename(dir)}`;
     const named = depth === 0 || made || name(depth) >= this.cutName(depth);
-    const listen = () => this.watchDir(dir, (event, n) => {
+    const listen = () => this.watchDir(dir, (_event, n) => {
       const p = join(dir, n);
-      if (event === "change" && n.startsWith("rollout-") && n.endsWith(".jsonl")) this.schedule(p, "codex");
+      if (n.startsWith("rollout-") && n.endsWith(".jsonl")) this.schedule(p, "codex");
       else if (depth < 3 && !n.includes(".")) { if (isDir(p)) this.codexDir(p, depth + 1, true); else this.gone(p); }
     });
     const recentFiles = () => depth === 3 ? this.freshIn(dir, (x) => x.startsWith("rollout-") && x.endsWith(".jsonl")) : Promise.resolve(false);
@@ -832,6 +832,7 @@ export class Outside {
     while (t.offset < size) {
       const end = Math.min(size, t.offset + PART);
       const bytes = new Uint8Array(await file.slice(t.offset, end).arrayBuffer());
+      if (this.files.get(t.path) !== t) return; // Watching stopped while this read was in flight.
       if (!bytes.length) break;
       const { records, rest } = splitGrown(t.rest, t.decoder.decode(bytes, { stream: true }));
       t.rest = rest;

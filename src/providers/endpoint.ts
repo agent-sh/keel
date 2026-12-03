@@ -165,6 +165,14 @@ export class EndpointProvider implements Provider {
       : `${this.base}/models`;
   }
 
+  private async listingPage(url: string, auth: { headers: Record<string, string>; secrets: string[] }, until?: number) {
+    try { return await getJson(this.label, url, auth.headers, auth.secrets, until); }
+    catch (e) {
+      if (e instanceof ProviderError && e.kind === "auth") forget(this.src);
+      throw e;
+    }
+  }
+
   // The listing's rows, every page of it, from its first page. Anthropic-style
   // pages name the next one with `last_id` while `has_more`, Gemini-style ones
   // with `nextPageToken`; the OpenAI-style listing is one page. A listing that
@@ -172,7 +180,7 @@ export class EndpointProvider implements Provider {
   private rows(first: any, a: { headers: Record<string, string>; secrets: string[] }): Promise<any[]> {
     const paged = this.wire === "anthropic_messages" ? "after_id" : this.wire === "gemini_generate_content" ? "pageToken" : "";
     return allPages(this.label, async (cursor, until) => {
-      const d = cursor ? await getJson(this.label, `${this.listUrl}&${paged}=${encodeURIComponent(cursor)}`, a.headers, a.secrets, until) : first;
+      const d = cursor ? await this.listingPage(`${this.listUrl}&${paged}=${encodeURIComponent(cursor)}`, a, until) : first;
       return {
         rows: this.wire === "gemini_generate_content" ? d.models ?? [] : d.data ?? d.models ?? [],
         next: !paged ? "" : this.wire === "anthropic_messages" ? (d.has_more && d.last_id ? d.last_id : "") : d.nextPageToken,
@@ -184,7 +192,7 @@ export class EndpointProvider implements Provider {
   // the listing cannot be read, which would make a closed port look like an answer. A failed read throws.
   async listStrict(): Promise<ListedModel[]> {
     const a = await this.auth();
-    const first = await getJson(this.label, this.listUrl, a.headers, a.secrets);
+    const first = await this.listingPage(this.listUrl, a);
     return this.list(first);
   }
 
@@ -194,8 +202,9 @@ export class EndpointProvider implements Provider {
     const a = await this.auth();
     if (first === undefined) {
       try {
-        first = await getJson(this.label, this.listUrl, a.headers, a.secrets);
+        first = await this.listingPage(this.listUrl, a);
       } catch (e) {
+        if (e instanceof ProviderError && e.kind === "auth") throw e;
         // An endpoint with no listing offers the models its configuration names.
         if (this.cfg.models?.length) return this.cfg.models.map((model) => ({ model, family: familyOf(model), billing: this.billing }));
         throw e;
@@ -243,7 +252,7 @@ export class EndpointProvider implements Provider {
   async imageModels(): Promise<ImageRow[]> {
     if (this.wire === "anthropic_messages") return [];
     const a = await this.auth();
-    const rows = await this.rows(await getJson(this.label, this.listUrl, a.headers, a.secrets), a);
+    const rows = await this.rows(await this.listingPage(this.listUrl, a), a);
     return rows.flatMap((m): ImageRow[] => {
       const id = String(m?.id ?? m?.name ?? "").replace(/^models\//, "");
       if (!id) return [];

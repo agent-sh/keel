@@ -18,6 +18,7 @@ test("a live Claude Code session shows in the list read-only and goes on in Keel
   const listed = await (await request.get("/api/import/sessions?limit=1")).json();
   const root = listed.harnesses?.find((h: any) => h.harness === "claude")?.store as string | undefined;
   test.skip(!root || !root.includes("keel-work"), "needs a scratch Claude Code store (KEEL_IMPORT_CLAUDE_DIR)");
+  expect((await request.patch("/api/settings", { data: { outside: { enabled: true } } })).ok()).toBe(true);
   const watches = async () => (await (await request.get("/api/outside")).json()).watches as number;
   const tag = String(Date.now());
   const id = `0e2e0000-0000-4000-8000-${tag.slice(-12).padStart(12, "0")}`;

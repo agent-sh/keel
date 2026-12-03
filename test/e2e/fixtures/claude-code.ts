@@ -72,8 +72,8 @@ const record = (r: object) => {
 };
 
 // Its own record, as Claude Code keeps one for a running session.
-const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
-const procStart = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+const stat = process.platform === "linux" ? readFileSync(`/proc/${process.pid}/stat`, "utf8") : undefined;
+const procStart = stat?.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
 const own = join(config, "sessions", `${process.pid}.json`);
 const keeps = process.env.KEEL_STANDIN_RECORD === "1";
 if (keeps) mkdirSync(join(config, "sessions"), { recursive: true });

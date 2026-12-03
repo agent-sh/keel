@@ -5,7 +5,7 @@
 // card; the transcript holds the message and the reply and the child is gone after the turn. A session another
 // process holds takes nothing. After a restart a send is looked for in the transcript.
 import { afterAll, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { Store } from "../../core/store.ts";
@@ -25,7 +25,7 @@ import { ClaudeCode, mainRootOf } from "./claude-code.ts";
 import type { Answer, PlanCard } from "../../server/routes/plan.ts";
 import { answersOf, argsOf, Back, cardOf, childEnv, holdsMessage, modeFor, namesFolder, planMode, projectOf, questionsOf, readOut, routeMissing, routeOf, trusted, turnEnded, userLine } from "./claude-wire.ts";
 
-const top = mkdtempSync(join(tmpdir(), "keel-claude-code-"));
+const top = realpathSync(mkdtempSync(join(tmpdir(), "keel-claude-code-")));
 ownEnv({ KEEL_IMPORT_CODEX_DIR: undefined, KEEL_IMPORT_CLAUDE_DIR: undefined });
 afterAll(() => rmSync(top, { recursive: true, force: true }));
 const STANDIN = join(import.meta.dir, "../../../test/e2e/fixtures/claude-code.ts");
@@ -63,7 +63,7 @@ function rig(opts: { realGate?: boolean; model?: string; mode?: string | null; b
   const frames: Frame[] = [];
   bus.on((f) => void frames.push(f));
   let app: ClaudeCode | undefined;
-  const o = new Outside({ store, bus, workspace: dir, settings: () => ({ ...OUTSIDE_DEFAULTS }), viewed: () => true, ours: (id) => !!app?.ours(id) });
+  const o = new Outside({ store, bus, workspace: dir, settings: () => ({ ...OUTSIDE_DEFAULTS, enabled: true }), viewed: () => true, ours: (id) => !!app?.ours(id) });
   o.start();
   const cards: { name: string; input: any; why: string; shown?: string; notice?: string }[] = [];
   let decide: (name: string) => { deny: string } | void = () => undefined;

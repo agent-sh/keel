@@ -8,6 +8,7 @@ import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { OutsideSettings as Values } from "../../../src/integrations/outside/settings.ts";
 import type { OutsideStatus } from "../../../src/integrations/outside/service.ts";
+import { openImport } from "../lib/integrations-ui.ts";
 import { composing } from "../lib/keys.ts";
 import { api, failed, reportError } from "../lib/store.ts";
 import { Card, SettingRow } from "./Settings.tsx";
@@ -47,10 +48,11 @@ export function OutsideSettings() {
     <section className="flex flex-col gap-2" data-testid="outside-settings">
       <h3 className="text-base font-medium">In your session list</h3>
       <p className="text-ui text-muted">
-        A Claude Code or Codex session whose transcript grows shows in your list as its own session, read-only: its state, what it spent, the files it changed. Keel only reads their folders and never writes to them.
+        Choose a session to copy into Keel. Its original stays in the harness where you ran it.
       </p>
+      <button type="button" className="k-btn k-btn-lg self-start" onClick={() => void openImport()}>Import sessions…</button>
       <Card>
-        <SettingRow label="Show live sessions of other harnesses" hint={st && v.enabled ? <span data-testid="outside-watching">Watching {plural(st.watches, "folder")}; {plural(st.sessions, "session")} shown so far.</span> : "Off: no folder of theirs is watched."}>
+        <SettingRow label="Show live sessions of other harnesses" hint={v.enabled ? st ? <span data-testid="outside-watching">Watching {plural(st.watches, "folder")}; {plural(st.sessions, "session")} shown so far.</span> : "Starting the watcher…" : "Off. Choose which sessions to import."}>
           <Toggle on={v.enabled} label="Show live sessions of other harnesses" testid="outside-enabled" onChange={(on) => void save({ enabled: on })} />
         </SettingRow>
         <SettingRow label="Folders watched" hint="Only folders that held a session in this many days. A session that starts in an older folder is still found from the harness's own records.">

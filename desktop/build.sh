@@ -13,6 +13,7 @@
 # alone and draws its windows with the system web view.
 set -euo pipefail
 cd "$(dirname "$0")"
+if [[ $(uname -s) == Darwin ]]; then exec mac/build.sh "$@"; fi
 ID=io.github.agent_sh.Keel
 what="${1:-build}"
 if [ "$what" = test ]; then

@@ -7,7 +7,7 @@
 import { AppWindow, Keyboard } from "lucide-react";
 import { createElement } from "react";
 import { focusApproval } from "../lib/automation.ts";
-import { registerCommand } from "../lib/keys.ts";
+import { registerCommand, runCommand } from "../lib/keys.ts";
 import { pasteKey } from "../lib/paste-key.ts";
 import { broughtHere, hexOf, mayCollect, pathParts, shell, shellSaving, soloWindow, type ShellTold } from "../lib/shell.ts";
 import { reconnectNow } from "../lib/store.ts";
@@ -75,6 +75,7 @@ if (host) {
     if (detail?.reloaded === "stopped") setUI({ shellNote: "This window stopped and was loaded again. It may have run out of memory. Your sessions went on in Keel." });
     // The paste keys, which the app took from the engine: the paste goes where the owner is.
     if (detail?.paste) void pasteKey();
+    if (detail?.command === "new-session" || detail?.command === "import-sessions") runCommand(detail.command);
     // The text size keys every desktop app has: one scale, the page's own setting.
     if (detail?.scale === "reset") setScale(1);
     else if (detail?.scale) stepScale(detail.scale === "up" ? 1 : -1);
@@ -115,7 +116,7 @@ if (host) {
 
   registerCommand({
     id: "shell-window", label: "Open in its own window", group: "View", icon: createElement(AppWindow, { className: "size-4" }), words: "desktop window separate detach pop out",
-    when: () => !soloWindow && getUI().route.name === "session",
+    when: () => host.can.windows && !soloWindow && getUI().route.name === "session",
     run: () => { const r = getUI().route; if (r.name === "session") host.post({ t: "window", path: `/s/${encodeURIComponent(r.id)}` }); },
   });
   // Keys that reach the app from anywhere on the desktop (show Keel, new session): the desktop

@@ -562,7 +562,7 @@ function Terminal({ name, input, command, onLine, out, running, movable: canMove
       {name === "write_stdin" && input.chars && <pre className="border-b border-line px-2.5 py-1.5 text-accent-ink">{JSON.stringify(input.chars)}</pre>}
       {/* A held call goes on showing what its follower showed; one whose follower never got a line shows its result. */}
       {following && sessionId && callId ? <CallLog sessionId={sessionId} callId={callId} follow ended={!running} failed={failed} quiet={quiet} />
-        : whole && sessionId && callId ? <CallLog sessionId={sessionId} callId={callId} onLeave={() => setWhole(false)} />
+        : whole && sessionId && callId ? <CallLog sessionId={sessionId} callId={callId} endAt={edge === "end" ? preview?.bytes : undefined} onLeave={() => setWhole(false)} />
         : shown ? (
           <Copyable text={() => stripAnsiText(shown)} label={showEdges ? `Copy the ${edge} of the output` : "Copy the output"} testid="copy-output">
             {cut ? (
@@ -617,23 +617,32 @@ const tails = new Map<string, { text: string; at: number }>();
 // `ended`: the command a follower follows has ended: it reads what is left once and asks no more.
 // `quiet`: what a follower says once the command has ended with nothing printed.
 // `failed`: the command it followed has failed: the box goes from the end to the first line that says the error, when one does.
-function CallLog({ sessionId, callId, follow, ended, failed, onLeave, quiet }: { sessionId: string; callId: string; follow?: boolean; ended?: boolean; failed?: boolean; onLeave?: () => void; quiet?: string }) {
+function CallLog({ sessionId, callId, endAt, follow, ended, failed, onLeave, quiet }: { sessionId: string; callId: string; endAt?: number; follow?: boolean; ended?: boolean; failed?: boolean; onLeave?: () => void; quiet?: string }) {
   const over = useRef(false);
   over.current = !!ended;
   // (A follower starts from what was followed of this call before: the call is drawn by more than one
   // component in its life, a step of one call and then of several, and its card must not stand empty between.)
   const [text, setText] = useState(follow ? tails.get(callId)?.text ?? "" : "");
-  const [part, setPart] = useState<{ from: number; to: number; size: number; before: number[] } | null>(null);
+  const [part, setPart] = useState<LogPart | null>(null);
+  const [cursor, setCursor] = useState<{ from: number } | { before: number }>(() => endAt === undefined ? { from: 0 } : { before: endAt });
   const [gone, setGone] = useState(false);
   const pre = useRef<HTMLPreElement>(null);
   const job = useRef<string | null>(null);
-  const read = (from: number) => api<LogPart>(job.current ? `/api/sessions/${sessionId}/terminal/${job.current}/log?from=${from}` : `/api/sessions/${sessionId}/terminal/call/${encodeURIComponent(callId)}/log?from=${from}${follow ? "&follow=1" : ""}`)
-    .then((r) => { if (r.job) job.current = r.job; return r; });
+  const read = (from: number, before?: number) => {
+    const jobPath = job.current ?? `call/${encodeURIComponent(callId)}`;
+    const extra = before !== undefined ? `&before=${before}` : follow ? "&follow=1" : "";
+    return api<LogPart>(`/api/sessions/${sessionId}/terminal/${jobPath}/log?from=${from}${extra}`)
+      .then((r) => { if (r.job) job.current = r.job; return r; });
+  };
   useEffect(() => {
     let stop = false;
     let t: Timer | undefined;
     if (!follow) {
-      read(0).then((r) => { if (!stop) { setText(r.text); setPart({ ...r, before: [] }); } }).catch((e) => ((e as { status?: number }).status === 404 ? setGone(true) : reportError(e, { at: "call log" })));
+      // Older peers only read forwards. Send their starting offset alongside the exclusive end.
+      const page = "before" in cursor ? read(Math.max(0, cursor.before - 64 * 1024), cursor.before) : read(cursor.from);
+      page.then((r) => { if (!stop) { setText(r.text); setPart(r); } }).catch((e) => {
+        if (!stop) { if (e.status === 404) setGone(true); else reportError(e, { at: "call log" }); }
+      });
       return () => { stop = true; };
     }
     let at = tails.get(callId)?.at ?? 0, wait = POLL_MS;
@@ -667,21 +676,21 @@ function CallLog({ sessionId, callId, follow, ended, failed, onLeave, quiet }: {
     document.addEventListener("visibilitychange", shown);
     t = setTimeout(pull, 150);
     return () => { stop = true; clearTimeout(t); document.removeEventListener("visibilitychange", shown); };
-  }, [sessionId, callId, follow]);
+  }, [sessionId, callId, follow, cursor]);
   useLayoutEffect(() => {
     const p = pre.current;
-    if (!p || !follow) return;
-    if (!(ended && failed && scrollToError(p))) p.scrollTop = p.scrollHeight;
-  }, [text, follow, ended, failed]);
-  const go = (from: number, before: number[]) => read(from).then((r) => { setText(r.text); setPart({ ...r, before }); if (pre.current) pre.current.scrollTop = 0; }).catch((e) => reportError(e, { at: "call log" }));
+    if (!p) return;
+    if (follow && ended && failed && scrollToError(p)) return;
+    p.scrollTop = follow || "before" in cursor ? p.scrollHeight : 0;
+  }, [text, part, follow, ended, failed, cursor]);
   if (gone) return <p className="k-out-more" data-testid="output-gone"><span>The command's log is no longer kept.</span>{onLeave && <button type="button" onClick={onLeave} className="k-out-link">Back</button>}</p>;
   return (
     <>
       {part && (
         <div className="k-out-more" data-testid="output-log-bar">
           <span className="tabular-nums">The whole output, {part.from.toLocaleString("en-US")} to {part.to.toLocaleString("en-US")} of {part.size.toLocaleString("en-US")} bytes</span>
-          {part.before.length > 0 && <button type="button" data-testid="output-prev" className="k-out-link" onClick={() => go(part.before.at(-1)!, part.before.slice(0, -1))}>Earlier part</button>}
-          {part.to < part.size && <button type="button" data-testid="output-next" className="k-out-link" onClick={() => go(part.to, [...part.before, part.from])}>Next part</button>}
+          {part.from > 0 && <button type="button" data-testid="output-prev" className="k-out-link" onClick={() => setCursor({ before: part.from })}>Earlier part</button>}
+          {part.to < part.size && <button type="button" data-testid="output-next" className="k-out-link" onClick={() => setCursor({ from: part.to })}>Next part</button>}
           {onLeave && <button type="button" data-testid="output-leave" className="k-out-link" onClick={onLeave}>Show less</button>}
         </div>
       )}

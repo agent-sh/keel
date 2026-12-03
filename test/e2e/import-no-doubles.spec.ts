@@ -18,6 +18,7 @@ test("an imported session is one row with its mark; the owner's name stays; agy 
   const root = store("claude");
   const agyHome = store("agy");
   test.skip(!root?.includes("keel-work") || !agyHome?.includes("keel-work"), "needs scratch Claude Code and Antigravity stores (KEEL_IMPORT_*)");
+  expect((await request.patch("/api/settings", { data: { outside: { enabled: true } } })).ok()).toBe(true);
   const tag = String(Date.now());
   const id = `0d0b1e00-0000-4000-8000-${tag.slice(-12).padStart(12, "0")}`;
   const cwd = join(process.env.HOME!, ".cache/keel-work/bun/e2e-ws", `doubles-${tag}`);

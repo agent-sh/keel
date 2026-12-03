@@ -169,8 +169,9 @@ export const terminalRoutes: RouteModule = (deps) => {
       GET: (req: any) => guard(async () => {
         const s = store.session(req.params.id);
         if (!s) return json({ error: "no such session" }, 404);
-        const from = Number(new URL(req.url).searchParams.get("from") ?? 0);
-        const r = placed(s) ? (await onPeer(s, "log", { job: req.params.job, from })).log : readJobLog(spillRoot, s.id, req.params.job, from);
+        const params = new URL(req.url).searchParams;
+        const from = Number(params.get("from") ?? 0), before = params.has("before") ? Number(params.get("before")) : undefined;
+        const r = placed(s) ? (await onPeer(s, "log", { job: req.params.job, from, before })).log : readJobLog(spillRoot, s.id, req.params.job, from, before);
         return r ? json(r) : json({ error: "no such job" }, 404);
       }),
     },
@@ -181,13 +182,14 @@ export const terminalRoutes: RouteModule = (deps) => {
       GET: (req: any) => guard(async () => {
         const s = store.session(req.params.id);
         if (!s) return json({ error: "no such session" }, 404);
-        const from = Number(new URL(req.url).searchParams.get("from") ?? 0);
+        const params = new URL(req.url).searchParams;
+        const from = Number(params.get("from") ?? 0), before = params.has("before") ? Number(params.get("before")) : undefined;
         // Here: among every record the session's jobs left. On another machine: among the jobs its list carries.
         const job = placed(s) ? (((await onPeer(s, "list")).jobs ?? []) as TermJob[]).findLast((j) => j.call_id === req.params.call)?.id : jobOfCall(spillRoot, s.id, req.params.call);
         // A follower asks before the command has started (its call waits its turn, or on the owner): that is
         // an answer with nothing in it yet, not an error on the page.
         if (!job) return new URL(req.url).searchParams.get("follow") === "1" ? json({ text: "", from, to: from, size: from, none: true }) : json({ error: "no command of this call" }, 404);
-        const r = placed(s) ? (await onPeer(s, "log", { job, from })).log : readJobLog(spillRoot, s.id, job, from);
+        const r = placed(s) ? (await onPeer(s, "log", { job, from, before })).log : readJobLog(spillRoot, s.id, job, from, before);
         return r ? json({ ...r, job }) : json({ error: "no such job" }, 404);
       }),
     },

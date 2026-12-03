@@ -20,6 +20,7 @@ test("a machine's running Claude Code session: a read-only row under its line, o
   test.setTimeout(240_000);
   let machines = (await (await request.get("/api/fleet/machines")).json()).machines as any[];
   test.skip(!machines.some((m) => m.ssh_host === HOST), `the daemon's ssh configuration has no stand-in host ${HOST} (scripts/dev.sh adds it)`);
+  expect((await request.patch("/api/settings", { data: { outside: { enabled: true } } })).ok()).toBe(true);
   await page.setViewportSize({ width: 1920, height: 1040 });
 
   let m = machines.find((x) => x.ssh_host === HOST && x.enabled);

@@ -1,6 +1,5 @@
 # The places of the page the app's main frame may show ("ok") and what it may not ("no").
-# Two programs decide this, each for its own engine, and both are held to this table:
-# desktop/src/links.rs (cargo test) and desktop/qt/main.cpp (keel-desktop-qt --self-test).
+# The Rust, Qt and Mac desktop shells all run their navigation checks against this table.
 ok /
 ok /?inbox=1
 ok /s/abc

@@ -11,7 +11,7 @@ export type Shell = {
   window: "main" | "session";
   // (`saving`: the app answers a file the page announces; one from before that keeps files by its own rule.
   //  `shortcuts`: the desktop has global shortcuts for apps, and the app can ask for its own.)
-  can: { titlebar: boolean; windows: boolean; links: boolean; notifications: boolean; tray: boolean; saving?: boolean; shortcuts?: boolean };
+  can: { titlebar: boolean; windows: boolean; links: boolean; notifications: boolean; tray: boolean; saving?: boolean; shortcuts?: boolean; webClipboard?: boolean; webMicrophone?: boolean };
   // To the shell: { t: "look", ... }, { t: "window", path }, { t: "dock" } (close this window, which is not the main one),
   // { t: "start" }, and the
   // clipboard, which the page reaches only through the app there:
@@ -82,7 +82,7 @@ export function hexOf(color: string, ctx: Pick<CanvasRenderingContext2D, "fillSt
 //   mic: the app's answer to the word that the page is about to ask for the microphone: armed or not.
 // (`failed`: the clipboard held a picture the app could not make ready.)
 export type Pasted = { id: number; text?: string | null; images: { type: string; data: string }[]; refused?: boolean; failed?: boolean };
-export type ShellTold = { open?: string; from?: string; daemon?: "up" | "away"; says?: string; scale?: "up" | "down" | "reset"; pasted?: Pasted; copied?: { id: number; ok: boolean }; saving?: { id: number; ok: boolean }; mic?: { id: number; ok: boolean }; paste?: boolean; reloaded?: "stopped" };
+export type ShellTold = { command?: "new-session" | "import-sessions"; open?: string; from?: string; daemon?: "up" | "away"; says?: string; scale?: "up" | "down" | "reset"; pasted?: Pasted; copied?: { id: number; ok: boolean }; saving?: { id: number; ok: boolean }; mic?: { id: number; ok: boolean }; paste?: boolean; reloaded?: "stopped" };
 
 // The clipboard in the app. The app's web view gives a page no clipboard of its own (no frame
 // in it may read or write one), so the page asks the app, which answers only at the owner's own
@@ -121,12 +121,13 @@ export function pastedFiles(images: Pasted["images"]): File[] {
 // `edge`: the longer side the page keeps a picture at; the app hands a larger one over at that
 // size, so what crosses is never larger than the page would keep. Null: the app did not answer.
 export const shellPaste = (edge?: number) => ask<Pasted>({ t: "paste", ...(edge ? { edge } : {}) });
-export const shellCopying = () => shell?.post({ t: "copying" });
+export const shellClipboard = shell && !shell.can.webClipboard ? shell : undefined;
+export const shellCopying = () => shellClipboard?.post({ t: "copying" });
 // The page is about to ask for the microphone, at the owner's press: the app gives it once, to this page only.
 // The app answers once the one request is armed, and the page asks the engine only then: no guess at how
 // long the word takes to arrive. (No answer in three seconds, as from an app before this one: ask anyway.)
 export async function shellMicrophone(): Promise<void> {
-  if (!shell) return;
+  if (!shell || shell.can.webMicrophone) return;
   await ask<{ id: number; ok: boolean }>({ t: "microphone" }, 3000);
 }
 // A file the page offers. The app keeps a file only when the page itself announced that very

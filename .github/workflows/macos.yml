@@ -31,5 +31,6 @@ jobs:
           tar -xzf "dist/release/keel-$target.tar.gz" -C "$RUNNER_TEMP"
           export KEEL_CLI_BIN="$RUNNER_TEMP/keel-$target/keel"
           bun test ./test/cli/cli.test.ts -t 'keel service install'
+          KEEL_BIN="$KEEL_CLI_BIN" desktop/build.sh test
           bun x playwright install chromium
-          scripts/smoke.sh --installed --allow-network --bin "$KEEL_CLI_BIN" test/e2e/chat.spec.ts test/e2e/resources.spec.ts test/e2e/stray-commands.spec.ts
+          scripts/smoke.sh --installed --allow-network --bin "$KEEL_CLI_BIN" test/e2e/chat.spec.ts test/e2e/resources.spec.ts test/e2e/stray-commands.spec.ts test/e2e/manual-import.spec.ts

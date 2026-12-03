@@ -18,6 +18,7 @@ test("a session continues in Claude Code with one press, and a copy resumes its 
   test.skip(!root || !root.includes("keel-work"), "needs a scratch Claude Code store (KEEL_IMPORT_CLAUDE_DIR)");
   const models = (await (await request.get("/api/models")).json()).models as { id: string }[];
   test.skip(!models.some((m) => m.id === SCRIPTED), "requires the scripted provider");
+  expect((await request.patch("/api/settings", { data: { outside: { enabled: true } } })).ok()).toBe(true);
   const tag = String(Date.now());
   const work = join(process.env.HOME!, ".cache/keel-work/bun/e2e-ws", `continue-${tag}`);
   const cwd = join(work, "proj");

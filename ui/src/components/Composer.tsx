@@ -29,7 +29,7 @@ import { registerBox, withQuote } from "../lib/quote.ts";
 import { hasDictationBox, registerDictation, stopDictation, useDictation } from "../lib/dictation.ts";
 import { dictated, type Base } from "../lib/dictated.ts";
 import { SpeechBand, SpeechButtons } from "./Speech.tsx";
-import { pastedFiles, shell, shellPaste, type Pasted } from "../lib/shell.ts";
+import { pastedFiles, shellClipboard, shellPaste, type Pasted } from "../lib/shell.ts";
 import { appSaysNow, useAppSays } from "./Stale.tsx";
 import { cn, fmtSize, scrollMotion } from "../lib/utils.ts";
 import { Kbd } from "./Kbd.tsx";
@@ -1370,7 +1370,7 @@ const SessionComposer = memo(function SessionComposer({
           // In the desktop app the engine hands a paste nothing at all for a copied picture.
           // There, on the owner's own paste, the app reads the clipboard and hands the picture
           // over (lib/shell.ts). A browser tab asks no clipboard for anything.
-          if (shell && !e.clipboardData.types.length && e.nativeEvent.isTrusted) shellPaste(MAX_EDGE).then(fromApp).catch(() => {});
+          if (shellClipboard && !e.clipboardData.types.length && e.nativeEvent.isTrusted) shellPaste(MAX_EDGE).then(fromApp).catch(() => {});
         }}
         onKeyDown={(e) => {
           if (composing(e)) return;

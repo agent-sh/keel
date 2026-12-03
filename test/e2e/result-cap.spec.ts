@@ -81,4 +81,12 @@ test("a long Bash log opens at its verdict and keeps its beginning and full log"
   await expect(pre).toContainText(start);
   await call.getByRole("button", { name: "End", exact: true }).click();
   await expect(pre).toContainText(verdict);
+  await call.getByTestId("output-whole").click();
+  const whole = call.getByTestId("whole-output");
+  await expect(whole).toContainText(verdict);
+  await expect.poll(() => whole.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+  await call.getByTestId("output-prev").click();
+  await expect(whole).not.toContainText(verdict);
+  await call.getByTestId("output-next").click();
+  await expect(whole).toContainText(verdict);
 });

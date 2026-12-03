@@ -29,7 +29,7 @@ function rig(cfg: Partial<OutsideSettings> = {}, viewed = false) {
   const agy = join(dir, "gemini");
   process.env.KEEL_IMPORT_AGY_DIR = agy;
   const store = new Store(join(dir, "state"));
-  const settings = { ...OUTSIDE_DEFAULTS, ...cfg };
+  const settings = { ...OUTSIDE_DEFAULTS, enabled: true, ...cfg };
   const o = new Outside({ store, bus: new Bus(), workspace: dir, settings: () => settings, viewed: () => viewed });
   o.start();
   const done = () => { o.stop(); store.db.close(); };

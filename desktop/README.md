@@ -6,7 +6,21 @@ what waits on you, native notifications whose click opens the session they are
 about, and `keel://` links. The daemon stays a process of its own. The app
 follows it across restarts and upgrades and never stops it unless asked.
 
-Linux first, and nothing is bundled: the page is drawn by an engine the
+## macOS
+
+With Bun and the Xcode command-line tools installed, run `desktop/build.sh install`
+from the repository and open `~/Applications/Keel.app`. The app bundles the
+CLI daemon and renders the workbench with system WebKit. File > Import Sessions…
+opens the external transcript picker. Command-comma opens settings. Session links
+use `keel://session/<id>`. Quitting the app leaves the daemon running.
+
+`desktop/build.sh build` produces `desktop/dist/Keel.app` for the architecture
+of the build machine. The local build is ad-hoc signed. `desktop/build.sh test`
+checks navigation and exercises the native window against an isolated daemon.
+
+## Linux
+
+On Linux, nothing is bundled: the page is drawn by an engine the
 distribution already ships. There are two, behind one seam:
 
 - **Qt WebEngine** (Chromium), where the distribution's package is installed.
@@ -458,7 +472,7 @@ names the Qt engine's program when it is not beside the app.
   window on a real Wayland session.
 - On NVIDIA drivers WebKitGTK can show a blank window; start the app with
   `WEBKIT_DISABLE_DMABUF_RENDERER=1` there.
-- macOS and Windows are not built. The parts that are Linux's are the tray
+- The Linux-specific parts are the tray
   over StatusNotifierItem (`tray.rs`), notifications over D-Bus (`notify.rs`),
   the hand-over between launches (`instance.rs`) and the engine (`window.rs`);
   the daemon's side and the page's side are the same everywhere.

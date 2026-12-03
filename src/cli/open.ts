@@ -1,7 +1,9 @@
 import { dirname, join } from "node:path";
 import { existsSync } from "node:fs";
 import type { Client } from "./client.ts";
-import { openUrl } from "./client.ts";
+import { DEFAULT_URL, openUrl } from "./client.ts";
+import { lockedDaemon, servicedDaemon } from "../core/daemon-lock.ts";
+import { homeDir, xdgStateDir } from "../core/paths.ts";
 
 // Where `keel open` lands a session: in the desktop app when one is attached to
 // the daemon (it says so on its event stream, src/server/shell.ts), else in the
@@ -34,6 +36,14 @@ export async function openSession(c: Client, sessionId: string): Promise<Landed>
       Bun.spawn([...cmd, "--url", c.base, `keel://session/${sessionId}`], { stdio: ["ignore", "ignore", "ignore"] }).unref();
       return "app";
     } catch { /* the browser takes it */ }
+  }
+  if (process.platform === "darwin" && !process.env.KEEL_BROWSER && !process.env.KEEL_DESKTOP) {
+    const app = [join(homeDir(), "Applications/Keel.app"), "/Applications/Keel.app"].find(existsSync);
+    const owner = lockedDaemon(xdgStateDir())?.url ?? servicedDaemon()?.url ?? DEFAULT_URL;
+    if (app && c.base === owner && /^[\w-]{1,80}$/.test(sessionId)) {
+      const result = Bun.spawnSync(["/usr/bin/open", "-a", app, `keel://session/${sessionId}`], { stdio: ["ignore", "ignore", "ignore"] });
+      if (result.success) return "app";
+    }
   }
   return openUrl(c.url(sessionId)) ? "browser" : false;
 }

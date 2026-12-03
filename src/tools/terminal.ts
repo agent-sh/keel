@@ -149,33 +149,37 @@ export function listJobs(spillRoot: string, sessionId: string): TermJob[] {
 // The log from `from` on, at most LOG_READ bytes of it, ending on a whole
 // character: `to` is where the next read starts, so a follower reads every
 // byte in order. A known job whose log is gone says so (null: no such job).
-export function readJobLog(spillRoot: string, sessionId: string, jobId: string, from: number) {
+export function readJobLog(spillRoot: string, sessionId: string, jobId: string, from: number, before?: number) {
   if (!/^[\w-]+$/.test(jobId)) return null;
   const live = findJob(sessionId, jobId);
   const log = live?.log ?? join(jobsDir(spillRoot, sessionId), `${jobId}.log`);
   const known = !!live || existsSync(join(jobsDir(spillRoot, sessionId), `${jobId}.json`));
   if (!existsSync(log)) return known ? { text: "", from: 0, to: 0, size: 0, running: live ? running(live) : false, missing: true } : null;
-  const r = range(log, Number.isFinite(from) && from > 0 ? from : 0, LOG_READ);
+  const r = range(log, Number.isSafeInteger(from) && from > 0 ? from : 0, LOG_READ, before);
   return { ...r, text: conceal(r.text, sessionId), running: live ? running(live) : false };
 }
 
-function range(path: string, from: number, max: number): { text: string; from: number; to: number; size: number } {
+function range(path: string, from: number, max: number, before?: number): { text: string; from: number; to: number; size: number } {
   let fd: number | undefined;
   try {
     fd = openSync(path, "r");
     const size = fstatSync(fd).size;
-    const start = Math.min(from, size);
-    const buf = Buffer.alloc(Math.min(max, size - start));
-    readSync(fd, buf, 0, buf.length, start);
-    let n = buf.length;
+    const backwards = before !== undefined && Number.isSafeInteger(before) && before >= 0;
+    const end = backwards ? Math.min(before, size) : size;
+    const start = backwards ? Math.max(0, end - max) : Math.min(from, size);
+    const buf = Buffer.alloc(Math.min(max, end - start));
+    let n = readSync(fd, buf, 0, buf.length, start);
+    // A page read backwards starts at a whole code point. Its predecessor ends at that exact byte.
+    let skip = 0;
+    if (backwards && start > 0) while (skip < n && skip < 3 && (buf[skip]! & 0xc0) === 0x80) skip++;
     // Do not split a UTF-8 character: its rest comes with the next read.
-    if (start + n < size) {
+    if (n > 0 && start + n < size) {
       let i = n - 1;
       while (i > 0 && i > n - 4 && (buf[i]! & 0xc0) === 0x80) i--;
       const lead = buf[i]!, need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
       if (i + need > n) n = i;
     }
-    return { text: buf.subarray(0, n).toString("utf8"), from: start, to: start + n, size };
+    return { text: buf.subarray(skip, n).toString("utf8"), from: start + skip, to: start + n, size };
   } catch {
     return { text: "", from, to: from, size: 0 };
   } finally {

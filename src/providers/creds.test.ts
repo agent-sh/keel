@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { EndpointProvider } from "./endpoint.ts";
 import { ownEnv } from "../../test/env.ts";
 import { KEYRING_WAIT_MS, key, keyringRead, shown } from "./creds.ts";
 
@@ -36,4 +37,20 @@ test("a display means someone can answer the prompt: the read is not cut short",
     keyringRead.get = async () => { await Bun.sleep(KEYRING_WAIT_MS + 300); return "sk-slow"; };
     expect(await key({ cred: "SLOW_KEY" })).toBe("sk-slow");
   } finally { delete process.env.DISPLAY; }
+});
+
+test("refreshing a rejected listing reads the replacement key even with a configured model fallback", async () => {
+  let stored = "old-test-key";
+  keyringRead.get = async () => stored;
+  const endpoint = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    return request.headers.get("authorization") === "Bearer new-test-key"
+      ? Response.json({ data: [{ id: "listed-model" }] })
+      : Response.json({ error: { message: "Invalid API key" } }, { status: 401 });
+  } });
+  try {
+    const provider = new EndpointProvider({ id: "rotate", key_cred: "listing-rotation", base_url: endpoint.url.origin, models: ["fallback"] });
+    await expect(provider.list()).rejects.toMatchObject({ kind: "auth" });
+    stored = "new-test-key";
+    expect((await provider.list()).map(m => m.model)).toEqual(["listed-model"]);
+  } finally { endpoint.stop(true); }
 });
