@@ -64,7 +64,7 @@ test("import and export", async ({ page, request }) => {
 
   // The sheet: harness tabs with counts, a list, a preview.
   await page.goto("/");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill("Import sessions");
   await page.keyboard.press("Enter");
   const sheet = page.getByTestId("import-sheet");
@@ -103,7 +103,7 @@ test("import and export", async ({ page, request }) => {
   // The source goes on: the list says so. The copy went on here too, so it is
   // not updated (the source's turns would land after its own); a new copy has both.
   growClaude(made.claude, cwd, `c0ffee00-0000-4000-8000-${tag.padStart(12, "0")}`);
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill("Import sessions");
   await page.keyboard.press("Enter");
   await page.getByTestId("import-search").fill(tag);
@@ -121,7 +121,7 @@ test("import and export", async ({ page, request }) => {
   // shows, and opens it with the original moved away.
   const claudeId = `c0ffee00-0000-4000-8000-${tag.padStart(12, "0")}`;
   const openSheet = async () => {
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     await page.getByTestId("palette-input").fill("Import sessions");
     await expect(page.getByRole("option", { name: "Import sessions" })).toBeVisible();
     await page.keyboard.press("Enter");
@@ -157,7 +157,7 @@ test("import and export", async ({ page, request }) => {
   if (ocScratch) others.push(["opencode", "Lantern Faros", "The lantern is Faros."]);
   if (gemScratch) others.push(["gemini", "Beacon Hook Head", "The beacon is Hook Head."]);
   for (const [tab, row, text] of others) {
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     await page.getByTestId("palette-input").fill("Import sessions");
     await page.keyboard.press("Enter");
     await page.getByTestId(`import-tab-${tab}`).click();
@@ -255,7 +255,8 @@ test("import and export", async ({ page, request }) => {
   await expect(sheet.getByTestId("import-list")).toContainText("Image prompt");
   await expect(sheet.getByTestId("import-list")).toContainText("The middle prompt");
   await sheet.getByTestId("import-all").click();
-  await expect(sheet.getByTestId("import-all-confirm")).toContainText("Import 3 new copies");
+  await expect(sheet.getByTestId("import-all-confirm")).toContainText("0 of 3 selected");
+  await sheet.getByRole("button", { name: "Select all", exact: true }).click();
   rmSync(goner);
   await sheet.getByTestId("import-all-go").click();
   await expect(sheet.getByTestId("import-total")).toHaveText("Imported 2; 1 not imported");
@@ -390,7 +391,7 @@ test("a Keel file carries its attached files to an empty Keel", async ({ page, r
     const asFile = (name: string, text: string) => ({ name, mimeType: "application/x-ndjson", buffer: Buffer.from(text) });
     await page.goto(`${other.url}/`);
     const openSheet = async () => {
-      await page.keyboard.press("Control+k");
+      await page.keyboard.press("ControlOrMeta+k");
       await page.getByTestId("palette-input").fill("Import sessions");
       await expect(page.getByRole("option", { name: "Import sessions" })).toBeVisible();
       await page.keyboard.press("Enter");
@@ -585,7 +586,7 @@ test("the import sheet lists every harness and imports from each", async ({ page
   const rows = sheet.getByTestId("import-row");
   const made: string[] = [];
   for (const [tab, row, text] of [["claude", "Name the quince fixture", "The fruit is quince."], ["codex", "Pick a code word", "The code word is bramble."], ["keel", "Harbour Kythira", "The harbour is Kythira."]] as const) {
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     await page.getByTestId("palette-input").fill("Import sessions");
     await expect(page.getByRole("option", { name: "Import sessions" })).toBeVisible();
     await page.keyboard.press("Enter");
@@ -613,7 +614,7 @@ test("the import sheet lists every harness and imports from each", async ({ page
   for (let i = 0; i < 70; i++) claudeFile(longDir, cwd, `40000000-0000-4000-8000-${String(i).padStart(4, "0")}${tag.slice(-8)}`, [{ type: "user", message: { role: "user", content: `more-${tag} number ${i}` } }]);
   expect((await list(`q=more-${tag}&refresh=1`)).total).toBe(70);
   await page.goto("/");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill("Import sessions");
   await expect(page.getByRole("option", { name: "Import sessions" })).toBeVisible();
   await page.keyboard.press("Enter");
@@ -640,7 +641,7 @@ test("the import sheet's head is one line and an empty store is named", async ({
   const bare = first.harnesses.find((h: any) => h.installed === false);
   test.skip(!bare, "every harness has a store on this machine");
   await page.goto("/");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill("Import sessions");
   await expect(page.getByRole("option", { name: "Import sessions" })).toBeVisible();
   await page.keyboard.press("Enter");

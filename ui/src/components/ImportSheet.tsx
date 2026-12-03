@@ -5,7 +5,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { Switch } from "@base-ui/react/switch";
 import { ArrowDownToLine, ChevronLeft, FileUp, FolderOpen, History, RefreshCw, Search, X } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { KEEL_FILE_MAX, sizeText } from "../../../src/core/keel-file.ts";
 import type { Found, Harness } from "../../../src/integrations/import/types.ts";
 import { useFleet } from "../lib/fleet.ts";
@@ -46,7 +46,7 @@ const subs = new Set<() => void>();
 export function setImportOpen(o: boolean, at?: ImportAt) { open = o; if (at) openAt = at; subs.forEach((f) => f()); }
 export function ImportOverlay() {
   const o = useSyncExternalStore((f) => (subs.add(f), () => void subs.delete(f)), () => open);
-  return <ImportSheet open={o} onOpenChange={setImportOpen} />;
+  return <ImportSheet open={o} onOpenChange={(next) => setImportOpen(next)} />;
 }
 
 
@@ -182,6 +182,55 @@ function PreviewPane({ row, from, resume, intent, onIntent, onDone }: { row: Row
 
 type Item = { harness: Harness; id: string; path?: string; title: string };
 type Fail = { item: Item; error: string; reason?: string };
+type Review = { items: Item[]; q: string; source: string };
+
+function ImportReview({ review, onCancel, onImport }: { review: Review; onCancel: () => void; onImport: (items: Item[]) => void }) {
+  const { items, source, q } = review;
+  const [checked, setChecked] = useState(() => new Set<Item>());
+  const [visible, setVisible] = useState(50);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, []);
+  const repeated = useMemo(() => {
+    const seen = new Set<string>(), duplicates = new Set<string>();
+    for (const item of items) {
+      if (seen.has(item.title)) duplicates.add(item.title);
+      seen.add(item.title);
+    }
+    return duplicates;
+  }, [items]);
+  return (
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Review sessions" data-testid="import-all-confirm">
+      <div className="border-b border-line px-5 py-4">
+        <h3 ref={heading} tabIndex={-1} className="text-base font-semibold outline-none">Choose sessions to import</h3>
+        <p className="mt-1 break-words text-caption text-muted">{source}{q && <> · Matching “{q}”</>}</p>
+      </div>
+      <div className="flex items-center justify-between px-5 py-2 text-caption">
+        <span aria-live="polite" className="text-muted tabular-nums">{checked.size.toLocaleString()} of {items.length.toLocaleString()} selected</span>
+        <button type="button" className="rounded-md px-2 py-1 text-accent hover:bg-accent-soft" onClick={() => setChecked(new Set(checked.size === items.length ? [] : items))}>{checked.size === items.length ? "Clear selection" : "Select all"}</button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-3">
+        {items.slice(0, visible).map((item) => (
+          <label key={JSON.stringify([item.id, item.path])} className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 text-ui hover:bg-hover">
+            <input type="checkbox" checked={checked.has(item)} className="size-4 shrink-0 accent-accent" onChange={(e) => {
+              const next = new Set(checked);
+              if (e.target.checked) next.add(item);
+              else next.delete(item);
+              setChecked(next);
+            }} />
+            <span className="min-w-0 break-words">{item.title || item.id}{item.title && repeated.has(item.title) && <span className="mt-0.5 block break-all font-mono text-micro text-muted">{item.path ?? item.id}</span>}</span>
+          </label>
+        ))}
+        {visible < items.length && <button type="button" className="rounded-md px-2 py-1.5 text-caption text-accent hover:bg-accent-soft" onClick={() => setVisible(visible + 50)}>Show {Math.min(50, items.length - visible)} more</button>}
+      </div>
+      <div className="flex justify-end gap-2 border-t border-line px-4 py-3">
+        <button type="button" onClick={onCancel} className="h-8 rounded-lg px-3 text-ui text-muted hover:bg-hover hover:text-fg">Cancel</button>
+        <button type="button" data-testid="import-all-go" disabled={!checked.size} onClick={() => onImport(items.filter((item) => checked.has(item)))} className="k-btn k-btn-lg">
+          <ArrowDownToLine className="size-4" />{checked.size ? `Import ${checked.size.toLocaleString()} ${checked.size === 1 ? "session" : "sessions"}` : "Import sessions"}
+        </button>
+      </div>
+    </section>
+  );
+}
 
 type RunningRow = { id: string; name: string; kind: string; state: string; cwd: string; harness: Harness | null; transcript_path: string | null; imported?: string };
 
@@ -286,8 +335,16 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
     }
   };
   // The filter the shown rows and count came from.
-  const [shownFor, setShownFor] = useState<{ q: string; all: boolean; inside?: boolean }>({ q: "", all: false });
   const [from, setFrom] = useState("");
+  const query = q.trim();
+  const filter = useMemo(() => {
+    const u = new URLSearchParams({ harness });
+    if (query) u.set("q", query);
+    if (all) u.set("show", "all");
+    if (!copies && !from) u.set("copies", "hide");
+    return u.toString();
+  }, [harness, query, all, copies, from]);
+  const [shownFor, setShownFor] = useState<{ filter: string; inside: boolean } | null>(null);
   const [intent, setIntent] = useState<Intent>(null);
   const machines = useFleet((s) => s.machines);
   // Machines whose transcripts can be read: a linked daemon, or one reached over ssh (its helper reads them).
@@ -305,31 +362,61 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
   // one typed since), counted across its pages and confirmed before the first
   // copy; then imported 200 at a time. Ones imported before stay as they are;
   // a failed one is named with its reason and can be tried again alone.
-  const [confirm, setConfirm] = useState<Item[] | null>(null);
+  const [confirm, setConfirm] = useState<Review | null>(null);
+  const reading = useRef<AbortController | null>(null);
+  const [collecting, setCollecting] = useState(false);
+  const [reviewNote, setReviewNote] = useState("");
+  const [importing, setImporting] = useState(false);
+  const reviewButton = useRef<HTMLButtonElement>(null);
   const [fails, setFails] = useState<Fail[]>([]);
+  useLayoutEffect(() => {
+    setConfirm(null);
+    setCollecting(false);
+    setReviewNote("");
+    setShownFor(null);
+    return () => {
+      seq.current++;
+      reading.current?.abort();
+      reading.current = null;
+    };
+  }, [open, filter, from]);
   const collect = async () => {
-    const u = new URLSearchParams({ harness, limit: "500" });
-    if (shownFor.q) u.set("q", shownFor.q);
-    if (shownFor.all) u.set("show", "all");
+    if (reading.current || !shownFor || shownFor.filter !== filter || from) return;
+    const read = new AbortController();
+    reading.current = read;
+    setCollecting(true);
+    setReviewNote("");
+    const u = new URLSearchParams(shownFor.filter);
+    u.set("limit", "500");
     if (shownFor.inside) u.set("inside", "1");
-    if (!copies && !from) u.set("copies", "hide");
-    // Read to the end; a list that changed above a page while it was read is read again whole.
-    let items: Item[] = [];
-    for (let tries = 0, cursor: string | undefined, done = false; !done; ) {
-      if (cursor) u.set("cursor", cursor);
-      else u.delete("cursor");
-      const r: { sessions: Row[]; next_cursor?: string; changed?: boolean } = await api(`/api/import/sessions?${u}`);
-      if (r.changed && ++tries < 4) { items = []; cursor = undefined; continue; }
-      for (const x of r.sessions) if (!x.imported) items.push({ ...ident(x), title: x.title });
-      cursor = r.next_cursor;
-      done = cursor === undefined;
+    try {
+      const items: Item[] = [];
+      let restarts = 0;
+      for (;;) {
+        const r: { sessions: Row[]; next_cursor?: string; changed?: boolean } = await api(`/api/import/sessions?${u}`, { signal: read.signal });
+        if (read.signal.aborted) return;
+        if (r.changed) {
+          if (++restarts >= 4) { setReviewNote("The list keeps changing. Try again."); return; }
+          items.length = 0;
+          u.delete("cursor");
+          continue;
+        }
+        for (const x of r.sessions) if (!x.imported) items.push({ ...ident(x), title: x.title });
+        if (r.next_cursor === undefined) break;
+        u.set("cursor", r.next_cursor);
+      }
+      if (items.length) setConfirm({ items, q: query, source: harnesses.find((h) => h.harness === harness)?.label ?? harness });
+      else setReviewNote("Every session this list shows was imported before");
+    } catch (e) {
+      if (!read.signal.aborted) setReviewNote(failed(e, { at: "ImportSheet review" }));
+    } finally {
+      if (reading.current === read) { reading.current = null; setCollecting(false); }
     }
-    if (items.length) setConfirm(items);
-    else setBulk("Every session this list shows was imported before");
   };
   const importAll = async (items: Item[]) => {
     setConfirm(null);
     setFails([]);
+    setImporting(true);
     let done = 0;
     const missed: Fail[] = [];
     for (let i = 0; i < items.length; i += 200) {
@@ -342,7 +429,11 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
     }
     setFails(missed);
     setBulk(`Imported ${done}${missed.length ? `; ${missed.length} not imported` : ""}`);
-    load();
+    refreshList((value) => value + 1);
+  };
+  const [revision, refreshList] = useState(0);
+  const submit = (items: Item[]) => {
+    void importAll(items).catch((e) => { setBulk(""); reportError(e); }).finally(() => setImporting(false));
   };
 
   // `deep`: the words are looked for in what the transcripts say too (this machine's stores only). A
@@ -351,11 +442,9 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
     // (A search inside answers the listing it was asked for, not a newer one.)
     const n = deep ? seq.current : ++seq.current;
     const inText = !from && !!q.trim() && (deep || (!!cursor && shownInside.current));
-    const u = new URLSearchParams({ harness, limit: String(Math.min(want, 500)) });
+    const u = new URLSearchParams(filter);
+    u.set("limit", String(Math.min(want, 500)));
     if (cursor) u.set("cursor", cursor);
-    if (q.trim()) u.set("q", q.trim());
-    if (all) u.set("show", "all");
-    if (!copies && !from) u.set("copies", "hide");
     if (refresh) u.set("refresh", "1");
     if (!cursor && !deep && opening.current) { u.set("opened", "1"); opening.current = false; }
     if (inText) u.set("inside", "1");
@@ -379,7 +468,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
       // again (a copy made since the last listing shows) even when it was
       // picked from the listing before this one.
       if (!cursor) setSel((cur) => (cur && !cur.machine && r.sessions.find((x) => x.harness === cur.harness && x.id === cur.id && x.path === cur.path)) || cur);
-      if (!cursor) { shownInside.current = inText; setShownFor({ q: q.trim(), all, inside: inText }); }
+      if (!cursor) { shownInside.current = inText; setShownFor({ filter, inside: inText }); }
     } catch (e) {
       if (deep && n === seq.current) setInside({ q: q.trim(), running: false, not: [] });
       // A cursor the daemon does not take (one a page of an older build held
@@ -387,7 +476,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
       if (cursor && (e as { status?: number }).status === 400) return load(undefined, false, shown.current + 60);
       reportError(e);
     }
-  }, [harness, q, all, copies, from]);
+  }, [filter, q, from]);
 
   useEffect(() => {
     if (!open) return;
@@ -395,7 +484,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
     // Once the typing pauses, the words are looked for in what was said too (a read of the transcripts).
     const deep = q.trim().length >= 3 && !from ? setTimeout(() => load(undefined, false, 60, true), 450) : undefined;
     return () => { clearTimeout(t); clearTimeout(deep); };
-  }, [open, load, q]);
+  }, [open, load, q, revision]);
   // Sent here for one session (the palette's search): its harness, the query that found it, and the session picked.
   useEffect(() => {
     if (!open || !openAt) return;
@@ -414,16 +503,16 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
     const t = setTimeout(() => load(), 1500);
     return () => clearTimeout(t);
   }, [open, building, load]);
-  useEffect(() => { setSel(picking.current); picking.current = null; setRows(null); setConfirm(null); setFails([]); setBulk(""); setIntent(null); }, [harness, from]);
+  useEffect(() => { setSel(picking.current); picking.current = null; setRows(null); setFails([]); setBulk(""); setIntent(null); }, [harness, from]);
   // What runs the shown conversations there is looked at again every few
   // seconds while the sheet is open: a harness starts, works and ends meanwhile.
   const watched = fromSsh && !!rows?.length;
   useEffect(() => {
-    if (!open || !watched) return;
+    if (!open || !watched || !shownFor) return;
     const t = setInterval(() => {
-      const u = new URLSearchParams({ harness, limit: "60", peek: "1" });
-      if (shownFor.q) u.set("q", shownFor.q);
-      if (shownFor.all) u.set("show", "all");
+      const u = new URLSearchParams(shownFor.filter);
+      u.set("limit", "60");
+      u.set("peek", "1");
       api<{ sessions: Row[] }>(`${paths(from).list}?${u}`).then((r) => {
         noteRows(from, r.sessions);
         // A conversation resumed since (its wait ended) now shows as imported.
@@ -509,7 +598,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
             </div>
           )}
           <div className="flex min-h-0 flex-1">
-            <div className={cn("flex w-[26rem] shrink-0 flex-col border-r border-line", narrow && "w-full min-w-0 border-r-0", narrow && sel && "hidden")}>
+            <div className={cn("flex w-[26rem] shrink-0 flex-col border-r border-line", narrow && "w-full min-w-0 border-r-0", narrow && (sel || confirm) && "hidden")}>
               <div className="flex items-center gap-2 border-b border-line px-3 py-2">
                 <Search className="size-4 shrink-0 text-faint" />
                 <input data-testid="import-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={narrow ? "Search sessions" : "Title, folder, prompt or reply"} className="h-8 min-w-0 flex-1 bg-transparent text-ui outline-none placeholder:text-faint" />
@@ -539,18 +628,12 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
                 )}
                 {!from && <MachineJumps machines={linked} far={farLists.far} />}
                 {rows && total > 0 && !building && !from && !confirm && (
-                  <button type="button" data-testid="import-all" disabled={bulk.startsWith("Importing") || shownFor.q !== q.trim() || shownFor.all !== all} onClick={() => collect().catch((e) => { setBulk(""); reportError(e); })} className="shrink-0 rounded-sm px-1.5 py-0.5 text-accent hover:bg-accent-soft disabled:opacity-50" title="Import every session this list shows; ones imported before stay as they are">
-                    Import all
+                  <button ref={reviewButton} type="button" data-testid="import-all" disabled={importing || collecting || shownFor?.filter !== filter} onClick={collect} className="shrink-0 rounded-sm px-1.5 py-0.5 text-accent hover:bg-accent-soft disabled:opacity-50" title="Choose which sessions on this machine to import">
+                    {collecting ? "Reading sessions…" : "Choose sessions…"}
                   </button>
                 )}
               </div>
-              {confirm && (
-                <div className="mx-3 mb-2 flex items-center gap-2 rounded-md border border-line bg-raised px-3 py-2 text-caption" data-testid="import-all-confirm">
-                  <span className="min-w-0 flex-1">Import {confirm.length.toLocaleString()} new {confirm.length === 1 ? "copy" : "copies"}{shownFor.q ? ` matching "${shownFor.q}"` : ""}?</span>
-                  <button type="button" onClick={() => setConfirm(null)} className="h-6 rounded-md px-2 text-muted hover:bg-hover hover:text-fg">Cancel</button>
-                  <button type="button" data-testid="import-all-go" onClick={() => importAll(confirm).catch((e) => { setBulk(""); reportError(e); })} className="h-6 rounded-md bg-accent px-2 font-medium text-accent-fg hover:opacity-90">Import</button>
-                </div>
-              )}
+              {reviewNote && <p role="status" className="px-3 pb-2 text-caption text-muted">{reviewNote}</p>}
               {fails.length > 0 && (
                 <div className="mx-3 mb-2 rounded-md border border-line bg-raised text-caption" data-testid="import-fails">
                   <ul className="max-h-40 divide-y divide-line overflow-y-auto">
@@ -562,14 +645,14 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
                     ))}
                   </ul>
                   <div className="flex justify-end border-t border-line px-2 py-1">
-                    <button type="button" data-testid="import-retry-failed" disabled={bulk.startsWith("Importing")} onClick={() => importAll(fails.map((f) => f.item)).catch((e) => { setBulk(""); reportError(e); })} className="h-6 rounded-md px-2 text-accent hover:bg-accent-soft disabled:opacity-50">Retry failed</button>
+                    <button type="button" data-testid="import-retry-failed" disabled={importing} onClick={() => submit(fails.map((f) => f.item))} className="h-6 rounded-md px-2 text-accent hover:bg-accent-soft disabled:opacity-50">Retry failed</button>
                   </div>
                 </div>
               )}
               <div role="tabpanel" id={panel} aria-labelledby={tabId(panel, harness)} className="min-h-0 flex-1 overflow-y-auto" data-testid="import-list">
                 {!from && linked.length > 0 && <MachineSep count={total} testid="import-machine-sep" className="k-machine-sep-band" />}
                 {rows?.map((r) => (
-                  <SessionRow key={r.path + r.id} r={r} picked={!sel?.machine && sel?.id === r.id} onPick={() => { setSel(r); setIntent(null); }}
+                  <SessionRow key={r.path + r.id} r={r} picked={!confirm && !sel?.machine && sel?.id === r.id && (Boolean(from) || r.harness === "keel" || sel.path === r.path)} onPick={() => { setConfirm(null); setSel(r); setIntent(null); }}
                     strip={fromSsh ? <OriginalStrip target={{ machine: from, harness: r.harness, id: r.id }} tool={TOOL[r.harness] ?? r.harness} onPick={(i) => { setSel(r); setIntent(i); }} onOpen={(id) => { onOpenChange(false); navigate({ name: "session", id }); }} /> : undefined} />
                 ))}
                 {rows?.length === 0 && <p className="k-empty px-3 py-4" data-testid="import-empty">{noStore(harnesses, harness, q) ?? "No sessions match."}</p>}
@@ -577,10 +660,12 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
                   <button type="button" onClick={() => load(next)} className="w-full py-2 text-caption text-accent hover:bg-hover">More</button>
                 )}
                 <MachineSections machines={others} far={farLists.far} harness={harness} q={q} pickedKey={sel?.machine ? `${sel.machine}:${sel.harness}:${sel.id}` : ""} more={farLists.more} again={farLists.again}
-                  onPick={(r, i) => { setSel(r); setIntent(i); }} onOpen={(id) => { onOpenChange(false); navigate({ name: "session", id }); }} />
+                  onPick={(r, i) => { setConfirm(null); setSel(r); setIntent(i); }} onOpen={(id) => { onOpenChange(false); navigate({ name: "session", id }); }} />
               </div>
             </div>
-            {sel ? (
+            {confirm ? (
+              <ImportReview review={confirm} onCancel={() => { setConfirm(null); requestAnimationFrame(() => reviewButton.current?.focus()); }} onImport={submit} />
+            ) : sel ? (
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 {/* A phone shows the list or the session picked, one at a time: Back is the way to the list. */}
                 {narrow && <button type="button" data-testid="import-back" onClick={() => { setSel(null); setIntent(null); }} className="k-import-back"><ChevronLeft className="size-4" />Sessions</button>}
