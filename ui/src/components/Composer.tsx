@@ -763,7 +763,6 @@ const SessionComposer = memo(function SessionComposer({
     return () => removeEventListener("keel:archived-refusal", onRefusal);
   }, [session?.id]);
 
-  // Files dropped or pasted anywhere on the page land here.
   const takeFiles = useRef((list: File[]) => {});
   takeFiles.current = (list: File[]) => void addFiles(list);
   const addFiles = async (list: File[]) => {
@@ -795,11 +794,6 @@ const SessionComposer = memo(function SessionComposer({
       if (--pendingFileBatches.current === 0 && mounted.current) setAddingFiles(false);
     }
   };
-  useEffect(() => {
-    const on = (e: Event) => addFiles((e as CustomEvent<File[]>).detail);
-    addEventListener("keel:files", on);
-    return () => removeEventListener("keel:files", on);
-  });
   // What the desktop app read from the clipboard for a paste here: its pictures are attached.
   // One that did not come is said, not dropped in silence. True when the paste is taken.
   const fromApp = (got: Pasted | null): boolean => {

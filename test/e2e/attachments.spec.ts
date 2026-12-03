@@ -1,9 +1,59 @@
-import { expect, test } from "./isolate.ts";
+import { expect, test, type Locator } from "./isolate.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { ask, boxTools, closeBoxTools, HAIKU, shoot, tabInto } from "./shots.ts";
+import { open as openPanes, pane, scripted } from "./answering.ts";
+
+test("files dropped on a transcript stay in that pane's draft", async ({ page, request }) => {
+  await scripted(request);
+  const ids: string[] = [];
+  try {
+    for (const title of ["Release notes", "Design review"]) {
+      const response = await request.post("/api/sessions", { data: { title, model: "scripted:stand-in" } });
+      expect(response.ok()).toBe(true);
+      ids.push((await response.json()).session.id);
+    }
+    const [active, other] = ids as [string, string];
+    await openPanes(page, ids);
+    const saved = async (id: string) => (await (await request.get(`/api/sessions/${id}/draft`)).json()).uploads.map((f: { name: string }) => f.name);
+    const uploads: string[] = [];
+    page.on("request", (r) => {
+      const url = new URL(r.url());
+      if (r.method() === "POST" && url.pathname === "/api/attachments") uploads.push(url.searchParams.get("name")!);
+    });
+    const drop = async (target: Locator, name: string) => {
+      await target.evaluate((el, name) => {
+        const data = new DataTransfer();
+        data.items.add(new File(["Only for this draft"], name, { type: "text/plain" }));
+        el.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+      }, name);
+    };
+    const otherPane = pane(page, other);
+    await drop(otherPane.getByTestId("transcript"), "mockup-notes.txt");
+    await expect(otherPane.getByTestId("attached-file")).toContainText("mockup-notes.txt");
+    await expect.poll(() => saved(other)).toEqual(["mockup-notes.txt"]);
+    await expect(pane(page, active).getByTestId("attached-file")).toHaveCount(0);
+    expect(await saved(active)).toEqual([]);
+
+    await drop(page.getByTestId("session-list"), "changelog.txt");
+    await expect.poll(() => saved(active)).toEqual(["changelog.txt"]);
+    expect(await saved(other)).toEqual(["mockup-notes.txt"]);
+    await shoot(page, "attachments-two-panes");
+
+    await page.getByTestId("new-session").click();
+    const start = page.getByTestId("new-composer");
+    await expect(start).toBeVisible();
+    await drop(page.getByTestId("home-start"), "first-message.txt");
+    await expect(start.getByTestId("attached-file")).toContainText("first-message.txt");
+    expect(await saved(active)).toEqual(["changelog.txt"]);
+    expect(await saved(other)).toEqual(["mockup-notes.txt"]);
+    expect(uploads).toEqual(["mockup-notes.txt", "changelog.txt", "first-message.txt"]);
+  } finally {
+    for (const id of ids) await request.delete(`/api/sessions/${id}`);
+  }
+});
 
 // A one-page PDF with one line of text, offsets computed so readers accept it.
 function pdf(line: string): Buffer {

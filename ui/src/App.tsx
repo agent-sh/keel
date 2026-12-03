@@ -223,7 +223,14 @@ export function App() {
           onDrop={(e) => {
             if (!e.dataTransfer.files.length) return;
             e.preventDefault();
-            dispatchEvent(new CustomEvent("keel:files", { detail: [...e.dataTransfer.files] }));
+            const over = e.target instanceof Element ? e.target.closest(".k-station") : null;
+            const pane = over ?? e.currentTarget.querySelector(".k-station[data-helm]");
+            // The start page or a preview can cover a still-mounted session in this pane.
+            const input = pane?.querySelector<HTMLInputElement>('[data-testid="attach-input"]:not([inert] *)');
+            if (input) {
+              input.files = e.dataTransfer.files;
+              input.dispatchEvent(new Event("change", { bubbles: true }));
+            }
           }}
         >
           {/* Desktop: the rail, folded or open. Phone: the open rail as a drawer. */}

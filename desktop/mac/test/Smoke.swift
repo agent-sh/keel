@@ -84,7 +84,7 @@ import WebKit
     }
     _ = try await session.evaluateJavaScript("""
       const box = document.querySelector('[data-testid=composer]');
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, 'Still typing');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, 'Still');
       box.dispatchEvent(new Event('input', {bubbles:true}));
       """)
     sessionWindow.miniaturize(nil)
@@ -95,7 +95,7 @@ import WebKit
         detached().contains { $0.window?.title.contains("Window check - Files") == true }
     }
     guard detached().count == 2, !sessionWindow.isMiniaturized,
-          try await session.evaluateJavaScript("document.querySelector('[data-testid=composer]').value") as? String == "Still typing",
+          try await session.evaluateJavaScript("document.querySelector('[data-testid=composer]').value") as? String == "Still",
           let panel = detached().first(where: { $0 !== session }) else { throw failure("Reopening lost the draft, left the window minimized or duplicated the panel") }
     guard let panelWindow = panel.window, let newItem = menu.item(withTitle: "New Session"),
           newItem.keyEquivalent == "n", newItem.keyEquivalentModifierMask == .command else { throw failure("Missing Command-N for New Session") }
@@ -104,8 +104,27 @@ import WebKit
         defer {
             if NSApp.isActive, let previous, previous != .current { previous.activate() }
         }
-        panelWindow.makeKeyAndOrderFront(nil)
+        sessionWindow.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        try await wait("keyboard focus in the detached session") { NSApp.keyWindow === sessionWindow }
+        _ = try await session.evaluateJavaScript("""
+          const message = document.querySelector('[data-testid=composer]');
+          message.focus();
+          message.setSelectionRange(message.value.length, message.value.length);
+          """)
+        guard let edit = NSApp.mainMenu?.item(withTitle: "Edit")?.submenu, let paste = edit.item(withTitle: "Paste"),
+              paste.keyEquivalent == "v", paste.keyEquivalentModifierMask == .command,
+              let action = paste.action, let receiver = NSApp.target(forAction: action, to: paste.target, from: paste) as? NSView,
+              receiver.window === sessionWindow else { throw failure("Command-V did not target the detached session") }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString(" typing", forType: .string)
+        // Exercise WebKit's AppKit pasteboard reader with a private board.
+        guard NSApp.sendAction(#selector(NSServicesMenuRequestor.readSelection(from:)), to: receiver, from: board) else { throw failure("The paste target did not read the test pasteboard") }
+        try await wait("pasted text at the detached draft's caret") {
+            try await session.evaluateJavaScript("document.querySelector('[data-testid=composer]').value === 'Still typing'") as? Bool == true
+        }
+        panelWindow.makeKeyAndOrderFront(nil)
         try await wait("keyboard focus in the detached Files panel") { NSApp.keyWindow === panelWindow }
         guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panelWindow.windowNumber,
@@ -128,9 +147,8 @@ import WebKit
     _ = try await session.evaluateJavaScript("""
       const transfer = new DataTransfer();
       transfer.items.add(new File(['native draft contents'], 'native-note.txt', {type:'text/plain'}));
-      const input = document.querySelector('[data-testid=attach-input]');
-      input.files = transfer.files;
-      input.dispatchEvent(new Event('change', {bubbles:true}));
+      const transcript = document.querySelector('[data-testid=transcript]');
+      transcript.dispatchEvent(new DragEvent('drop', {dataTransfer:transfer, bubbles:true, cancelable:true}));
       """)
     try await wait("the file saved in the session draft") {
         try await session.callAsyncJavaScript("""
@@ -169,5 +187,5 @@ import WebKit
           document.querySelector('[data-testid=attached-file]')?.textContent.includes('native-note.txt')
           """)) as? Bool == true
     }
-    print("Native macOS smoke passed: manual import, settings link, window reuse, minimized draft, New Session from a detached panel, panel docking, daemon recovery and new and existing session draft restoration")
+    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, panel docking, daemon recovery and draft restoration")
 }

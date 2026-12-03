@@ -220,7 +220,9 @@ test("a draining daemon still answers reads and the answers its running turns wa
     // An image dropped on the page is kept with the session's draft.
     await page.evaluate(() => {
       const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
-      dispatchEvent(new CustomEvent("keel:files", { detail: [new File([png], "dot.png", { type: "image/png" })] }));
+      const data = new DataTransfer();
+      data.items.add(new File([png], "dot.png", { type: "image/png" }));
+      document.querySelector('[data-testid="transcript"]')!.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
     });
     await expect.poll(async () => (await get(`/api/sessions/${session.id}/draft`)).attachments.length, { timeout: 10_000 }).toBe(1);
     await shoot(page, "daemon-05-draining-session");
