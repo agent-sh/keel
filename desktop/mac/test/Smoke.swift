@@ -190,5 +190,18 @@ import WebKit
           })()
           """)) as? Bool == true
     }
-    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, panel docking, daemon recovery and draft restoration")
+    _ = try await session.evaluateJavaScript("document.querySelector('[data-testid=send]').click()")
+    let name = "design-review-approved.txt"
+    try await wait("the file on the sent message") {
+        try await session.evaluateJavaScript("document.querySelector('[data-testid=message-file]')?.download") as? String == name
+    }
+    _ = try await session.evaluateJavaScript("setTimeout(() => document.querySelector('[data-testid=message-file]').click(), 0)")
+    try await wait("the session's native Save sheet") { sessionWindow.attachedSheet is NSSavePanel }
+    guard let save = sessionWindow.attachedSheet as? NSSavePanel, save.nameFieldStringValue == name else {
+        throw failure("The Save sheet did not suggest the selected attachment's name")
+    }
+    save.cancel(nil)
+    try await wait("the Save sheet to close on Cancel") { sessionWindow.attachedSheet == nil }
+    guard try await session.evaluateJavaScript("location.pathname") as? String == path else { throw failure("Cancelling the download left the session") }
+    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, panel docking, daemon recovery, draft restoration and the sent attachment's Save sheet")
 }

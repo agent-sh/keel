@@ -1,6 +1,6 @@
 import { expect, test, type Locator } from "./isolate.ts";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { ask, boxTools, closeBoxTools, HAIKU, shoot, tabInto } from "./shots.ts";
@@ -90,6 +90,41 @@ test("files dropped on a transcript stay in that pane's draft", async ({ page, r
   } finally {
     for (const id of ids) await request.delete(`/api/sessions/${id}`);
   }
+});
+
+test("sent files show their full names and download the selected version", async ({ page, request }) => {
+  await scripted(request);
+  const { session } = await (await request.post("/api/sessions", { data: { title: "Review files", model: "scripted:stand-in" } })).json();
+  const names = ["architecture-review-materials-and-lighting-draft.txt", "architecture-review-materials-and-lighting-מאושר.txt"];
+  try {
+    await page.goto(`/s/${session.id}`);
+    await page.getByTestId("attach-input").setInputFiles(names.map((name) => ({ name, mimeType: "text/plain", buffer: Buffer.from(name) })));
+    await expect(page.getByTestId("attached-file")).toHaveText(names);
+    await page.getByTestId("composer").fill("Keep both review files.");
+    await page.getByTestId("send").click();
+    await expect(page.getByTestId("turn-end")).toBeVisible();
+    await page.reload();
+    const row = page.getByTestId("user-message");
+    for (const width of [1920, 620, 390]) {
+      await page.setViewportSize({ width, height: width === 1920 ? 1040 : 844 });
+      for (const name of names) {
+        const label = row.getByText(name, { exact: true });
+        await expect.poll(() => label.evaluate((el) => el.scrollWidth - el.clientWidth), name).toBeLessThanOrEqual(1);
+        const link = row.getByRole("link", { name: `Download ${name}, ${Buffer.byteLength(name)} bytes`, exact: true });
+        await expect(link).toBeInViewport({ ratio: 1 });
+      }
+    }
+    await shoot(page, "attach-sent-downloads");
+    const selected = names[1]!;
+    const link = row.getByRole("link", { name: `Download ${selected}, ${Buffer.byteLength(selected)} bytes`, exact: true });
+    await link.focus();
+    const pending = page.waitForEvent("download");
+    await page.keyboard.press("Enter");
+    const download = await pending;
+    expect(download.suggestedFilename()).toBe(selected);
+    expect(readFileSync((await download.path())!, "utf8")).toBe(selected);
+    await expect(page).toHaveURL(new RegExp(`/s/${session.id}$`));
+  } finally { await request.delete(`/api/sessions/${session.id}`); }
 });
 
 // A one-page PDF with one line of text, offsets computed so readers accept it.

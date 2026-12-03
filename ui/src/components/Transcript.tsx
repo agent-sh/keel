@@ -4,7 +4,7 @@ import { Menu } from "@base-ui/react/menu";
 import { CopyButton, copyWords } from "./CopyButton.tsx";
 import { usePhoneWidth } from "../lib/list-hold.ts";
 import { itemClass, popupClass } from "./ui.tsx";
-import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Ellipsis, FileText, GitBranch, ImageOff, Layers, MousePointerClick, Pencil, Play, RotateCcw, ShieldAlert, Square, Undo2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, Ellipsis, GitBranch, ImageOff, Layers, MousePointerClick, Pencil, Play, RotateCcw, ShieldAlert, Square, Undo2 } from "lucide-react";
 import { undoRewindOrReport } from "../lib/rewind-act.ts";
 import { TurnNotes } from "./MemoryNote.tsx";
 import { createContext, Fragment, lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -181,12 +181,14 @@ function Images({ blocks }: { blocks: PromptBlock[] }) {
       {blocks.map((b, i) => {
         if (b.type === "attachment") {
           const f = b as AttachmentBlock;
+          const size = fmtSize(f.size);
           return (
-            <a key={i} href={`/api/attachments/${f.id}?name=${encodeURIComponent(f.name)}&type=${encodeURIComponent(f.media_type)}`} download={f.name} data-testid="message-file" title={`${f.name}, ${f.media_type}`}
-              className="flex h-10 max-w-64 items-center gap-2 rounded-lg border border-line bg-raised px-3 text-ui shadow-1 hover:border-line-strong">
-              <FileText className="size-4 shrink-0 text-muted" />
-              <span className="min-w-0 truncate">{f.name}</span>
-              <span className="shrink-0 text-micro tabular-nums text-faint">{fmtSize(f.size)}</span>
+            <a key={i} href={`/api/attachments/${f.id}?name=${encodeURIComponent(f.name)}&type=${encodeURIComponent(f.media_type)}`} download={f.name} data-testid="message-file"
+              aria-label={`Download ${f.name}, ${size}`} title={`Download ${f.name} (${f.media_type})`}
+              className="flex min-h-10 max-w-[min(100%,22rem)] items-center gap-2 rounded-lg border border-line bg-raised px-3 py-1 text-ui shadow-1 hover:border-line-strong">
+              <Download aria-hidden className="size-4 shrink-0 text-muted" />
+              <bdi className="min-w-0 whitespace-pre-wrap wrap-anywhere">{f.name}</bdi>
+              <span className="shrink-0 text-micro tabular-nums text-faint">{size}</span>
             </a>
           );
         }
