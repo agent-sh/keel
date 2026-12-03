@@ -77,6 +77,24 @@ test("a large read fills the room left in the context, not one page", async () =
   expect(r.partial).toBeFalsy();
   expect(String(r.content)).toContain("20000\tline 19999");
   expect((await readFile(p, { ...ctx, room: 20_000 }, { large: true })).error).toBe(true); // more than the room
+
+  const small = join(dir, "small.txt");
+  writeFileSync(small, Array.from({ length: 20 }, (_, i) => `line ${i} xxxxx`).join("\n"));
+  for (const file of [small, p]) {
+    const narrow = { ...ctx, room: 16, seen: new Map() }; // 48 characters, including numbers and separators
+    const partial = await readFile(file, narrow, { large: true, offset: 10 });
+    expect(partial.error).toBe(true);
+    expect(partial.content).toContain("Try offset 10 and limit 2.");
+    expect(narrow.seen.size).toBe(0);
+    expect((await readFile(file, narrow, { large: true, offset: 10, limit: 2 })).content).toBe("10\tline 9 xxxxx\n11\tline 10 xxxxx");
+    expect((await readFile(file, { ...ctx, room: 1 }, { large: true, limit: 1 })).content).toContain("Even the first row exceeds that budget.");
+    expect((await readFile(file, narrow, { large: true, offset: 20, limit: 1 })).content).toBe("20\tline 19 xxxxx");
+  }
+  // The requested range can exceed a normal page if the session has room for all its rows.
+  const long = await readFile(p, ctx, { large: true, offset: 101, limit: 8000 });
+  expect(long.error).toBeFalsy();
+  expect(String(long.content).length).toBeGreaterThan(100_000);
+  expect(String(long.content)).toEndWith("8100\tline 8099 xxxxx");
 });
 
 test("a glob in a folder that is not there says where to look, and one stopped part-way says so", async () => {

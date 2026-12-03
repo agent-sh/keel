@@ -309,9 +309,10 @@ export async function textPage(p: string, ctx: ToolContext, mtime: number, r: { 
 }
 
 type PageOptions = { offset?: number; limit?: number; form?: RawForm; maxChars?: number };
+type TextPage = { body: string; partial: boolean; note: string; total?: number; fittingLines: number };
 
 // Lines `offset`.. in the tool's format, cut to one page; `note` says where to continue.
-export function numbered(text: string, options: PageOptions = {}): { body: string; partial: boolean; total: number; note: string } {
+export function numbered(text: string, options: PageOptions = {}): TextPage & { total: number } {
   const { offset = 1, limit, form = CLAUDE_RAW, maxChars = READ_CHARS } = options;
   const lines = text.split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
@@ -334,7 +335,7 @@ export function numbered(text: string, options: PageOptions = {}): { body: strin
   const partial = last < total && (!limit || last < end);
   const note = partial ? `PARTIAL view: lines ${start}-${last} of ${total}. Continue with ${form.startKey} ${last + 1}.` : "";
   if (note) body += `\n\n${note}`;
-  return { body, partial, total, note };
+  return { body, partial, total, note, fittingLines: size - 1 <= maxChars ? out.length : 0 };
 }
 
 const CHUNK = 64 * 1024;
@@ -347,7 +348,7 @@ const CHUNK = 64 * 1024;
 // lies beyond it); a page cut before that says where to continue without it.
 // `signal` stops a scan on its way to a far offset. (A limit below 1 is
 // refused by the tools before a file is read: readFile, read_file.)
-export async function lineRange(p: string, o: PageOptions & { signal?: AbortSignal } = {}): Promise<{ body: string; partial: boolean; note: string; total?: number; past?: boolean; stopped?: boolean; bytes: number }> {
+export async function lineRange(p: string, o: PageOptions & { signal?: AbortSignal } = {}): Promise<TextPage & { past?: boolean; stopped?: boolean; bytes: number }> {
   const start = Math.max(1, o.offset ?? 1);
   const end = o.limit ? start - 1 + o.limit : Infinity;
   const maxChars = o.maxChars ?? READ_CHARS;
@@ -416,7 +417,7 @@ export async function lineRange(p: string, o: PageOptions & { signal?: AbortSign
   const share = bytes > 0 ? `, ending ${Math.min(99, Math.max(1, Math.round((pos / bytes) * 100)))}% into the file's ${bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`}` : "";
   const note = cut ? `PARTIAL view: lines ${start}-${last}${share}. Continue with ${form.startKey} ${last + 1}.` : "";
   if (note) body += `\n\n${note}`;
-  return { body, partial: cut, note, total, past: total !== undefined && start > total, stopped, bytes: pos };
+  return { body, partial: cut, note, total, past: total !== undefined && start > total, stopped, bytes: pos, fittingLines: size - 1 <= maxChars ? out.length : 0 };
 }
 
 // `large` (Claude Code's allow_large): a text read sized to the context left
@@ -454,27 +455,38 @@ async function readHeld(p: string, ctx: ToolContext, o: ReadAsk): Promise<ReadRe
   if (ext === ".ipynb") return readNotebook(p, ctx);
   if (BINARY.has(ext)) return { content: `${p} is a binary file (${ext}); read it with a script or tool for that format.`, error: true };
   // About four characters a token; a quarter of the room stays for the work after the read.
-  const roomChars = o.large && ctx.room ? Math.floor(ctx.room * 0.75) * 4 : 0;
-  if (o.large && st.size > roomChars) {
+  const maxChars = o.large ? Math.floor((ctx.room ?? 0) * 0.75) * 4 : READ_CHARS;
+  const range = Boolean(o.offset || o.limit);
+  const firstLine = Math.max(1, o.offset ?? 1);
+  if (o.large && !range && st.size > maxChars) {
     return { content: `${p} is ${(st.size / 1024).toFixed(0)} KB, more than the context left can take (about ${ctx.room ?? 0} tokens). Read a range with offset and limit, or search it.`, error: true };
   }
-  if (!o.large && !o.offset && !o.limit && st.size > WHOLE_FILE_BYTES) {
+  if (!o.large && !range && st.size > WHOLE_FILE_BYTES) {
     const first = (o.form ?? CLAUDE_RAW).range(1, 50, p);
     return { content: `${p} is ${(st.size / 1024).toFixed(0)} KB, over the ${WHOLE_FILE_BYTES / 1024} KB whole-file limit. Try ${first}, or search it.`, error: true };
   }
-  if (!o.large && st.size > WHOLE_FILE_BYTES) {
+  const options = { offset: o.offset, limit: o.limit, form: o.form, maxChars };
+  let r: TextPage;
+  if (range && st.size > WHOLE_FILE_BYTES) {
     // A range of a file too large to read whole: only the lines up to the page's end are read.
-    const r = await lineRange(p, { offset: o.offset, limit: o.limit, form: o.form, signal: ctx.signal });
-    if (r.stopped) return { content: `The read of ${p} was stopped before it reached line ${Math.max(1, o.offset ?? 1)}.`, error: true };
-    if (r.past) { ctx.seen.set(p, st.mtimeMs); return { content: `${p} has ${r.total} lines; offset ${o.offset} is past the end.`, error: true }; }
-    return textPage(p, ctx, st.mtimeMs, r, { raw: o.raw, aim: o.aim, form: o.form, first: o.offset, total: r.total });
+    const scanned = await lineRange(p, { ...options, signal: ctx.signal });
+    if (scanned.stopped) return { content: `The read of ${p} was stopped before it reached line ${firstLine}.`, error: true };
+    r = scanned;
+  } else {
+    const { text } = decodeText(new Uint8Array(await f.arrayBuffer()));
+    if (!text) { ctx.seen.set(p, st.mtimeMs); return { content: `${p} exists but is empty.` }; }
+    r = numbered(text, options);
   }
-  const { text } = decodeText(new Uint8Array(await f.arrayBuffer()));
-  if (!text) { ctx.seen.set(p, st.mtimeMs); return { content: `${p} exists but is empty.` }; }
-  const r = numbered(text, { ...o, maxChars: o.large ? roomChars : READ_CHARS });
-  if (o.offset && o.offset > r.total) { ctx.seen.set(p, st.mtimeMs); return { content: `${p} has ${r.total} lines; offset ${o.offset} is past the end.`, error: true }; }
+  if (r.total !== undefined && firstLine > r.total) {
+    ctx.seen.set(p, st.mtimeMs);
+    return { content: `${p} has ${r.total} lines; offset ${firstLine} is past the end.`, error: true };
+  }
+  if (o.large && range && (r.partial || r.body.length > maxChars)) {
+    const advice = r.fittingLines ? `Try offset ${firstLine} and limit ${r.fittingLines}.` : "Even the first row exceeds that budget. Search for the text you need, or free some context.";
+    return { content: `The requested lines of ${p} exceed the remaining read budget (about ${maxChars} characters, including line numbers). ${advice}`, error: true };
+  }
   // (A read sized to the context left is a request for all of it: the file itself.)
-  return textPage(p, ctx, st.mtimeMs, r, { raw: o.large ? true : o.raw, aim: o.aim, form: o.form, first: o.offset, total: r.total });
+  return textPage(p, ctx, st.mtimeMs, r, { raw: o.large ? true : o.raw, aim: o.aim, form: o.form, first: firstLine, total: r.total });
 }
 
 function pageRange(spec: string, count: number): [number, number] | string {

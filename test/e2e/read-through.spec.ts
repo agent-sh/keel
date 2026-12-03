@@ -10,6 +10,34 @@ import { ask, HAIKU, SCRIPTED, shoot } from "./shots.ts";
 // and applied after it. The reader's request is booked to the session.
 const line = (n: number) => `export const v${n} = ${n}; // the value of line ${n}`;
 
+test("a model can read an exact range from a file larger than its context", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "needs a scripted request for a whole file and an exact follow-up range");
+  const parent = join(process.env.HOME!, ".cache/keel-work/bun/e2e-ws");
+  mkdirSync(parent, { recursive: true });
+  const ws = mkdtempSync(join(parent, "large-range-"));
+  try {
+    const file = join(ws, "report.txt");
+    writeFileSync(file, "before\nsection opens\nsection closes\n" + "remaining text\n".repeat(200_000));
+    const { session } = await (await request.post("/api/sessions", { data: { workspace: ws, model: HAIKU } })).json();
+    await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto" } });
+    await page.goto(`/s/${session.id}`);
+    const read = (range = {}) => ({ name: "Read", input: { file_path: file, allow_large: true, ...range } });
+    await page.getByTestId("composer").fill(ask("Read the whole report if it fits, then return lines 2 and 3.", `script:calls ${JSON.stringify([read(), read({ offset: 2, limit: 2 })])}`));
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("turn-end")).toBeVisible({ timeout: 90_000 });
+    const { events } = await (await request.get(`/api/sessions/${session.id}`)).json();
+    const results = events.filter((e: { kind: string }) => e.kind === "tool_result").flatMap((e: { data: { results: unknown[] } }) => e.data.results);
+    expect(results).toHaveLength(2);
+    expect(results[0]).toMatchObject({ is_error: true, content: expect.stringContaining("more than the context left can take") });
+    expect(results[1].is_error).toBeFalsy();
+    expect(results[1].content).toBe("2\tsection opens\n3\tsection closes");
+    await expect(page.getByTestId("assistant-text").last()).toContainText("section closes");
+    await shoot(page, "large-file-range");
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 test("Gemini follows the next-page instruction and keeps numeric notebook output", async ({ page, request }) => {
   const model = "scripted:gemini-stand-in";
   const { models } = await (await request.get("/api/models")).json();
