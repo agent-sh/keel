@@ -156,7 +156,9 @@ test("checkpoints and rewind", async ({ page, request }) => {
   await expect(confirm.getByTestId("rewind-list")).toContainText("deleted: not there before");
   await page.getByTestId("include-outside").check();
   writeFileSync(join(ws, "late.txt"), "late\n");
+  const applied = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/sessions/${session.id}/rewind` && r.request().method() === "POST" && r.request().postDataJSON()?.include_outside === true);
   await page.getByTestId("rewind-go").click();
+  expect((await applied).ok()).toBe(true);
   await expect(panel.getByTestId("rewind-done")).toContainText("Reverted");
   expect(readFileSync(join(ws, "keep.txt"), "utf8")).toBe("base\n");
   expect(readFileSync(join(ws, "late.txt"), "utf8")).toBe("late\n");

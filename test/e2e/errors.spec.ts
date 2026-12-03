@@ -377,7 +377,8 @@ test("a row offers the acts that fit its failure, and Fix this only where an age
 
     await page.setViewportSize({ width: 1920, height: 1040 });
     await page.goto("/");
-    // The keys the owner uses, counted: the panel, then the act.
+    // Option-letter combinations in the Mac composer enter text. Use the shortcut from the sidebar.
+    await page.getByTestId("errors-button").focus();
     await page.keyboard.press("Alt+r");
     const panel = page.getByTestId("errors-panel");
     const row = panel.getByTestId("error-row").filter({ hasText: "credit balance is too low" }).first();

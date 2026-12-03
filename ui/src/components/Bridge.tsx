@@ -35,7 +35,7 @@ import { sequenceAt } from "../lib/asks.ts";
 import { focusBox } from "../lib/utils.ts";
 import { askSuffix } from "../../../src/core/watch.ts";
 import { CARDED, useCardInView } from "../lib/card-view.ts";
-import { branchOf, lastLine, useNeedCount, useSessionState, useStateLabel, useWatch } from "../lib/watch.ts";
+import { branchOf, lastLine, useNeedCount, useSessionState, useStateLabel, useWatch, useWatches } from "../lib/watch.ts";
 import { COUNTERS, OFFLINE, STATE_WORD, asOf, backgroundOf, countWord, lastTold, stateLabel, stateWords } from "../../../src/core/state-words.ts";
 import { MachineSep, machineRuns, useWhere, whereStyle, whereWords } from "./Where.tsx";
 import { useFleet } from "../lib/fleet.ts";
@@ -620,7 +620,8 @@ function HeadNeed() {
 
 // Phone: the marks of the stations along the bottom; tap one to go there.
 function PhoneDock({ list, helm }: { list: Session[]; helm: string | null }) {
-  const { watches } = useLive();
+  // The selected pane can still show an archived session. Its mark belongs to this list too.
+  const watches = useWatches(list);
   const label = useStateLabel();
   const fresh = useUI((s) => s.route.name === "new");
   // The things that wait on the owner, in every session: the number the tab's title and the home headline show.
