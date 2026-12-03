@@ -26,6 +26,7 @@ test("copy what a session shows, also without the async clipboard", async ({ pag
   const clip = () => page.evaluate(() => navigator.clipboard.readText());
   const calls = page.getByTestId("tool-call");
   // (The calls are of the turn before the last message: its run is one line, opened here.)
+  await expect(page.getByTestId("work-fold").first()).toBeVisible();
   await openFolds(page);
   await expect(calls).toHaveCount(2);
 
@@ -119,11 +120,12 @@ test("a failed copy says so", async ({ page, request }) => {
   await expect(reply).not.toHaveAttribute("data-copied", /.*/);
   await expect(page.getByRole("tooltip")).toHaveText("Copy failed");
   await expect(page.getByRole("alert")).toHaveText("Copy failed: the browser refused the clipboard.");
+  await expect(reply).toBeFocused();
   await shoot(page, "copy-03-failed");
   // Recorded once, and the button goes back to Copy.
   await expect.poll(recorded).toBe(before + 1);
   // A second failure before the first one's time is up: its words stay their whole time.
-  await page.keyboard.press("Enter");
+  await reply.press("Enter");
   await expect.poll(recorded).toBe(before + 2);
   await page.waitForTimeout(2000);
   await expect(reply).toHaveAttribute("data-failed", "true");

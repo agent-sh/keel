@@ -76,7 +76,7 @@ test("a selection is quoted or commented, and a comment steers or queues like a 
   await expect(line).toHaveAttribute("placeholder", "Comment on the reply");
   await line.fill("Is this the order the code runs in? (queued)");
   await shoot(page, "selection-02-comment");
-  await line.press("Control+Shift+Enter");
+  await line.press("ControlOrMeta+Shift+Enter");
   await expect(bar).toHaveCount(0);
   await expect(page.getByTestId("queue-item")).toHaveCount(1);
   await expect(page.getByTestId("queue-item")).toContainText("queued");
@@ -110,8 +110,8 @@ test("a selection is quoted or commented, and a comment steers or queues like a 
   // A diff: the selection names the file and its lines.
   const turns = async () => (await events()).filter((e) => e.kind === "turn_end").length;
   const before = await turns();
-  const sed = "sed -i '5s/= 5;/= 50;/' src/limits.ts";
-  await box.fill(scriptBash(sed));
+  const edit = "sed '5s/= 5;/= 50;/' src/limits.ts > src/limits.tmp && mv src/limits.tmp src/limits.ts";
+  await box.fill(scriptBash(edit));
   await box.press("Enter");
   await expect.poll(turns, { timeout: 60_000 }).toBe(before + 1);
   await openPanel(page, "changes");
@@ -159,7 +159,7 @@ test("a selection is quoted or commented, and a comment steers or queues like a 
   await expect(bar).toHaveCount(0);
 
   // The shortcut sheet says when the keys work.
-  await page.keyboard.press("Control+/");
+  await page.keyboard.press("ControlOrMeta+/");
   const row = page.getByTestId("shortcuts").locator('[data-testid="shortcut-row"][data-keys="alt+q"]');
   await expect(row).toContainText("Quote the selection in the message box, with a selection");
   await expect(page.getByTestId("shortcuts").locator('[data-testid="shortcut-row"][data-keys="alt+c"]')).toContainText("with a selection");
