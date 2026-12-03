@@ -6,10 +6,16 @@
 // asked for: learn logs a line at info and one at error) and suggests who to
 // greet (completions).
 const echoName = process.argv.find((arg) => arg.startsWith("--echo-name="))?.slice("--echo-name=".length) ?? "echo";
-const tools: { name: string; description: string; annotations?: object; inputSchema: object }[] = [
+const tools: { name: string; description: string; annotations?: object; inputSchema: object; outputSchema?: object }[] = [
   { name: echoName, description: "Echo the given text back, prefixed with 'echo:'.", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } },
   { name: "add", description: "Add two numbers.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { a: { type: "number" }, b: { type: "number" } }, required: ["a", "b"] } },
 ];
+const observations = process.argv.includes("--observations");
+if (observations) tools.push({
+  name: "observations", description: "Return the station readings for a survey.", annotations: { readOnlyHint: true },
+  inputSchema: { type: "object", properties: { count: { type: "integer" } }, required: ["count"] },
+  outputSchema: { type: "object", properties: { rows: { type: "array" } }, required: ["rows"] },
+});
 if (process.argv.includes("--large-schema")) tools.push({ name: "large", description: "Large schema fixture", inputSchema: { type: "object", properties: { input: { type: "string", description: "field documentation ".repeat(2000) } } } });
 // --down-unless=FILE: it will not start while FILE is missing (a server that is down until the owner fixes it).
 const downUnless = process.argv.find((a) => a.startsWith("--down-unless="))?.slice(14);
@@ -55,6 +61,13 @@ function handle(m: any) {
       return reply({ tools });
     case "tools/call": {
       const a = m.params?.arguments ?? {};
+      if (observations && m.params?.name === "observations") {
+        const count = Math.max(0, Math.min(18000, Math.trunc(a.count)));
+        const rows = Array.from({ length: count }, (_, i) => ({
+          station: i + 1, note: i === Math.floor(count / 2) ? "field-note-cedar-482" : "Routine station observation. ".repeat(3),
+        }));
+        return reply({ structuredContent: { rows }, content: [] });
+      }
       if (m.params?.name === echoName && process.argv.includes("--echo-error")) return reply({ content: [{ type: "text", text: a.text }], isError: true });
       if (m.params?.name === echoName) return reply({ content: [{ type: "text", text: `echo: ${a.text}` }] });
       if (m.params?.name === "add") return reply({ content: [{ type: "text", text: String(Number(a.a) + Number(a.b)) }] });

@@ -19,6 +19,19 @@ const until = async (what: string, f: () => boolean, ms = 8000) => {
   throw new Error(`timed out: ${what}`);
 };
 
+test("a program respects a changed result, a failure, and the spill limit in UTF-8 bytes", async () => {
+  const c = ctx();
+  c.callTool = async (name, _input, id, _signal, onSpill) => {
+    onSpill!("visible preview", name === "Oversize" ? "界".repeat(350_000) : "original rows");
+    return { type: "tool_result", tool_use_id: id, content: name === "Changed" ? "hook replacement" : "visible preview", is_error: name === "Failed" };
+  };
+  const o = await runProgram(`
+    const calls = await Promise.allSettled([tools.Changed({}), tools.Failed({}), tools.Oversize({})]);
+    return calls.map(c => c.status === "fulfilled" ? c.value : c.reason.name + ": " + c.reason.message).join("\\n");
+  `, c, rec);
+  expect(o.returned).toBe("hook replacement\nToolError: visible preview\nvisible preview");
+});
+
 test("a program that went on in the background writes what it prints to the job's log as it prints", async () => {
   const o = await runProgram(`
     console.log("first");

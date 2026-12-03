@@ -11,6 +11,67 @@ async function openProgram(page: Page) {
   return row.getByTestId("code-calls");
 }
 
+test("Code Mode filters complete MCP surveys while the transcript keeps a preview", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses scripted native and compatibility profiles and a local survey MCP server");
+  const workspace = mkdtempSync(info.outputPath() + "-survey-");
+  const server = `survey${Date.now()}`, tool = `${server}__observations`;
+  const counts = [170, 2000];
+  try {
+    const added = await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--observations"] } });
+    expect(added.ok()).toBe(true);
+    for (const family of ["claude", "gpt", "gemini", "grok"]) {
+      const { session } = await (await request.post("/api/sessions", { data: { model: `scripted:${family}-stand-in`, workspace, title: `${family} station survey` } })).json();
+      const base = `/api/sessions/${session.id}`;
+      try {
+        await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+        await page.goto(`/s/${session.id}`);
+        const code = [
+          `const surveys = await Promise.all(${JSON.stringify(counts)}.map(count => tools[${JSON.stringify(tool)}]({count})));`,
+          'return surveys.map(text => { const {rows} = JSON.parse(text); const flagged = rows.find(r => r.note.startsWith("field-note")); return `survey-${rows.length} station ${flagged.station}`; }).join("\\n");',
+        ].join("\n");
+        const composer = page.getByTestId("composer");
+        await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+        await page.keyboard.press("Enter");
+        await endsAre(page, 1);
+        const { events } = await (await request.get(base)).json();
+        const result = events.find((e: any) => e.kind === "tool_result").data.results[0];
+        const { calls } = await (await request.get(`${base}/code-calls`)).json();
+        const fullSizes = calls.map((c: any) => {
+          const preview = c.result.content as string;
+          const path = savedAt(preview);
+          const full = path ? readFileSync(path, "utf8") : preview;
+          if (c.input.count === 2000) expect(preview).not.toContain("field-note-cedar-482");
+          expect(full).toContain("field-note-cedar-482");
+          return Buffer.byteLength(full);
+        });
+        console.log(`${family}: ${fullSizes.join(" + ")} saved bytes, ${Buffer.byteLength(result.content)} bytes in the program result, error ${!!result.is_error}.`);
+        expect(result.is_error, result.content).toBeFalsy();
+        expect(result.content).toBe("survey-170 station 86\nsurvey-2000 station 1001");
+        await composer.fill("script:find survey-2000 field-note-cedar-482");
+        await page.keyboard.press("Enter");
+        await endsAre(page, 2);
+        await expect(page.getByTestId("assistant-text").last()).toContainText(/survey-2000 station 1001\s+Not in the request\./);
+        if (family === "grok") await shoot(page, "code-mode-filtered-survey");
+        if (family === "claude") {
+          // Past the program's IPC limit the normal preview names the complete file.
+          const oversized = `const text = await tools[${JSON.stringify(tool)}]({count:12000}); return text.includes("chars cut; full output") ? "Survey saved" : "Survey received whole";`;
+          await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code: oversized } }])}`);
+          await page.keyboard.press("Enter");
+          await endsAre(page, 3);
+          await expect(page.getByTestId("assistant-text").last()).toContainText("Survey saved");
+          const last = (await (await request.get(`${base}/code-calls`)).json()).calls.find((c: any) => c.input.count === 12000);
+          const full = readFileSync(savedAt(last.result.content)!, "utf8");
+          expect(Buffer.byteLength(full)).toBeGreaterThan(1 << 20);
+          expect(JSON.parse(full).rows).toHaveLength(12000);
+        }
+      } finally { await request.delete(base); }
+    }
+  } finally {
+    await request.delete(`/api/mcp/servers/${server}`);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("a noisy Code Mode program delivers its return value within the session's output budget", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses a scripted model to inspect the tool result in its next turn");
   const workspace = mkdtempSync(info.outputPath() + "-readings-");

@@ -3979,23 +3979,23 @@ export class Engine {
       this.verdicts.set(none, "failed");
       return none;
     }
-    const nestedCall = (offered: Tool[], use: ToolUseBlock, signal?: AbortSignal, take?: (out: ToolOutput, input: any) => ToolOutput) => {
+    const nestedCall = (offered: Tool[], use: ToolUseBlock, { signal, programSpill }: Pick<ToolContext, "signal" | "programSpill">, take?: (out: ToolOutput, input: any) => ToolOutput) => {
       // Tracked under the call of the turn whose program made it (a drain asks what it waits on).
       const top = ctx.nestedIn ?? u.id;
       const key = `${ctx.sessionId}:${top}`;
       const mine = this.nested.get(key) ?? new Set<string>();
       this.nested.set(key, mine.add(use.id));
-      return this.runTool(session, offered, use, { ...ctx, nestedIn: top, mcpInputFile: undefined, ...(signal ? { signal } : {}) }, take)
+      return this.runTool(session, offered, use, { ...ctx, nestedIn: top, mcpInputFile: undefined, signal, programSpill }, take)
         .finally(() => { mine.delete(use.id); if (!mine.size && this.nested.get(key) === mine) this.nested.delete(key); });
     };
-    const callTool = (name: string, input: any, id: string, signal?: AbortSignal): Promise<ToolResultBlock> => {
+    const callTool: NonNullable<ToolContext["callTool"]> = (name, input, id, signal = ctx.signal, programSpill) => {
       // Nested calls have no question card of their own, and the program can
       // exit without awaiting its calls. Ask in a top-level call instead.
       if (tools.some((t) => t.name === name && t.asksOwner)) return Promise.resolve({
         type: "tool_result", tool_use_id: id, is_error: true,
         content: `${name} cannot wait for the owner inside run_code. Call it directly outside the program.`,
       });
-      return nestedCall(tools, { type: "tool_use", id, name, input }, signal);
+      return nestedCall(tools, { type: "tool_use", id, name, input }, { signal, programSpill });
     };
     // Resolve the file once, through the session's own Grok reader. The MCP
     // gate then binds the original call id to the exact arguments it reviewed.
@@ -4013,7 +4013,7 @@ export class Engine {
         let source = form.path;
         const readId = `${u.id}:input`;
         const readUse: ToolUseBlock = { type: "tool_use", name: reader.name, id: readId, input: { target_file: form.path } };
-        const read = await nestedCall([argumentReader(reader)], readUse, ctx.signal, (out, input) => {
+        const read = await nestedCall([argumentReader(reader)], readUse, { signal: ctx.signal }, (out, input) => {
           if (out.is_error) return out;
           if (typeof out.content !== "string") return { content: "MCP input must be a UTF-8 JSON file.", is_error: true };
           const parsed = fileInvocation(form, out.content);

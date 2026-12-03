@@ -62,6 +62,9 @@ export type ToolContext = {
   instructionEdit?: (path: string) => ((before: string, after: string) => void) | undefined;
   // Set on a call a program made (run_code): the id of the turn's call that runs the program.
   nestedIn?: string;
+  // Offers the program the concealed contents of this MCP call's spill. Its visible result
+  // stays a preview, and an error or a hook that changes that preview takes precedence.
+  programSpill?: (preview: string, full: string) => void;
   // Where the call stands in the model's reply: the reply's event and the call's index in it (set by the
   // engine). The calls are judged side by side; a card keeps this place so cards list in the model's order.
   reply?: { seq: number; index: number };
@@ -75,7 +78,7 @@ export type ToolContext = {
   // Set by the engine: runs another tool of the session as a call of its own
   // (gate, hooks, dispatch, under the id given), for a tool that calls tools (run_code).
   // `signal`: the call's own, for a program that went on past its turn (the turn's does not stop it).
-  callTool?: (name: string, input: any, id: string, signal?: AbortSignal) => Promise<ToolResultBlock>;
+  callTool?: (name: string, input: any, id: string, signal?: AbortSignal, programSpill?: ToolContext["programSpill"]) => Promise<ToolResultBlock>;
   // Set by the engine: whether the session's tool set offers this tool (a hint names only what the model has).
   offers?: (name: string) => boolean;
   // Set by the engine: long content read by the session's reader model with a

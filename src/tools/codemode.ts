@@ -183,17 +183,21 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         const c: CodeCall = { id: `${ctx.callId}~${n}`, parent: ctx.callId ?? "", seq: n, tool: String(m.tool), input: m.input ?? {}, started: Date.now() };
         timed(() => `run_code: storing a call of the program (${c.tool})`, () => rec.start(ctx.sessionId, c));
         let r: ToolResultBlock;
+        let saved: { preview: string; full: string } | undefined;
         if (c.tool === RUN_CODE) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "A program cannot start another program." };
         else if (!ctx.callTool) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "Tools cannot be called from here." };
         else {
-          r = await ctx.callTool(c.tool, c.input, c.id, signal).catch((e) => ({ type: "tool_result" as const, tool_use_id: c.id, is_error: true, content: `Tool failed: ${(e as Error).message}` }));
+          r = await ctx.callTool(c.tool, c.input, c.id, signal, (preview, full) => {
+            if (full.length <= KEPT && Buffer.byteLength(full) <= KEPT) saved = { preview, full };
+          }).catch((e) => ({ type: "tool_result" as const, tool_use_id: c.id, is_error: true, content: `Tool failed: ${(e as Error).message}` }));
         }
         c.result = r;
         c.ended = Date.now();
         timed(() => `run_code: storing a call's result (${c.tool})`, () => rec.end(ctx.sessionId, c));
         // A program that already ended reads no answers. (The message is written out on the loop: a long result is a stall
         // of its own, named by its size.)
-        const output = resultText(r);
+        // Only expand a preview produced by this call's spill writer that survived the hooks intact.
+        const output = saved && !r.is_error && r.content === saved.preview ? saved.full : resultText(r);
         timed(() => `run_code: sending a call's result to the program (${c.tool}, ${Math.round(output.length / 1024)} KB)`, () => { try { proc.send({ id: m.call, ok: !r.is_error, output }); } catch {} });
       })();
     },
@@ -295,12 +299,13 @@ export function render(o: Outcome): string {
 export function runCodeTool(rec: CodeRecorder): Tool {
   return {
     name: RUN_CODE,
-    urgent: "preserve-program-return",
+    urgent: "complete-mcp-program-input",
     description:
       "Run JavaScript (Bun) in the workspace with your other tools callable from it: `await tools.<name>(input)` (or `await tools.call(\"<name>\", input)`) takes the same input as a direct call of that tool, returns its text output, and throws `ToolError` when the call fails or is refused; a tool your tool search found is called by its listed name, `await tools[\"mcp__server__tool\"](arguments)`. " +
       "Each call goes through the same permissions as a direct call and is shown to the owner as its own call; the program itself is checked like a shell command of this session and runs in its sandbox. " +
       "The code is the body of an async function: `await` and `return` work at the top level; run independent calls together with `Promise.all`. " +
       "Only what the program prints (`console.log`), its command output, and the value it returns come back to you. Return your final answer: it is kept separately when logs fill up. The tool results it reads stay out of your context, so filter, count and summarize in code. " +
+      "Successful text-only MCP responses up to 1 MiB are available in full inside the program when Keel spills them; larger responses carry a preview and the saved path. " +
       "Use it to batch several calls into one step or to cut large results down; make single calls directly. " +
       "A program still running at its timeout (default 120000 ms, max 600000) goes on in the background instead of being killed: you get its ID and what it printed so far, " +
       "and its end wakes you with what it printed since and its value, so do not wait for it or run it again. Its calls still go through the same permissions.",

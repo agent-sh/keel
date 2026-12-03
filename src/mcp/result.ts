@@ -75,8 +75,11 @@ export async function toOutput(r: McpCallResult, ctx: ToolContext, label: string
   if (structured) texts.unshift(JSON.stringify(r.structuredContent));
   else if (!texts.length && r.structuredContent !== undefined) texts.push(JSON.stringify(r.structuredContent));
   const body = texts.join("\n");
-  const text = await spill(wrong ? `${wrong}${body ? `\nWhat it sent:\n${body}` : ""}` : body || (images.length ? "" : "(no output)"), ctx.spillDir, label);
   const is_error = r.isError || !!wrong || undefined;
+  const programSpill = !is_error && !images.length ? ctx.programSpill : undefined;
+  const budget = programSpill ? ctx.inline : undefined;
+  const text = await spill(wrong ? `${wrong}${body ? `\nWhat it sent:\n${body}` : ""}` : body || (images.length ? "" : "(no output)"),
+    ctx.spillDir, label, budget?.cap, budget?.head, programSpill);
   const shown = files.length ? { files } : undefined;
   if (!images.length) return { content: text, is_error, ...(shown ? { shown } : {}) };
   const blocks: (TextBlock | ImageBlock)[] = [...(text ? [{ type: "text" as const, text }] : []), ...images];
