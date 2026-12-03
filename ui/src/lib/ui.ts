@@ -20,6 +20,7 @@ export type ThemePref = "light" | "dark" | "system";
 type UIState = {
   route: Route;
   theme: ThemePref;
+  phoneLayout: boolean; // updated with sidebar when crossing the layout breakpoint
   sidebar: boolean; // desktop: the list is wanted (rail.ts says whether it fits); phone: the drawer is open
   peek: boolean; // desktop, no room for the list: it lays over the stations
   workbench: boolean; // a session is shown with the full workbench (the list, the panes, the dock); false is Focus (lib/focus.ts)
@@ -87,11 +88,13 @@ const pref = <T,>(k: string, d: T): T => {
   }
 };
 
-const isPhone = () => matchMedia(PHONE_QUERY).matches;
+const phoneQuery = matchMedia(PHONE_QUERY);
+const isPhone = () => phoneQuery.matches;
 
 let state: UIState = {
   route: parse(),
   theme: (localStorage.getItem("keel.theme") as ThemePref) || "system",
+  phoneLayout: isPhone(),
   sidebar: isPhone() ? false : pref("keel.list", true), // desktop: the list, unless it was folded by choice
   peek: false,
   workbench: pref("keel.workbench", false),
@@ -180,7 +183,7 @@ export function savePref(k: "enterSends" | "newWorkspace" | "sidebar" | "panel" 
 }
 
 // Crossing to phone width closes the drawer; back on a wide screen the owner's choice returns.
-matchMedia(PHONE_QUERY).addEventListener("change", (e) => setUI({ sidebar: e.matches ? false : pref("keel.list", true), peek: false }));
+phoneQuery.addEventListener("change", (e) => setUI({ phoneLayout: e.matches, sidebar: e.matches ? false : pref("keel.list", true), peek: false }));
 
 // Text size. The whole interface is set in rem, so one number on the root
 // scales it: type, spacing and controls together, with nothing left behind to clip.

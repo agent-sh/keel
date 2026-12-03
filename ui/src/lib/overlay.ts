@@ -20,7 +20,7 @@ export const modalOpen = (): boolean => [...document.querySelectorAll<HTMLElemen
 export const overlayOver = (el?: Element | null): boolean => {
   if (el?.closest(POPUP)) return false;
   if (modalOpen() || el?.closest("[inert]")) return true;
-  // The scrim is in the page whenever the list is wanted; it is drawn only while the list lies over the panes.
+  // The list draws a scrim while it lies over the panes.
   const scrim = document.querySelector(".k-scrim");
   return !!scrim && getComputedStyle(scrim).display !== "none" && !el?.closest(".k-rail-wrap");
 };

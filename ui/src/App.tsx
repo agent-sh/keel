@@ -112,7 +112,6 @@ export function App() {
   }, []);
   useEffect(() => { if (route.name !== "session") setBaseTitle(route.name === "settings" ? "Settings - Keel" : route.name === "customize" ? "Customize - Keel" : "Keel"); }, [route]);
 
-  const sidebar = useUI((s) => s.sidebar);
   const rail = useRail();
   const calm = useFocus();
   // A phone's Focus (lib/focus.ts): its own frame, said to the stylesheet as a mode of its own.
@@ -129,10 +128,10 @@ export function App() {
   // keys start in the drawer (on the session shown), Tab stays in it, and
   // Escape, like a tap beside it, closes it and nothing else, with the keys
   // back on what opened it. A popup the drawer opened keeps its own keys.
-  const drawer = phone() && sidebar;
+  const drawer = useUI((s) => s.phoneLayout && s.sidebar);
   // A phone draws the list when its drawer first opens and keeps it after; a wide window always draws it.
   const listSeen = useRef(false);
-  if (!phone() || sidebar) listSeen.current = true;
+  if (!phone() || drawer) listSeen.current = true;
   const listDrawn = listSeen.current;
   const wrap = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -234,8 +233,8 @@ export function App() {
           }}
         >
           {/* Desktop: the rail, folded or open. Phone: the open rail as a drawer. */}
-          <div ref={wrap} className="k-rail-wrap" data-drawer={sidebar || undefined} data-over={rail.over || undefined}>{listDrawn && <Suspense fallback={null}><Sidebar open={rail.list} /></Suspense>}</div>
-          {(rail.over || sidebar) && <div className="k-scrim" data-over={rail.over || undefined} onClick={() => (drawer ? closeDrawer() : toggleList(false))} aria-hidden="true" />}
+          <div ref={wrap} className="k-rail-wrap" data-drawer={drawer || undefined} data-over={rail.over || undefined}>{listDrawn && <Suspense fallback={null}><Sidebar open={rail.list} /></Suspense>}</div>
+          {(rail.over || drawer) && <div className="k-scrim" data-over={rail.over || undefined} onClick={() => (drawer ? closeDrawer() : toggleList(false))} aria-hidden="true" />}
           <div className="contents" inert={drawer} data-testid="under-drawer">
             {page ? (
               <main className="k-page"><Suspense fallback={null}>{(route.name === "settings" || route.name === "customize") && <Settings kind={route.name} section={route.section} />}{route.name === "project" && <ProjectPage id={route.id} />}</Suspense></main>

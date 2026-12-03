@@ -1371,7 +1371,8 @@ const SessionComposer = memo(function SessionComposer({
 
       <p role="status" className="sr-only" data-testid="saved-status">{said}</p>
       {(images.length > 0 || points.length > 0) && (
-        <div className="k-attachments k-scroll-more flex max-h-[9.25rem] min-h-[4.75rem] shrink-[99] flex-wrap gap-2 px-3 pt-3" data-testid="attachments">
+        <div className={cn("k-attachments k-scroll-more flex max-h-[9.25rem] shrink-[99] flex-wrap content-start items-start gap-2 px-3 pt-3",
+          points.length || images.some((a) => !a.file) ? "min-h-[4.75rem]" : "min-h-[3rem]")} data-testid="attachments">
           {/* What was pointed at: its name, where it is written and its size, with its picture. The whole note is its tip. */}
           {points.map((p) => {
             const a = images.find((x) => x.id === p.image);
@@ -1390,18 +1391,21 @@ const SessionComposer = memo(function SessionComposer({
             );
           })}
           {images.filter((a) => !points.some((p) => p.image === a.id)).map((a) => (
-            <div key={a.id} className="group/att relative size-16 overflow-hidden rounded-md border border-line bg-sunken animate-pop" title={`${a.name}, ${fmtSize(a.bytes)}`}>
+            <div key={a.id} className={cn("group/att relative rounded-md border border-line bg-sunken animate-pop",
+              a.file ? "flex min-h-9 max-w-[min(100%,22rem)] items-center gap-1 py-0.5 pl-2 pr-1" : "size-16 overflow-hidden")} title={`${a.name}, ${fmtSize(a.bytes)}`}>
               {a.file ? (
-                <div className="flex size-full flex-col items-center justify-center gap-0.5 px-1 text-center" data-testid="attached-file">
-                  <FileText className="size-5 text-muted" />
-                  <span className="w-full truncate text-micro text-muted">{a.name}</span>
+                <div className="flex min-w-0 items-center gap-2" data-testid="attached-file">
+                  <FileText aria-hidden className="size-4 shrink-0 text-muted" />
+                  <bdi className="min-w-0 whitespace-pre-wrap wrap-anywhere text-ui text-fg">{a.name}</bdi>
                 </div>
               ) : <img src={a.url} alt={a.name} className="size-full object-cover" />}
               <button
                 type="button"
                 aria-label={`Remove ${a.name}`}
                 onClick={() => removeFile(a)}
-                className="absolute right-1 top-1 grid size-5 place-items-center rounded-full bg-fg/75 text-bg opacity-0 transition-opacity group-hover/att:opacity-100 focus-visible:opacity-100 max-sm:opacity-100"
+                className={cn("grid shrink-0 place-items-center",
+                  a.file ? "size-7 rounded-md text-muted hover:bg-hover hover:text-fg focus-visible:text-fg"
+                    : "absolute right-1 top-1 size-5 rounded-full bg-fg/75 text-bg opacity-0 transition-opacity group-hover/att:opacity-100 focus-visible:opacity-100 max-sm:opacity-100")}
               >
                 <X className="size-3" strokeWidth={2.5} />
               </button>

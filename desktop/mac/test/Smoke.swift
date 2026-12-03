@@ -146,14 +146,14 @@ import WebKit
     guard let files = detached().first(where: { $0 !== session }) else { throw failure("Missing Files panel for daemon recovery") }
     _ = try await session.evaluateJavaScript("""
       const transfer = new DataTransfer();
-      transfer.items.add(new File(['native draft contents'], 'native-note.txt', {type:'text/plain'}));
+      transfer.items.add(new File(['native draft contents'], 'design-review-approved.txt', {type:'text/plain'}));
       const transcript = document.querySelector('[data-testid=transcript]');
       transcript.dispatchEvent(new DragEvent('drop', {dataTransfer:transfer, bubbles:true, cancelable:true}));
       """)
     try await wait("the file saved in the session draft") {
         try await session.callAsyncJavaScript("""
           const draft = await (await fetch('/api/sessions/' + id + '/draft')).json();
-          return draft.uploads.some(f => f.name === 'native-note.txt');
+          return draft.uploads.some(f => f.name === 'design-review-approved.txt');
           """, arguments: ["id": id], in: nil, contentWorld: .page) as? Bool == true
     }
     guard let before = try await session.callAsyncJavaScript("""
@@ -181,10 +181,13 @@ import WebKit
     }
     _ = try await session.evaluateJavaScript("window.keelSessionBeforeReload = true")
     session.reload()
-    try await wait("the unsent file and text after a workbench reload") {
+    try await wait("the unsent text and the readable file name after a workbench reload") {
         (try? await session.evaluateJavaScript("""
-          !window.keelSessionBeforeReload && document.querySelector('[data-testid=composer]')?.value === 'Still typing' &&
-          document.querySelector('[data-testid=attached-file]')?.textContent.includes('native-note.txt')
+          (() => {
+            const name = document.querySelector('[data-testid=attached-file] bdi');
+            return !window.keelSessionBeforeReload && document.querySelector('[data-testid=composer]')?.value === 'Still typing' &&
+              name?.textContent === 'design-review-approved.txt' && name.clientWidth > 0 && name.scrollWidth <= name.clientWidth + 1;
+          })()
           """)) as? Bool == true
     }
     print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, panel docking, daemon recovery and draft restoration")

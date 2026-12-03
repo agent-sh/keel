@@ -932,7 +932,7 @@ test("settings fold the session list at a narrow window and give it back", async
     expect(body.width, "room for the page (the window less the marks and the sections rail)").toBeGreaterThanOrEqual(1366 - 64 - 255 - 4);
     await shoot(page, "layout-17-settings-list-folded-1366");
     // A peek lays the list over; it writes no choice of the owner's.
-    await page.keyboard.press("Control+b");
+    await page.keyboard.press("ControlOrMeta+b");
     await expect(side).toHaveAttribute("data-over", "true");
     await page.keyboard.press("Escape");
     expect(await page.evaluate(() => localStorage.getItem("keel.list"))).toBe("true");

@@ -6,6 +6,43 @@ import { crc32, deflateSync } from "node:zlib";
 import { ask, boxTools, closeBoxTools, HAIKU, shoot, tabInto } from "./shots.ts";
 import { open as openPanes, pane, scripted } from "./answering.ts";
 
+test("file names stay readable before sending from a narrow composer", async ({ page, request }) => {
+  await scripted(request);
+  const { session } = await (await request.post("/api/sessions", { data: { title: "Review attachments", model: "scripted:stand-in" } })).json();
+  try {
+    await page.goto(`/s/${session.id}`);
+    const names = ["design-review-draft.txt", "design-review-approved.txt", "architecture-review-2026-12-03-lighting-materials-and-floor-plans-原本📄.tar.gz"];
+    await page.getByTestId("attach-input").setInputFiles(names.map((name) => ({
+      name, mimeType: "text/plain", buffer: Buffer.from(name),
+    })));
+    const tray = page.getByTestId("attachments");
+    const files = tray.getByTestId("attached-file");
+    await expect(files).toHaveText(names);
+    for (const width of [1920, 620, 390]) {
+      await page.setViewportSize({ width, height: width === 1920 ? 1040 : 844 });
+      for (const name of names) {
+        const label = files.getByText(name, { exact: true });
+        await expect.poll(() => label.evaluate((el) => el.scrollWidth - el.clientWidth), name).toBeLessThanOrEqual(1);
+        const remove = tray.getByRole("button", { name: `Remove ${name}`, exact: true });
+        const text = (await label.boundingBox())!;
+        const action = (await remove.boundingBox())!;
+        expect(text.x + text.width, name).toBeLessThanOrEqual(action.x + 1);
+      }
+      expect(await tray.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await tray.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      const last = (await files.last().boundingBox())!;
+      const visible = (await tray.boundingBox())!;
+      expect(last.y + last.height).toBeLessThanOrEqual(visible.y + visible.height + 1);
+      await tray.evaluate((el) => { el.scrollTop = 0; });
+    }
+    await shoot(page, "attach-readable-names");
+    const remove = tray.getByRole("button", { name: `Remove ${names[0]}`, exact: true });
+    await remove.focus();
+    await page.keyboard.press("Enter");
+    await expect(files).toHaveText(names.slice(1));
+  } finally { await request.delete(`/api/sessions/${session.id}`); }
+});
+
 test("files dropped on a transcript stay in that pane's draft", async ({ page, request }) => {
   await scripted(request);
   const ids: string[] = [];
@@ -282,6 +319,12 @@ test("mixed attachments keep their order and need no caption", async ({ page, re
   await expect.poll(above).not.toBe(ringed);
   await preview.focus();
   await expect.poll(above).toBe(ringed);
+  // Narrowing a desktop window hides the session list. The keys stay with the image.
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 620, height: desktop.height });
+  await expect(page.getByTestId("show-sidebar")).toBeVisible();
+  await expect(preview).toBeFocused();
+  await page.setViewportSize(desktop);
   await shoot(page, "attach-06-image-larger-by-keyboard");
   await page.keyboard.press("Space");
   await expect(preview).toHaveAttribute("aria-expanded", "false");
