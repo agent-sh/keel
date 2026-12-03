@@ -40,20 +40,18 @@ export const providersRoutes: RouteModule = ({ providers, store }) => {
     // says so and reads again). The windows wait on no unread key either.
     const keys_read = await providers.looked(LOOK_WAIT_MS);
     await providers.plugins.freshen();
-    const models = providers.current();
-    const count = new Map<string, number>();
-    for (const m of models) count.set(m.provider, (count.get(m.provider) ?? 0) + 1);
+    const windows = await providers.windows();
     return {
       keys_read,
       providers: providers.statuses().map((s) => {
         const l = providers.listing(s.id);
-        return { ...s, listing: { state: l.state, fetched_ms: l.fetched, error: l.error, models: count.get(s.id) ?? 0 }, problem: providers.problem(s.id), routes: providers.routeProblems(s.id) };
+        return { ...s, listing: { state: l.state, fetched_ms: l.fetched, error: l.error, models: s.available ? l.models.length : 0 }, problem: providers.problem(s.id), routes: providers.routeProblems(s.id) };
       }),
       plugins: providers.plugins.summary(),
       plugins_file: providers.plugins.file,
       plugins_error: providers.plugins.error,
       choices: providers.choices(),
-      windows: await providers.windows(),
+      windows,
     };
   };
 

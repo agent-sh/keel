@@ -378,7 +378,10 @@ export class Providers {
   // "available" may yet be that benefit of the doubt.
   looked(withinMs?: number): Promise<boolean> {
     const all = Promise.all(this.all().map((p) => p.look?.())).then(() => true);
-    return withinMs === undefined ? all : Promise.race([all, Bun.sleep(withinMs).then(() => false)]);
+    if (withinMs === undefined) return all;
+    let timer: ReturnType<typeof setTimeout>;
+    const expired = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), withinMs); });
+    return Promise.race([all, expired]).finally(() => clearTimeout(timer));
   }
 
   // Asks every available provider (or the one named) for its listing again.
