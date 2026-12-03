@@ -289,7 +289,14 @@ export function flush(sessionId: string) {
       // (what shows it finds it there, whatever a report quotes).
       current.sort((a, b) => Number(a.meta.kind === "failures") - Number(b.meta.kind === "failures"));
       const kinds = [...new Set(current.map((p) => p.meta.kind))];
-      const meta = current.length === 1 ? current[0]!.meta : { kind: kinds.length === 1 ? kinds[0] : "wake", parts: current.map((p) => p.meta) };
+      const meta = current.length === 1 ? current[0]!.meta : {
+        kind: kinds.length === 1 ? kinds[0] : "wake", parts: current.map((p) => p.meta),
+        // The transcript can separate each job's output even when it quotes another notice.
+        // Line counts survive changes in the length of redacted values. Only the joined text goes to the model.
+        ...(current.some(p => p.meta.kind === "harness" && typeof p.meta.job === "string") && {
+          part_lines: current.map(p => p.text.split("\n").length),
+        }),
+      };
       // The prompt and what sending it settles (a wake no longer owed, a
       // report handed over, a run started) are one write: a daemon killed
       // here has stored both or neither, so the next one sends nothing twice.

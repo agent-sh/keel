@@ -183,9 +183,61 @@ const jobEnded = (text: string): string | undefined => {
   return m ? `${m[2]} · ${m[1]!.replace(/^`|`$/g, "")}` : undefined;
 };
 
+// Older batches have only the ordered job IDs. Split them only when each ID has one matching header.
+// Output that quotes a second matching header stays together, so it cannot be attributed to the wrong job.
+function legacyJobTexts(text: string, parts: Record<string, any>[]) {
+  const ids = new Set(parts.map(p => p.job));
+  const headers = [...text.matchAll(/(^|\n\n)\[harness\] (?:Your background (?:command|program) |The command you were running when the daemon restarted has ended, after )[^\n]*? \(ID (b[a-z0-9]+)\) /g)]
+    .filter(m => ids.has(m[2]));
+  if (headers.length !== parts.length || headers[0]?.index !== 0 || headers.some((m, i) => m[2] !== parts[i]!.job)) return;
+  return headers.map((m, i) => text.slice(m.index! + m[1]!.length, headers[i + 1]?.index));
+}
+
+function indexedTexts(text: string, counts: unknown, parts: number) {
+  if (!Array.isArray(counts) || counts.length !== parts || !counts.every(n => Number.isSafeInteger(n) && n > 0)) return;
+  const lines = text.split("\n");
+  if (counts.reduce((a, b) => a + b, parts - 1) !== lines.length) return;
+  const texts: string[] = [];
+  let start = 0;
+  for (const n of counts) {
+    if (start > 0 && lines[start - 1] !== "") return;
+    texts.push(lines.slice(start, start + n).join("\n"));
+    start += n + 1;
+  }
+  return texts;
+}
+
+function groupedJobInputs(data: StoredEvent["data"]) {
+  const parts = data.parts as Record<string, any>[] | undefined;
+  const isJob = (p: Record<string, any>) => p.kind === "harness" && typeof p.job === "string";
+  if (!Array.isArray(parts) || parts.length < 2 || !parts.some(isJob) || typeof data.text !== "string") return;
+  const texts = indexedTexts(data.text, data.part_lines, parts.length) ?? (parts.every(isJob) ? legacyJobTexts(data.text, parts) : undefined);
+  if (!texts) return;
+  const inputs: Record<string, any>[] = [];
+  for (let i = 0; i < parts.length;) {
+    const first = i;
+    i++;
+    // Other notices that came together keep their group (two reports may be about different tasks of one agent).
+    if (!isJob(parts[first]!)) {
+      while (i < parts.length && !isJob(parts[i]!)) i++;
+    }
+    if (i === first + 1) inputs.push({ ...parts[first], text: texts[first] });
+    else {
+      const group = parts.slice(first, i);
+      inputs.push({ kind: group.every(p => p.kind === group[0]!.kind) ? group[0]!.kind : "wake", parts: group, text: texts.slice(first, i).join("\n\n") });
+    }
+  }
+  return inputs;
+}
+
 // A message the harness put in the conversation: an agent's report, a wake, a
 // loop run, a task. Shown as what it is, never as the owner's words.
 export function InputNotice({ e }: { e: StoredEvent }) {
+  const inputs = useMemo(() => groupedJobInputs(e.data), [e.data]);
+  return inputs ? <div className="flex flex-col gap-2">{inputs.map((data, i) => <Notice key={data.job ?? i} e={{ ...e, data }} />)}</div> : <Notice e={e} />;
+}
+
+function Notice({ e }: { e: StoredEvent }) {
   const kind = e.data.kind as string;
   const text = String(e.data.text ?? "");
   const sessions = useStore((s) => s.sessions);

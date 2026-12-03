@@ -313,28 +313,47 @@ import WebKit
     try await wait("all the saved program output on disk") { (try? Data(contentsOf: resultURL)) == expected }
     let release = workspace.appendingPathComponent("finish-station-check")
     _ = try await session.callAsyncJavaScript("""
-      const code = `while (!await Bun.file(${JSON.stringify(gate)}).exists()) await Bun.sleep(100); console.log("Checking station\\\\n".repeat(4000)); throw Error("Station unavailable");`;
+      const wait = `while (!await Bun.file(${JSON.stringify(gate)}).exists()) await Bun.sleep(20);`;
+      const calls = [
+        `// West station\\n${wait}\\nconsole.log("Checking station\\\\n".repeat(4000)); throw Error("Station unavailable");`,
+        `// East station\\n${wait}\\nreturn "East station ready.";`
+      ].map(code => ({name:'run_code', input:{code, timeout:1000}}));
       const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code', input:{code, timeout:1000}}])})});
+        body:JSON.stringify({text:'script:calls ' + JSON.stringify(calls)})});
       if (!response.ok) throw Error(await response.text());
       """, arguments: ["id": id, "gate": release.path], in: nil, contentWorld: .page)
-    func backgroundState() async throws -> String? {
+    func backgroundStates() async throws -> [String]? {
         try await session.evaluateJavaScript("""
-          document.querySelector('[data-testid=work-fold][aria-expanded=false]')?.click();
-          document.querySelector('[data-testid=code-job-state]')?.textContent ?? ''
-          """) as? String
+          document.querySelectorAll('[data-testid=work-fold][aria-expanded=false]').forEach(el => el.click());
+          Array.from(document.querySelectorAll('[data-testid=code-job-state]'), el => el.textContent).sort()
+          """) as? [String]
     }
-    try await wait("the program to report running in the background") { try await backgroundState() == "running in background" }
+    try await wait("both station programs running in the background") {
+        try await backgroundStates() == ["running in background", "running in background"]
+    }
+    try await wait("the station turn to finish before releasing the programs") {
+        try await session.callAsyncJavaScript("""
+          const {events} = await (await fetch('/api/sessions/' + id)).json();
+          return events.at(-1)?.kind === 'turn_end';
+          """, arguments: ["id": id], in: nil, contentWorld: .page) as? Bool == true
+    }
     try Data().write(to: release)
-    try await wait("the background failure in the native transcript") { try await backgroundState() == "failed in background" }
-    try await wait("the failure at the end of the background program’s completion") {
+    try await wait("the separate background outcomes in the native transcript") {
+        try await backgroundStates() == ["failed in background", "finished in background"]
+    }
+    try await wait("both background results under the same native transcript input") {
         try await session.evaluateJavaScript("""
           (() => {
-            const row = document.querySelector('[data-testid=job-notice]');
-            const button = row?.querySelector('button');
-            if (!button?.textContent.includes('Background program ended')) return false;
-            if (button.getAttribute('aria-expanded') === 'false') button.click();
-            const output = row.querySelector('[data-testid=code-completion]');
+            const rows = Array.from(document.querySelectorAll('[data-testid=job-notice]'));
+            if (rows.length !== 2 || rows[0].parentElement !== rows[1].parentElement) return false;
+            for (const row of rows) {
+              const button = row.querySelector('button');
+              if (!button?.textContent.includes('Background program ended')) return false;
+              if (button.getAttribute('aria-expanded') === 'false') button.click();
+            }
+            const result = station => rows.find(r => r.querySelector('button').textContent.includes(station))?.querySelector('[data-testid=code-completion]');
+            if (result('East station')?.textContent !== 'East station ready.') return false;
+            const output = result('West station');
             return !!output?.textContent.endsWith('Error: Station unavailable') && output.clientHeight > 0
               && output.scrollTop > 0 && output.scrollHeight - output.clientHeight - output.scrollTop <= 1;
           })()

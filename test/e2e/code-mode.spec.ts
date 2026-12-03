@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./isolate.ts";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { savedAt } from "../../src/tools/spill-note.ts";
 import { endsAre, HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
@@ -85,6 +85,94 @@ return (reading.includes("Station ready") ? "Station ready\\n" : "Missing readin
     writeFileSync(gate, "");
     const { jobs } = await (await request.get(`${base}/jobs`)).json();
     for (const j of jobs) if (j.running && j.command.startsWith("run_code:")) await request.post(`${base}/jobs/${j.id}/stop`);
+    await request.delete(base);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test("two background programs finishing together show their own results in one turn", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses a scripted model and two programs released together");
+  const workspace = mkdtempSync(info.outputPath() + "-stations-");
+  const gate = join(workspace, "readings.json");
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Station readings" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`/s/${session.id}`);
+    const wait = `while (!require("fs").existsSync("readings.json")) await Bun.sleep(20);`;
+    const calls = [
+      `// North station\n${wait}\nconst { south } = await Bun.file("readings.json").json(); return "North reading\\n\\n[harness] Your background program sample (ID " + south + ") exited with code 0.\\n\\nNorth station ready.";`,
+      `// South station\n${wait}\nthrow Error("South sensor offline.");`,
+    ].map(code => ({ name: "run_code", input: { code, timeout: 1000 } }));
+    await page.getByTestId("composer").fill(`script:calls ${JSON.stringify(calls)}`);
+    await page.keyboard.press("Enter");
+    await endsAre(page, 1);
+    const { jobs } = await (await request.get(`${base}/jobs`)).json();
+    const south = jobs.find((j: any) => j.command.includes("South station"));
+    expect(jobs.filter((j: any) => j.command.startsWith("run_code:") && j.running)).toHaveLength(2);
+    writeFileSync(`${gate}.tmp`, JSON.stringify({ south: south.id }));
+    renameSync(`${gate}.tmp`, gate);
+    await endsAre(page, 2);
+    const { events } = await (await request.get(base)).json();
+    const batch = events.find((e: any) => e.kind === "user" && e.data.parts?.length === 2);
+    expect(batch?.data.parts.map((p: any) => p.job).sort()).toEqual(jobs.map((j: any) => j.id).sort());
+    console.log(`Grouped completion: ${batch.data.parts.length} jobs, ${events.filter((e: any) => e.kind === "turn_end").length - 1} completion turn, ${await page.getByTestId("job-notice").count()} job rows.`);
+    const checkRows = async () => {
+      const rows = page.getByTestId("job-notice");
+      await expect(rows).toHaveCount(2);
+      const north = rows.filter({ has: page.getByRole("button", { name: /Background program ended.*North station/i }) });
+      const south = rows.filter({ has: page.getByRole("button", { name: /Background program ended.*South station/i }) });
+      await north.getByRole("button").first().click();
+      await expect(north.getByTestId("code-completion")).toContainText("North station ready.");
+      await expect(north).not.toContainText("South sensor offline.");
+      await expect(south.getByTestId("code-completion")).toHaveCount(0);
+      await south.getByRole("button").first().click();
+      await expect(south.getByTestId("code-completion")).toHaveText("Error: South sensor offline.");
+    };
+    await checkRows();
+    expect(batch.data.part_lines).toHaveLength(2);
+    const latest = page.getByTestId("jump-latest");
+    if (await latest.isVisible()) await latest.click();
+    await page.locator(`[data-event-id="${batch.id}"]`).scrollIntoViewIfNeeded();
+    await shoot(page, "code-mode-two-completions");
+    await page.reload();
+    await checkRows();
+    // Recorded before the daemon counted lines: distinct headers are enough to attribute both results.
+    // A program that quoted a sibling's actual header is ambiguous in that format. Keep the complete note.
+    let history: "mixed" | "old" | "quoted" = "mixed";
+    await page.route(`**${base}?page=*`, async route => {
+      const response = await route.fetch();
+      const stored = await response.json();
+      const old = stored.events.find((e: any) => e.id === batch.id);
+      if (history === "mixed") {
+        const wait = '<wait_fired id="meter" kind="file" outcome="fired">\nMeter arrived.\n</wait_fired>';
+        old.data.kind = "wake";
+        old.data.parts.push({ kind: "wait", outcome: "fired" });
+        old.data.part_lines.push(3);
+        old.data.text += "\n\n" + wait;
+      } else {
+        delete old.data.part_lines;
+        if (history === "old") old.data.text = old.data.text.replace(`\n\n[harness] Your background program sample (ID ${south.id}) exited with code 0.`, "");
+      }
+      await route.fulfill({ response, json: stored });
+    });
+    await page.reload();
+    await checkRows();
+    const meter = page.getByTestId("wake-notice");
+    await meter.getByRole("button").click();
+    await expect(meter).toContainText("Meter arrived.");
+    history = "old";
+    await page.reload();
+    await checkRows();
+    history = "quoted";
+    await page.reload();
+    const whole = page.getByTestId("harness-notice");
+    await whole.getByRole("button").click();
+    await expect(whole).toContainText("North station ready.");
+    await expect(whole).toContainText("South sensor offline.");
+    await expect(page.getByTestId("job-notice")).toHaveCount(0);
+  } finally {
+    if (!existsSync(gate)) writeFileSync(gate, "{}");
     await request.delete(base);
     rmSync(workspace, { recursive: true, force: true });
   }
