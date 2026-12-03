@@ -5,9 +5,12 @@ import { Popover } from "@base-ui/react/popover";
 import { ArrowUp, ArrowUpCircle, ArrowUpToLine, Check, ChevronDown, CornerDownRight, Gauge, GitBranch, Image as ImageIcon, Layers, ListPlus, Pencil, Play, RotateCcw, Send, Undo2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, memo } from "react";
 import { branchLine } from "../lib/rows.ts";
-import { COMPACT_SHARE, contextTokens, setRatio } from "../../../src/engine/compact.ts";
+import { COMPACT_SHARE, contextTokens, messagesBytes, bytesPerToken, setRatio } from "../../../src/engine/compact.ts";
+import { withoutImages } from "../../../src/engine/images.ts";
+import type { ModelInfo } from "../../../src/providers/types.ts";
+import { toBlock, type Attachment } from "../lib/images.ts";
 import { decision, decisionBlocks, nextBlocked } from "../../../src/engine/queue-first.ts";
-import type { QueueItem } from "../../../src/core/types.ts";
+import type { QueueItem, UserBlock } from "../../../src/core/types.ts";
 import { bodyOf } from "../../../src/mcp/channel-text.ts";
 import { isLive, useAuto } from "../lib/automation.ts";
 import { heldWords } from "../../../src/core/state-words.ts";
@@ -240,15 +243,47 @@ const ZONE: Record<string, string> = {
   conversation: "Conversation", tool_results: "Tool results", tool_calls: "Tool calls", thinking: "Thinking", summary: "Summary",
 };
 
+type ComposerDraft = { text: string; images: Attachment[] };
+
+function DraftEstimate({ draft, modelId, model, info }: { draft: ComposerDraft; modelId: string; model?: ModelInfo; info: ContextInfo }) {
+  const { added, pdfs } = useMemo(() => {
+    const blocks = draft.images.map(toBlock);
+    const known: UserBlock[] = blocks.filter((b) => !(b.type === "attachment" && b.media_type === "application/pdf" && model?.pdf));
+    const pdfs = blocks.length - known.length;
+    const text = draft.text.trim();
+    if (text) known.push({ type: "text", text });
+    const messages = [{ role: "user" as const, content: known }];
+    const carried = model?.images === false ? withoutImages(messages, model.name) : messages;
+    const added = Math.ceil(messagesBytes(carried, modelId) / bytesPerToken(modelId));
+    return { added, pdfs };
+  }, [draft, modelId, model, info.bytes_per_token]);
+  const total = (info.parts?.total_tokens ?? info.context_used_tokens) + added;
+  const over = info.compacts_at_tokens > 0 && total >= info.compacts_at_tokens;
+  return (
+    <div className="mt-2 rounded-md bg-sunken px-2.5 py-2 text-caption tabular-nums" data-testid="context-draft">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="font-medium text-fg">Unsent draft</span>
+        <span className="text-fg" title={added ? `Estimated draft size in tokens: ${added.toLocaleString()}` : undefined}>{added ? `+~${fmtTokens(added)} tokens` : "Size unknown"}</span>
+      </div>
+      <p className={cn("mt-0.5", over ? "text-warn" : "text-muted")}>
+        {added > 0 && `~${fmtTokens(total)} tokens with this draft. `}
+        {over && "This reaches the compaction threshold. "}
+        {pdfs > 0 && "PDF contents are excluded from the estimate."}
+      </p>
+    </div>
+  );
+}
+
 // Tokens the next request carries against the model's listed window.
 // `above`: shown only once the context is that full (a phone's resting box keeps it out of the way until it matters).
-export const ContextMeter = memo(function ContextMeter({ sessionId, above }: { sessionId: string; above?: number }) {
+export const ContextMeter = memo(function ContextMeter({ sessionId, above, draft }: { sessionId: string; above?: number; draft?: React.RefObject<ComposerDraft> }) {
   const all = useStore((s) => s.events[sessionId]);
   const session = useStore((s) => s.sessions[sessionId]);
   const models = useStore((s) => s.models);
   const [info, setInfo] = useState<ContextInfo | null>(null);
   const [open, setOpen] = useState(false);
-  useEffect(() => setInfo(null), [sessionId]);
+  const [preview, setPreview] = useState<ComposerDraft | null>(null);
+  useEffect(() => setInfo(null), [sessionId, session?.model]);
   const [focus, setFocus] = useState("");
   const [busy, setBusy] = useState<"" | "compact" | "clear" | "build">("");
   const [build, setBuild] = useState<BuildState | null>(null);
@@ -290,7 +325,10 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above }: { s
       setBuild(b);
     });
   };
-  useEffect(() => { if (open) reload().catch(reportError); }, [open, session?.head]);
+  useEffect(() => {
+    if (open) reload().catch(reportError);
+    return () => { seq.current++; };
+  }, [open, sessionId, session?.head, session?.model]);
   if (!session) return null;
   // No model row (the listing lacks it): counts and actions stay, without a share.
   const share = window_ ? Math.min(1, used / window_) : 0;
@@ -321,7 +359,10 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above }: { s
   };
   if (above !== undefined && fill < above && !open) return null;
   return (
-    <Popover.Root onOpenChange={setOpen}>
+    <Popover.Root onOpenChange={(next) => {
+      setOpen(next);
+      setPreview(next && draft ? { ...draft.current } : null);
+    }}>
       <Popover.Trigger
         data-testid="context-meter"
         title={`${usedText} in context; ${windowText}`}
@@ -342,6 +383,9 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above }: { s
             <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-sunken">
               <div className={cn("h-full rounded-full", fill >= COMPACT_SHARE ? "bg-danger" : fill >= 0.6 ? "bg-warn" : "bg-accent")} style={{ width: `${Math.max(1, share * 100)}%` }} />
             </div>
+            {preview && info && (preview.text.trim() || preview.images.length > 0) && (
+              <DraftEstimate draft={preview} modelId={session.model} model={model} info={info} />
+            )}
             {info?.parts && <ContextPartsView parts={info.parts} estimated={info.estimated_tokens} measured={info.measured_tokens} />}
             {info && !info.parts && (
               <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-caption tabular-nums">

@@ -1453,7 +1453,7 @@ const SessionComposer = memo(function SessionComposer({
         className={cn("block max-h-[40vh] w-full resize-none bg-transparent px-4 pt-2.5 text-base leading-normal outline-none max-md:text-read placeholder:text-faint max-md:pt-3 max-md:leading-relaxed", rest ? "k-rest-text pb-3 pr-2" : "pb-0.5 max-md:pb-2")}
       />
       {/* At rest a context that is nearly full still shows its ring: it is the one tool that warns. */}
-      {rest && sid && <span className="k-rest-ring absolute right-11 top-1/2 -translate-y-1/2" data-testid="rest-meter"><ContextMeter sessionId={sid} above={REST_RING} /></span>}
+      {rest && sid && <span className="k-rest-ring absolute right-11 top-1/2 -translate-y-1/2" data-testid="rest-meter"><ContextMeter sessionId={sid} above={REST_RING} draft={draft} /></span>}
       {/* At rest the tools are one tap away without raising the keyboard. */}
       {rest && (
         <button type="button" data-testid="composer-open" aria-label="Show the model and tools" onClick={() => setTapped(true)}
@@ -1484,7 +1484,7 @@ const SessionComposer = memo(function SessionComposer({
                     {sid && <Pickers.Speed sessionId={sid} />}
                     {sid && <Pickers.Fallback sessionId={sid} />}
                     {model && <Pickers.Limit model={model} />}
-                    {sid && <Pickers.Meter sessionId={sid} />}
+                    {sid && <Pickers.Meter sessionId={sid} draft={draft} />}
                     {/* The page as a picker (lib/point.ts): the row closes the popup and the next click names an element. */}
                     {!phoneLine && (
                       <Popover.Close data-testid="point" className="k-point-ask" title="Click an element of the page to name it in your message" onClick={() => void point()}>
@@ -1502,12 +1502,12 @@ const SessionComposer = memo(function SessionComposer({
           {!oneLine && sid && <Pickers.Speed sessionId={sid} />}
           {!oneLine && sid && <Pickers.Fallback sessionId={sid} />}
           {!oneLine && model && <Pickers.Limit model={model} />}
-          {!oneLine && short && !narrow && sid && <Pickers.Meter sessionId={sid} />}
+          {!oneLine && short && !narrow && sid && <Pickers.Meter sessionId={sid} draft={draft} />}
           {!short && status}
         </div>
         <div className="k-compose-send ml-auto flex shrink-0 items-center gap-1.5">
           {/* On a phone the ring stands with Send, out of what scrolls. */}
-          {!oneLine && (!short || narrow) && sid && <Pickers.Meter sessionId={sid} />}
+          {!oneLine && (!short || narrow) && sid && <Pickers.Meter sessionId={sid} draft={draft} />}
           {busy && onQueue && (
             <button
               ref={queueButton}
