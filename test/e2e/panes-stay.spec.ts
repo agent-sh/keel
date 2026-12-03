@@ -968,7 +968,8 @@ test("the first pane is drawn once, a double click places only the row it began 
   await page.keyboard.press("ControlOrMeta+Shift+o");
   const box = slot(page, 0).getByTestId("new-composer").getByTestId("composer");
   await box.fill("Write the release notes");
-  await slot(page, 0).getByRole("button", { name: "Send", exact: true }).click();
+  await expect(slot(page, 0).getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+  await box.press("Enter");
   await expect(slot(page, 0)).not.toHaveAttribute("data-holds", reader);
   await expect(slot(page, 0).getByTestId("look-bar")).toHaveCount(0);
   await expect(slot(page, 0)).toHaveAttribute("data-station", /./);
