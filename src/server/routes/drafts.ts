@@ -9,6 +9,7 @@ import { registerHooks } from "../../engine/hooks.ts";
 import { draftFiles, type Draft, type DraftFile } from "../../core/session-draft.ts";
 import type { AttachmentBlock } from "../../core/types.ts";
 import { storedAttachment } from "../../engine/attachments.ts";
+import { mayInlineText } from "../../engine/compact.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS drafts (session_id TEXT PRIMARY KEY, text TEXT NOT NULL DEFAULT '', origin TEXT, updated_ms INTEGER NOT NULL);
@@ -99,7 +100,16 @@ export const draftRoutes: RouteModule = ({ store, bus }) => {
       .query<DraftFile, [string]>("SELECT id, name, mime, origin, added_ms, length(data) AS bytes FROM draft_files WHERE session_id = ? ORDER BY added_ms, id")
       .all(id);
     const uploads = db.query<{ id: string; ref: string; added_ms: number }, [string]>("SELECT id, ref, added_ms FROM draft_uploads WHERE session_id = ? ORDER BY added_ms, id").all(id).map(({ id, ref, added_ms }) => {
-      const file: AttachmentBlock = JSON.parse(ref);
+      let file: AttachmentBlock = JSON.parse(ref);
+      // Upgrade a draft kept before text sizes were recorded on its first read.
+      // A missing file keeps its original reference so the owner can remove it.
+      if (file.inline_text_bytes === undefined && mayInlineText(file)) {
+        const measured = storedAttachment(file);
+        if (measured) {
+          db.run("UPDATE draft_uploads SET ref = ? WHERE id = ? AND ref = ?", [JSON.stringify(measured), id, ref]);
+          file = measured;
+        }
+      }
       return { id, file, name: file.name, mime: file.media_type, bytes: file.size, origin: "page", added_ms };
     });
     const updated = Math.max(row?.updated_ms ?? 0, ...attachments.map((a) => a.added_ms), ...uploads.map((a) => a.added_ms));

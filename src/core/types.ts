@@ -38,7 +38,9 @@ export type AssistantBlock = TextBlock | ThinkingBlock | RedactedThinkingBlock |
 // reads PDFs, anything else as a note with the saved path.
 // `scaled`: the original of the image block before it, which was stored scaled
 // down (its pixel size then and now).
-export type AttachmentBlock = { type: "attachment"; id: string; name: string; media_type: string; size: number; charset?: string; scaled?: { from: [number, number]; to: [number, number] } };
+// `inline_text_bytes`: UTF-8 bytes contributed by a text candidate after decoding,
+// zero when it goes by path. Older references only have the uploaded `size`.
+export type AttachmentBlock = { type: "attachment"; id: string; name: string; media_type: string; size: number; charset?: string; inline_text_bytes?: number; scaled?: { from: [number, number]; to: [number, number] } };
 // A PDF as the provider reads it (resolved from an attachment, never stored).
 export type DocumentBlock = { type: "document"; media_type: string; data: string; name: string };
 // What a prompt carries besides its text (stored in the user event's `images`).

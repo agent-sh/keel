@@ -21,7 +21,7 @@ export const ATTACHMENT_MAX = 20 * 1024 * 1024; // the same cap as the Rust Keel
 // About 25k tokens: what one Read of a file returns in Claude Code. Longer text
 // goes by path. Shared with the context estimate (src/engine/compact.ts).
 export { TEXT_INLINE } from "./compact.ts";
-import { TEXT_INLINE, TEXT_MEDIA } from "./compact.ts";
+import { mayInlineText, TEXT_INLINE, TEXT_MEDIA } from "./compact.ts";
 
 let root = "";
 // A file is written under <root>/.tmp and put in place whole. What a daemon
@@ -84,7 +84,7 @@ export function saveAttachment(given: Uint8Array, name: string, mediaType: strin
     try { writeFileSync(join(part, diskName(shown)), bytes); } catch (e) { rmSync(part, { recursive: true, force: true }); throw e; }
     publish(part, id);
   }
-  return refOf(id, shown, mediaType, bytes.byteLength, charset);
+  return measureText(refOf(id, shown, mediaType, bytes.byteLength, charset), bytes);
 }
 
 async function looksLikeImage(path: string): Promise<boolean> {
@@ -140,8 +140,14 @@ export async function saveAttachmentStream(body: ReadableStream<Uint8Array>, nam
       id = new Bun.CryptoHasher("sha256").update(now).digest("hex");
     }
   }
+  const ref = refOf(id, shown, mediaType, size, charset);
+  // The staged file still has this upload's name even when another name won publication.
+  if (mayInlineText(ref)) {
+    try { measureText(ref, new Uint8Array(await Bun.file(path).arrayBuffer())); }
+    catch (e) { rmSync(part, { recursive: true, force: true }); throw e; }
+  }
   publish(part, id);
-  return refOf(id, shown, mediaType, size, charset);
+  return ref;
 }
 
 // What a download says it is: the type its name gives; a file declared as
@@ -150,7 +156,7 @@ export async function saveAttachmentStream(body: ReadableStream<Uint8Array>, nam
 export function servedType(path: string, name: string, declared?: string): string {
   const byName = Bun.file(name).type || Bun.file(path).type;
   if (byName && byName !== "application/octet-stream") return byName;
-  if (declared && TEXT_MEDIA.test(declared) && "text" in attachmentText({ type: "attachment", id: "", name, media_type: declared, size: 0 }, path)) return "text/plain;charset=utf-8";
+  if (declared && TEXT_MEDIA.test(declared) && "text" in attachmentText(read(path))) return "text/plain;charset=utf-8";
   return "application/octet-stream";
 }
 
@@ -184,24 +190,27 @@ export function storedAttachment(input: Partial<AttachmentBlock> | null): Attach
     if (!size(input.scaled.from) || !size(input.scaled.to)) return;
     ref.scaled = { from: input.scaled.from, to: input.scaled.to };
   }
-  return ref;
+  return measureText(ref, path);
 }
 
-const textType = (a: AttachmentBlock) =>
-  TEXT_MEDIA.test(a.media_type) || a.media_type === "application/octet-stream";
+function measureText(ref: AttachmentBlock, source: Uint8Array | string): AttachmentBlock {
+  if (mayInlineText(ref)) {
+    const result = attachmentText(typeof source === "string" ? read(source) : source, ref.charset);
+    ref.inline_text_bytes = "text" in result ? Buffer.byteLength(result.text) : 0;
+  }
+  return ref;
+}
 
 // A text file's characters, by the one decoder (core/text.ts) with the
 // charset the upload declared. Decoding is strict here: bytes that are not
 // text, or not valid in their encoding, give a reason instead.
-function attachmentText(a: AttachmentBlock, path: string): { text: string } | { why: string } {
-  if (!textType(a)) return { why: "it is not text" };
-  const bytes = read(path);
-  const enc = textEncoding(bytes, a.charset).encoding;
+function attachmentText(bytes: Uint8Array, charset?: string): { text: string } | { why: string } {
+  const enc = textEncoding(bytes, charset).encoding;
   // A zero byte in UTF-8 text marks a binary file; UTF-16 holds them by design.
   if (!enc.startsWith("utf-16") && bytes.subarray(0, 8000).includes(0)) return { why: "it is not text" };
   let r: ReturnType<typeof decodeText>;
   try {
-    r = decodeText(bytes, { charset: a.charset, fatal: true });
+    r = decodeText(bytes, { charset, fatal: true });
   } catch (e) {
     return { why: e instanceof RangeError ? `its declared encoding ${enc} is not supported` : `it is not valid ${enc.toUpperCase()} text` };
   }
@@ -245,14 +254,14 @@ export function resolveAttachments(messages: Message[], info: Pick<ModelInfo, "p
       // The original of an image stored scaled down: its path, for the model's tools.
       if (a.scaled) return { type: "text", text: `[The image before this was scaled from ${a.scaled.from.join("x")} to ${a.scaled.to.join("x")} to fit the providers' image limits; the original is at ${path}.]` };
       if (a.media_type === "application/pdf" && info.pdf) return { type: "document", media_type: a.media_type, data: read(path).toString("base64"), name: a.name };
-      const t = a.media_type === "application/pdf" || a.size > TEXT_INLINE ? undefined : attachmentText(a, path);
-      if (t && "text" in t) return { type: "text", text: `<attached-file name="${a.name}" path="${path}">\n${t.text}\n</attached-file>` };
+      const t = mayInlineText(a) ? attachmentText(read(path), a.charset) : { why: "it is not text" };
+      if ("text" in t) return { type: "text", text: `<attached-file name="${a.name}" path="${path}">\n${t.text}\n</attached-file>` };
       // A PDF the listing does not say either way about is not sent inline, and
       // the note says support is unverified rather than missing.
       const why = a.media_type === "application/pdf"
         ? info.pdf === false ? `${info.name} does not read PDFs` : `PDF support of ${info.name} is unverified`
         : /^image\//.test(a.media_type) ? "it is an image in a format the model is not sent; convert it to PNG or JPEG to look at it"
-        : a.size > TEXT_INLINE ? "it is too long to inline" : t!.why;
+        : a.size > TEXT_INLINE ? "it is too long to inline" : t.why;
       return { type: "text", text: `[Attached file ${a.name} (${a.media_type}, ${a.size} bytes) is saved at ${path}; it was not inlined because ${why}. Read it with your tools if it matters.]` };
     });
     return { ...m, content } as Message;

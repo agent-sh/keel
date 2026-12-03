@@ -4,7 +4,7 @@
 // a `compaction` event is appended. From there the model sees the summary and
 // the owner's recent words verbatim instead of the history; the history stays
 // stored, readable and searchable. Nothing earlier is rewritten.
-import type { AssistantBlock, Message, PromptBlock, StoredEvent, ToolResultBlock, Usage } from "../core/types.ts";
+import type { AssistantBlock, AttachmentBlock, Message, PromptBlock, StoredEvent, ToolResultBlock, Usage } from "../core/types.ts";
 import { ownerPrompt } from "../core/owner.ts";
 import { denialReason } from "../core/stops.ts";
 import { clearingOf, resultProjection, type Clearing } from "./cold-clear.ts";
@@ -1193,6 +1193,8 @@ export const utf8Bytes = typeof globalThis.Buffer === "function" ? (s: string) =
 // other kinds go as a note with the saved path (src/engine/attachments.ts).
 export const TEXT_INLINE = 100_000;
 export const TEXT_MEDIA = /^text\/|json|xml|yaml|toml|javascript|typescript|x-sh|csv|markdown/;
+export const mayInlineText = (file: Pick<AttachmentBlock, "size" | "media_type" | "scaled">) =>
+  !file.scaled && file.size <= TEXT_INLINE && (TEXT_MEDIA.test(file.media_type) || file.media_type === "application/octet-stream");
 const PATH_NOTE_BYTES = 330;
 
 // What an event adds to the next request, in UTF-8 bytes, as the request will
@@ -1252,8 +1254,11 @@ function eventMeasure(e: StoredEvent): Measure {
   return m;
 }
 
-const attachmentBytes = (b: { size: number; media_type: string }) =>
-  b.size <= TEXT_INLINE && (TEXT_MEDIA.test(b.media_type) || b.media_type === "application/octet-stream") ? b.size + PATH_NOTE_BYTES : PATH_NOTE_BYTES;
+function attachmentBytes(b: AttachmentBlock): number {
+  if (!mayInlineText(b)) return PATH_NOTE_BYTES;
+  const bytes = b.inline_text_bytes;
+  return PATH_NOTE_BYTES + (bytes !== undefined && Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= b.size * 3 ? bytes : b.size);
+}
 
 // A reply's bytes as the provider tokenizes them: its words, its thinking and
 // each call's name and input. A thought's signature, redacted thinking and the
