@@ -56,6 +56,7 @@ export function route(f: Frame): Route {
         if (!machine || !g) return { topics: [ALL] };
         if (g.t === "event") return one(farId(machine, g.event.session_id));
         if (g.t === "delta" || g.t === "status") return one(farId(machine, g.session_id));
+        if (g.t === "feature" && g.name === "code_call" && g.session_id) return one(farId(machine, g.session_id));
         if (g.t === "session" && g.session) return row(farId(machine, g.session.id), g.session, g.deleted);
         if (g.t === "queue") return queue(farId(machine, g.session_id), g);
         return { topics: [ALL] };
@@ -64,6 +65,8 @@ export function route(f: Frame): Route {
         const sid = f.data.data?.session_id;
         return { topics: [feedTopic("activity"), EVERY, ...(typeof sid === "string" ? [sessionTopic(sid)] : [])] };
       }
+      // The inputs and outputs of a running program belong to its session's transcript.
+      if (f.name === "code_call" && f.session_id) return one(f.session_id);
       if (f.name === "checkpoints" && f.session_id) return one(f.session_id);
       // A send to a session of another harness answered in place (src/integrations/outside/codex-app.ts): its bar reads it.
       if (f.name === "outside_sends" && f.session_id) return one(f.session_id);

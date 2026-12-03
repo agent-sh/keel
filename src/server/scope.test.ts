@@ -44,6 +44,7 @@ test("another daemon's relayed frame is scoped as its own would be, under the id
   expect(route(far({ t: "status", session_id: "s9", status: { kind: "idle" } })).topics).toEqual(["s:m1--s9", EVERY]);
   expect(route(far({ t: "session", session: row({ id: "s9" }) })).row?.key).toBe("m1--s9");
   expect(route(far({ t: "queue", session_id: "s9", queue: [], held: false })).queue?.key).toBe("m1--s9");
+  expect(route(far({ t: "feature", name: "code_call", session_id: "s9", data: {} })).topics).toEqual(["s:m1--s9", EVERY]);
   expect(route(far({ t: "feature", name: "state", session_id: "s9", data: {} })).topics).toEqual([ALL]);
   expect(route(far({ t: "questions", pending: [] })).topics).toEqual([ALL]);
   expect(route(far({ t: "states", states: {} })).topics).toEqual([ALL]);

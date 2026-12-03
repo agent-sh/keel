@@ -1,4 +1,6 @@
 import { expect, test, type APIRequestContext, type Locator, type Page, type WebSocketRoute } from "./isolate.ts";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { calls, create, drop, folder, open, pane, row, scripted, settle } from "./answering.ts";
 import { shoot, WORKBENCH } from "./shots.ts";
 
@@ -184,6 +186,44 @@ test("four panes get four streams, a look gets its own until it is left, and a n
     expect(WHOLE.startsWith(text.slice(0, -8)), `the reply in ${id}`).toBe(true);
   }
   await drop(request, ...panes, looked, never);
+});
+
+test("only a window following a program receives its live tool output", async ({ page, context, request }) => {
+  await scripted(request);
+  const ws = folder("code-stream");
+  const file = join(ws, "readings.txt");
+  const study = await create(request, "Read instrument samples", ws);
+  const other = await create(request, "Lab notes", ws);
+  const notes = await context.newPage();
+  try {
+    writeFileSync(file, "sample read from the instrument\n".repeat(1000));
+    const active = await tap(page), observer = await tap(notes);
+    await Promise.all([page.goto(`/s/${study}`), notes.goto(`/s/${other}`)]);
+    await expect(pane(page, study).getByTestId("composer")).toBeVisible();
+    await expect(pane(notes, other).getByTestId("composer")).toBeVisible();
+    await expect.poll(() => [active.replayed.length, observer.replayed.length]).toEqual([1, 1]);
+    await request.put(`/api/sessions/${study}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    const code = `const text = await tools.Read({file_path: ${JSON.stringify(file)}}); return text.includes("instrument");`;
+    await request.post(`/api/sessions/${study}/messages`, { data: { text: calls([{ name: "run_code", input: { code } }]) } });
+    await expect(pane(page, study).getByTestId("turn-end")).toHaveCount(1);
+    // A later turn in the second window establishes that its socket has received everything before it.
+    await request.post(`/api/sessions/${other}/messages`, { data: { text: "script:say Ready" } });
+    await expect(pane(notes, other).getByTestId("turn-end")).toHaveCount(1);
+    const frames = (t: Tap) => t.got.filter(f => f.t === "feature" && f.name === "code_call" && f.session_id === study);
+    const seen = frames(active), elsewhere = frames(observer);
+    const bytes = (rows: any[]) => rows.reduce((n, f) => n + Buffer.byteLength(JSON.stringify(f)), 0);
+    console.log(`Live Code Mode frames: ${bytes(seen)} bytes following, ${bytes(elsewhere)} bytes in the other window.`);
+    expect(seen).toHaveLength(2);
+    expect(seen[1].data.result.content).toContain("sample read from the instrument");
+    expect(elsewhere).toHaveLength(0);
+    await notes.goto(`/s/${study}`);
+    await expect(pane(notes, study).getByTestId("code-call-count")).toHaveText("1 call");
+    await shoot(notes, "page-scope-code-history");
+  } finally {
+    await notes.close();
+    await drop(request, study, other);
+    rmSync(ws, { recursive: true, force: true });
+  }
 });
 
 test("agents that come and go cost the page no request", async ({ page, request }) => {
