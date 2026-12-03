@@ -1,4 +1,5 @@
 import { Collapsible } from "@base-ui/react/collapsible";
+import { ToolOutputText } from "./ToolOutputText.tsx";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ToolResultBlock, ToolUseBlock } from "../../../src/core/types.ts";
 import { detailed, useCodeCalls, type CodeCall } from "../lib/codemode.ts";
@@ -7,7 +8,6 @@ import { callHeld, callKey, letGo, useHeld, useLetGoUnseen } from "../lib/held.t
 import { useCallsLive } from "../lib/call-live.ts";
 import { callState } from "../lib/work.ts";
 import { resultText } from "../lib/tools.ts";
-import { cn } from "../lib/utils.ts";
 import { Apart, ToolCall } from "./ToolCall.tsx";
 
 type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; sessionId?: string; cwd?: string; event?: string };
@@ -92,7 +92,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
         {out && (
           <div className="m-2.5">
             <div className="mb-1 text-micro text-faint">Returned to the model</div>
-            <pre className={cn("max-h-80 overflow-auto rounded-md border border-line bg-code p-2.5 font-mono text-caption leading-relaxed whitespace-pre-wrap break-all", result?.is_error ? "text-danger" : "text-muted")} data-testid="code-output">{out}</pre>
+            <ToolOutputText text={out} failed={result?.is_error} testid="code-output" />
           </div>
         )}
         {!out && <div className="h-2.5" />}

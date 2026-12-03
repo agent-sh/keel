@@ -110,6 +110,41 @@ test("Code Mode reads structured rows alongside a server note", async ({ page, r
           const inner = (await openProgram(page)).getByTestId("tool-call");
           await inner.getByRole("button").first().click();
           await expect(inner).toContainText(note);
+          const output = inner.locator("pre").filter({ hasText: note });
+          // Test what the owner can actually see in the scroll box. The note exists
+          // in the DOM even when it is several screens below the first records.
+          const noteInView = () => output.evaluate((pre, text) => {
+            const node = pre.firstChild!;
+            const from = node.textContent!.lastIndexOf(text);
+            const range = document.createRange();
+            range.setStart(node, from);
+            range.setEnd(node, from + text.length);
+            const line = range.getBoundingClientRect(), box = pre.getBoundingClientRect();
+            return line.top >= box.top && line.bottom <= box.bottom + 1;
+          }, note);
+          expect(await noteInView()).toBe(false);
+          const end = inner.getByRole("button", { name: "End of output", exact: true });
+          await end.focus();
+          await page.keyboard.press("Enter");
+          await expect.poll(noteInView).toBe(true);
+          await expect(end).toBeFocused();
+          await expect(end).toHaveAttribute("aria-current", "location");
+          const size = page.viewportSize()!;
+          await page.setViewportSize({ ...size, width: 480 });
+          await expect.poll(noteInView).toBe(true);
+          await page.setViewportSize(size);
+          await expect.poll(noteInView).toBe(true);
+          await shoot(page, "code-mode-server-note");
+          await output.evaluate(pre => { pre.scrollTop = (pre.scrollHeight - pre.clientHeight) / 2; });
+          await expect(end).not.toHaveAttribute("aria-current", "location");
+          await page.setViewportSize({ ...size, width: 480 });
+          await expect.poll(noteInView).toBe(false);
+          await page.setViewportSize(size);
+          await inner.getByRole("button", { name: "Beginning of output", exact: true }).click();
+          await expect.poll(() => output.evaluate(pre => pre.scrollTop)).toBe(0);
+          await expect.poll(noteInView).toBe(false);
+          const parent = page.locator('[data-testid="tool-call"][data-tool="run_code"]').last();
+          await expect(parent.getByRole("button", { name: "End of output", exact: true })).toHaveCount(1);
         }
       } finally { await request.delete(base); }
     }

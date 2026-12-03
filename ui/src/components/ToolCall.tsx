@@ -1,6 +1,7 @@
 import { mcpInvocation } from "../../../src/core/mcp-call.ts";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Ansi } from "./Ansi.tsx";
+import { ToolOutputText } from "./ToolOutputText.tsx";
 import { ArrowDownToLine, Brain, Check, Circle, CircleDot, FileText, Link2, RotateCcw, SquareTerminal, X } from "lucide-react";
 import { BACKGROUND_COMMAND_KEYS, MOVABLE, moveToBackground } from "../lib/background.ts";
 import { keyLabel } from "../lib/keys.ts";
@@ -423,9 +424,7 @@ function GenericCall({ use, result, live, sessionId, cwd, kind, input, lead, aut
             </Copyable>
           )}
           {!isShell && !plan && out && (!files || state === "error") && (
-            <Copyable text={out} label="Copy the output" testid="copy-output">
-              <pre className={cn("k-out max-h-80", result?.is_error && !ended ? "text-danger" : "text-muted")}>{out}</pre>
-            </Copyable>
+            <ToolOutputText text={out} failed={result?.is_error && !ended} />
           )}
           {spillGone && <p className="text-caption text-faint" data-testid="spill-removed">The full output this result names was removed by the storage retention. Run the command again to get it.</p>}
           {nested.map((n) => (
