@@ -30,9 +30,12 @@ test("the meter and its breakdown count a cleared tool result before another rep
   expect(detail.zones.find((z: any) => z.key === "tool_results").estimated_tokens).toBeLessThan(150);
   await page.goto(`/s/${id}`);
   const meter = (await boxTools(page)).getByTestId("context-meter");
-  await expect(meter).toHaveAttribute("title", /^About \d+ tokens in context/);
+  await expect(meter).toHaveAttribute("title", /^About \d+ conversation tokens/);
   await meter.click();
-  await expect(page.getByTestId("context-summary")).toContainText(`~${count.context_used_tokens} of`);
+  expect(detail.parts.total_tokens).toBeGreaterThan(count.context_used_tokens);
+  await expect(page.getByTestId("context-summary")).toContainText("Next request · ~");
+  await expect(page.getByTestId("context-summary")).toHaveAttribute("title", `About ${detail.parts.total_tokens.toLocaleString()} tokens`);
+  await expect(page.getByTestId("context-popup")).toContainText(/Compaction threshold · \S+ message tokens/);
   await shoot(page, "context-cleared");
 });
 

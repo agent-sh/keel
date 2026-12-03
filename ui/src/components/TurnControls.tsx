@@ -258,16 +258,17 @@ function DraftEstimate({ draft, modelId, model, info }: { draft: ComposerDraft; 
     return { added, pdfs };
   }, [draft, modelId, model, info.bytes_per_token]);
   const total = (info.parts?.total_tokens ?? info.context_used_tokens) + added;
-  const over = info.compacts_at_tokens > 0 && total >= info.compacts_at_tokens;
+  const overWindow = info.context_window > 0 && total >= info.context_window;
+  const overThreshold = info.compacts_at_tokens > 0 && info.context_used_tokens + added >= info.compacts_at_tokens;
   return (
     <div className="mt-2 rounded-md bg-sunken px-2.5 py-2 text-caption tabular-nums" data-testid="context-draft">
       <div className="flex items-baseline justify-between gap-2">
         <span className="font-medium text-fg">Unsent draft</span>
         <span className="text-fg" title={added ? `Estimated draft size in tokens: ${added.toLocaleString()}` : undefined}>{added ? `+~${fmtTokens(added)} tokens` : "Size unknown"}</span>
       </div>
-      <p className={cn("mt-0.5", over ? "text-warn" : "text-muted")}>
+      <p className={cn("mt-0.5", overWindow || overThreshold ? "text-warn" : "text-muted")}>
         {added > 0 && `~${fmtTokens(total)} tokens with this draft. `}
-        {over && "This reaches the compaction threshold. "}
+        {overWindow ? "This reaches the model’s window limit. " : overThreshold && "This reaches the compaction threshold. "}
         {pdfs > 0 && "PDF contents are excluded from the estimate."}
       </p>
     </div>
@@ -339,11 +340,14 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, draft
   // of it; with a line the owner set, the context is as full at that line as
   // any other is at its own.
   const fill = limit ? Math.min(1, (used / limit) * COMPACT_SHARE) : share;
+  const requestSize = info?.parts?.total_tokens ?? used;
+  const requestShare = window_ ? Math.min(1, requestSize / window_) : 0;
+  const estimatedRequest = info ? !info.measured_tokens || info.estimated_tokens > 0 : !!count?.estimated;
   const windowText = !model ? "window unknown: the model is not in the current listing" : model.context_assumed ? `window unknown; ${fmtTokens(window_)} assumed for automatic compaction` : `${fmtTokens(window_)} window`;
   let usedText = `${fmtTokens(used)} tokens`;
   if (count?.estimated) usedText = count.measured
     ? `${usedText} (${fmtTokens(count.measured)} measured, ~${fmtTokens(count.estimated)} added since)`
-    : `About ${fmtTokens(used)} tokens`;
+    : `About ${fmtTokens(used)} conversation tokens`;
   const working = session.phase === "working";
   const run = async (what: "compact" | "clear" | "build") => {
     setBusy(what);
@@ -379,13 +383,14 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, draft
         <Popover.Positioner side="top" align="end" sideOffset={8} className="z-50">
           <Popover.Popup className={cn(popupClass, "w-[min(22rem,calc(100vw-1.5rem))] overflow-y-auto p-3.5 max-h-[calc(100dvh-1.5rem)]")} data-testid="context-popup">
             <Popover.Title className="text-ui font-semibold">Context</Popover.Title>
-            <p className="mt-0.5 text-caption text-muted tabular-nums" data-testid="context-summary">
-              {count?.estimated ? "~" : ""}{fmtTokens(used)}{window_ && !model?.context_assumed ? ` of ${fmtTokens(window_)}` : ""} tokens{limit ? ` · compacts at ${fmtTokens(limit)}` : ""}
+            <p className="mt-0.5 text-caption text-muted tabular-nums" data-testid="context-summary" title={`${estimatedRequest ? "About " : ""}${requestSize.toLocaleString()} tokens`}>
+              {info?.parts || count?.measured ? "Next request" : "Conversation"} · {estimatedRequest ? "~" : ""}{fmtTokens(requestSize)}{window_ && !model?.context_assumed ? ` of ${fmtTokens(window_)}` : ""} tokens
             </p>
             {(!model || model.context_assumed) && <p className="mt-0.5 text-caption text-faint" data-testid="context-window-unknown">{windowText}</p>}
             <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-sunken">
-              <div className={cn("h-full rounded-full", fill >= COMPACT_SHARE ? "bg-danger" : fill >= 0.6 ? "bg-warn" : "bg-accent")} style={{ width: `${Math.max(1, share * 100)}%` }} />
+              <div className={cn("h-full rounded-full", requestShare >= 1 || fill >= COMPACT_SHARE ? "bg-danger" : fill >= 0.6 ? "bg-warn" : "bg-accent")} style={{ width: `${requestShare * 100}%` }} />
             </div>
+            {!!limit && <p className="mt-1 text-caption text-faint tabular-nums">Compaction threshold · {fmtTokens(limit)} {info?.parts && !info.measured_tokens ? "message tokens" : "tokens"}</p>}
             {preview && info && (preview.text.trim() || preview.images.length > 0) && (
               <DraftEstimate draft={preview} modelId={session.model} model={model} info={info} />
             )}

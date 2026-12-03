@@ -62,7 +62,7 @@ export function ContextPartsView({ parts, measured, estimated }: { parts: Contex
           ? estimated
             ? `Estimates per part include ${fmtTokens(measured)} measured tokens and about ${fmtTokens(estimated)} added since the last measurement.`
             : `Estimates per part add up to the ${fmtTokens(parts.total_tokens)} tokens the provider counted.`
-          : "Estimates include the system prompt and tools. The total above counts the conversation so far."}
+          : "Estimated from the request contents until the provider reports a token count."}
       </p>
     </div>
   );

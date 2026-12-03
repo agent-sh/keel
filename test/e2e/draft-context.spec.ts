@@ -7,14 +7,14 @@ test("inspect an unsent draft against the session's compaction threshold", async
   const path = `/api/sessions/${session.id}`;
   try {
     const info = await (await request.get(`${path}/context`)).json();
-    const threshold = info.parts.total_tokens + 4000;
+    const draft = "Résumé 画像 ".repeat(1250).trim();
+    const added = Math.ceil(Buffer.byteLength(draft) / info.bytes_per_token);
+    const threshold = info.context_used_tokens + added;
     expect((await request.patch(path, { data: { settings: { compact_at: threshold } } })).ok()).toBe(true);
     await page.goto(`/s/${session.id}`);
     const input = page.getByTestId("composer");
     const preview = page.getByTestId("context-draft");
     const open = async () => (await boxTools(page)).getByTestId("context-meter").click();
-    const draft = "Résumé 画像 ".repeat(1250).trim();
-    const added = Math.ceil(Buffer.byteLength(draft) / info.bytes_per_token);
     await input.fill(draft);
     await open();
     await expect(preview.getByTitle(`Estimated draft size in tokens: ${added.toLocaleString()}`)).toContainText("tokens");
@@ -22,7 +22,10 @@ test("inspect an unsent draft against the session's compaction threshold", async
     await shoot(page, "context-unsent-draft");
 
     await page.keyboard.press("Escape");
-    await input.fill("short");
+    // The full request still exceeds the threshold with its system prompt, while the
+    // message estimate the engine tests is now just below it.
+    expect(info.parts.total_tokens).toBeGreaterThan(info.context_used_tokens + 100);
+    await input.fill(draft.slice(0, -50));
     await open();
     await expect(preview).toBeVisible();
     await expect(preview).not.toContainText("reaches the compaction threshold");
