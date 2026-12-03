@@ -27,7 +27,7 @@ import { timed } from "../admin/stall.ts";
 
 export const RUN_CODE = "run_code";
 
-// What the program printed, its own output streams and its error are each held
+// What the program printed, its return value, its output streams and its error are each held
 // to the head a running command's unread output keeps; the result the model
 // gets is bounded again by spill().
 const KEPT = UNREAD_CAP;
@@ -40,14 +40,20 @@ const STREAMS_GRACE_MS = 500;
 const PRELUDE = `
 const KEPT = ${KEPT};
 const enc = new TextEncoder();
+// encodeInto stops before a partial UTF-8 character. Count the bytes actually kept.
+const clip = (s, limit) => {
+  const size = Buffer.byteLength(s);
+  if (size <= limit) return { text: s, bytes: size, dropped: 0 };
+  if (!limit) return { text: "", bytes: 0, dropped: size };
+  const { read, written } = enc.encodeInto(s, new Uint8Array(limit));
+  return { text: s.slice(0, read), bytes: written, dropped: size - written };
+};
 let printed = "", held = 0, dropped = 0;
 const keep = (s) => {
-  const b = enc.encode(s);
-  const take = Math.max(0, Math.min(b.length, KEPT - held));
-  if (take === b.length) printed += s;
-  else if (take > 0) printed += new TextDecoder().decode(b.subarray(0, take)).replace(/\\uFFFD$/, "");
-  held += take;
-  dropped += b.length - take;
+  const part = clip(s, dropped ? 0 : KEPT - held);
+  printed += part.text;
+  held += part.bytes;
+  dropped += part.dropped;
   if (liveAt >= 0) liveTimer ??= setTimeout(flush, 250);
 };
 const show = (v) => typeof v === "string" ? v : Bun.inspect(v, { depth: 6 });
@@ -82,22 +88,26 @@ const flush = () => {
   process.send({ print: printed.slice(liveAt), from: liveAt, to: printed.length });
   liveAt = printed.length;
 };
-const finish = (error) => { clearTimeout(liveTimer); flush(); process.send({ done: true, printed, dropped, error }); };
+const finish = (error, returned) => { clearTimeout(liveTimer); flush(); process.send({ done: true, printed, dropped, error, returned }); };
 process.on("message", async (m) => {
   if (m?.snap) { process.send({ snap: true, printed, dropped }); return; }
   if (typeof m?.live === "number") { liveAt = m.live; liveTimer ??= setTimeout(flush, 250); return; }
   if (typeof m?.code === "string") {
-    let error = null;
+    let error = null, returned = "";
     try {
       const AsyncFunction = (async () => {}).constructor;
       const fn = new AsyncFunction("tools", "ToolError", "require", m.code);
       const r = await fn(globalThis.tools, ToolError, require);
-      if (r !== undefined) keep(show(r) + "\\n");
+      if (r !== undefined) {
+        const part = clip(show(r), KEPT);
+        returned = part.text + (part.dropped ? "\\n[" + part.dropped + " more bytes of the return value were not kept]" : "");
+      }
     } catch (e) {
       error = e instanceof Error ? (e.name + ": " + e.message) : "Thrown: " + show(e);
-      if (error.length > KEPT) error = error.slice(0, KEPT) + " [cut]";
+      const part = clip(error, KEPT);
+      error = part.text + (part.dropped ? " [cut]" : "");
     }
-    finish(error);
+    finish(error, returned);
     return;
   }
   const p = pending.get(m?.id);
@@ -121,7 +131,8 @@ export type CodeCall = { id: string; parent: string; seq: number; tool: string; 
 
 export type CodeRecorder = { start(sessionId: string, c: CodeCall): void; end(sessionId: string, c: CodeCall): void };
 
-type Outcome = { printed: string; dropped: number; error: string | null; output: string; outputDropped: number; calls: number; finished: boolean; exit: number | null };
+type ProgramEnd = { printed: string; dropped: number; returned: string; error: string | null };
+type Outcome = ProgramEnd & { output: string; outputDropped: number; calls: number; finished: boolean; exit: number | null };
 // A program that outlived its wait: the job it goes on as, and what it had printed when the call returned.
 export type Moved = Outcome & { moved?: Job };
 
@@ -143,7 +154,7 @@ function collect(stream: ReadableStream<Uint8Array> | undefined) {
 export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecorder, waitMs?: number): Promise<Moved> {
   const argv = [process.execPath, "-e", PRELUDE];
   let calls = 0;
-  let done: { printed: string; dropped: number; error: string | null } | null = null;
+  let done: ProgramEnd | null = null;
   let resolveDone!: () => void;
   const doneP = new Promise<void>((r) => (resolveDone = r));
   let snapped: ((m: { printed: string; dropped: number } | null) => void) | undefined;
@@ -197,10 +208,10 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
   const streams = Promise.all([out.done, err.done]);
   // What the program printed and its commands wrote, from the given points on.
   const outcome = (exit: number | null, from = { printed: 0, dropped: 0, out: 0, err: 0, outDropped: 0, errDropped: 0 }): Outcome => {
-    const d = done as { printed: string; dropped: number; error: string | null } | null;
+    const d = done as ProgramEnd | null;
     const output = [out.text(from.out), err.text(from.err)].filter((t) => t.trim()).join("\n");
     return {
-      printed: d?.printed.slice(from.printed) ?? "", dropped: Math.max(0, (d?.dropped ?? 0) - from.dropped), error: d?.error ?? null,
+      printed: d?.printed.slice(from.printed) ?? "", dropped: Math.max(0, (d?.dropped ?? 0) - from.dropped), returned: d?.returned ?? "", error: d?.error ?? null,
       output, outputDropped: out.dropped() - from.outDropped + err.dropped() - from.errDropped, calls, finished: !!d, exit: d ? 0 : exit,
     };
   };
@@ -232,7 +243,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
     ]);
     if (done || proc.exitCode !== null || proc.signalCode !== null) return outcome((await ended).exit);
     const given = { printed: snap?.printed.length ?? 0, dropped: snap?.dropped ?? 0, out: out.held(), err: err.held(), outDropped: out.dropped(), errDropped: err.dropped() };
-    const sofar: Outcome = { printed: snap?.printed ?? "", dropped: snap?.dropped ?? 0, error: null, output: [out.text(), err.text()].filter((t) => t.trim()).join("\n"), outputDropped: out.dropped() + err.dropped(), calls, finished: true, exit: null };
+    const sofar: Outcome = { printed: snap?.printed ?? "", dropped: snap?.dropped ?? 0, returned: "", error: null, output: [out.text(), err.text()].filter((t) => t.trim()).join("\n"), outputDropped: out.dropped() + err.dropped(), calls, finished: true, exit: null };
     const first_ = code.trim().split("\n")[0]!.slice(0, 80);
     const job = codeJob({ sessionId: ctx.sessionId, command: `run_code: ${first_}`, cwd: ctx.cwd, logDir: logDir(ctx), callId: ctx.callId, proc, cgroup: scope.cgroup });
     // From here the program is the job's: the turn's stop is not its stop, and its calls stop with it.
@@ -248,7 +259,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
       // The log already has what streamed: only the rest is appended (the wake carries it all).
       const streamed = live!.at > given.printed;
       const tail = outcome(exit, { ...given, printed: live!.at });
-      const quiet = streamed && !tail.printed && !tail.dropped && !tail.output.trim() && !tail.error && tail.finished;
+      const quiet = streamed && !tail.printed && !tail.dropped && !tail.returned && !tail.output.trim() && !tail.outputDropped && !tail.error && tail.finished;
       // (A program that finished was ended by us, with a kill: that is no signal of its own.)
       const sig = rest.finished || proc.signalCode == null ? null : String(proc.signalCode);
       endCodeJob(job, { code: rest.finished ? (rest.error ? 1 : 0) : exit, signal: sig, text: `${render(rest)}\n`, log: quiet ? "" : `${render(tail)}\n` });
@@ -261,12 +272,20 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
 }
 
 // The text the model gets back.
-export function render(o: Outcome): string {
+function programOutput(o: Outcome): string {
+  // Ordinary console output already ends in a newline. Preserve its spacing before the return value.
+  if (!o.dropped && !o.outputDropped && !o.output.trim()) return (o.printed + o.returned).trimEnd();
   const parts: string[] = [];
   const cut = (n: number, what: string) => (n > 0 ? `\n[${n} more bytes of ${what} were not kept]` : "");
   const printed = o.printed.trimEnd();
   if (printed || o.dropped) parts.push(printed + cut(o.dropped, "printed output"));
-  if (o.output.trim()) parts.push(`[output of commands]\n${o.output.trimEnd()}${cut(o.outputDropped, "command output")}`);
+  if (o.output.trim() || o.outputDropped) parts.push(`[output of commands]\n${o.output.trimEnd()}${cut(o.outputDropped, "command output")}`);
+  // Keep the answer at the end so it also survives the inline head/tail preview.
+  return [parts.join("\n\n"), o.returned].filter(Boolean).join("\n").trimEnd();
+}
+
+export function render(o: Outcome): string {
+  const parts = [programOutput(o)].filter(Boolean);
   if (o.error) parts.push(o.error);
   if (!o.finished) parts.push(`The program ended without finishing (exit ${o.exit}).`);
   if (!parts.length) parts.push(`(the program printed nothing; ${o.calls} tool call${o.calls === 1 ? "" : "s"})`);
@@ -276,11 +295,12 @@ export function render(o: Outcome): string {
 export function runCodeTool(rec: CodeRecorder): Tool {
   return {
     name: RUN_CODE,
+    urgent: "preserve-program-return",
     description:
       "Run JavaScript (Bun) in the workspace with your other tools callable from it: `await tools.<name>(input)` (or `await tools.call(\"<name>\", input)`) takes the same input as a direct call of that tool, returns its text output, and throws `ToolError` when the call fails or is refused; a tool your tool search found is called by its listed name, `await tools[\"mcp__server__tool\"](arguments)`. " +
       "Each call goes through the same permissions as a direct call and is shown to the owner as its own call; the program itself is checked like a shell command of this session and runs in its sandbox. " +
       "The code is the body of an async function: `await` and `return` work at the top level; run independent calls together with `Promise.all`. " +
-      "Only what the program prints (`console.log`) and the value it returns come back to you: the tool results it reads stay out of your context, so filter, count and summarize in code. " +
+      "Only what the program prints (`console.log`), its command output, and the value it returns come back to you. Return your final answer: it is kept separately when logs fill up. The tool results it reads stay out of your context, so filter, count and summarize in code. " +
       "Use it to batch several calls into one step or to cut large results down; make single calls directly. " +
       "A program still running at its timeout (default 120000 ms, max 600000) goes on in the background instead of being killed: you get its ID and what it printed so far, " +
       "and its end wakes you with what it printed since and its value, so do not wait for it or run it again. Its calls still go through the same permissions.",
@@ -310,14 +330,15 @@ export function runCodeTool(rec: CodeRecorder): Tool {
       const o = await runProgram(code, ctx, rec, timeout);
       if (o.moved) {
         const j = o.moved;
-        const sofar = [o.printed.trimEnd(), o.output.trim() ? `[output of commands]\n${o.output.trimEnd()}` : ""].filter(Boolean).join("\n\n");
+        const sofar = programOutput(o);
         const head = `The program did not finish within its ${Math.round(timeout / 1000)}s timeout and went on in the background with ID: ${j.id} (pid ${j.pid}). `
           + `You are told when it ends, with what it printed since and its value: do not run it again. It is listed with your other background tasks; stop it with TaskStop (ID ${j.id}) if you have that tool, or the owner can. `
           + `What it prints from now on is written to ${j.log} as it prints.`;
-        return ok(await spill(sofar ? `${head}\n\nPrinted so far:\n${sofar}` : head, ctx.spillDir, "run_code"));
+        return ok(await spill(sofar ? `${head}\n\nPrinted so far:\n${sofar}` : head, ctx.spillDir, RUN_CODE, ctx.inline?.cap, ctx.inline?.head));
       }
-      const text = await spill(render(o), ctx.spillDir, "run_code");
-      return o.error || !o.finished ? fail(text) : ok(text);
+      const text = render(o);
+      if (o.error || !o.finished) return fail(await spill(text, ctx.spillDir, RUN_CODE));
+      return ok(await spill(text, ctx.spillDir, RUN_CODE, ctx.inline?.cap, ctx.inline?.head));
     },
   };
 }

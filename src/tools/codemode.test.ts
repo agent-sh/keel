@@ -20,7 +20,14 @@ const until = async (what: string, f: () => boolean, ms = 8000) => {
 };
 
 test("a program that went on in the background writes what it prints to the job's log as it prints", async () => {
-  const o = await runProgram(`console.log("first"); await Bun.sleep(1200); console.log("second"); await Bun.sleep(1500); console.log("third"); return "RETURNED";`, ctx(), rec, 400);
+  const o = await runProgram(`
+    console.log("first");
+    await Bun.sleep(1200);
+    console.log("second");
+    await Bun.sleep(1500);
+    console.log("third", ".".repeat(1 << 20));
+    return "RETURNED";
+  `, ctx(), rec, 400);
   const job = o.moved!;
   expect(o.printed).toContain("first");
   const log = () => readFileSync(job.log, "utf8");
@@ -34,7 +41,8 @@ test("a program that went on in the background writes what it prints to the job'
   const text = log();
   expect(text.match(/second/g)).toHaveLength(1);
   expect(text.indexOf("second")).toBeLessThan(text.indexOf("third"));
-  expect(text).toContain("RETURNED");
+  expect(text.match(/RETURNED/g)).toHaveLength(1);
+  expect(text).toContain("more bytes of printed output were not kept");
   expect(text).not.toContain("first");
   // The wake still carries everything since the call returned.
   expect(job.result).toContain("second");

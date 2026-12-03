@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./isolate.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { savedAt } from "../../src/tools/spill-note.ts";
 import { endsAre, HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
 
 async function openProgram(page: Page) {
@@ -9,6 +10,45 @@ async function openProgram(page: Page) {
   if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
   return row.getByTestId("code-calls");
 }
+
+test("a noisy Code Mode program delivers its return value within the session's output budget", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses a scripted model to inspect the tool result in its next turn");
+  const workspace = mkdtempSync(info.outputPath() + "-readings-");
+  const file = join(workspace, "station.txt");
+  try {
+    writeFileSync(file, "Station number 37\nsample-private-row-91\n");
+    const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Station observations" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+      await page.goto(`/s/${session.id}`);
+      const code = [
+        `const rows = await tools.Read({file_path: ${JSON.stringify(file)}});`,
+        'const log = "Scanning observation rows.\\n".repeat(41000).slice(0, (1 << 20) - 1);',
+        'console.log(log + "🧭");',
+        'return "station-" + rows.match(/Station number (\\d+)/)[1] + " checked";',
+      ].join("\n");
+      const composer = page.getByTestId("composer");
+      await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+      await page.keyboard.press("Enter");
+      await endsAre(page, 1);
+      const { events } = await (await request.get(base)).json();
+      const output = events.find((e: any) => e.kind === "tool_result").data.results[0].content as string;
+      const saved = readFileSync(savedAt(output)!, "utf8");
+      console.log(`Code Mode kept ${Buffer.byteLength(saved)} bytes on disk and carried ${Buffer.byteLength(output)} bytes in the tool result.`);
+      await composer.fill("script:find station-37 sample-private-row-91");
+      await page.keyboard.press("Enter");
+      await endsAre(page, 2);
+      await expect(page.getByTestId("assistant-text").last()).toHaveText(/station-37 checked\s+Not in the request\./);
+      expect(output.length).toBeLessThan(12_000);
+      expect(output.trimEnd()).toMatch(/station-37 checked$/);
+      expect(saved).toContain("[5 more bytes of printed output were not kept]");
+      expect(saved).not.toContain("\uFFFD");
+      expect(saved.trimEnd()).toMatch(/station-37 checked$/);
+      await shoot(page, "code-mode-station-summary");
+    } finally { await request.delete(base); }
+  } finally { rmSync(workspace, { recursive: true, force: true }); }
+});
 
 test("a folded program loads its successful reads when opened", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses the scripted Claude profile to read eight instrument files");
