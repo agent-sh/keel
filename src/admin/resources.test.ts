@@ -1,5 +1,19 @@
 import { expect, test } from "bun:test";
-import { growthPerHour, intervalCpu, memorySplit, rssStep, swapFrom, type RssPoint } from "./resources.ts";
+import { tmpdir } from "node:os";
+import { Bus } from "../core/bus.ts";
+import { Resources, growthPerHour, intervalCpu, memorySplit, rssStep, swapFrom, type RssPoint } from "./resources.ts";
+
+test("a resource sample reports the daemon's own CPU and resident memory", () => {
+  const resources = new Resources(new Bus(), tmpdir());
+  try {
+    const { daemon, history } = resources.report({ refresh: true });
+    expect(daemon.pid).toBe(process.pid);
+    expect(daemon.cpu_user_ms + daemon.cpu_system_ms).toBeGreaterThan(0);
+    expect(daemon.rss_bytes).toBeGreaterThan(0);
+    expect(daemon.peak_rss_bytes).toBeGreaterThan(0);
+    expect(history[0]?.daemon_rss_bytes).toBeGreaterThan(0);
+  } finally { resources.stop(); }
+});
 
 // Daemon 1,000 ms and a child 2,000 ms; a second later the daemon is at
 // 1,100 and the child is gone: the interval used 100 ms (10%), not 0.

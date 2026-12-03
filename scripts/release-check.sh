@@ -90,7 +90,9 @@ say "ok  the daemon answers on the loopback ($url)"
 
 # The page, and every file it refers to.
 page() { curl -fsS "$url/"; }
-assets() { page | grep -oE '(src|href)="/[^"]+"' | cut -d'"' -f2 | sort -u; }
+assets() {
+  page | grep -oE '<[[:alpha:]][^>]*>' | grep -oE '[[:space:]](src|href)="/[^"]+"' | cut -d'"' -f2 | sort -u
+}
 page | grep -q '<meta name="keel-ui"' || die "the page carries no version"
 n=0
 for a in $(assets); do

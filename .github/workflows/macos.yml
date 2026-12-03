@@ -22,7 +22,7 @@ jobs:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
       - run: bun run check
-      - run: bun test ./src/core/api-stamp.test.ts ./src/core/claim.test.ts ./src/admin/unit.test.ts
+      - run: bun test ./src/core/api-stamp.test.ts ./src/core/claim.test.ts ./src/admin/unit.test.ts ./src/admin/resources.test.ts
       - run: bun scripts/release.ts
       - run: scripts/release-check.sh
       - name: Exercise the packaged CLI and browser workbench
@@ -32,4 +32,4 @@ jobs:
           export KEEL_CLI_BIN="$RUNNER_TEMP/keel-$target/keel"
           bun test ./test/cli/cli.test.ts -t 'keel service install'
           bun x playwright install chromium
-          scripts/smoke.sh --installed --allow-network --bin "$KEEL_CLI_BIN" test/e2e/chat.spec.ts
+          scripts/smoke.sh --installed --allow-network --bin "$KEEL_CLI_BIN" test/e2e/chat.spec.ts test/e2e/resources.spec.ts test/e2e/stray-commands.spec.ts

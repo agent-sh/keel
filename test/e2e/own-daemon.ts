@@ -1,8 +1,8 @@
 // A daemon of the spec's own on a scratch state (the scripted stand-in, its
 // own config folder), for what the shared daemon cannot be given: a state
 // written before it starts, a stop and a start.
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { prepare, standIns } from "../../scripts/scratch-env.ts";
 
@@ -47,6 +47,50 @@ export function sessionsFolder(state: string): string {
 export const STRAY_MARK = "KEEL_SPEC_DAEMON";
 const STRAY_STATE = "KEEL_SPEC_DAEMON_STATE";
 const runId = () => (process.env.KEEL_SPEC_RUN ||= `${process.pid}-${Date.now()}`);
+const specStates = new Set<string>();
+
+// Darwin hides the environment of system binaries such as sleep. A live spec
+// daemon holds its private claim open and its ordinary jobs write their output
+// to private log files. Find those writers and their children before signaling.
+function darwinSpecPids(state?: string): number[] {
+  const files: string[] = [];
+  for (const root of specStates) {
+    if ((state && state !== root) || !existsSync(root)) continue;
+    const claim = join(root, "daemon.claim");
+    if (lstatSync(claim, { throwIfNoEntry: false })?.isFile()) files.push(claim);
+    const spill = join(root, "spill");
+    if (!lstatSync(spill, { throwIfNoEntry: false })?.isDirectory()) continue;
+    for (const session of readdirSync(spill, { withFileTypes: true })) {
+      const jobs = join(spill, session.name, "jobs");
+      if (!session.isDirectory() || !lstatSync(jobs, { throwIfNoEntry: false })?.isDirectory()) continue;
+      for (const log of readdirSync(jobs, { withFileTypes: true })) {
+        if (log.isFile() && log.name.endsWith(".log")) files.push(join(jobs, log.name));
+      }
+    }
+  }
+  if (!files.length) return [];
+  const open = spawnSync("/usr/sbin/lsof", ["-nP", "-Fpa", "--", ...files], { encoding: "utf8" });
+  if (open.error || (open.status !== 0 && open.status !== 1)) throw open.error ?? new Error(open.stderr);
+  const owned = new Set<number>();
+  let pid = 0;
+  for (const line of open.stdout.split("\n")) {
+    if (line.startsWith("p")) pid = Number(line.slice(1));
+    if ((line === "aw" || line === "au") && pid > 1 && pid !== process.pid) owned.add(pid);
+  }
+  if (!owned.size) return [];
+  const children = new Map<number, number[]>();
+  for (const line of execFileSync("/bin/ps", ["-ax", "-o", "pid=,ppid="], { encoding: "utf8" }).trim().split("\n")) {
+    const [child, parent] = line.trim().split(/\s+/).map(Number);
+    if (child && parent) {
+      const list = children.get(parent) ?? [];
+      list.push(child);
+      children.set(parent, list);
+    }
+  }
+  for (const parent of owned) for (const child of children.get(parent) ?? []) if (child !== process.pid) owned.add(child);
+  return [...owned];
+}
+
 // HOME is not a daemon identity: a tool's shell can have a different one.
 export function stopStrays(state?: string): number {
   const has = (env: Buffer, e: Buffer) => {
@@ -57,11 +101,15 @@ export function stopStrays(state?: string): number {
   let stopped = 0;
   for (let pass = 0; pass < 3; pass++) {
     let found = 0;
-    for (const n of readdirSync("/proc")) {
+    const darwin = process.platform === "darwin";
+    const pids = darwin ? darwinSpecPids(state).map(String) : readdirSync("/proc");
+    for (const n of pids) {
       if (!/^\d+$/.test(n) || Number(n) === process.pid) continue;
-      let env: Buffer;
-      try { env = readFileSync(`/proc/${n}/environ`); } catch { continue; }
-      if (!has(env, run) || (mark && !has(env, mark))) continue;
+      if (!darwin) {
+        let env: Buffer;
+        try { env = readFileSync(`/proc/${n}/environ`); } catch { continue; }
+        if (!has(env, run) || (mark && !has(env, mark))) continue;
+      }
       try { process.kill(Number(n), "SIGKILL"); found++; } catch {}
     }
     stopped += found;
@@ -73,12 +121,13 @@ export const bareEnv = (home: string): Record<string, string> => {
   mkdirSync(join(home, "run"), { recursive: true, mode: 0o700 });
   return {
     PATH: cleanPath(), TMPDIR: process.env.TMPDIR || join(home, "tmp"), LANG: "C.UTF-8", HOME: home, XDG_RUNTIME_DIR: join(home, "run"),
-    [STRAY_MARK]: runId(), KEEL_KEYRING_SERVICE: "keel-scratch-empty", KEEL_CRED_GET: "/bin/false", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent/bus", KEEL_DESKTOP_NOTIFY: "off",
+    [STRAY_MARK]: runId(), KEEL_KEYRING_SERVICE: "keel-scratch-empty", KEEL_CRED_GET: existsSync("/usr/bin/false") ? "/usr/bin/false" : "/bin/false", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent/bus", KEEL_DESKTOP_NOTIFY: "off",
     // The home has no git identity; sessions commit in scratch repositories.
     GIT_AUTHOR_NAME: "Keel spec", GIT_AUTHOR_EMAIL: "spec@example.invalid", GIT_COMMITTER_NAME: "Keel spec", GIT_COMMITTER_EMAIL: "spec@example.invalid",
   };
 };
 export function specEnv(root: string, more: Record<string, string | undefined> = {}, workspace = sessionsFolder(root)): Record<string, string> {
+  if (process.platform === "darwin") specStates.add(root);
   const env: Record<string, string | undefined> = {
     ...bareEnv(dirname(workspace)), ...standIns(root), [STRAY_STATE]: root,
     // Claude's instruction walk stops at the native harness home, not at HOME

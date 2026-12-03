@@ -352,15 +352,20 @@ export class Resources {
   }
 
   private daemon(now: number) {
-    const st = stat(process.pid)!;
-    const s = status(process.pid);
     const usage = process.memoryUsage();
+    const st = process.platform === "linux" ? stat(process.pid) : null;
+    const s = st ? status(process.pid) : undefined;
+    const runtime = process.resourceUsage();
+    const userMs = st?.utime ?? runtime.userCPUTime / 1000;
+    const systemMs = st?.stime ?? runtime.systemCPUTime / 1000;
+    const rss = s?.rss ?? usage.rss;
     return {
-      pid: process.pid, started_ms: this.started, rss_bytes: s.rss, peak_rss_bytes: s.hwm,
-      cpu_user_ms: st.utime, cpu_system_ms: st.stime, cpu_percent: this.percent(process.pid, st.utime + st.stime, now),
-      threads: s.threads, open_files: fds(process.pid), heap_bytes: usage.heapUsed, memory: memorySplit(read(`/proc/${process.pid}/status`), usage), swap: swap(),
+      pid: process.pid, started_ms: this.started, rss_bytes: rss, peak_rss_bytes: s?.hwm ?? runtime.maxRSS * 1024,
+      cpu_user_ms: userMs, cpu_system_ms: systemMs, cpu_percent: this.percent(process.pid, userMs + systemMs, now),
+      threads: s?.threads, open_files: st ? fds(process.pid) : undefined, heap_bytes: usage.heapUsed,
+      memory: memorySplit(st ? read(`/proc/${process.pid}/status`) : "", usage), swap: st ? swap() : undefined,
       // Over the last hour's samples and this one, not from the daemon's start.
-      growth: { start_rss_bytes: this.startRss, per_hour_bytes: growthPerHour([...this.history.map((h) => ({ ts_ms: h.ts_ms, rss_bytes: h.daemon_rss_bytes })), { ts_ms: now, rss_bytes: s.rss }], now) },
+      growth: { start_rss_bytes: this.startRss, per_hour_bytes: growthPerHour([...this.history.map((h) => ({ ts_ms: h.ts_ms, rss_bytes: h.daemon_rss_bytes })), { ts_ms: now, rss_bytes: rss }], now) },
     };
   }
 
@@ -389,7 +394,7 @@ export class Resources {
       interval_ms: this.busy.size ? ACTIVE_MS : IDLE_MS,
       totals: {
         rss_bytes: total.rss, cpu_percent: total.cpu, processes: this.procs.length + 1,
-        threads: daemon.threads + sum(this.procs, "threads"),
+        threads: daemon.threads === undefined ? undefined : daemon.threads + sum(this.procs, "threads"),
         cpu_user_ms: daemon.cpu_user_ms + sum(this.procs, "cpu_user_ms"), cpu_system_ms: daemon.cpu_system_ms + sum(this.procs, "cpu_system_ms"),
       },
       daemon: { ...daemon, steps: this.steps, ...share(daemon.rss_bytes, daemon.cpu_percent) },

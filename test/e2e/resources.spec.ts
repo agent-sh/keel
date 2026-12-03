@@ -8,6 +8,16 @@ import { HAIKU, ask, scrollsSideways, shoot } from "./shots.ts";
 // and the memory and CPU of the last hour are charted. A command's descendant
 // that called setsid and lost its parent is still counted, from the job's cgroup.
 test("resources view", async ({ page, request }) => {
+  const report = await (await request.get("/api/resources?refresh=1")).json();
+  if (report.platform === "darwin") {
+    expect(report.daemon.rss_bytes).toBeGreaterThan(0);
+    expect(report.daemon.cpu_user_ms + report.daemon.cpu_system_ms).toBeGreaterThan(0);
+    await page.goto("/settings/resources");
+    const panel = page.getByTestId("resources-panel");
+    await expect(panel.getByTestId("tile-memory")).toContainText("Daemon");
+    await expect(panel.getByTestId("resources-processes")).toContainText(`pid ${report.daemon.pid}`);
+    return;
+  }
   const cmd = `sleep ${100 + Math.floor(Math.random() * 800)}`;
   const prev = (await (await request.get("/api/permissions/settings")).json()).default_mode;
   await request.put("/api/permissions/settings", { data: { default_mode: "full-auto" } });
@@ -153,7 +163,7 @@ test("the resources panel notes a step of the daemon's memory", async ({ page, r
   await page.reload();
   const note = panel.getByTestId("resources-step");
   await expect(note).toContainText("memory grew 480 MB in 5 s");
-  await expect(note).toContainText("heap 164 MB, kernel anon 900 MB");
+  await expect(note).toContainText(real.platform === "darwin" ? "heap 164 MB)" : "heap 164 MB, kernel anon 900 MB");
   await expect(note).toContainText("2 turns, 3 readers, 1 run_code program, 0 ACP agents, 4 whole-session reads and 7 body reads on the loop, 1 process started");
   await shoot(page, "resources-05-step");
 });
@@ -164,6 +174,13 @@ test("the resources panel notes a step of the daemon's memory", async ({ page, r
 // with the numbers a swapped unit reports.
 test("the resources panel says when the daemon's memory is in swap", async ({ page, request }) => {
   const real = await (await request.get("/api/resources?refresh=1")).json();
+  if (real.platform === "darwin") {
+    expect(real.daemon.swap).toBeUndefined();
+    await page.goto("/settings/resources");
+    await expect(page.getByTestId("tile-memory")).toBeVisible();
+    await expect(page.getByTestId("resources-swap")).toHaveCount(0);
+    return;
+  }
   expect(typeof real.daemon.swap.process_bytes).toBe("number");
   let swap: Record<string, number | string | boolean> | undefined;
   await page.route(/\/api\/resources\?/, async (route) => {

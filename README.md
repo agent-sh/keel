@@ -37,6 +37,8 @@ agent gets its environment from launchd.
 On macOS the workbench opens in a browser. The GTK/Qt desktop shell,
 bubblewrap command sandbox and cgroup resource limits are Linux features.
 Keel's local shell commands on a Mac run with the permissions of your account.
+Settings > Resources shows the daemon's CPU and memory use on macOS. Detailed
+accounting for child processes uses Linux `/proc`.
 
 Providers are found from the environment: `ANTHROPIC_API_KEY` for the Anthropic
 API; `AWS_BEARER_TOKEN_BEDROCK`, AWS keys or `ANTHROPIC_BEDROCK_BASE_URL` for

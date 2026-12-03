@@ -1,7 +1,7 @@
 import { expect, test } from "./isolate.ts";
 import { daemon, exited, ROOT, stopStrays } from "./own-daemon.ts";
-import { spawn } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 // Feature: what a spec's own daemon leaves running ends with the spec. A daemon killed with SIGKILL cannot end the
@@ -11,7 +11,12 @@ import { join } from "node:path";
 test("a command a killed spec daemon left running is ended by stopStrays, and nothing else is", async () => {
   const state = join(ROOT, `strays-${Date.now()}`);
   const tag = String(1e9 + Math.floor(Math.random() * 8e9));
-  const left = () => readdirSync("/proc").filter((n) => { try { return /^\d+$/.test(n) && readFileSync(`/proc/${n}/cmdline`, "utf8").includes(`sleep\u0000700.${tag}`); } catch { return false; } }).map(Number);
+  const left = () => {
+    const p = spawnSync("pgrep", ["-fx", `sleep 700\\.${tag}`], { encoding: "utf8" });
+    if (p.status === 1) return [];
+    if (p.status !== 0) throw p.error ?? new Error(p.stderr);
+    return p.stdout.trim().split(/\s+/).map(Number);
+  };
   mkdirSync(state, { recursive: true });
   const d = await daemon(state);
   // Not a command of a spec daemon: the same sleep, started by the spec itself.
