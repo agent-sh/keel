@@ -669,7 +669,7 @@ test("Escape goes back in a look and never stops the pane's own turn right after
   }
 
   // The start page over the working coordinator's pane: Escape leaves it, Escape again stops nothing.
-  await page.keyboard.press("Control+Shift+o");
+  await page.keyboard.press("ControlOrMeta+Shift+o");
   await expect(slot(page, 0).getByTestId("new-composer")).toBeVisible();
   await page.keyboard.press("Escape");
   // Escape again and again, at once: nothing stops, and what it says is true while it shows. Within the settle time
@@ -965,10 +965,10 @@ test("the first pane is drawn once, a double click places only the row it began 
 
   // A session started from the start page over a pane is that pane's session: no look, and the pane says where the former one is.
   await open(page, [reader, coord]);
-  await page.keyboard.press("Control+Shift+o");
+  await page.keyboard.press("ControlOrMeta+Shift+o");
   const box = slot(page, 0).getByTestId("new-composer").getByTestId("composer");
   await box.fill("Write the release notes");
-  await box.press("Enter");
+  await slot(page, 0).getByRole("button", { name: "Send", exact: true }).click();
   await expect(slot(page, 0)).not.toHaveAttribute("data-holds", reader);
   await expect(slot(page, 0).getByTestId("look-bar")).toHaveCount(0);
   await expect(slot(page, 0)).toHaveAttribute("data-station", /./);
