@@ -6,7 +6,7 @@
 // key goes to the system keyring; the endpoint file only names it.
 import { Dialog } from "@base-ui/react/dialog";
 import { Check, CircleAlert, KeyRound, Loader2, Plus, Radar, Search, Server, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { actions, api, failed } from "../lib/store.ts";
 import { cn } from "../lib/utils.ts";
 import { Segmented } from "./Settings.tsx";
@@ -68,9 +68,9 @@ function toConfig(f: Form, keep?: any) {
 
 // ---- open from anywhere ----
 
-let openState: { edit?: string } | null = null;
+let openState: { edit?: string; focusCredential: boolean } | null = null;
 const subs = new Set<() => void>();
-export const openAddProvider = (edit?: string) => { openState = { edit }; subs.forEach((f) => f()); };
+export const openAddProvider = (edit?: string, focusCredential = false) => { openState = { edit, focusCredential }; subs.forEach((f) => f()); };
 const closeAdd = () => { openState = null; subs.forEach((f) => f()); };
 
 export function AddProviderHost() {
@@ -83,7 +83,7 @@ export function AddProviderHost() {
           data-testid="add-provider"
  className="fixed inset-x-4 top-[5vh] bottom-[5vh] z-50 mx-auto flex max-w-5xl flex-col overflow-hidden rounded-xl border border-line bg-bg shadow-3 transition-[transform,opacity] duration-(--dur-move) data-starting-style:translate-y-2 data-starting-style:opacity-0 data-ending-style:opacity-0"
         >
-          {s && <AddProvider key={s.edit ?? ""} edit={s.edit} />}
+          {s && <AddProvider key={s.edit ?? ""} initialId={s.edit} focusCredential={s.focusCredential} />}
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
@@ -193,7 +193,11 @@ function Steps({ r, onUse }: { r: TestResult; onUse: (url: string) => void }) {
   );
 }
 
-function AddProvider({ edit }: { edit?: string }) {
+function AddProvider({ initialId, focusCredential }: { initialId?: string; focusCredential: boolean }) {
+  const [edit, setEdit] = useState(initialId);
+  const [listingError, setListingError] = useState("");
+  const credential = useRef<HTMLInputElement>(null);
+  const keySection = useRef<HTMLDivElement>(null);
   const [setup, setSetup] = useState<Setup | null>(null);
   const [form, setForm] = useState<Form | null>(null);
   const [kept, setKept] = useState<any>(null); // fields of an edited endpoint the form does not show (model overrides, extra_body)
@@ -205,14 +209,21 @@ function AddProvider({ edit }: { edit?: string }) {
 
   useEffect(() => {
     api<Setup>("/api/providers/setup").then(setSetup).catch((e) => setError(failed(e, { at: "providers setup" })));
-    if (edit) api<any>(`/api/providers/endpoints/${encodeURIComponent(edit)}`).then((r) => {
+    if (initialId) api<any>(`/api/providers/endpoints/${encodeURIComponent(initialId)}`).then((r) => {
       const { source: _s, ...c } = r.config;
       setForm(fromConfig(c, r.variable_set));
       setKept({ model: c.model, extra_body: c.extra_body, effort_field: c.effort_field, replay_reasoning: c.replay_reasoning, system_prompt: c.system_prompt, session_header: c.session_header, listing: c.listing, price: c.price, stream_idle_timeout_ms: c.stream_idle_timeout_ms });
     }).catch((e) => setError(failed(e, { at: "reading an endpoint" })));
-  }, [edit]);
+  }, [initialId]);
 
-  const set = (p: Partial<Form>) => { setForm((f) => (f ? { ...f, ...p } : f)); setTest(null); };
+  const formReady = !!form;
+  useEffect(() => {
+    if (focusCredential && formReady) {
+      (credential.current ?? keySection.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]'))?.focus();
+    }
+  }, [focusCredential, formReady]);
+
+  const set = (p: Partial<Form>) => { setForm((f) => (f ? { ...f, ...p } : f)); setTest(null); setListingError(""); };
   const pick = (t: Template | "blank") => {
     setChosen(t === "blank" ? "blank" : t.id);
     setForm(t === "blank" ? { ...BLANK } : fromTemplate(t, setup?.taken ?? []));
@@ -245,11 +256,17 @@ function AddProvider({ edit }: { edit?: string }) {
 
   const save = async () => {
     if (!form) return;
-    setBusy("save"); setError("");
+    setBusy("save"); setError(""); setListingError("");
+    const opened = openState;
     try {
-      await api(`/api/providers/endpoints/${encodeURIComponent(form.id)}`, { method: "PUT", body: JSON.stringify({ config: toConfig(form, kept), key: form.key === "keyring" ? form.secret || undefined : undefined }) });
+      const saved = await api<{ config: { id: string; key_cred?: string }; listing: { state: string; error?: string } }>(
+        `/api/providers/endpoints/${encodeURIComponent(form.id)}`, { method: "PUT", body: JSON.stringify({ config: toConfig(form, kept), key: form.key === "keyring" ? form.secret || undefined : undefined }) },
+      );
+      setEdit(saved.config.id);
+      setForm((f) => f && { ...f, key_cred: saved.config.key_cred ?? f.key_cred, secret: f.secret === form.secret ? "" : f.secret });
+      if (saved.listing.state === "failed") setListingError(saved.listing.error || "The provider did not return a model list.");
       await Promise.all([actions.loadProviders(), actions.loadModels()]);
-      closeAdd();
+      if (saved.listing.state !== "failed" && openState === opened) closeAdd();
     } catch (e) { setError(failed(e, { at: "saving a provider" })); } finally { setBusy(""); }
   };
 
@@ -271,11 +288,20 @@ function AddProvider({ edit }: { edit?: string }) {
   return (
     <>
       <div className="flex h-12 shrink-0 items-center gap-3 border-b border-line px-4">
-        <Server className="size-4 text-faint" />
-        <Dialog.Title className="font-semibold">{edit ? `Edit ${edit}` : "Add a provider"}</Dialog.Title>
-        {setup && <span className="truncate text-caption text-faint">Saved to {setup.dir}/{form?.id || "<id>"}.toml</span>}
-        <Dialog.Close className="ml-auto grid size-7 place-items-center rounded-md text-faint hover:bg-hover hover:text-fg" aria-label="Close"><X className="size-4" /></Dialog.Close>
+        <Server className="size-4 shrink-0 text-faint" />
+        <Dialog.Title className="max-w-full truncate font-semibold sm:shrink-0">{edit ? `Edit ${edit}` : "Add a provider"}</Dialog.Title>
+        {setup && <span className="hidden min-w-0 truncate text-caption text-faint sm:block">Saved to {setup.dir}/{form?.id || "<id>"}.toml</span>}
+        <Dialog.Close className="ml-auto grid size-7 shrink-0 place-items-center rounded-md text-faint hover:bg-hover hover:text-fg" aria-label="Close"><X className="size-4" /></Dialog.Close>
       </div>
+      {listingError && (
+        <div role="alert" className="flex shrink-0 items-start gap-2 border-b border-danger/40 bg-danger/5 px-4 py-2 text-caption">
+          <CircleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-danger" />
+          <div className="min-w-0">
+            <div className="font-medium text-fg">Settings saved. Model listing failed.</div>
+            <div className="max-h-24 overflow-auto break-words text-muted">{listingError}</div>
+          </div>
+        </div>
+      )}
       <div className={cn("grid min-h-0 flex-1", edit ? "grid-cols-1" : "grid-cols-[19rem_minmax(0,1fr)]")}>
         {!edit && <Starts setup={setup} pick={pick} chosen={chosen} />}
         <div className="min-h-0 overflow-y-auto px-6 pt-5">
@@ -301,18 +327,18 @@ function AddProvider({ edit }: { edit?: string }) {
               <Label text="Base URL" hint={form.wire === "anthropic_messages" ? "The part before /v1/messages." : form.wire === "gemini_generate_content" ? "The part before /v1beta/models." : "The part before /chat/completions, usually ending in /v1."}>
                 <input className={cn(field, "font-mono")} data-testid="provider-base-url" value={form.base_url} onChange={(e) => set({ base_url: e.target.value })} placeholder="http://127.0.0.1:8000/v1" />
               </Label>
-              <div>
+              <div ref={keySection}>
                 <span className={label}>Key</span>
                 <Segmented<KeyMode> label="Key" value={form.key} onChange={(k) => { if (k !== form.key) set({ key: k, keepBothKeys: false }); }} options={[{ value: "none", label: "None" }, { value: "env", label: "Variable" }, { value: "keyring", label: "Keyring" }]} />
                 {form.keepBothKeys && <p className="mt-1 text-caption text-muted">Keel uses <code>${form.key_env}</code> when set and otherwise reads <code>{form.key_cred}</code> from the keyring.</p>}
-                <div className="mt-2 grid grid-cols-2 gap-3">
-                  {form.key === "env" && <input className={cn(field, "font-mono")} data-testid="provider-key-env" value={form.key_env} onChange={(e) => set({ key_env: e.target.value.trim() })} placeholder="MY_SERVER_API_KEY" />}
+                <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                  {form.key === "env" && <input ref={credential} aria-label="Key environment variable" className={cn(field, "font-mono")} data-testid="provider-key-env" value={form.key_env} onChange={(e) => set({ key_env: e.target.value.trim() })} placeholder="MY_SERVER_API_KEY" />}
                   {form.key === "keyring" && (
                     <>
-                      <input className={cn(field, "font-mono")} data-testid="provider-key-cred" value={form.key_cred} onChange={(e) => set({ key_cred: e.target.value.trim() })} placeholder={`${form.id || "id"}-api-key`} />
+                      <input aria-label="Keyring entry name" className={cn(field, "font-mono")} data-testid="provider-key-cred" value={form.key_cred} onChange={(e) => set({ key_cred: e.target.value.trim() })} placeholder={`${form.id || "id"}-api-key`} />
                       <div className="relative">
                         <KeyRound className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-faint" />
-                        <input type="password" autoComplete="off" className={cn(field, "pl-8")} data-testid="provider-key-secret" value={form.secret} onChange={(e) => set({ secret: e.target.value })} placeholder={edit ? "Paste a new key to replace it" : "Paste the key to save it"} />
+                        <input ref={credential} aria-label="API key" type="password" autoComplete="off" className={cn(field, "pl-8")} data-testid="provider-key-secret" value={form.secret} onChange={(e) => set({ secret: e.target.value })} placeholder={edit ? "Paste a new key to replace it" : "Paste the key to save it"} />
                       </div>
                     </>
                   )}

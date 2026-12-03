@@ -180,3 +180,55 @@ key_cred = "unused-fallback"
     } finally { daemon.proc.kill("SIGTERM"); await exited(daemon.proc); }
   } finally { target.server.close(); other.server.close(); }
 });
+
+for (const source of ["Variable", "Keyring"] as const) {
+  test(`repair a refused ${source} credential in provider settings`, async ({ page, request }, info) => {
+    const root = info.outputPath("credential-repair");
+    mkdirSync(root, { recursive: true });
+    const helper = join(root, "read-test-key");
+    writeFileSync(helper, '#!/bin/sh\ncase "$1" in lab-repair-old) echo "$KEEL_TEST_REFUSED_KEY";; lab-repair-new) echo "$KEEL_TEST_VALID_KEY";; esac\n', { mode: 0o755 });
+    const daemon = await ownDaemon(root, 0, {
+      KEEL_TEST_REFUSED_KEY: "refused-test-key", KEEL_TEST_VALID_KEY: FAKE_KEY,
+      KEEL_CRED_GET: helper,
+    });
+    const endpoint = `${daemon.url}/api/providers/endpoints/lab-repair`;
+    const fake = await startFake();
+    try {
+      await page.goto(`${daemon.url}/settings/providers`);
+      await page.getByTestId("providers-add").click();
+      const dialog = page.getByTestId("add-provider");
+      await dialog.locator('[data-start="blank"]').click();
+      await dialog.getByTestId("provider-label").fill("Lab repair");
+      await dialog.getByTestId("provider-base-url").fill(`${fake.url}/v1`);
+      await dialog.getByRole("radio", { name: source }).click();
+      const credential = dialog.getByTestId(source === "Variable" ? "provider-key-env" : "provider-key-cred");
+      await credential.fill(source === "Variable" ? "KEEL_TEST_REFUSED_KEY" : "lab-repair-old");
+      const saving = page.waitForResponse((res) => res.url() === endpoint && res.request().method() === "PUT");
+      await dialog.getByTestId("provider-save").click();
+      expect((await (await saving).json()).listing.state).toBe("failed");
+      await expect(dialog.getByRole("alert")).toContainText("Settings saved");
+      await expect(dialog.getByRole("alert")).toContainText("HTTP 401");
+      await expect(dialog.getByTestId("provider-id")).toBeDisabled();
+      await shoot(page, `providers-saved-refused-${source.toLowerCase()}`);
+
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      const row = page.locator('[data-testid="provider-row"][data-provider="lab-repair"]');
+      await row.getByRole("button", { name: "Update Lab repair credential" }).click();
+      await expect(source === "Variable" ? credential : dialog.getByTestId("provider-key-secret")).toBeFocused();
+      await credential.fill(source === "Variable" ? "KEEL_TEST_VALID_KEY" : "lab-repair-new");
+      await dialog.getByTestId("provider-save").click();
+      await expect(dialog).toHaveCount(0);
+      await expect(row.getByTestId("provider-models-toggle")).toHaveText("2 models");
+      await expect(row.getByTestId("provider-problem")).toHaveCount(0);
+      const saved = await (await request.get(endpoint)).json();
+      expect(saved.config).toMatchObject(source === "Variable" ? { key_env: "KEEL_TEST_VALID_KEY" } : { key_cred: "lab-repair-new" });
+      expect(JSON.stringify(saved)).not.toContain(FAKE_KEY);
+      expect(fake.requests).toEqual([]);
+    } finally {
+      await request.delete(endpoint);
+      fake.server.close();
+      daemon.proc.kill("SIGTERM");
+      await exited(daemon.proc);
+    }
+  });
+}

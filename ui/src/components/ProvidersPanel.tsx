@@ -115,6 +115,7 @@ function ProviderRow({ p }: { p: Row }) {
   }
   // An endpoint written by Keel, or a preset (an edit writes its own file over it).
   const editable = p.kind === "endpoint" && (p.source === "endpoints" || p.source === "preset");
+  const repairCredential = editable && p.problem?.kind === "auth";
   const all = useStore((s) => s.providers?.windows);
   const windows = useMemo(() => all?.filter((w) => w.provider === p.id) ?? [], [all, p.id]);
   // A refused credential found by the listing is said once, as the problem.
@@ -142,7 +143,7 @@ function ProviderRow({ p }: { p: Row }) {
         </div>
         {p.detail && <div className="k-truncate text-caption text-faint" title={p.detail}>{p.detail}{p.account ? ` · ${p.account}` : ""}</div>}
         {p.available && l.fetched_ms && l.state !== "failed" && <div className="text-micro text-faint">listed {ago(l.fetched_ms)}</div>}
-        {p.available && p.problem && <ProblemNote p={p.problem} label={p.label} inSettings />}
+        {p.available && p.problem && <ProblemNote p={p.problem} label={p.label} inSettings editable={editable} />}
         {p.available && p.routes?.map((r) => <RouteProblemNote key={r.route} p={r} provider={p.id} />)}
         {p.available && l.state === "failed" && !listingSaid && (
           <div className="mt-0.5 text-caption text-danger" data-testid="listing-error">
@@ -150,8 +151,9 @@ function ProviderRow({ p }: { p: Row }) {
             <span className="break-words">{l.error}</span>
           </div>
         )}
-        {p.available && (l.state === "failed" || retrying || retryResult) && (
+        {p.available && (repairCredential || l.state === "failed" || retrying || retryResult) && (
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            {repairCredential && <button type="button" className="k-btn" aria-label={`Update ${p.label} credential`} onClick={() => { setRetryResult(""); openAddProvider(p.id, true); }}>Update credential</button>}
             {(l.state === "failed" || retrying) && <button type="button" className="k-btn" disabled={retrying} onClick={retry} aria-label={`Retry ${p.label} listing`}>
               <RefreshCw className={cn("size-3.5", retrying && "animate-spin")} aria-hidden="true" /> {retrying ? "Checking…" : "Retry listing"}
             </button>}

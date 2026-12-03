@@ -45,10 +45,11 @@ export function WindowMeter({ w, closeAt = 80 }: { w: LimitWindow; closeAt?: num
 }
 
 // What the owner can do about an account state, said once.
-export function ProblemNote({ p, label, inSettings = false }: { p: ProviderProblem; label: string; inSettings?: boolean }) {
+export function ProblemNote({ p, label, inSettings = false, editable = false }: { p: ProviderProblem; label: string; inSettings?: boolean; editable?: boolean }) {
   const text = p.kind === "billing"
     ? `Settle billing with ${label} or choose another provider.`
     : p.source === "turn" ? `Update your ${label} credential and try the turn again.`
+    : editable ? "Saving a new credential checks the model list again."
     : inSettings ? "Update the credential, then retry this listing." : `Update your ${label} credential, then retry its listing in Settings › Providers.`;
   return (
     <div className={cn("mt-1.5 rounded-md border px-2.5 py-2 text-caption", p.kind === "billing" ? "border-warn/40 bg-warn/5" : "border-danger/40 bg-danger/5")} data-testid="provider-problem" data-kind={p.kind}>
