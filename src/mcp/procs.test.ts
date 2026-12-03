@@ -13,21 +13,29 @@ const until = async (ok: () => boolean) => { while (!ok()) await Bun.sleep(25); 
 // The process that had the pid when `mark` was read has ended (a later one with the pid is another process).
 const ended = (pid: number, mark: string | null) => born(pid) !== mark;
 // A process that ignores its input closing and the polite signal.
-const stubborn = () => Bun.spawn(["sh", "-c", "trap '' TERM; while :; do sleep 1; done"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
-const linux = born(process.pid) !== null;
+const stubborn = () => Bun.spawn(["sh", "-c", "trap '' TERM; echo ready; exec sleep 600"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+const supported = process.platform === "darwin" || process.platform === "linux";
 
-test.skipIf(!linux)("a server the daemon before left running is ended at the next start, by its pid and start time and nothing else", async () => {
+test.skipIf(!supported)("a server the daemon before left running is ended at the next start, by its pid and start time and nothing else", async () => {
   const state = mkdtempSync(join(tmpdir(), "keel-mcp-procs-"));
   const left = stubborn(), other = stubborn();
   try {
+    await left.stdout.getReader().read();
+    expect(born(left.pid)).not.toBeNull();
     // As a killed daemon leaves its record: two servers it ran. One pid has since gone to another process (another start time).
     writeFileSync(join(state, "mcp-procs.json"), JSON.stringify({ [left.pid]: { born: born(left.pid), name: "left" }, [other.pid]: { born: "1", name: "reused" }, 999999999: { born: "5", name: "gone" } }));
+    const recorded = () => JSON.parse(readFileSync(join(state, "mcp-procs.json"), "utf8"));
+    // The first replacement exits during its grace period. The next one can finish the same cleanup.
+    const restarted = Bun.spawnSync([process.execPath, "-e", `import { reapLeft } from ${JSON.stringify(join(import.meta.dir, "procs.ts"))};
+      console.log(JSON.stringify(reapLeft(${JSON.stringify(state)}, 60_000)))`]);
+    expect(restarted.exitCode).toBe(0);
+    expect(JSON.parse(restarted.stdout.toString())).toEqual(["left"]);
+    expect(Object.keys(recorded())).toEqual([String(left.pid)]);
     expect(reapLeft(state, 100)).toEqual(["left"]);
     // It ignores the polite signal: killed after the grace. The process that only shares a pid is untouched.
-    // (It has ended: by the kill, or by the polite signal when that came before its shell had set the trap.)
-    expect([137, 143]).toContain(await left.exited);
+    expect(await left.exited).toBe(137);
     expect(alive(other.pid)).toBe(true);
-    expect(JSON.parse(readFileSync(join(state, "mcp-procs.json"), "utf8"))).toEqual({});
+    expect(await until(() => Object.keys(recorded()).length === 0)).toBe(true);
     // A server of this daemon is written down while it runs and taken out when it ends; a start leaves it alone.
     track(state, other, "mine");
     expect(JSON.parse(readFileSync(join(state, "mcp-procs.json"), "utf8"))).toEqual({ [other.pid]: { born: born(other.pid), name: "mine" } });
@@ -41,7 +49,7 @@ test.skipIf(!linux)("a server the daemon before left running is ended at the nex
   }
 });
 
-test.skipIf(!linux)("a server that ignores its input closing and the polite signal ends with the daemon's process", async () => {
+test.skipIf(!supported)("a server that ignores its input closing and the polite signal ends with the daemon's process", async () => {
   const dir = mkdtempSync(join(tmpdir(), "keel-mcp-procs-"));
   // A process that starts such a server, as a daemon does, and then just exits.
   const script = join(dir, "daemon.ts");

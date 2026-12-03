@@ -3,18 +3,21 @@
 // when the daemon exits, after a short grace, and, when the daemon was killed
 // before it could, by the next daemon of the same state folder, which finds
 // it by the pid and start time written down here.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { darwinProcess } from "../tools/darwin-jobs.ts";
 
 type Child = { pid: number; kill(signal?: number | NodeJS.Signals): void; exited: Promise<unknown> };
 type Rec = { born: string; name: string };
 
-// When a process started, as the kernel counts it (field 22 of its stat line):
-// with the pid, it names one process, never a later one that got the same pid.
-// Null where there is no /proc, or for a process that is gone, a zombie or
-// dead and being reaped (state X, a moment of every exit).
+// Darwin reports the start in seconds and microseconds, Linux in ticks since boot.
+// A gone, zombie or unreadable process has no usable identity.
 export function born(pid: number): string | null {
   try {
+    if (process.platform === "darwin") {
+      const p = darwinProcess(pid);
+      return p && !p.ended ? p.start : null;
+    }
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const after = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     return after[0] === "Z" || after[0] === "X" ? null : after[19] ?? null;
@@ -30,8 +33,16 @@ const read = (stateDir: string): Record<string, Rec> => {
 const write = (stateDir: string, recs: Record<string, Rec>) => {
   try {
     if (!existsSync(stateDir)) mkdirSync(stateDir, { recursive: true });
-    writeFileSync(file(stateDir), JSON.stringify(recs));
+    const path = file(stateDir);
+    writeFileSync(path + ".tmp", JSON.stringify(recs), { mode: 0o600 });
+    renameSync(path + ".tmp", path);
   } catch {} // the record is a safety net: a start goes on without it
+};
+const forget = (stateDir: string, pid: number, mark: string) => {
+  const recs = read(stateDir);
+  if (recs[pid]?.born !== mark) return;
+  delete recs[pid];
+  write(stateDir, recs);
 };
 
 const live = new Set<Child>();
@@ -46,7 +57,8 @@ function endAll() {
   if (!left.length) return;
   for (const p of left) try { p.kill("SIGTERM"); } catch {}
   const until = Date.now() + EXIT_GRACE_MS;
-  const gone = (p: Child) => { try { process.kill(p.pid, 0); } catch { return true; } return existsSync("/proc/self") && born(p.pid) === null; };
+  const canReadState = process.platform === "darwin" || existsSync("/proc/self");
+  const gone = (p: Child) => { try { process.kill(p.pid, 0); } catch { return true; } return canReadState && born(p.pid) === null; };
   const pause = new Int32Array(new SharedArrayBuffer(4));
   while (Date.now() < until && !left.every(gone)) Atomics.wait(pause, 0, 0, 20);
   for (const p of left) if (!gone(p)) try { p.kill("SIGKILL"); } catch {}
@@ -63,11 +75,7 @@ export function track(stateDir: string | undefined, proc: Child, name: string) {
   if (stateDir && mark) write(stateDir, { ...read(stateDir), [proc.pid]: { born: mark, name } });
   void proc.exited.then(() => {
     live.delete(proc);
-    if (!stateDir || !mark) return;
-    const recs = read(stateDir);
-    if (recs[proc.pid]?.born !== mark) return;
-    delete recs[proc.pid];
-    write(stateDir, recs);
+    if (stateDir && mark) forget(stateDir, proc.pid, mark);
   });
 }
 
@@ -81,10 +89,16 @@ export function reapLeft(stateDir: string, graceMs = 2000): string[] {
   const keep: Record<string, Rec> = {};
   for (const [pid, r] of Object.entries(recs)) {
     if (mine.has(pid)) { keep[pid] = r; continue; }
-    if (born(Number(pid)) !== r.born) continue; // gone, or another process has the pid now
+    const target = Number(pid);
+    if (!Number.isSafeInteger(target) || target <= 1 || target === process.pid || !r?.born || born(target) !== r.born) continue;
+    // Keep the identity until the grace period ends, even if this daemon exits first.
+    keep[pid] = r;
     ended.push(r.name);
-    try { process.kill(Number(pid), "SIGTERM"); } catch {}
-    setTimeout(() => { if (born(Number(pid)) === r.born) try { process.kill(Number(pid), "SIGKILL"); } catch {} }, graceMs).unref?.();
+    try { process.kill(target, "SIGTERM"); } catch {}
+    setTimeout(() => {
+      if (born(target) === r.born) try { process.kill(target, "SIGKILL"); } catch { return; }
+      forget(stateDir, target, r.born);
+    }, graceMs).unref?.();
   }
   if (Object.keys(recs).length !== Object.keys(keep).length) write(stateDir, keep);
   return ended;
