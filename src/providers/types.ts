@@ -116,7 +116,7 @@ export type ProviderResult = {
 
 // The tool profile and projection rules a model gets. A family is per model:
 // an aggregator lists Claude, GPT and Gemini models side by side.
-export type Family = "claude" | "gpt" | "gemini" | "other";
+export type Family = "claude" | "gpt" | "gemini" | "grok" | "other";
 
 // The wire a provider speaks (the plugin protocol's names).
 export type Wire = "anthropic_messages" | "openai_responses" | "chat_completions" | "gemini_generate_content";

@@ -7,6 +7,7 @@ export type ToolKind = "shell" | "stdin" | "read" | "edit" | "write" | "patch" |
 
 export const KINDS: Record<string, ToolKind> = {
   // (Codex's shell tools by their names in its transcript: shell, shell_command, local_shell, container.exec.)
+  run_terminal_command: "shell", kill_command_or_subagent: "stop", grep: "search", search_replace: "edit", write: "write",
   Bash: "shell", exec_command: "shell", run_shell_command: "shell", shell: "shell", shell_command: "shell", local_shell: "shell", "container.exec": "shell", write_stdin: "stdin", TaskStop: "stop",
   Read: "read", read_file: "read", Edit: "edit", replace: "edit", Write: "write", write_file: "write",
   apply_patch: "patch", NotebookEdit: "notebook", Grep: "search", grep_search: "search", Glob: "glob", glob: "glob",
@@ -28,7 +29,7 @@ export function toolLine(name: string, input: any, cwd?: string): string {
   const k = toolKind(name);
   const arg =
     k === "shell" ? input.cmd ?? input.command
-    : k === "read" || k === "edit" || k === "write" ? shortPath(input.file_path ?? "", cwd)
+    : k === "read" || k === "edit" || k === "write" ? shortPath(input.target_file ?? input.file_path ?? "", cwd)
     : k === "search" || k === "glob" ? input.pattern
     : k === "list" ? shortPath(input.dir_path ?? input.path ?? "", cwd)
     : k === "web" ? input.query

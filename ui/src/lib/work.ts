@@ -225,7 +225,7 @@ export function changeOf(use: ToolUseBlock): { files: string[]; added: number; r
     const lines = files.flatMap((f) => f.lines);
     out = { files: files.map((f) => f.moveTo ?? f.path), added: lines.filter((l) => l[0] === "+").length, removed: lines.filter((l) => l[0] === "-").length };
   } else {
-    const path = input.file_path ?? input.notebook_path ?? input.path;
+    const path = input.target_file ?? input.file_path ?? input.notebook_path ?? input.path;
     const files = typeof path === "string" && path ? [path] : [];
     if (kind === "edit" && typeof input.old_string === "string" && typeof input.new_string === "string") {
       const ops = diffLines(splitLines(input.old_string), splitLines(input.new_string));
@@ -260,7 +260,7 @@ export const agentTask = (use: ToolUseBlock): string => { const i: any = use.inp
 export function targetOf(use: ToolUseBlock): string {
   const input: any = use.input ?? {};
   switch (toolKind(use.name)) {
-    case "read": case "edit": case "write": case "notebook": case "list": return String(input.file_path ?? input.notebook_path ?? input.dir_path ?? input.path ?? "");
+    case "read": case "edit": case "write": case "notebook": case "list": return String(input.target_file ?? input.file_path ?? input.notebook_path ?? input.dir_path ?? input.path ?? "");
     case "patch": return changeOf(use).files.join(", ");
     case "search": case "glob": return String(input.pattern ?? "");
     case "web": return String(input.query ?? "");

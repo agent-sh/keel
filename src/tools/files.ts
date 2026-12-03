@@ -425,7 +425,7 @@ export async function lineRange(p: string, o: PageOptions & { signal?: AbortSign
 // `raw`: true for the file itself, never a reader's reading of it; false for a reading of a file that is read as
 // it is when nothing is said (prose, an instruction file, one the session's prompts name); `aim`: what the caller wants from the file, for the
 // reader; `form`: how the caller's family reads a file itself (the words a reading names it by).
-export type ReadAsk = { offset?: number; limit?: number; pages?: string; large?: boolean; raw?: boolean; aim?: unknown; form?: RawForm };
+export type ReadAsk = { offset?: number; limit?: number; pages?: string; pdfFormat?: "text" | "image"; notebookJson?: boolean; large?: boolean; raw?: boolean; aim?: unknown; form?: RawForm };
 export async function readFile(p: string, ctx: ToolContext, o: ReadAsk = {}): Promise<ReadResult> {
   // The file is held for the whole read: what is read is the file that was judged (hold).
   const h = await hold(p, ctx, "read");
@@ -451,8 +451,8 @@ async function readHeld(p: string, ctx: ToolContext, o: ReadAsk): Promise<ReadRe
     // Scaled to what Keel stores before it enters the history (src/engine/image-fit.ts).
     return { content: [{ type: "image", media_type: f.type, data: Buffer.from(await f.arrayBuffer()).toString("base64"), path: p }] };
   }
-  if (ext === ".pdf") return readPdf(p, ctx, o.pages);
-  if (ext === ".ipynb") return readNotebook(p, ctx);
+  if (ext === ".pdf") return readPdf(p, ctx, o.pages, o.pdfFormat);
+  if (ext === ".ipynb" && !o.notebookJson) return readNotebook(p, ctx);
   if (BINARY.has(ext)) return { content: `${p} is a binary file (${ext}); read it with a script or tool for that format.`, error: true };
   // About four characters a token; a quarter of the room stays for the work after the read.
   const maxChars = o.large ? Math.floor((ctx.room ?? 0) * 0.75) * 4 : READ_CHARS;
@@ -507,13 +507,15 @@ async function run(argv: string[]): Promise<{ out: string; err: string; code: nu
 
 // A PDF: short ones whole as text (far cheaper than page images); a page
 // range as images of those pages, for layout, figures and scans.
-async function readPdf(p: string, ctx: ToolContext, pages?: string): Promise<ReadResult> {
+async function readPdf(p: string, ctx: ToolContext, pages?: string, format?: "text" | "image"): Promise<ReadResult> {
   if (!Bun.which("pdfinfo")) return { content: "Reading PDFs needs poppler-utils (pdfinfo, pdftotext, pdftoppm).", error: true };
   // (The programs are given the held file's own path, not its name.)
   const at = ioOf(p);
   const info = await run(["pdfinfo", at]);
   const count = Number(/Pages:\s+(\d+)/.exec(info.out)?.[1] ?? 0);
   ctx.seen.set(p, mtime(p));
+  if (format && !pages && count <= 10) pages = `1-${Math.max(1, count)}`;
+  if (format && pages?.endsWith("-")) pages += count;
   if (!pages) {
     if (count > 10) return { content: `${p} has ${count} pages. Read it in ranges with pages, e.g. "1-5" (at most 20 at a time).`, error: true };
     const t = await run(["pdftotext", "-layout", "-enc", "UTF-8", at, "-"]);
@@ -523,6 +525,11 @@ async function readPdf(p: string, ctx: ToolContext, pages?: string): Promise<Rea
   }
   const r = pageRange(pages, count);
   if (typeof r === "string") return { content: r, error: true };
+  if (format === "text") {
+    const t = await run(["pdftotext", "-layout", "-enc", "UTF-8", "-f", String(r[0]), "-l", String(r[1]), at, "-"]);
+    if (t.code !== 0) return { content: `pdftotext failed: ${t.err.trim()}`, error: true };
+    return { content: t.out.trim() ? numbered(t.out, { form: { ...CLAUDE_RAW, numbered: false } }).body : "These pages contain no extractable text." };
+  }
   if (!Bun.which("pdftoppm")) return { content: "pdftoppm is not installed (poppler-utils).", error: true };
   const dir = join(ctx.spillDir, "pdf", `${Bun.hash(p + mtime(p)).toString(36)}`);
   await mkdir(dir, { recursive: true });
@@ -595,7 +602,7 @@ export async function guardOverwrite(p: string, ctx: ToolContext): Promise<strin
 }
 
 // Writes a file. It answers with words when the write was refused (the tool gives them to the model as its result).
-export async function writeFile(p: string, content: string, ctx: ToolContext): Promise<string | undefined> {
+export async function writeFile(p: string, content: string, ctx: ToolContext, createOnly = false): Promise<string | undefined> {
   { const held = await heldWriteOf(p); if (held) throw new Error(held); }
   // The file is held while it is written: made in its folder and nowhere else when it is new, the same file when
   // it is there (hold).
@@ -604,6 +611,7 @@ export async function writeFile(p: string, content: string, ctx: ToolContext): P
   // (A call stopped while its file was held writes nothing.)
   if (ctx.signal?.aborted) { h.close(); return `${p} was not written: the call was stopped.`; }
   try {
+    if (createOnly && h.existed) return `${p} already exists. Give the text to replace.`;
     const record = ctx.instructionEdit?.(p);
     // The same held file, not a second lookup of the path. Never make a write depend on this optional detail.
     const before = record ? (h.existed ? await Bun.file(h.io).text().catch(() => undefined) : "") : undefined;

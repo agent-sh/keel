@@ -96,6 +96,7 @@ const STRICT_BYTES = 2.5;
 const FAMILY_STAND_INS = [
   { model: "claude-stand-in", name: "Scripted Claude stand-in", family: "claude", wire: "anthropic_messages" },
   { model: "gpt-stand-in", name: "Scripted GPT stand-in", family: "gpt", wire: "openai_responses" },
+  { model: "grok-stand-in", name: "Scripted Grok stand-in", family: "grok", wire: "openai_responses" },
   { model: "gemini-stand-in", name: "Scripted Gemini stand-in", family: "gemini", wire: "gemini_generate_content" },
 ] as const;
 

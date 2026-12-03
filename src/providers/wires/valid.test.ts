@@ -313,9 +313,9 @@ const rng = (seed: number) => () => {
 };
 
 // The tool profile each family's model is given, and the origin its blocks carry.
-const FAMILIES = ["claude", "gpt", "gemini", "other"] as const;
+const FAMILIES = ["claude", "gpt", "gemini", "grok", "other"] as const;
 type Fam = (typeof FAMILIES)[number];
-const ORIGIN: Record<Fam, string> = { claude: "bedrock:claude", gpt: "chatgpt:gpt", gemini: "gemini:g", other: "or:other" };
+const ORIGIN: Record<Fam, string> = { claude: "bedrock:claude", gpt: "chatgpt:gpt", gemini: "gemini:g", grok: "xai:grok", other: "or:other" };
 const profile = (f: Fam, native = false): ToolSpec[] => toolsFor(f, native).map((t: any) => ({ name: t.name, description: t.description, input_schema: t.input_schema, freeform: t.freeform, defer: t.defer, namespace: t.namespace, search: t.search }));
 const PROFILES = Object.fromEntries(FAMILIES.map((f) => [f, profile(f)])) as Record<Fam, ToolSpec[]>;
 const FOREIGN = ["functions.Read", "multi_tool_use.parallel", "", "9lives", "x".repeat(80), "mcp__srv__do.it", "web search", "é"];

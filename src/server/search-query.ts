@@ -46,7 +46,7 @@ export const STATE_WORDS: Record<string, string> = {
   resume: "resume", stop: "stop", stopped: "stop", done: "done", idle: "idle", "not-started": "idle",
 };
 // The shell tools of every tool family: what "a command" is in the index (a tool call's text starts with its tool's name).
-export const SHELL_TOOLS = ["Bash", "exec_command", "run_shell_command", "shell", "shell_command", "local_shell", "keel__run_on"];
+export const SHELL_TOOLS = ["Bash", "exec_command", "run_shell_command", "run_terminal_command", "shell", "shell_command", "local_shell", "keel__run_on"];
 
 const two = (n: number) => String(n).padStart(2, "0");
 const stamp = (ts: number) => { const d = new Date(ts); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };

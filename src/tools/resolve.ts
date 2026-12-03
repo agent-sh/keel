@@ -7,7 +7,7 @@ import { similar } from "./missing.ts";
 
 // Names one job goes by across the harnesses' tool sets, lower case.
 const ALIASES: readonly (readonly string[])[] = [
-  ["bash", "shell", "sh", "exec", "exec_command", "run_shell_command", "run_command", "execute_command", "execute_bash", "terminal"],
+  ["bash", "shell", "sh", "exec", "exec_command", "run_shell_command", "run_terminal_command", "run_command", "execute_command", "execute_bash", "terminal"],
   ["read", "read_file", "view_file", "cat"],
   ["write", "write_file", "create_file"],
   ["edit", "edit_file", "str_replace", "replace"],

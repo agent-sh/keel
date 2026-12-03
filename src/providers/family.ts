@@ -7,6 +7,7 @@ export function familyOf(id: string, fallback: Family = "other"): Family {
   if (/(^|[/.:])claude|anthropic/.test(m)) return "claude";
   if (/(^|[/.:])(gpt-|o\d(-|$)|codex)|openai\//.test(m)) return "gpt";
   if (/(^|[/.:])gemini/.test(m)) return "gemini";
+  if (/(^|[/.:])grok(?:[-.:/]|$)/.test(m)) return "grok";
   return fallback;
 }
 

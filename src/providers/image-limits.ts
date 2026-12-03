@@ -51,6 +51,7 @@ const WIRE: Record<Family, ImageLimits> = {
   // https://ai.google.dev/gemini-api/docs/image-understanding
   gemini: { formats: ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif"] },
   // A host that documents nothing here gets what Keel stores.
+  grok: STORE,
   other: STORE,
 };
 

@@ -54,13 +54,15 @@ function instructions(store: Store, s: Session, info: ModelInfo | undefined, nes
 
 // How a family's tools edit files, read off its tool set.
 // The tools the model is sent (as the turn sends them): deferred ones load on demand.
-function toolProfile(info: ModelInfo, wire?: string) {
-  const tools = info.tools === false ? [] : toolsFor(info.family, loadsNatively(wire, info)).filter((t) => !t.defer);
+function toolProfile(info: ModelInfo, session: Session, wire?: string) {
+  const tools = info.tools === false ? [] : toolsFor(info.family, loadsNatively(wire, info), session.id).filter((t) => !t.defer);
   const names = tools.map((t) => t.name);
   const patch = tools.find((t) => t.freeform);
-  const edit_grammar = patch ? `${patch.name} (${patch.freeform!.syntax} grammar)` : names.includes("Edit") ? "Edit (exact string replace)" : names.includes("replace") ? "replace (exact string replace)" : "none";
-  const label = { claude: "Claude Code tools", gpt: "Codex tools", gemini: "Gemini CLI tools", other: "Claude Code tools" }[info.family];
-  return { tool_profile: { label, family: info.family, edit_grammar }, eager_tools: names };
+  const edit = names.find((n) => ["Edit", "replace", "search_replace"].includes(n));
+  const edit_grammar = patch ? `${patch.name} (${patch.freeform!.syntax} grammar)` : edit ? `${edit} (exact string replace)` : "none";
+  const label = { claude: "Claude Code tools", gpt: "Codex tools", gemini: "Gemini CLI tools", grok: "Grok Build tools", other: "Claude Code tools" }[info.family];
+  const code_mode = !names.includes("run_code") ? "unavailable" : session.machine ? "local_only" : "available";
+  return { tool_profile: { label, family: info.family, edit_grammar, code_mode }, eager_tools: names };
 }
 
 export const profileRoutes: RouteModule = ({ store, bus, providers, engine }) => {
@@ -74,7 +76,7 @@ export const profileRoutes: RouteModule = ({ store, bus, providers, engine }) =>
       model: info ? { id: info.id, name: info.name, provider: info.provider, family: info.family, context: info.context, output: info.output, billing: info.billing, price: info.price } : null,
       reasoning: { choice: s.settings.effort && info?.efforts.includes(s.settings.effort) ? s.settings.effort : undefined, options: info?.efforts.length ? { kind: "levels", levels: info.efforts } : { kind: info ? "none" : "unknown" } },
       speed: { choice: offer?.id ?? "standard", options: [{ speed: "standard", label: "Standard", available: true }, ...(info?.speeds ?? []).map((o) => ({ speed: o.id, label: o.label, available: true, note: o.note, price: o.price }))] },
-      ...(info ? toolProfile(info, ((p) => p?.wireOf?.(info.model) ?? p?.wire)(providers.get(info.provider))) : { tool_profile: null, eager_tools: [] }),
+      ...(info ? toolProfile(info, s, ((p) => p?.wireOf?.(info.model) ?? p?.wire)(providers.get(info.provider))) : { tool_profile: null, eager_tools: [] }),
       instructions: instructions(store, s, info, s.machine ? [] : loadedPaths(store, s.id)),
     };
   };

@@ -3,6 +3,7 @@ import type { ModelInfo } from "../providers/types.ts";
 import type { MarkTool } from "../safety/marks.ts";
 import { claudeTools } from "./claude.ts";
 import { geminiTools } from "./gemini.ts";
+import { grokTools } from "./grok.ts";
 import { gptTools } from "./gpt.ts";
 import { DEFERRED_BUILTINS, gptToolSearch, toolSearch } from "./defer.ts";
 import { webFetchTool, webSearchTool } from "./web.ts";
@@ -12,7 +13,7 @@ import type { Tool } from "./types.ts";
 
 // Tools by model family: each family gets the names and shapes it was trained
 // on. Shared tools (MCP search, web, agents) register for every family.
-const byFamily = new Map<ModelInfo["family"], Tool[]>([["claude", claudeTools], ["gpt", gptTools], ["gemini", geminiTools]]);
+const byFamily = new Map<ModelInfo["family"], Tool[]>([["claude", claudeTools], ["gpt", gptTools], ["gemini", geminiTools], ["grok", grokTools]]);
 const shared: Tool[] = [];
 
 export function registerFamily(family: ModelInfo["family"], tools: Tool[]) {

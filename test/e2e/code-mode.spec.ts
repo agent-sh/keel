@@ -1,7 +1,71 @@
 import { expect, test } from "./isolate.ts";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HAIKU, shoot, SCRIPTED } from "./shots.ts";
+import { HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
+
+test("code mode reads through each native workspace tool profile", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses the four scripted model families to check their exact tool inputs");
+  const ws = mkdtempSync(info.outputPath() + "-native-");
+  writeFileSync(join(ws, "notes.txt"), "detail kept in the program\nrelease marker: cedar\n");
+  const profiles = [
+    { family: "claude", tool: "Read", input: { file_path: join(ws, "notes.txt") } },
+    { family: "gpt", tool: "exec_command", input: { cmd: "cat notes.txt" } },
+    { family: "gemini", tool: "read_file", input: { file_path: "notes.txt" } },
+    { family: "grok", tool: "read_file", input: { target_file: "notes.txt" } },
+  ];
+  try {
+    for (const { family, tool, input } of profiles) {
+      const model = `scripted:${family}-stand-in`;
+      const created = await request.post("/api/sessions", { data: { model, workspace: ws, title: `${family} code mode` } });
+      expect(created.ok()).toBe(true);
+      const { session } = await created.json();
+      try {
+        await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+        const profile = await (await request.get(`/api/sessions/${session.id}/profile`)).json();
+        expect(profile.tool_profile.family).toBe(family);
+        expect(profile.tool_profile.code_mode).toBe("available");
+        expect(profile.eager_tools).toEqual(expect.arrayContaining(["run_code", tool]));
+        if (family === "grok") {
+          expect(profile.tool_profile.label).toBe("Grok Build tools");
+          expect(profile.eager_tools).toEqual(expect.arrayContaining(["run_terminal_command", "search_replace", "write", "grep"]));
+          expect(profile.eager_tools).not.toContain("Bash");
+        }
+        const code = [
+          ...(family === "grok" ? [
+            'await tools.run_terminal_command({command: "printf ready", description: "Check the shell"});',
+            'await tools.search_replace({file_path: "draft.txt", old_string: "", new_string: "birch"});',
+            'await tools.search_replace({file_path: "draft.txt", old_string: "birch", new_string: "elm"});',
+            'const matches = await tools.grep({pattern: "elm", path: "draft.txt"});',
+            'if (!matches.includes("elm")) throw Error("Edit and search did not agree");',
+          ] : []),
+          `const text = await tools.${tool}(${JSON.stringify(input)});`,
+          'return text.match(/release marker: (\\w+)/)?.[1];',
+        ].join("\n");
+        await page.goto(`/s/${session.id}`);
+        await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+        await page.keyboard.press("Enter");
+        await expect(page.getByTestId("turn-end")).toHaveCount(1, { timeout: 30_000 });
+        const calls = (await (await request.get(`/api/sessions/${session.id}/code-calls`)).json()).calls;
+        expect(calls.map((c: any) => c.tool)).toContain(tool);
+        expect(calls.every((c: any) => c.result && !c.result.is_error)).toBe(true);
+        expect(calls.at(-1).result.content).toContain("detail kept in the program");
+        const events = (await (await request.get(`/api/sessions/${session.id}`)).json()).events;
+        const results = events.filter((e: any) => e.kind === "tool_result").flatMap((e: any) => e.data.results);
+        expect(results).toHaveLength(1);
+        expect(results[0].content).toContain("cedar");
+        expect(results[0].content).not.toContain("detail kept in the program");
+        if (family === "grok") {
+          await expect(page.getByTestId("code-calls").locator('[data-tool="read_file"]')).toContainText("notes.txt");
+          await openPanel(page, "profile");
+          const panel = page.getByTestId("profile-tools");
+          await expect(panel).toContainText("Grok Build tools");
+          await expect(panel).toContainText("combine tool calls in JavaScript");
+          await shoot(page, "grok-code-mode");
+        }
+      } finally { await request.delete(`/api/sessions/${session.id}`); }
+    }
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
 
 // Feature: code mode. The model sends one run_code program that calls two
 // tools. The program is judged like a command (a card), the read inside it runs,

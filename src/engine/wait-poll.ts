@@ -7,7 +7,7 @@
 // in front of real work (`waitfor --capacity ... && bun test`).
 
 // The shell tools of each family, by the field that holds the command.
-const SHELLS: Record<string, string> = { Bash: "command", run_shell_command: "command", exec_command: "cmd" };
+const SHELLS: Record<string, string> = { Bash: "command", run_shell_command: "command", run_terminal_command: "command", exec_command: "cmd" };
 
 // A command line split into its simple commands, outside quotes: `;`, `&&`,
 // `||`, `|`, `&` and newlines end one. `op` is the separator before each.

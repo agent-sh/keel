@@ -45,7 +45,7 @@ import { splitDiagnostics, type ResultDiagnostics } from "../lib/tools.ts";
 import { useOutsideAnswer } from "../lib/outside-answers.ts";
 
 // The file a call names, for its copy line.
-const pathOf = (input: any): string | undefined => { const p = input?.file_path ?? input?.path ?? input?.notebook_path; return typeof p === "string" && p ? p : undefined; };
+const pathOf = (input: any): string | undefined => { const p = input?.target_file ?? input?.file_path ?? input?.path ?? input?.notebook_path; return typeof p === "string" && p ? p : undefined; };
 
 // What a call did, as its line begins: one word while it runs, one when it is over, and the plain
 // verb for a call that did neither (it waits, failed, was cut or stopped: the word beside it says which).
@@ -74,7 +74,7 @@ function summary(kind: ToolKind, name: string, input: any, cwd?: string): string
     case "stdin": return input.chars ? JSON.stringify(input.chars) : `poll session ${input.session_id ?? ""}`;
     case "stop": return input.task_id ?? input.shell_id ?? "";
     case "read": {
-      const p = shortPath(input.file_path ?? "", cwd);
+      const p = shortPath(pathOf(input) ?? "", cwd);
       const from = input.offset ?? input.start_line;
       const range = input.pages ? ` pages ${input.pages}` : from || input.limit || input.end_line ? `:${from ?? 1}${input.limit ? `+${input.limit}` : input.end_line ? `-${input.end_line}` : ""}` : "";
       return p + range;

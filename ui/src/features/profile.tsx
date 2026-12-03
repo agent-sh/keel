@@ -17,7 +17,7 @@ panels.add({
 
 registerCommand({
   id: "panel-profile", label: "Session profile: model, speed, tools, instructions", group: "View",
-  words: "model provider family tools edit grammar instructions agents.md speed effort",
+  words: "model provider family native tools code mode edit grammar instructions agents.md speed effort",
   when: () => getUI().route.name === "session",
   run: () => savePref("panel", getUI().panel === "profile" ? null : "profile"),
 });

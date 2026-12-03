@@ -1,7 +1,7 @@
 // Listing state: which answer wins when refreshes overlap, whose saved list a
 // provider may show, and when a read waits for a refresh.
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EndpointProvider } from "./endpoint.ts";
@@ -27,6 +27,20 @@ const make = (state: string, ps: Provider[]) => {
   return r;
 };
 const ids = (r: Providers, id: string) => r.listing(id).models.map((m) => m.model);
+
+test("one gateway selects workspace tools by the model it lists", async () => {
+  const state = dir(), f = fake("gateway");
+  const registry = make(state, [f.p]);
+  try {
+    const refreshing = registry.refresh("gateway");
+    await Bun.sleep(0);
+    f.calls[0]!.resolve(["x-ai/grok-4", "openai/gpt-5", "anthropic/claude-sonnet", "google/gemini-pro", "local/workhorse"].map((model) => ({ model })));
+    await refreshing;
+    expect(Object.fromEntries(registry.current().map((m) => [m.model, m.family]))).toEqual({
+      "x-ai/grok-4": "grok", "openai/gpt-5": "gpt", "anthropic/claude-sonnet": "claude", "google/gemini-pro": "gemini", "local/workhorse": "other",
+    });
+  } finally { rmSync(state, { recursive: true, force: true }); }
+});
 
 test("concurrent picks and outage probes share the target listing without waiting for other providers", async () => {
   const target = fake("target");

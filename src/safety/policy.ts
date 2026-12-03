@@ -476,7 +476,7 @@ const HOLDS_RUNS_LATER = /(^|\/)\.(github|gitlab|circleci|buildkite|forgejo|gite
 // The files and folders a reading tool's input names: its path keys, a
 // relative one from the call's folder, and any other string that is an
 // absolute path (a pattern that starts at one).
-const PATH_KEY = /^(file_?path|path|paths|dir_?path|directory|absolute_path|notebook_path|file|files|filename|folder|root|target|source|src|dest|destination)$/i;
+const PATH_KEY = /^(file_?path|path|paths|dir_?path|directory|absolute_path|notebook_path|file|files|filename|folder|root|target|target_file|source|src|dest|destination)$/i;
 // A key that holds a pattern of names: read from the tool's folder key when it has one (Glob's `path`), else as a
 // path when it starts at one. A pattern that reaches a store by a wildcard-free start is that store's.
 const PATTERN_KEY = /^(pattern|patterns|glob|include|includes)$/i;

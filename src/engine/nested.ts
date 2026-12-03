@@ -31,7 +31,7 @@ import { editedPath, noteMark, type Marks } from "./instruction-marks.ts";
 const OPEN = '<nested-instructions path="';
 const MARK = /<nested-instructions path="([^"]+)">/g;
 
-const PATH_KEYS = ["file_path", "absolute_path", "path", "notebook_path", "dir_path", "filePath"];
+const PATH_KEYS = ["file_path", "target_file", "absolute_path", "path", "notebook_path", "dir_path", "filePath"];
 const READERS = new Set(["cat", "head", "tail", "sed", "nl", "less", "more", "bat", "wc", "awk"]);
 
 // The paths a call names: its path fields, the files a patch touches, the

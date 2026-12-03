@@ -72,7 +72,7 @@ export class XaiProvider implements Provider {
   readonly broker = new BrokerAddress("KEEL_XAI_PLAN_BASE_URL", process.env.KEEL_XAI_PLAN_BASE_URL);
   readonly label = "Grok plan";
   readonly wire = "openai_responses" as const;
-  readonly family = "other" as const;
+  readonly family = "grok" as const;
   private refreshing: Promise<Grant> | null = null;
   private signIn: SignIn = { state: "idle" };
   private attempt = 0;

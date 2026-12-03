@@ -10,7 +10,7 @@ type Profile = {
   model: { id: string; name: string; provider: string; family: string; context: number; output: number; billing: string; price?: { input: number; output: number } } | null;
   reasoning: { choice?: string; options: { kind: string; levels?: string[] } };
   speed: { choice: string; options: { speed: string; label: string; note?: string }[] };
-  tool_profile: { label: string; family: string; edit_grammar: string } | null;
+  tool_profile: { label: string; family: string; edit_grammar: string; code_mode?: "available" | "local_only" | "unavailable" } | null;
   eager_tools: string[];
   instructions: {
     files: { path: string; scope: string; bytes: number; included_bytes: number; truncated: boolean; state?: string; note?: string | null }[]; warnings: string[];
@@ -65,6 +65,9 @@ export function ProfilePanel({ session }: { session: Session }) {
         <section className="rounded-lg border border-line bg-raised px-3" data-testid="profile-tools">
           <Row label="Tool profile">{p.tool_profile.label} <span className="text-caption text-faint">({p.tool_profile.family})</span></Row>
           <Row label="Edits with">{p.tool_profile.edit_grammar}</Row>
+          {p.tool_profile.code_mode && <Row label="Code Mode">{p.tool_profile.code_mode === "available"
+            ? "Available. The model can combine tool calls in JavaScript and return the result it needs."
+            : p.tool_profile.code_mode === "local_only" ? "Available in local workspaces." : "Unavailable for this session."}</Row>}
           <Row label="Tools">
             <span className="flex flex-wrap gap-1">{p.eager_tools.map((t) => <code key={t} className="rounded-xs bg-code px-1 font-mono text-micro text-muted">{t}</code>)}</span>
           </Row>

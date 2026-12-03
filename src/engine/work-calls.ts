@@ -6,10 +6,10 @@
 // anything but a printer, or a file the session downloaded.
 import type { StoredEvent } from "../core/types.ts";
 
-// Each family's own file readers (src/tools/claude.ts, gemini.ts): the path is in `file_path`.
+// The built-in file readers use file_path or target_file.
 const READERS = new Set(["Read", "read_file"]);
 // The shell tools of each family, and where the command is in their input.
-const SHELLS: Record<string, string> = { Bash: "command", run_shell_command: "command", exec_command: "cmd" };
+const SHELLS: Record<string, string> = { Bash: "command", run_shell_command: "command", run_terminal_command: "command", exec_command: "cmd" };
 // Programs that print a file they are given.
 const PRINTERS = new Set(["cat", "head", "tail", "nl", "bat", "batcat", "less", "more", "sed"]);
 // What else a command that reads a file may run: it moves to a folder or
@@ -77,7 +77,10 @@ export function shellReads(command: string): string[] {
 
 // The local files a call read, [] when it read none.
 export function fileReads(name: string, input: any): string[] {
-  if (READERS.has(name)) return typeof input?.file_path === "string" && input.file_path ? [input.file_path] : [];
+  if (READERS.has(name)) {
+    const path = input?.target_file ?? input?.file_path;
+    return typeof path === "string" && path ? [path] : [];
+  }
   const key = SHELLS[name];
   return key && typeof input?.[key] === "string" ? shellReads(input[key]) : [];
 }
