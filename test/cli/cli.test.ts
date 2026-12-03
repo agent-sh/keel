@@ -161,13 +161,27 @@ describe("keel service install", () => {
   const stateDir = join(odd, "state dir");
   const args = ["service", "install", "--bind", "127.0.0.1:0", "--exec", exec, "--workspace", workspace, "--state-dir", stateDir];
   const unitPath = join(config, "systemd/user/keel-bun.service");
-  beforeAll(() => {
+  const mac = process.platform === "darwin";
+  let serviceWords: string[];
+  beforeAll(async () => {
     mkdirSync(join(odd, "bin dir"), { recursive: true });
     mkdirSync(workspace, { recursive: true });
     symlinkSync(BIN, exec);
+    const preview = await keel([...args, "--print"], { state, env: { HOME: config } });
+    expect(preview.code).toBe(0);
+    if (mac) {
+      const plist = Bun.spawnSync(["/usr/bin/plutil", "-convert", "json", "-o", "-", "--", "-"], { stdin: Buffer.from(preview.out) });
+      expect(plist.exitCode).toBe(0);
+      const agent = JSON.parse(plist.stdout.toString());
+      expect(agent.EnvironmentVariables.BUN_GC_TIMER_DISABLE).toBe("1");
+      serviceWords = agent.ProgramArguments;
+    } else {
+      expect(preview.out).toMatch(/^Environment=BUN_GC_TIMER_DISABLE=1$/m);
+      serviceWords = execWords(/^ExecStart=(.*)$/m.exec(preview.out)![1]!);
+    }
   });
 
-  test("the unit keeps the executable, workspace and state paths as single words", async () => {
+  test.skipIf(mac)("the systemd unit keeps the executable, workspace and state paths as single words", async () => {
     // --print shows the unit and writes nothing.
     const printed = await keel([...args, "--print"], { state, env: { XDG_CONFIG_HOME: config } });
     expect(printed.code).toBe(0);
@@ -203,7 +217,7 @@ describe("keel service install", () => {
     expect(readFileSync(unitPath, "utf8")).toBe(printed.out);
   }, 30_000);
 
-  test("an installed unit is brought up to this build with the owner's own lines kept", async () => {
+  test.skipIf(mac)("an installed systemd unit is brought up to this build with the owner's own lines kept", async () => {
     // A unit an older build wrote (a restart wait of two seconds, no bound on starts), with lines its owner added.
     const home = join(SCRATCH, "service update");
     const path = join(home, "systemd/user/keel-bun.service");
@@ -253,9 +267,46 @@ describe("keel service install", () => {
     expect(readFileSync(`${path}.prev`, "utf8")).toBe(old);
   }, 30_000);
 
-  test("a daemon started by the unit's command line uses the workspace and state it names", async () => {
-    const line = readFileSync(unitPath, "utf8").split("\n").find((l) => l.startsWith("ExecStart="))!;
-    const p = Bun.spawn(execWords(line.slice("ExecStart=".length)), { cwd: SCRATCH, env: { ...ENV, KEEL_SUPERVISED: "", KEEL_DRAIN_MS: "300" }, stdout: "pipe", stderr: "pipe" });
+  test.skipIf(!mac)("launchd install and update preserve arguments and account settings", async () => {
+    const home = join(SCRATCH, "launch agent");
+    const plist = join(home, "Library/LaunchAgents/sh.agent.keel.plist");
+    const run = (argv: string[]) => keel(argv, { state, env: { HOME: home } });
+    const edit = (...argv: string[]) => {
+      const r = Bun.spawnSync(["/usr/bin/plutil", ...argv, plist]);
+      expect(r.exitCode).toBe(0);
+      return r.stdout.toString().trim();
+    };
+    const special = join(odd, 'keel "a&b" <tool>');
+    const install = [...args];
+    install[install.indexOf(exec)] = special;
+    const preview = await run([...install, "--print"]);
+    expect(preview.code).toBe(0);
+    expect(existsSync(plist)).toBe(false);
+    expect((await run(install)).code).toBe(0);
+    expect(readFileSync(plist, "utf8")).toBe(preview.out);
+    expect(JSON.parse(edit("-extract", "ProgramArguments", "json", "-o", "-"))).toEqual([special, ...serviceWords.slice(1)]);
+    expect(edit("-extract", "EnvironmentVariables.KEEL_SUPERVISED", "raw")).toBe("launchd");
+    expect(edit("-extract", "KeepAlive.SuccessfulExit", "raw")).toBe("false");
+    expect(edit("-extract", "RunAtLoad", "raw")).toBe("true");
+    edit("-replace", "ThrottleInterval", "-integer", "9");
+    edit("-insert", "EnvironmentVariables.CUSTOM", "-string", "keep");
+    edit("-convert", "binary1");
+    const old = readFileSync(plist);
+    const update = await run(["service", "update", "--print"]);
+    expect(update.code).toBe(0);
+    expect(readFileSync(plist)).toEqual(old);
+    expect((await run(["service", "update"])).code).toBe(0);
+    expect(readFileSync(plist, "utf8")).toBe(update.out);
+    expect(edit("-extract", "EnvironmentVariables.CUSTOM", "raw")).toBe("keep");
+    expect(edit("-extract", "ThrottleInterval", "raw")).toBe("1");
+    expect((await run(["service", "update"])).out).toContain("is up to date");
+    expect(readFileSync(`${plist}.prev`)).toEqual(old);
+  });
+
+  test("the service command uses its workspace and state and hands a restart back to the manager", async () => {
+    const manager = mac ? "launchd" : "systemd";
+    const env = { ...ENV, KEEL_SUPERVISED: manager, XDG_RUNTIME_DIR: join(SCRATCH, "run"), KEEL_DRAIN_MS: "300" };
+    const p = Bun.spawn(serviceWords, { cwd: SCRATCH, env, stdout: "pipe", stderr: "pipe" });
     try {
       let out = "";
       const dec = new TextDecoder();
@@ -263,9 +314,15 @@ describe("keel service install", () => {
       const url = out.match(/keel listening on (http:\/\/\S+?)\/? /)![1]!;
       const daemon = await (await fetch(`${url}/api/daemon`)).json() as any;
       const spaces = await (await fetch(`${url}/api/workspaces`)).json() as any;
-      expect({ state: daemon.state_dir, workspace: spaces.default }).toEqual({ state: stateDir, workspace });
+      expect({ state: daemon.state_dir, workspace: spaces.default, manager: daemon.supervisor }).toEqual({ state: stateDir, workspace, manager });
+      const drain = await fetch(`${url}/api/drain`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ restart: true, now: true, timeout_seconds: 1 }),
+      });
+      expect(drain.ok).toBe(true);
+      expect(await p.exited).toBe(75);
     } finally {
-      p.kill();
+      if (p.exitCode === null) p.kill();
       await p.exited;
     }
   }, 60_000);
@@ -273,9 +330,7 @@ describe("keel service install", () => {
   test("the collector setting the unit gives the daemon does not reach what a session runs", async () => {
     // The unit sets it for the daemon's own runtime (the runtime reads it once, when it starts). A command of a
     // session, an MCP server or a hook that is a program of the same runtime must keep its own collector timer.
-    expect(readFileSync(unitPath, "utf8")).toMatch(/^Environment=BUN_GC_TIMER_DISABLE=1$/m);
-    const line = readFileSync(unitPath, "utf8").split("\n").find((l) => l.startsWith("ExecStart="))!;
-    const p = Bun.spawn(execWords(line.slice("ExecStart=".length)), { cwd: SCRATCH, env: { ...ENV, KEEL_SUPERVISED: "", KEEL_DRAIN_MS: "300", BUN_GC_TIMER_DISABLE: "1" }, stdout: "pipe", stderr: "pipe" });
+    const p = Bun.spawn(serviceWords, { cwd: SCRATCH, env: { ...ENV, KEEL_SUPERVISED: "", KEEL_DRAIN_MS: "300", BUN_GC_TIMER_DISABLE: "1" }, stdout: "pipe", stderr: "pipe" });
     try {
       let out = "";
       const dec = new TextDecoder();
@@ -298,8 +353,7 @@ describe("keel service install", () => {
   }, 60_000);
 
   test("two sessions with the sandbox off get port ranges of their own in what their commands run", async () => {
-    const line = readFileSync(unitPath, "utf8").split("\n").find((l) => l.startsWith("ExecStart="))!;
-    const p = Bun.spawn(execWords(line.slice("ExecStart=".length)), { cwd: SCRATCH, env: { ...ENV, KEEL_SUPERVISED: "", KEEL_DRAIN_MS: "300" }, stdout: "pipe", stderr: "pipe" });
+    const p = Bun.spawn(serviceWords, { cwd: SCRATCH, env: { ...ENV, KEEL_SUPERVISED: "", KEEL_DRAIN_MS: "300" }, stdout: "pipe", stderr: "pipe" });
     try {
       let out = "";
       const dec = new TextDecoder();

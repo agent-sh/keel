@@ -1,13 +1,14 @@
 // keel status | drain | restart | upgrade | ui | storage | doctor | cleanup | backup |
 // backups | restore | report | usage | service: the daemon's administration
 // from a terminal. Each asks the running daemon over HTTP, except restore
-// (the daemon must be stopped) and service (writes the systemd unit).
+// (the daemon must be stopped) and service (writes the service definition).
 import { zoned, zonedStamp } from "../core/clock.ts";
 import { rankLines } from "../admin/turn-compare.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { unitFor, updateUnit } from "../admin/unit.ts";
+import { launchAgent } from "../admin/launch-agent.ts";
 import { claimState, lockHolder } from "../core/daemon-lock.ts";
 import { restartSummary, restartTurnLine, type RestartTurn } from "../admin/life-rows.ts";
 import { waitingWords } from "../admin/restart-wait.ts";
@@ -93,7 +94,7 @@ const status = wrap(STATUS_USAGE, { sessions: { type: "boolean" }, away: { type:
   const d = await call(urlOf(v.url), "/api/daemon");
   const a = await call(urlOf(v.url), "/api/awake").catch(() => null);
   out({ ...d, awake: a }, !!v.json, () => [
-    `daemon   pid ${d.pid}, up ${dur(d.uptime_ms)}, bun ${d.bun}${d.systemd ? ", under systemd" : ""}`,
+    `daemon   pid ${d.pid}, up ${dur(d.uptime_ms)}, bun ${d.bun}${d.supervisor ? `, under ${d.supervisor}` : d.systemd ? ", under systemd" : ""}`,
     `state    ${d.state_dir}`,
     `turns    ${d.running.length} running${d.draining ? `; draining${d.draining.restart ? " for a restart" : ""} since ${time(d.draining.since_ms)}${d.draining.backup_since_ms ? `, making the backup since ${time(d.draining.backup_since_ms)}` : ""}` : ""}`,
     d.restart_failed ? `restart  called off at ${time(d.restart_failed.ts_ms)}. ${d.restart_failed.error}` : "",
@@ -407,8 +408,13 @@ const activityCmd = wrap(ACTIVITY_USAGE, {
   return 0;
 });
 
-// The systemd user unit. Written, never enabled or started by this command.
-const SERVICE_USAGE = "keel service install [--bind HOST:PORT] [--workspace DIR] [--state-dir DIR] [--exec PATH] [--print]\n  Writes ~/.config/systemd/user/keel-bun.service for this binary. It does not enable or start it.\n  --workspace and --state-dir are kept in the unit as absolute paths; without them the daemon uses its defaults.\n  --exec names another binary to start; --print shows the unit and writes nothing.\nkeel service update [--print]\n  Brings the installed unit up to this build: the lines the build owns (the restart wait, the bound on\n  starts, the daemon's settings) are set, every other line and every drop-in stay as they are. The unit\n  as it was is kept beside it as keel-bun.service.prev. --print shows the result and writes nothing.";
+const SERVICE_USAGE = `keel service install [--bind HOST:PORT] [--workspace DIR] [--state-dir DIR] [--exec PATH] [--print]
+  Writes ${process.platform === "darwin" ? "~/Library/LaunchAgents/sh.agent.keel.plist" : "~/.config/systemd/user/keel-bun.service"} and prints the command to start it.
+  --workspace and --state-dir are stored as absolute paths. --exec selects the executable.
+  --print shows the service definition without installing it.
+keel service update [--print]
+  Updates the build-managed settings. A changed definition is backed up beside the file as .prev.
+  --print previews the update.`;
 const service = wrap(SERVICE_USAGE,
   { bind: { type: "string", default: "127.0.0.1:47960" }, print: { type: "boolean" }, exec: { type: "string" }, workspace: { type: "string" }, "state-dir": { type: "string" } },
   async (v, pos) => {
@@ -419,7 +425,12 @@ const service = wrap(SERVICE_USAGE,
     // Each is one word of ExecStart, whatever its path holds.
     const compiled = process.argv[1]?.startsWith("/$bunfs/");
     const command = v.exec ? [resolve(v.exec)] : compiled ? [process.execPath] : [process.execPath, resolve(process.argv[1]!)];
-    const unit = unitFor({ command, bind: v.bind, workspace: v.workspace ? resolve(v.workspace) : undefined, stateDir: v["state-dir"] ? resolve(v["state-dir"]) : undefined });
+    const options = { command, bind: v.bind, workspace: v.workspace ? resolve(v.workspace) : undefined, stateDir: v["state-dir"] ? resolve(v["state-dir"]) : undefined };
+    if (process.platform === "darwin") {
+      launchAgent(pos[0], options, homeDir(), !!v.print);
+      return 0;
+    }
+    const unit = unitFor(options);
     const path = join(process.env.XDG_CONFIG_HOME ?? join(homeDir(), ".config"), "systemd/user/keel-bun.service");
     if (pos[0] === "update") {
       // The unit as it is installed, with the owner's own lines: only what this build owns is set.

@@ -33,6 +33,11 @@ import { dueNow, join as joinRestart, joinedReason, LOOK_MS, type RestartWaiting
 export * from "../core/daemon-lock.ts";
 export { relaunchArgv };
 
+function serviceManager(): "systemd" | "launchd" | undefined {
+  const manager = process.env.KEEL_SUPERVISED;
+  return manager === "systemd" || manager === "launchd" ? manager : undefined;
+}
+
 // What a draining daemon takes besides GET, since none of it starts work:
 // its own (errors, awake, the drain), a read whose question is in the body
 // (which paths of a reply are files, what the transcript marks on its
@@ -281,6 +286,7 @@ export class Daemon {
       build: buildInfo(),
       argv: relaunchArgv(),
       systemd: process.env.KEEL_SUPERVISED === "systemd",
+      supervisor: serviceManager(),
       // While a drain lasts, a turn stopped at its step boundary is no longer at work: the count goes down as each stops.
       running: this.draining ? this.deps.engine.atWorkIds() : this.runningSessions(),
       // Of those, the turns that do nothing but wait on the owner (an approval, a question, a plan): a
@@ -483,8 +489,9 @@ export class Daemon {
       endLife(this.draining!.restart ? "restart" : "stop");
       if (this.draining!.restart) this.relaunch();
       this.emit();
-      // Under systemd a restart exits 75 (EX_TEMPFAIL): Restart=on-failure starts it again.
-      const code = this.draining!.restart && process.env.KEEL_SUPERVISED === "systemd" ? 75 : 0;
+      // Both service definitions restart on failure. A requested restart exits
+      // with EX_TEMPFAIL, while a clean drain leaves the daemon stopped.
+      const code = this.draining!.restart && serviceManager() ? 75 : 0;
       // A word about what was owed stays up for the command that follows the stop: it reads the daemon twice a second.
       if (left.notes.length) await new Promise<void>((r) => setTimeout(r, 1500));
       // The answers still on their way go out first (the request that asked for the drain, a page's last read).
@@ -506,9 +513,7 @@ export class Daemon {
   }
 
   private relaunch() {
-    // Under systemd (the unit sets KEEL_SUPERVISED) the unit starts it again; a child would
-    // die with the unit's cgroup.
-    if (process.env.KEEL_SUPERVISED === "systemd") return;
+    if (serviceManager()) return;
     const argv = relaunchArgv();
     const p = Bun.spawn(argv, {
       cwd: process.cwd(),

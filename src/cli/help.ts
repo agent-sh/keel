@@ -51,7 +51,7 @@ const GROUPS: [string, [string, string][]][] = [
     ["debug", "a failure's debug bundle, the errors, traces and the daemon log"],
     ["usage", "tokens, spend and timings; the spend ranked by session and agent tree; --slow: the slowest requests; --tools: failures per tool and session"],
     ["activity", "what happened across sessions, newest first; --failures, --since, --session"],
-    ["service", "write the systemd user unit"],
+    ["service", process.platform === "darwin" ? "write the launchd user agent" : "write the systemd user unit"],
   ]],
   ["Devices and editors", [
     ["pair", "pair a phone"],

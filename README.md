@@ -14,6 +14,30 @@ bun scripts/build.ts
 
 Open http://127.0.0.1:47960.
 
+### Running on macOS
+
+Build the CLI and web workbench on the Mac with the commands above. For a
+foreground session, `./dist/keel serve --workspace .` uses the default local
+port. To run the daemon at login, install its user LaunchAgent from the
+location where you intend to keep the binary.
+
+```bash
+./dist/keel service install --workspace "$PWD"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/sh.agent.keel.plist"
+./dist/keel status
+```
+
+`service install --print` previews the plist. The agent uses the absolute
+binary and workspace paths. Launchd starts it at login and after a failure
+or `keel restart`. `keel drain` stops it cleanly. To unload a running agent,
+use `launchctl bootout "gui/$(id -u)/sh.agent.keel"`. For a foreground
+daemon, provider variables exported in your shell apply directly. A login
+agent gets its environment from launchd.
+
+On macOS the workbench opens in a browser. The GTK/Qt desktop shell,
+bubblewrap command sandbox and cgroup resource limits are Linux features.
+Keel's local shell commands on a Mac run with the permissions of your account.
+
 Providers are found from the environment: `ANTHROPIC_API_KEY` for the Anthropic
 API; `AWS_BEARER_TOKEN_BEDROCK`, AWS keys or `ANTHROPIC_BEDROCK_BASE_URL` for
 Amazon Bedrock. Models come from each provider's own listing.
@@ -1513,13 +1537,15 @@ the same way and has to be checked on that platform. To drive the page of a
 built binary in a browser: `scripts/smoke.sh --bin PATH/keel`.
 
 To install by hand, verify and unpack the archive, put `keel` on your `PATH`,
-and run `keel serve` (or `keel service install` for a systemd user unit).
+and run `keel serve`. `keel service install` writes a systemd user unit on
+Linux or a user LaunchAgent on macOS.
 
 ## Browser check without credentials
 
 ```bash
 scripts/smoke.sh                               # the smoke case: a chat with a tool call
 scripts/smoke.sh test/e2e/copy.spec.ts         # other specs the same way
+scripts/smoke.sh --allow-network               # macOS, with the scripted provider
 ```
 
 The command starts a daemon of its own on the scripted stand-in provider, runs

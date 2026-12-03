@@ -1,7 +1,7 @@
 // Which daemon sources this process was built from: what a UI bundle is
 // checked against (src/server/ui-bundle.ts) and what `keel --version` says.
 // Kept apart from the bundle's code so the version line loads nothing else.
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 
 declare const __KEEL_API__: string | undefined;
@@ -27,6 +27,9 @@ const transpilers = { ts: new Bun.Transpiler({ loader: "ts" }), tsx: new Bun.Tra
 // (type-only imports are dropped, as the build drops them), as sorted paths from the root. Packages and the
 // runtime's own modules are not followed, and neither is the page (ui/index.html), which is built apart.
 export function importGraph(root: string, entries: string[]): string[] {
+  // Bun resolves imports to physical paths. Use the same root for the entry
+  // and relative names, including checkouts under macOS's /var and /tmp.
+  root = realpathSync(root);
   const seen = new Set<string>();
   const stack = entries.map((e) => resolve(root, e));
   while (stack.length) {

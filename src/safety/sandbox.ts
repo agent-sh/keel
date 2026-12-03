@@ -28,6 +28,12 @@ let filterPath: string | undefined;
 
 export function sandboxStatus(): SandboxStatus {
   if (status) return status;
+  if (process.platform !== "linux") {
+    return status = {
+      available: false, reason: "Keel's bubblewrap command sandbox requires Linux",
+      scope: false, scopeReason: "systemd job scopes require Linux", seccomp: false,
+    };
+  }
   const bwrap = Bun.which("bwrap");
   let available = false;
   let reason: string | undefined;
@@ -69,7 +75,7 @@ let head: string[] | undefined;
 // wrapped, and asking its version would fail every command.
 export function scopeHead(): string[] {
   if (head) return head;
-  if (!Bun.which("systemd-run")) return (head = []);
+  if (process.platform !== "linux" || !Bun.which("systemd-run")) return (head = []);
   const v = Number(/systemd (\d+)/.exec(Bun.spawnSync(["systemd-run", "--version"], { stdout: "pipe", stderr: "ignore" }).stdout.toString())?.[1] ?? 0);
   head = ["systemd-run", "--user", "--scope", "--quiet", "--collect", ...(v >= 254 ? ["--expand-environment=no"] : [])];
   return head;

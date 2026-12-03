@@ -1,0 +1,35 @@
+name: macOS
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  workbench:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun test ./src/core/api-stamp.test.ts ./src/core/claim.test.ts ./src/admin/unit.test.ts
+      - run: bun scripts/release.ts
+      - run: scripts/release-check.sh
+      - name: Exercise the packaged CLI and browser workbench
+        run: |
+          target=$(bun -p 'process.platform + "-" + process.arch')
+          tar -xzf "dist/release/keel-$target.tar.gz" -C "$RUNNER_TEMP"
+          export KEEL_CLI_BIN="$RUNNER_TEMP/keel-$target/keel"
+          bun test ./test/cli/cli.test.ts -t 'keel service install'
+          bun x playwright install chromium
+          scripts/smoke.sh --installed --allow-network --bin "$KEEL_CLI_BIN" test/e2e/chat.spec.ts

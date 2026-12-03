@@ -116,12 +116,18 @@ export function unitWord(s: string, executable = false): string {
 // The unit for a daemon started as `command` (the binary, or bun and the
 // script) on `bind`, with the workspace and state folder it is to use when
 // they are given. Without them the daemon uses its defaults, as before.
-export function unitFor(o: { command: string[]; bind: string; workspace?: string; stateDir?: string; totalMemory?: number }): string {
-  const bounds = memoryBounds(o.totalMemory ?? totalmem());
+export type ServiceCommand = { command: string[]; bind: string; workspace?: string; stateDir?: string };
+
+export function serviceArgv(o: ServiceCommand): string[] {
   const words = [...o.command, "serve", "--bind", o.bind];
   if (o.workspace) words.push("--workspace", o.workspace);
   if (o.stateDir) words.push("--state-dir", o.stateDir);
-  return template.replace("@EXEC@", () => words.map((w, i) => unitWord(w, i === 0)).join(" ")).replace("@HIGH@", String(bounds.high / 2 ** 20)).replace("@MAX@", String(bounds.max / 2 ** 20));
+  return words;
+}
+
+export function unitFor(o: ServiceCommand & { totalMemory?: number }): string {
+  const bounds = memoryBounds(o.totalMemory ?? totalmem());
+  return template.replace("@EXEC@", () => serviceArgv(o).map((w, i) => unitWord(w, i === 0)).join(" ")).replace("@HIGH@", String(bounds.high / 2 ** 20)).replace("@MAX@", String(bounds.max / 2 ** 20));
 }
 
 // The lines of a unit this file owns: an installed unit gets this build's

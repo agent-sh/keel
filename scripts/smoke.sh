@@ -41,20 +41,26 @@ if [ "${1:-}" != "__inside" ]; then
     case "$1" in
       --allow-network) net=0 ;;
       --keep) keep=1 ;;
-      --bin) bin=$(realpath "${2:?--bin takes the path of a built keel}"); shift ;;
-      --shots) shots=$(realpath -m "${2:?--shots takes a folder}"); shift ;;
+      --bin) bin=$(bun -e 'console.log(require("node:fs").realpathSync(process.argv[1]))' -- "${2:?--bin takes the path of a built keel}"); shift ;;
+      --shots) shots=$(bun -e 'console.log(require("node:path").resolve(process.argv[1]))' -- "${2:?--shots takes a folder}"); shift ;;
       --installed) install=0 ;;
       -h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
       *) args+=("$1") ;;
     esac
     shift
   done
-  for tool in bun curl setsid; do command -v "$tool" > /dev/null || { echo "smoke: $tool is not on PATH" >&2; exit 2; }; done
+  for tool in bun curl; do command -v "$tool" > /dev/null || { echo "smoke: $tool is not on PATH" >&2; exit 2; }; done
   spaces=(--user --map-root-user --net --pid --fork --kill-child --mount-proc)
   if [ "$net" = 1 ] && ! unshare "${spaces[@]}" true 2> /dev/null; then
     echo "smoke: this kernel gives no namespaces to a user (unshare --user --net --pid failed)." >&2
     echo "       --allow-network runs without them: no credentials, but traffic is not blocked." >&2
     exit 2
+  fi
+  session=(setsid)
+  browsers="$HOME/.cache/ms-playwright"
+  if [ "$(uname -s)" = Darwin ]; then
+    session=(/usr/bin/perl -MPOSIX -e 'POSIX::setsid() >= 0 or die "setsid: $!"; exec @ARGV or die "exec: $!"' --)
+    browsers="$HOME/Library/Caches/ms-playwright"
   fi
   [ "$install" = 0 ] || (cd "$TOP" && bun install --silent)
   # Named as the specs know a scratch folder (several run only against paths that hold keel-work).
@@ -62,6 +68,7 @@ if [ "${1:-}" != "__inside" ]; then
   # path on every side: the run's folder is then named the same each time, and so is every path the page shows.
   if [ -n "${KEEL_PICTURES_FIXED:-}" ] && [ -n "${TMPDIR:-}" ] && [ ! -e "$TMPDIR/keel-work-smoke.pictures" ]; then root="$TMPDIR/keel-work-smoke.pictures"; mkdir -m 700 "$root"
   else root=$(mktemp -d "${TMPDIR:-/tmp}/keel-work-smoke.XXXXXX"); fi
+  root=$(cd "$root" && pwd -P)
   mkdir -p "$root/home/run" "$root/tmp"
   chmod 700 "$root/home/run"
   # Bun, Node and the system's tools only: no agent CLI or helper of the caller is on it.
@@ -84,9 +91,9 @@ if [ "${1:-}" != "__inside" ]; then
     # A pictures run's instant: the scripted daemon's ids and clock are fixed from it (src/core/fixed-world.ts).
     KEEL_PICTURES_FIXED="${KEEL_PICTURES_FIXED:-}"
     # and every commit a spec makes is dated by it, so the same commit has the same id each time.
-    "${dated[@]}"
+    ${dated[@]+"${dated[@]}"}
     # Read-only stores of the caller: the browsers Playwright installed and Bun's package cache.
-    PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+    PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$browsers}"
     BUN_INSTALL_CACHE_DIR="${BUN_INSTALL_CACHE_DIR:-$HOME/.bun/install/cache}"
     # The throwaway home has no git identity; specs commit in scratch repositories.
     GIT_AUTHOR_NAME="Keel smoke" GIT_AUTHOR_EMAIL="smoke@example.invalid"
@@ -96,11 +103,11 @@ if [ "${1:-}" != "__inside" ]; then
     # The namespaces are made as their root to bring the loopback up, then left for the caller's
     # own user. Stage two is the first process of the process namespace: when it ends, however
     # it ends, the kernel ends every process in it.
-    setsid "${clean[@]}" unshare "${spaces[@]}" -- bash -c \
+    "${session[@]}" "${clean[@]}" unshare "${spaces[@]}" -- bash -c \
       'ip link set lo up && exec unshare --user --map-user="$1" --map-group="$2" -- bash "${@:3}"' \
-      _ "$(id -u)" "$(id -g)" "$TOP/scripts/smoke.sh" __inside "${args[@]}" &
+      _ "$(id -u)" "$(id -g)" "$TOP/scripts/smoke.sh" __inside ${args[@]+"${args[@]}"} &
   else
-    setsid "${clean[@]}" bash "$TOP/scripts/smoke.sh" __inside "${args[@]}" &
+    "${session[@]}" "${clean[@]}" bash "$TOP/scripts/smoke.sh" __inside ${args[@]+"${args[@]}"} &
   fi
   lead=$!
   # Whatever of the run still lives: its process group, and what left the group
@@ -117,7 +124,12 @@ if [ "${1:-}" != "__inside" ]; then
   rc=0
   wait "$lead" || rc=$?
   [ -z "$(left)" ] || sweep
-  if [ -n "$shots" ]; then mkdir -p "$shots"; find "$root/shots" -maxdepth 1 \( -name '*.png' -o -name 'shots.tsv' \) -exec cp -t "$shots" {} + 2> /dev/null || true; fi
+  if [ -n "$shots" ]; then
+    mkdir -p "$shots"
+    for shot in "$root/shots/"*.png "$root/shots/shots.tsv"; do
+      if [ -f "$shot" ]; then cp "$shot" "$shots/"; fi
+    done
+  fi
   if [ "$rc" = 0 ] && [ "$keep" = 0 ]; then rm -rf -- "$root"; else echo "smoke: the run's folder is kept at $root (daemon.log, shots, home/.cache/keel-work/bun/e2e-out)"; fi
   exit "$rc"
 fi
@@ -176,5 +188,5 @@ fi
 export KEEL_URL="$url" KEEL_SHOTS="$root/shots" KEEL_TEST_MODEL=scripted:stand-in
 [ "$#" -gt 0 ] || set -- test/e2e/chat.spec.ts
 rc=0
-bunx playwright test "$@" || rc=$?
+bun x playwright test "$@" || rc=$?
 exit "$rc"

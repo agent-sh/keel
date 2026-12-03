@@ -30,6 +30,7 @@ if [ -z "${KEEL_RELEASE_ROOT:-}" ]; then
   archive=$dir/$(awk '{print $2; exit}' "$dir/SHA256SUMS")
   say "ok  archive checksum: $(basename "$archive")"
   root=$(mktemp -d "${TMPDIR:-/tmp}/keel-release.XXXXXX")
+  root=$(cd "$root" && pwd -P)
   case "$root/" in "$TOP"/*) die "the throwaway folder $root is inside the source tree; set TMPDIR elsewhere" ;; esac
   tar -C "$root" -xzf "$archive"
   inner=$(find "$root" -mindepth 1 -maxdepth 1 -type d | head -n 1)

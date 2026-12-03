@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { importGraph, pageDigest, sourceApi } from "./api-stamp.ts";
 
@@ -26,7 +26,10 @@ test("the import graph is what the entry reaches: no test, doc, type-only or pag
     "ui/index.html": "<html></html>",
     "README.md": "docs",
   });
-  expect(importGraph(root, ["src/main.ts"])).toEqual(["src/a.ts", "src/late.ts", "src/main.ts", "src/tools.json", "test/fixtures/data.json"]);
+  const expected = ["src/a.ts", "src/late.ts", "src/main.ts", "src/tools.json", "test/fixtures/data.json"];
+  expect(importGraph(root, ["src/main.ts"])).toEqual(expected);
+  symlinkSync(".", join(root, "linked-checkout"));
+  expect(importGraph(join(root, "linked-checkout"), ["src/main.ts"])).toEqual(expected);
 });
 
 test("the stamp moves with the graph's files and not with a test or a doc", () => {
