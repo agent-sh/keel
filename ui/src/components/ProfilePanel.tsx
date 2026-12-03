@@ -67,7 +67,7 @@ export function ProfilePanel({ session }: { session: Session }) {
           <Row label="Edits with">{p.tool_profile.edit_grammar}</Row>
           {p.tool_profile.code_mode && <Row label="Code Mode">{p.tool_profile.code_mode === "available"
             ? "Available. The model can combine tool calls in JavaScript and return the result it needs."
-            : p.tool_profile.code_mode === "local_only" ? "Available in local workspaces." : "Unavailable for this session."}</Row>}
+            : p.tool_profile.code_mode === "local_only" ? "Available in local folders." : "Unavailable for this session."}</Row>}
           <Row label="Tools">
             <span className="flex flex-wrap gap-1">{p.eager_tools.map((t) => <code key={t} className="rounded-xs bg-code px-1 font-mono text-micro text-muted">{t}</code>)}</span>
           </Row>
