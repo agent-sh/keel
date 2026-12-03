@@ -3951,7 +3951,17 @@ export class Engine {
         r.resolved_as = found.as.name;
         return r;
       }
-      const none: ToolResultBlock = { type: "tool_result", tool_use_id: u.id, content: removed ? `${u.name} was removed by an upgrade of Keel and is no longer available. Use the tools you have now.` : noSuchTool(u.name) + (await unknownToolHint(u.name, tools, session.id).catch(() => "")) + (pauseNote(u.name, tools) || closestNote(found && "near" in found ? found.near : [])), is_error: true };
+      // A Code Mode program can call a catalog tool by the name its search returned.
+      // Resolve against the turn's actual tools before dispatch so there is one gate,
+      // one telemetry row, and the program receives the tool's own result.
+      if (ctx.nestedIn && !removed && u.name.includes("__")) {
+        const native = `mcp__${u.name}`;
+        if (tools.some((t) => t.name === native)) return this.runTool(session, tools, { ...u, name: native }, ctx);
+        if (tools.some((t) => t.name === "mcp_call")) {
+          return this.runTool(session, tools, { ...u, name: "mcp_call", input: { tool: u.name, arguments: u.input } }, ctx);
+        }
+      }
+      const none: ToolResultBlock = { type: "tool_result", tool_use_id: u.id, content: removed ? `${u.name} was removed by an upgrade of Keel and is no longer available. Use the tools you have now.` : noSuchTool(u.name) + (await unknownToolHint(u.name, tools, session.id).catch(() => "")) + (pauseNote(u.name, tools) || closestNote(found && "near" in found ? found.near : [])), is_error: true, missing_tool: true };
       // A failed call like any other: it has its span and its row in the tools
       // table under the name the model gave, and the turn counts it.
       this.measure(session.id, (h) => h.toolRan?.(session, { id: u.id, tool: { name: u.name, description: "", input_schema: {}, readOnly: true, run: async () => none } as Tool, input: u.input ?? {}, ctx: { ...ctx, callId: u.id } }, none, { ms: 0, outcome: "error" }));
@@ -3986,6 +3996,7 @@ export class Engine {
     let dispatched: Promise<unknown> | undefined;
     const ran = (r: ToolResultBlock, outcome: "ok" | "error" | "interrupted", error?: Error) => {
       const ms = Date.now() - t0!;
+      if (outcome === "error") r.missing_tool = false;
       this.pins.called(session.id, call.tool.name);
       this.measure(session.id, (h) => h.toolRan?.(session, call, r, { ms, outcome, error }));
       if (outcome === "error") this.verdicts.set(r, "failed");

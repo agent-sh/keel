@@ -3,6 +3,55 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
 
+test("code mode dispatches each MCP call once under the session's tool profile", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "needs scripted families on both native and compatibility tool routes");
+  test.setTimeout(120_000);
+  const ws = mkdtempSync(info.outputPath() + "-mcp-");
+  const server = `code${Date.now()}`;
+  const add = `${server}__add`;
+  const echo = `mcp__${server}__echo`;
+  const error = `No tool named ${echo}. This message came from the test server.`;
+  const code = [
+    `const a = await tools["${add}"]({a: 3, b: 4});`,
+    `const b = await tools["mcp__${add}"]({a: 4, b: 5});`,
+    `try { await tools["${echo}"]({text: ${JSON.stringify(error)}}); }`,
+    `catch (e) { if (e.name === "ToolError" && e.message.includes("This message came from the test server.")) return [a, b].join(" + "); throw e; }`,
+    `throw Error("Expected the MCP tool to fail");`,
+  ].join("\n");
+  try {
+    expect((await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--echo-error"] } })).ok()).toBe(true);
+    for (const family of ["grok", "gpt", "gemini", "claude"]) {
+      const { session } = await (await request.post("/api/sessions", { data: { model: `scripted:${family}-stand-in`, workspace: ws, title: `${family} MCP in Code Mode` } })).json();
+      const base = `/api/sessions/${session.id}`;
+      try {
+        expect((await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } })).ok()).toBe(true);
+        await page.goto(`/s/${session.id}`);
+        await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+        await page.keyboard.press("Enter");
+        await expect(page.getByTestId("turn-end")).toHaveCount(1, { timeout: 30_000 });
+        const events = (await (await request.get(base)).json()).events;
+        const result = events.find((e: any) => e.kind === "tool_result").data.results[0];
+        expect(result.is_error, String(result.content)).toBeFalsy();
+        expect(result.content).toContain("7 + 9");
+        expect(result.content).not.toContain(error);
+        const telemetry = (await (await request.get(`/api/telemetry?session_id=${session.id}&refresh`)).json()).total;
+        expect([telemetry.tool_calls, telemetry.tool_errors], family).toEqual([4, 1]);
+        const rows = (await (await request.get(`${base}/code-calls`)).json()).calls;
+        expect(rows.map((r: any) => r.tool)).toEqual([add, `mcp__${add}`, echo]);
+        expect(rows[2].result.content).toContain(error);
+        if (family === "grok") {
+          await expect(page.getByTestId("code-call-count")).toContainText("3 calls, 1 failed");
+          await expect(page.getByTestId("code-calls").locator(`[data-tool="${echo}"]`).getByTestId("call-state")).toHaveText("failed");
+          await shoot(page, "code-mode-mcp-calls");
+        }
+      } finally { await request.delete(base); }
+    }
+  } finally {
+    await request.delete(`/api/mcp/servers/${server}`);
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 test("code mode reads through each native workspace tool profile", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses the four scripted model families to check their exact tool inputs");
   const ws = mkdtempSync(info.outputPath() + "-native-");

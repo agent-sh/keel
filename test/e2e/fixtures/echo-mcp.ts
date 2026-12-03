@@ -53,6 +53,7 @@ function handle(m: any) {
       return reply({ tools });
     case "tools/call": {
       const a = m.params?.arguments ?? {};
+      if (m.params?.name === "echo" && process.argv.includes("--echo-error")) return reply({ content: [{ type: "text", text: a.text }], isError: true });
       if (m.params?.name === "echo") return reply({ content: [{ type: "text", text: `echo: ${a.text}` }] });
       if (m.params?.name === "add") return reply({ content: [{ type: "text", text: String(Number(a.a) + Number(a.b)) }] });
       if (m.params?.name === "browser_navigate" || m.params?.name === "browser_close") return reply({ content: [{ type: "text", text: "ok" }] });

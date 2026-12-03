@@ -188,7 +188,7 @@ export function agentStands(calls: readonly { id: string; result?: ToolResultBlo
 export const lookOf = (c: { id: string; result?: ToolResultBlock }, live: Live): Look =>
   c.result ? (live.refused?.has(c.id) ? "refused" : callState(c.result)) : live.waiting?.has(c.id) ? "waiting" : live.working ? "running" : "unfinished";
 // A call to a tool the session does not have: it did not run.
-export const noSuchTool = (result?: ToolResultBlock): boolean => !!result?.is_error && /^No tool named /.test(resultText(result));
+export const noSuchTool = (result?: ToolResultBlock): boolean => !!result?.is_error && (result.missing_tool ?? /^No tool named /.test(resultText(result)));
 // Whether the call was carried out, in whole or in part: it ran, runs, or was ended while it ran.
 // `change`: the call changes a file: one that failed changed nothing (a command that failed did run).
 export const ranOf = (look: Look, result?: ToolResultBlock, change = false): boolean =>

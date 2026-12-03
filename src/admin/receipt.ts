@@ -106,7 +106,7 @@ export function turnReceipt(store: Store, tracer: Tracer, turnEvent: string) {
       // A call with no span that the turn's stop or a restart reached was stopped, not failed.
       const status = span?.status ?? (r?.is_error === true ? (isStopResult(r.content) ? "interrupted" : "error") : "ok");
       const exit = status === "error" ? exitOf(r?.content) : undefined;
-      tools.push({ result_event_id: e.id, span_id: span?.span_id ?? null, status, name: toolName(span?.attrs.tool), ...(exit !== undefined ? { exit } : {}), ...(status === "error" && isNoSuchTool(r?.content) ? { unknown: true as const } : {}) });
+      tools.push({ result_event_id: e.id, span_id: span?.span_id ?? null, status, name: toolName(span?.attrs.tool), ...(exit !== undefined ? { exit } : {}), ...(status === "error" && (r?.missing_tool ?? isNoSuchTool(r?.content)) ? { unknown: true as const } : {}) });
     }
   }
   // Nested tools and parked calls can have a span but no result event.

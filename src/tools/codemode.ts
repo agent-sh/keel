@@ -175,20 +175,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         if (c.tool === RUN_CODE) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "A program cannot start another program." };
         else if (!ctx.callTool) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "Tools cannot be called from here." };
         else {
-          const run = (tool: string, input: any) => ctx.callTool!(tool, input, c.id, signal).catch((e) => ({ type: "tool_result" as const, tool_use_id: c.id, is_error: true, content: `Tool failed: ${(e as Error).message}` }));
-          r = await run(c.tool, c.input);
-          // A catalog tool's own name (server__tool, as search_tools lists it) runs as the
-          // session declares it: mcp__server__tool where tools load natively, else through mcp_call.
-          if (r.is_error && typeof r.content === "string" && r.content.startsWith(`No tool named ${c.tool}.`) && c.tool.includes("__")) {
-            const native = c.tool.startsWith("mcp__") ? null : `mcp__${c.tool}`;
-            const viaNative = native ? await run(native, c.input) : r;
-            if (native && !(typeof viaNative.content === "string" && viaNative.content.startsWith(`No tool named ${native}.`))) { c.tool = native; r = viaNative; }
-            else {
-              c.input = { tool: c.tool.replace(/^mcp__/, ""), arguments: c.input };
-              c.tool = "mcp_call";
-              r = await run(c.tool, c.input);
-            }
-          }
+          r = await ctx.callTool(c.tool, c.input, c.id, signal).catch((e) => ({ type: "tool_result" as const, tool_use_id: c.id, is_error: true, content: `Tool failed: ${(e as Error).message}` }));
         }
         c.result = r;
         c.ended = Date.now();
