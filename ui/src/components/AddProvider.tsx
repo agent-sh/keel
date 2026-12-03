@@ -19,7 +19,7 @@ type Step = { id: string; ok: boolean; detail: string; problem?: string; fix?: s
 type TestResult = { ok: boolean; steps: Step[]; models: { model: string; name?: string }[]; server?: string; suggest?: { base_url: string } };
 type KeyMode = "none" | "env" | "keyring";
 type Form = {
-  id: string; label: string; wire: Wire; base_url: string; key: KeyMode; key_env: string; key_cred: string; secret: string;
+  id: string; label: string; wire: Wire; base_url: string; key: KeyMode; keepBothKeys?: boolean; key_env: string; key_cred: string; secret: string;
   auth: string; billing: string; catalog: string; headers: { name: string; value: string }[]; models: string; note?: string; doc?: string;
 };
 
@@ -41,10 +41,11 @@ function fromTemplate(t: Template, taken: string[]): Form {
   return { ...BLANK, id, label: t.label, wire: t.wire, base_url: t.base_url, key: keyless ? "none" : "env", key_env: t.key_env ?? "", billing: t.billing ?? "per_token", catalog: t.catalog ?? "", note: t.note, doc: t.doc };
 }
 
-function fromConfig(c: any): Form {
+function fromConfig(c: any, variableSet = true): Form {
+  const keepBothKeys = !!(c.key_env && c.key_cred);
   return {
     ...BLANK, id: c.id, label: c.label ?? "", wire: c.wire ?? "chat_completions", base_url: c.base_url, auth: c.auth ?? "",
-    key: c.key_env ? "env" : c.key_cred ? "keyring" : "none", key_env: c.key_env ?? "", key_cred: c.key_cred ?? "",
+    key: c.key_env && (!c.key_cred || variableSet) ? "env" : c.key_cred ? "keyring" : "none", keepBothKeys, key_env: c.key_env ?? "", key_cred: c.key_cred ?? "",
     billing: c.billing ?? "per_token", catalog: c.catalog ?? "", models: (c.models ?? []).join(", "),
     headers: Object.entries<string>(c.headers ?? {}).map(([name, value]) => ({ name, value })),
   };
@@ -56,8 +57,8 @@ function toConfig(f: Form, keep?: any) {
   return {
     ...(keep ?? {}),
     id: f.id, label: f.label || undefined, wire: f.wire, base_url: f.base_url.trim(),
-    key_env: f.key === "env" ? f.key_env || undefined : undefined,
-    key_cred: f.key === "keyring" ? f.key_cred || undefined : undefined,
+    key_env: f.key === "env" || f.keepBothKeys ? f.key_env || undefined : undefined,
+    key_cred: f.key === "keyring" || f.keepBothKeys ? f.key_cred || undefined : undefined,
     auth: f.key === "none" ? undefined : f.auth || undefined,
     billing: f.billing === "per_token" ? undefined : f.billing, catalog: f.catalog || undefined,
     headers: Object.keys(headers).length ? headers : undefined,
@@ -206,7 +207,7 @@ function AddProvider({ edit }: { edit?: string }) {
     api<Setup>("/api/providers/setup").then(setSetup).catch((e) => setError(failed(e, { at: "providers setup" })));
     if (edit) api<any>(`/api/providers/endpoints/${encodeURIComponent(edit)}`).then((r) => {
       const { source: _s, ...c } = r.config;
-      setForm(fromConfig(c));
+      setForm(fromConfig(c, r.variable_set));
       setKept({ model: c.model, extra_body: c.extra_body, effort_field: c.effort_field, replay_reasoning: c.replay_reasoning, system_prompt: c.system_prompt, session_header: c.session_header, listing: c.listing, price: c.price, stream_idle_timeout_ms: c.stream_idle_timeout_ms });
     }).catch((e) => setError(failed(e, { at: "reading an endpoint" })));
   }, [edit]);
@@ -302,7 +303,8 @@ function AddProvider({ edit }: { edit?: string }) {
               </Label>
               <div>
                 <span className={label}>Key</span>
-                <Segmented<KeyMode> label="Key" value={form.key} onChange={(k) => set({ key: k })} options={[{ value: "none", label: "None" }, { value: "env", label: "Variable" }, { value: "keyring", label: "Keyring" }]} />
+                <Segmented<KeyMode> label="Key" value={form.key} onChange={(k) => { if (k !== form.key) set({ key: k, keepBothKeys: false }); }} options={[{ value: "none", label: "None" }, { value: "env", label: "Variable" }, { value: "keyring", label: "Keyring" }]} />
+                {form.keepBothKeys && <p className="mt-1 text-caption text-muted">Keel uses <code>${form.key_env}</code> when set and otherwise reads <code>{form.key_cred}</code> from the keyring.</p>}
                 <div className="mt-2 grid grid-cols-2 gap-3">
                   {form.key === "env" && <input className={cn(field, "font-mono")} data-testid="provider-key-env" value={form.key_env} onChange={(e) => set({ key_env: e.target.value.trim() })} placeholder="MY_SERVER_API_KEY" />}
                   {form.key === "keyring" && (

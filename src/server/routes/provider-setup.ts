@@ -86,7 +86,7 @@ export const providerSetupRoutes: RouteModule = ({ providers, errors }) => {
     "/api/providers/endpoints/:id": {
       GET: (req: Request & { params: { id: string } }) => {
         const e = endpoints().find((x) => x.id === req.params.id) ?? (providersFile().endpoint ?? []).find((x: EndpointConfig) => x.id === req.params.id);
-        return e ? json({ config: e }) : bad(`no endpoint ${req.params.id}`, 404);
+        return e ? json({ config: e, variable_set: !!(e.key_env && process.env[e.key_env]) }) : bad(`no endpoint ${req.params.id}`, 404);
       },
       // { config, key? }: writes endpoints/<id>.toml. A typed key goes to the
       // keyring under key_cred (named <id>-api-key when none is given).

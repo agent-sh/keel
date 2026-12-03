@@ -125,7 +125,7 @@ test("a report whose keys are still being read says so and is read again", async
 
 test("retry a refused provider listing after replacing its key", async ({ page, request }, info) => {
   const root = info.outputPath("listing-recovery");
-  const config = join(root, "config");
+  const config = join(root, "config", "endpoints");
   mkdirSync(config, { recursive: true });
   const value = join(root, "test-key");
   const helper = join(root, "read-test-key");
@@ -133,16 +133,15 @@ test("retry a refused provider listing after replacing its key", async ({ page, 
   writeFileSync(helper, '#!/bin/sh\n[ "$1" = "listing-recovery" ] && cat "$KEEL_TEST_PROVIDER_KEY_FILE"\n', { mode: 0o755 });
   const target = await startFake();
   const other = await startFake();
-  writeFileSync(join(config, "providers.toml"), `[[endpoint]]
-id = "refused"
-label = "Test provider"
+  writeFileSync(join(config, "refused.toml"), `label = "Test provider"
 base_url = "${target.url}/v1"
+key_env = "KEEL_TEST_UNSET_KEY"
 key_cred = "listing-recovery"
-[[endpoint]]
-id = "healthy"
-label = "Healthy provider"
+`);
+  writeFileSync(join(config, "healthy.toml"), `label = "Healthy provider"
 base_url = "${other.url}/v1"
 key_env = "KEEL_TEST_HEALTHY_KEY"
+key_cred = "unused-fallback"
 `);
   try {
     const daemon = await ownDaemon(root, 0, { KEEL_CRED_GET: helper, KEEL_TEST_PROVIDER_KEY_FILE: value, KEEL_TEST_HEALTHY_KEY: FAKE_KEY });
@@ -165,6 +164,19 @@ key_env = "KEEL_TEST_HEALTHY_KEY"
       expect(other.listings.n).toBe(healthyListings);
       expect(target.listings.n).toBe(1);
       await shoot(page, "providers-07-recovered");
+      // One endpoint uses its keyring fallback, the other its variable. Editing a label keeps both sources.
+      for (const [id, active, variable, entry] of [["refused", "cred", "KEEL_TEST_UNSET_KEY", "listing-recovery"], ["healthy", "env", "KEEL_TEST_HEALTHY_KEY", "unused-fallback"]] as const) {
+        await page.locator(`[data-provider="${id}"]`).getByTestId("provider-edit").click();
+        const form = page.getByTestId("provider-form");
+        await expect(form.getByTestId(`provider-key-${active}`)).toHaveValue(active === "cred" ? entry : variable);
+        await form.getByTestId("provider-label").fill(`Renamed ${id}`);
+        if (id === "refused") await shoot(page, "providers-08-keyring-fallback");
+        await form.getByTestId("provider-save").click();
+        await expect(form).toHaveCount(0);
+        const saved = await (await request.get(`${daemon.url}/api/providers/endpoints/${id}`)).json();
+        expect(saved.config).toMatchObject({ key_env: variable, key_cred: entry, label: `Renamed ${id}` });
+        expect(JSON.stringify(saved)).not.toContain(FAKE_KEY);
+      }
     } finally { daemon.proc.kill("SIGTERM"); await exited(daemon.proc); }
   } finally { target.server.close(); other.server.close(); }
 });
