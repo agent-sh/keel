@@ -78,6 +78,19 @@ import WebKit
         detached().contains { $0 !== panel && $0.window?.title.contains("Window check - Files") == true }
     }
     guard let files = detached().first(where: { $0 !== session }) else { throw failure("Missing Files panel for daemon recovery") }
+    _ = try await session.evaluateJavaScript("""
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['native draft contents'], 'native-note.txt', {type:'text/plain'}));
+      const input = document.querySelector('[data-testid=attach-input]');
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', {bubbles:true}));
+      """)
+    try await wait("the file saved in the session draft") {
+        try await session.callAsyncJavaScript("""
+          const draft = await (await fetch('/api/sessions/' + id + '/draft')).json();
+          return draft.uploads.some(f => f.name === 'native-note.txt');
+          """, arguments: ["id": id], in: nil, contentWorld: .page) as? Bool == true
+    }
     guard let before = try await session.callAsyncJavaScript("""
       window.keelRecoveryProbe = true;
       return (await (await fetch('/api/health')).json()).pid;
@@ -101,5 +114,12 @@ import WebKit
           """, arguments: ["path": path, "before": before], in: nil, contentWorld: .page)
         return kept as? Bool == true
     }
-    print("Native macOS smoke passed: manual import, settings link, window reuse, minimized draft, panel docking and in-place recovery of a stopped daemon")
+    session.reload()
+    try await wait("the unsent file and text after a workbench reload") {
+        (try? await session.evaluateJavaScript("""
+          document.querySelector('[data-testid=composer]')?.value === 'Still typing' &&
+          document.querySelector('[data-testid=attached-file]')?.textContent.includes('native-note.txt')
+          """)) as? Bool == true
+    }
+    print("Native macOS smoke passed: manual import, settings link, window reuse, minimized draft, panel docking, daemon recovery and file draft restoration")
 }

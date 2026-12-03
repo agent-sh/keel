@@ -1,6 +1,7 @@
 // keel sessions | ls | show | logs | stop | send | approve | attach | open |
 // resume | export | models: sessions from a terminal, as a client of the
 // running daemon.
+import { draftFiles, type Draft } from "../core/session-draft.ts";
 import { nested } from "../core/agent-tree.ts";
 import { zoned } from "../core/clock.ts";
 import { resolve } from "node:path";
@@ -310,11 +311,11 @@ const send = command("send", SEND_USAGE, {
 
   if (!sending || v["no-send"]) {
     if (files.files.length) {
-      console.error(`keel send: a draft holds images only; ${files.files.map((f: any) => f.name).join(", ")} ${files.files.length === 1 ? "goes" : "go"} with a prompt: add text or --send`);
+      console.error(`keel send: use the app to draft a file; ${files.files.map((f: any) => f.name).join(", ")} ${files.files.length === 1 ? "goes" : "go"} with a prompt: add text or --send`);
       return EXIT.error;
     }
     const d = await c.post<any>(`/api/sessions/${s.id}/draft`, { images: files.draftImages, ...(text && v["no-send"] ? { text } : {}), origin: "cli" });
-    result.draft = { text: d.text ?? "", attachments: d.attachments.length };
+    result.draft = { text: d.text ?? "", attachments: draftFiles(d).length };
     if (v.json) console.log(JSON.stringify(result));
     else console.log(`put ${files.draftImages.length} image${files.draftImages.length === 1 ? "" : "s"} in the draft of ${s.id}`);
     return EXIT.ok;
@@ -322,10 +323,11 @@ const send = command("send", SEND_USAGE, {
 
   // A prompt carries what the draft holds, and takes exactly that out of it
   // once the prompt is accepted: text or an image written meanwhile stays.
-  const draft = await c.get<any>(`/api/sessions/${s.id}/draft`);
-  const drafted: any[] = draft.attachments ?? [];
+  const draft = await c.get<Draft>(`/api/sessions/${s.id}/draft`);
+  const drafted = draftFiles(draft);
   const held: any[] = [];
   for (const f of drafted) {
+    if (f.file) { held.push(f.file); continue; }
     const r = await fetch(`${c.base}/api/sessions/${s.id}/draft/files/${f.id}`, { headers: authHeaders() }).catch(() => null);
     if (!r?.ok) {
       console.error(`keel send: the draft's image ${line(f.name)} could not be read (${r ? `HTTP ${r.status}` : "no answer"}): nothing was sent and the draft is as it was`);

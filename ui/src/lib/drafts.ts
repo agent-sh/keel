@@ -1,8 +1,8 @@
-// The message box's side of a session's server draft: images attached in the
+// The message box's side of a session's server draft: files attached in the
 // page are kept there until sent (so a reload or a session switch keeps them),
 // and text or images put in from outside are taken into the box once.
-import type { Draft, DraftFile } from "../../../src/server/routes/drafts.ts";
-import type { Attachment } from "./images.ts";
+import type { Draft, DraftFile } from "../../../src/core/session-draft.ts";
+import { fileAttachment, type Attachment } from "./images.ts";
 import { api, reportError, says } from "./store.ts";
 
 export type { Draft, DraftFile };
@@ -14,6 +14,7 @@ export const getDraft = (sid: string) => api<Draft>(base(sid));
 // A file removed meanwhile (another window sent or dropped it) answers 404:
 // that is no attachment, never its error text as one.
 export async function fromServer(sid: string, f: DraftFile): Promise<Attachment | null> {
+  if (f.file) return fileAttachment(f.file, f.id);
   const url = `${base(sid)}/files/${f.id}`;
   const r = await fetch(url);
   if (r.status === 404) return null;
@@ -31,24 +32,32 @@ const keeping = new Map<string, Promise<unknown>>();
 // An image this page kept is the page's until a draft the daemon sends lists it. A draft made
 // before the keep landed does not have it and may still reach the page after the keep was
 // answered (a frame on the socket, which the answer does not wait for): it takes nothing from
-// the box. A keep that failed is not waited for.
+// the box. A failed write stays in the current box until removed or sent.
 const unlisted = new Set<string>();
-export const isKeeping = (id: string) => keeping.has(id) || unlisted.has(id);
+const localOnly = new WeakSet<Attachment>();
+export const isKeeping = (a: Attachment) => keeping.has(a.id) || unlisted.has(a.id) || localOnly.has(a);
 export const draftListed = (ids: Iterable<string>) => { for (const id of ids) unlisted.delete(id); };
 // How many keeps this page started and finished: a draft read that a keep started or finished
 // under may be from before it, and is read again (keeps()).
 let moved = 0;
 export const keeps = () => moved;
-export function keepImage(sid: string, a: Attachment) {
+export function keepDraftFile(sid: string, a: Attachment) {
   moved++;
   unlisted.add(a.id);
-  const write = api(base(sid), { method: "POST", body: JSON.stringify({ images: [{ id: a.id, name: a.name, mime: a.media_type, data: a.data }], origin: "page" }) })
-    .catch((e) => { unlisted.delete(a.id); reportError(e, { at: "draft keep" }); }).finally(() => { moved++; keeping.delete(a.id); });
+  const write = (a.file
+    ? api(`${base(sid)}/files/${a.id}`, { method: "PUT", keepalive: true, body: JSON.stringify(a.file) })
+    : api(base(sid), { method: "POST", body: JSON.stringify({ images: [{ id: a.id, name: a.name, mime: a.media_type, data: a.data }], origin: "page" }) }))
+    .then(() => true, (e) => {
+      unlisted.delete(a.id);
+      localOnly.add(a);
+      reportError(e, { at: "draft keep" });
+      return false;
+    }).finally(() => { moved++; keeping.delete(a.id); });
   keeping.set(a.id, write);
   return write;
 }
 
-export const dropImage = async (sid: string, id: string) => {
+export const dropDraftFile = async (sid: string, id: string) => {
   unlisted.delete(id);
   await keeping.get(id);
   // keepalive: a send's or a discard's release still lands when the page reloads right after.

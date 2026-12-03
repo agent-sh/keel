@@ -2,7 +2,7 @@
 // back. Each goes under the id it was first sent with, and the daemon stores a
 // named send once, so a message whose answer was lost is confirmed, not sent
 // twice. This runs for the whole page: the session's message box may be gone.
-import { dropImage, fromServer } from "./drafts.ts";
+import { dropDraftFile, fromServer } from "./drafts.ts";
 import { toBlock } from "./images.ts";
 import { daemonAway, messageRefused, onCutSend, onShelf, setSendDraft, setSendImage, sendDrafts, unconfirmedSends, unread, waitingSends, type SendDraft } from "./send-drafts.ts";
 import { actions, api, failed, getState, onFeature, subscribe } from "./store.ts";
@@ -32,7 +32,7 @@ export async function sendNamed(sid: string, entry: SendDraft) {
   }
   unanswered.delete(entry.id);
   setSendDraft(sid, entry.id, { ...entry, state: "done" });
-  await Promise.all(entry.images.map((a) => (a.file ? undefined : dropImage(sid, a.id))));
+  await Promise.all(entry.images.map((a) => dropDraftFile(sid, a.id)));
   setSendDraft(sid, entry.id);
 }
 
@@ -115,7 +115,7 @@ onFeature({
 // away) leaves the item to the owner.
 async function arrived(key: string, d: SendDraft) {
   setSendDraft(key, d.id, { ...d, state: "done" });
-  await Promise.all(d.images.map((a) => (a.file ? undefined : dropImage(key, a.id))));
+  await Promise.all(d.images.map((a) => dropDraftFile(key, a.id)));
   setSendDraft(key, d.id);
 }
 // One question at a time for a send. A change that comes while it is out is

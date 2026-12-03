@@ -159,10 +159,24 @@ test("mixed attachments keep their order and need no caption", async ({ page, re
     { name: "b.txt", mimeType: "text/plain", buffer: Buffer.from("file b\n") },
     { name: "c.png", mimeType: "image/png", buffer: png(40, 40, 200) },
     { name: "d.txt", mimeType: "text/plain", buffer: Buffer.from("file d\n") },
+    { name: "remove.txt", mimeType: "text/plain", buffer: Buffer.from("remove me") },
   ]);
+  const path = `/api/sessions/${session.id}/draft`;
+  const uploads = async () => (await (await request.get(path)).json()).uploads.map((entry: any) => entry.name);
+  await expect.poll(uploads).toEqual(["b.txt", "d.txt", "remove.txt"]);
+  await page.getByRole("button", { name: "Remove remove.txt" }).click();
+  await expect.poll(uploads).toEqual(["b.txt", "d.txt"]);
+  const other = (await (await request.post("/api/sessions", { data: { model: "scripted:stand-in" } })).json()).session.id;
+  await page.goto(`/s/${other}`);
+  await expect(page.getByTestId("composer")).toBeVisible();
+  await expect(page.getByTestId("attached-file")).toHaveCount(0);
+  await page.goto(`/s/${session.id}`);
+  await expect(page.getByTestId("attached-file")).toHaveCount(2);
+  await page.reload();
   await expect(page.getByTestId("attachments").locator(":scope > div")).toHaveCount(4);
   await page.getByTestId("composer").press("Enter");
   await expect(page.getByTestId("turn-end")).toHaveCount(1, { timeout: 30_000 });
+  await expect.poll(uploads).toEqual([]);
   const ev = (await (await request.get(`/api/sessions/${session.id}`)).json()).events.find((e: any) => e.kind === "user");
   expect(ev.data.text).toBe("");
   const stored = ev.data.images.map((b: any) => (b.type === "attachment" ? b.name : "image"));

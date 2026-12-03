@@ -1,16 +1,21 @@
 // A session's draft: text and images put into its message box from outside the
 // page (a capture tool, a script, another device), not sent. The page keeps
-// its attachments here too, so an image survives a reload or a session switch
+// its attachments here too, so a file survives a reload or a session switch
 // until it is sent. Nothing here sends anything.
 import type { RouteModule } from "../app.ts";
 import type { Store } from "../../core/store.ts";
 import type { Typing } from "../../engine/steer-gather.ts";
 import { registerHooks } from "../../engine/hooks.ts";
+import { draftFiles, type Draft, type DraftFile } from "../../core/session-draft.ts";
+import type { AttachmentBlock } from "../../core/types.ts";
+import { storedAttachment } from "../../engine/attachments.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS drafts (session_id TEXT PRIMARY KEY, text TEXT NOT NULL DEFAULT '', origin TEXT, updated_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS draft_files (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL, origin TEXT, added_ms INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS draft_files_session ON draft_files(session_id, added_ms);
+CREATE TABLE IF NOT EXISTS draft_uploads (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, ref TEXT NOT NULL, added_ms INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS draft_uploads_session ON draft_uploads(session_id, added_ms);
 -- A deleted session takes its unsent draft with it, whichever path deleted it;
 -- the sweep below clears what was left before this trigger existed.
 CREATE TRIGGER IF NOT EXISTS drafts_session_gone AFTER DELETE ON sessions BEGIN
@@ -26,8 +31,7 @@ const MAX_BYTES = 3_750_000; // what a provider takes as one base64 image
 const MAX_FILES = 20;
 const TARGET_MS = 60_000; // a capture without a session goes to the one used this recently
 
-export type DraftFile = { id: string; name: string; mime: string; origin: string | null; added_ms: number; bytes: number };
-export type Draft = { text?: string; origin?: string | null; text_ms?: number; attachments: DraftFile[]; updated_ms?: number };
+export type { DraftFile, Draft } from "../../core/session-draft.ts";
 
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 const bad = (error: string, status = 400) => json({ error }, status);
@@ -77,7 +81,7 @@ export function draftPresent(store: Store, id: string): boolean {
     pages!.delete(p);
   }
   try {
-    return !!store.db.query("SELECT 1 FROM drafts WHERE session_id = ? AND text != '' UNION ALL SELECT 1 FROM draft_files WHERE session_id = ? LIMIT 1").get(id, id);
+    return !!store.db.query("SELECT 1 FROM drafts WHERE session_id = ?1 AND text != '' UNION ALL SELECT 1 FROM draft_files WHERE session_id = ?1 UNION ALL SELECT 1 FROM draft_uploads WHERE session_id = ?1 LIMIT 1").get(id);
   } catch {
     return false; // the drafts table is not there yet
   }
@@ -94,9 +98,13 @@ export const draftRoutes: RouteModule = ({ store, bus }) => {
     const attachments = db
       .query<DraftFile, [string]>("SELECT id, name, mime, origin, added_ms, length(data) AS bytes FROM draft_files WHERE session_id = ? ORDER BY added_ms, id")
       .all(id);
-    const updated = Math.max(row?.updated_ms ?? 0, ...attachments.map((a) => a.added_ms));
+    const uploads = db.query<{ id: string; ref: string; added_ms: number }, [string]>("SELECT id, ref, added_ms FROM draft_uploads WHERE session_id = ? ORDER BY added_ms, id").all(id).map(({ id, ref, added_ms }) => {
+      const file: AttachmentBlock = JSON.parse(ref);
+      return { id, file, name: file.name, mime: file.media_type, bytes: file.size, origin: "page", added_ms };
+    });
+    const updated = Math.max(row?.updated_ms ?? 0, ...attachments.map((a) => a.added_ms), ...uploads.map((a) => a.added_ms));
     // `text_ms`: which write the text is, for the page to say it took exactly that one.
-    return { ...(row?.text ? { text: row.text, origin: row.origin, text_ms: row.updated_ms } : {}), attachments, ...(updated ? { updated_ms: updated } : {}) };
+    return { ...(row?.text ? { text: row.text, origin: row.origin, text_ms: row.updated_ms } : {}), attachments, uploads, ...(updated ? { updated_ms: updated } : {}) };
   };
 
   // When the owner last used each session: their message, a draft change, typing.
@@ -129,7 +137,8 @@ export const draftRoutes: RouteModule = ({ store, bus }) => {
       GET: (req: any) => (store.session(req.params.id) ? json(draft(req.params.id)) : bad("no such session", 404)),
       // { text?, images?: [{ id?, name?, mime, data (base64) }], attachments?: ids to keep, origin? }
       // Text replaces the draft's text ("" empties it). Images are added.
-      // `attachments` drops every file of the draft not listed.
+      // `attachments` drops every image of the draft not listed. Uploaded
+      // files are kept and removed individually by their draft file id.
       POST: async (req: any) => {
         const s = session(req);
         if (!s) return bad("no such session", 404);
@@ -139,8 +148,7 @@ export const draftRoutes: RouteModule = ({ store, bus }) => {
         const origin = typeof b.origin === "string" ? b.origin.slice(0, 64) : null;
         const now = Date.now();
         const images = Array.isArray(b.images) ? b.images : [];
-        const have = db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM draft_files WHERE session_id = ?").get(s.id)!.n;
-        if (have + images.length > MAX_FILES) return bad(`a draft holds at most ${MAX_FILES} images`);
+        const current = draft(s.id);
         const decoded: { id: string; name: string; mime: string; data: Uint8Array }[] = [];
         for (const im of images) {
           if (!IMAGE.has(im?.mime)) return bad(`not an image type a model reads: ${im?.mime}`);
@@ -148,15 +156,18 @@ export const draftRoutes: RouteModule = ({ store, bus }) => {
           if (!data.length) return bad("an image is empty");
           if (data.length > MAX_BYTES) return bad(`an image is over ${Math.round(MAX_BYTES / 1e6)} MB`);
           const id = typeof im.id === "string" && /^[\w-]{8,64}$/.test(im.id) ? im.id : Bun.randomUUIDv7();
-          if (db.query("SELECT 1 FROM draft_files WHERE id = ?").get(id)) continue; // sent twice: once is enough
+          if (db.query("SELECT 1 FROM draft_files WHERE id = ?1 UNION ALL SELECT 1 FROM draft_uploads WHERE id = ?1").get(id) || decoded.some((f) => f.id === id)) continue; // sent twice: once is enough
           decoded.push({ id, name: String(im.name || "image").slice(0, 200), mime: im.mime, data });
         }
-        if (Array.isArray(b.attachments)) {
-          const keep = new Set(b.attachments.map(String));
-          for (const f of draft(s.id).attachments) if (!keep.has(f.id)) db.run("DELETE FROM draft_files WHERE id = ?", [f.id]);
+        const keep = Array.isArray(b.attachments) ? new Set(b.attachments.map(String)) : null;
+        const kept = current.attachments.filter((f) => !keep || keep.has(f.id));
+        if (kept.length + (current.uploads?.length ?? 0) + decoded.length > MAX_FILES) return bad(`a draft holds at most ${MAX_FILES} files`);
+        if (keep) {
+          for (const f of current.attachments) if (!keep.has(f.id)) db.run("DELETE FROM draft_files WHERE id = ?", [f.id]);
         }
+        const added = Math.max(now, (current.updated_ms ?? 0) + 1);
         decoded.forEach((im, i) => {
-          db.run("INSERT INTO draft_files (id, session_id, name, mime, data, origin, added_ms) VALUES (?, ?, ?, ?, ?, ?, ?)", [im.id, s.id, im.name, im.mime, im.data, origin, now + i]);
+          db.run("INSERT INTO draft_files (id, session_id, name, mime, data, origin, added_ms) VALUES (?, ?, ?, ?, ?, ?, ?)", [im.id, s.id, im.name, im.mime, im.data, origin, added + i]);
         });
         if (b.text !== undefined) {
           // Each write gets its own time, so two deliveries in one millisecond read apart.
@@ -172,20 +183,45 @@ export const draftRoutes: RouteModule = ({ store, bus }) => {
       DELETE: (req: any) => {
         const s = store.session(req.params.id);
         if (!s) return bad("no such session", 404);
-        db.run("DELETE FROM drafts WHERE session_id = ?", [s.id]);
-        db.run("DELETE FROM draft_files WHERE session_id = ?", [s.id]);
+        db.transaction(() => {
+          db.run("DELETE FROM drafts WHERE session_id = ?", [s.id]);
+          db.run("DELETE FROM draft_files WHERE session_id = ?", [s.id]);
+          db.run("DELETE FROM draft_uploads WHERE session_id = ?", [s.id]);
+        })();
         changed(s.id);
         return json({ ok: true });
       },
     },
     "/api/sessions/:id/draft/files/:fid": {
+      PUT: async (req: any) => {
+        const { id, fid } = req.params;
+        const input = await req.json().catch(() => null);
+        if (!session(req)) return bad("no such session", 404);
+        if (!/^[\w-]{8,64}$/.test(fid)) return bad("invalid draft file id");
+        const file = storedAttachment(input);
+        if (!file) return bad("invalid or missing uploaded file");
+        const current = draft(id);
+        const entries = draftFiles(current);
+        const prior = entries.find((f) => f.id === fid);
+        if (prior) return prior.file && JSON.stringify(prior.file) === JSON.stringify(file) ? json(current) : bad("draft file id is already in use", 409);
+        if (entries.length >= MAX_FILES) return bad(`a draft holds at most ${MAX_FILES} files`);
+        if (db.query("SELECT 1 FROM draft_files WHERE id = ?1 UNION ALL SELECT 1 FROM draft_uploads WHERE id = ?1").get(fid)) return bad("draft file id is already in use", 409);
+        db.run("INSERT INTO draft_uploads (id, session_id, ref, added_ms) VALUES (?, ?, ?, ?)", [fid, id, JSON.stringify(file), Math.max(Date.now(), (current.updated_ms ?? 0) + 1)]);
+        touch(id);
+        return json(changed(id));
+      },
       GET: (req: any) => {
+        const ref = db.query<{ ref: string }, [string, string]>("SELECT ref FROM draft_uploads WHERE id = ? AND session_id = ?").get(req.params.fid, req.params.id);
+        if (ref) {
+          const file: AttachmentBlock = JSON.parse(ref.ref);
+          return new Response(null, { status: 307, headers: { location: `/api/attachments/${file.id}?${new URLSearchParams({ name: file.name, type: file.media_type })}` } });
+        }
         const f = db.query<{ mime: string; data: Uint8Array }, [string, string]>("SELECT mime, data FROM draft_files WHERE id = ? AND session_id = ?").get(req.params.fid, req.params.id);
         return f ? new Response(new Uint8Array(f.data) as unknown as BodyInit, { headers: { "content-type": f.mime, "cache-control": "private, max-age=86400, immutable" } }) : bad("no such file", 404);
       },
       DELETE: (req: any) => {
         const r = db.run("DELETE FROM draft_files WHERE id = ? AND session_id = ?", [req.params.fid, req.params.id]);
-        if (!r.changes) return bad("no such file", 404);
+        if (!r.changes && !db.run("DELETE FROM draft_uploads WHERE id = ? AND session_id = ?", [req.params.fid, req.params.id]).changes) return bad("no such file", 404);
         changed(req.params.id);
         return json({ ok: true });
       },

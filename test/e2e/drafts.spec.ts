@@ -67,6 +67,8 @@ test("session draft", async ({ page, request }) => {
   await expect(page.getByTestId("attachments").locator("img")).toHaveCount(1);
   const box = page.getByTestId("composer");
   await box.fill("And this one, in three words?");
+  const queueKeys = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? ["⌘", "⇧", "Enter"] : ["Ctrl", "Shift", "Enter"]);
+  const queueLabel = queueKeys.join(" ");
   const posts: string[] = [];
   page.on("request", (r) => { if (r.method() === "POST" && r.url().endsWith(`/api/sessions/${a}/messages`)) posts.push(r.postData() ?? ""); });
   // Tab queues nothing: it goes to the queue button, and the words, the image and the queue
@@ -78,9 +80,9 @@ test("session draft", async ({ page, request }) => {
   await expect(page.getByTestId("attachments").locator("img")).toHaveCount(1);
   await expect(page.getByTestId("queue-item")).toHaveCount(0);
   expect(posts).toHaveLength(0);
-  await expect(page.getByTestId("composer-notice")).toHaveText("Ctrl Shift Enter queues");
+  await expect(page.getByTestId("composer-notice")).toHaveText(`${queueLabel} queues`);
   // (Its title is shown as a tip while the keyboard is on it.)
-  expect(await page.getByTestId("queue-button").evaluate((el) => el.getAttribute("title") ?? el.getAttribute("data-tip"))).toBe("Queue for after this turn (Ctrl Shift Enter)");
+  expect(await page.getByTestId("queue-button").evaluate((el) => el.getAttribute("title") ?? el.getAttribute("data-tip"))).toBe(`Queue for after this turn (${queueLabel})`);
   await shoot(page, "draft-02a-tab-to-queue");
   // Enter on the button queues it, once.
   await page.keyboard.press("Enter");
@@ -91,19 +93,19 @@ test("session draft", async ({ page, request }) => {
   expect(posts).toHaveLength(1);
   await shoot(page, "draft-02-queued-image");
   // The key queues one more from the box, and its hint names it. Tab says nothing a second time.
-  await expect(box).toHaveAttribute("placeholder", "Enter steers, Ctrl Shift Enter queues");
+  await expect(box).toHaveAttribute("placeholder", `Enter steers, ${queueLabel} queues`);
   await box.fill("And a second thing for after.");
   await page.keyboard.press("Tab");
   await expect(page.getByTestId("queue-button")).toBeFocused();
   await expect(page.getByTestId("composer-notice")).toHaveCount(0);
   await page.keyboard.press("Shift+Tab");
   await box.focus();
-  await page.keyboard.press("Control+Shift+Enter");
+  await page.keyboard.press("ControlOrMeta+Shift+Enter");
   await expect(page.getByTestId("queue-item")).toHaveCount(2);
   expect(posts).toHaveLength(2);
-  await page.keyboard.press("Control+/");
+  await page.keyboard.press("ControlOrMeta+/");
   const row = page.getByTestId("shortcuts").locator("div", { hasText: /^Queue for after the turn/ }).last();
-  await expect(row.locator("kbd")).toHaveText(["Ctrl", "Shift", "Enter"]);
+  await expect(row.locator("kbd")).toHaveText(queueKeys);
   await shoot(page, "draft-02b-queue-key-in-sheet");
   await page.keyboard.press("Escape");
   await endsAre(page, 4, 180_000);
@@ -119,7 +121,7 @@ test("session draft", async ({ page, request }) => {
   expect(posts).toHaveLength(2);
   await page.keyboard.press("Alt+Enter");
   // The queue key sends when there is nothing to queue behind.
-  await page.keyboard.press("Control+Shift+Enter");
+  await page.keyboard.press("ControlOrMeta+Shift+Enter");
   await expect(box).toHaveValue("");
   await endsAre(page, 5, 60_000);
   expect(posts).toHaveLength(3);

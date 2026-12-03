@@ -167,6 +167,26 @@ export function attachmentPath(id: string): string | undefined {
   return f ? join(dir, f) : undefined;
 }
 
+// A draft references the bytes already uploaded under this content id. Keep
+// the displayed name and encoding of this upload, even if another name was
+// the first copy on disk.
+export function storedAttachment(input: Partial<AttachmentBlock> | null): AttachmentBlock | undefined {
+  if (input?.type !== "attachment" || typeof input.id !== "string" || typeof input.name !== "string" || typeof input.media_type !== "string") return;
+  if (!input.name || !input.media_type || input.media_type.length > 255 || /[\u0000-\u001f\u007f]/.test(input.media_type)) return;
+  if (input.charset !== undefined && typeof input.charset !== "string") return;
+  const path = attachmentPath(input.id);
+  if (!path) return;
+  const stored = statSync(path, { throwIfNoEntry: false });
+  if (!stored?.isFile()) return;
+  const ref = refOf(input.id, shownName(input.name), input.media_type, stored.size, input.charset);
+  if (input.scaled) {
+    const size = (x: unknown): x is [number, number] => Array.isArray(x) && x.length === 2 && x.every((n) => Number.isSafeInteger(n) && n > 0);
+    if (!size(input.scaled.from) || !size(input.scaled.to)) return;
+    ref.scaled = { from: input.scaled.from, to: input.scaled.to };
+  }
+  return ref;
+}
+
 const textType = (a: AttachmentBlock) =>
   TEXT_MEDIA.test(a.media_type) || a.media_type === "application/octet-stream";
 

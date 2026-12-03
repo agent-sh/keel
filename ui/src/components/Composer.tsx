@@ -2,6 +2,7 @@ import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { ArrowUp, ChevronDown, CornerDownRight, File as FileIcon, FileText, Folder, ListPlus, MousePointerClick, Paperclip, MessageSquare, Plus, Slash, SlidersHorizontal, Square, X } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from "react";
+import { draftFiles } from "../../../src/core/session-draft.ts";
 import type { PromptBlock, Session } from "../../../src/core/types.ts";
 import { slash, type SlashItem } from "../lib/extend.ts";
 import { completedPrompt, loadMcpPrompts } from "../lib/tools-ui.ts";
@@ -12,8 +13,8 @@ import { boxRefused, ownFocus, takeKeys } from "../lib/asks.ts";
 import { notePress } from "../lib/presses.ts";
 import { BACKGROUND_KEYS, composing, fuzzy, isMac, keyLabel, QUEUE_KEYS, SEND_KEYS } from "../lib/keys.ts";
 import { splitId } from "../lib/fleet-ids.ts";
-import { draftGone, draftHere, dropImage, fromServer, getDraft, isKeeping, keepImage, keeps, draftListed, keepText, keptText, textTaken, typing, type Draft } from "../lib/drafts.ts";
-import { daemonAway, hasSavedImage, messageRefused, namedSends, savedImages, sendDrafts, setSendDraft, setSendImage, shelfKey, shown, unread, useSendDrafts, type SendDraft } from "../lib/send-drafts.ts";
+import { draftGone, draftHere, dropDraftFile, fromServer, getDraft, isKeeping, keepDraftFile, keeps, draftListed, keepText, keptText, textTaken, typing, type Draft } from "../lib/drafts.ts";
+import { daemonAway, hasSavedImage, messageRefused, namedSends, savedAttachments, sendDrafts, setSendDraft, setSendImage, shelfKey, shown, unread, useSendDrafts, type SendDraft } from "../lib/send-drafts.ts";
 import { sendWaitingSoon } from "../lib/resend.ts";
 import { api, getState, onFeature, readAtOpen, reportError, reportUnlessGone, useStore, useModels, failed, whileHeard, type ListedModel } from "../lib/store.ts";
 import { openFocus } from "../lib/self-focus.ts";
@@ -389,24 +390,26 @@ const SessionComposer = memo(function SessionComposer({
   }, []);
   const info = useStore((s) => s.models.find((m) => m.id === model));
 
-  // The session's server draft: images kept until sent, and whatever was put
+  // The session's server draft: files kept until sent, and whatever was put
   // in from outside (text is added to the box once, then emptied there).
   const have = useRef(new Set<string>()); // draft files already in the box
-  // The server draft takes 20 images, and the kept sends' images are in it too.
-  const held = () => (sid ? savedImages(shelf) : 0);
+  // The server draft takes 20 attachments, including those of kept sends.
+  const held = () => (sid ? savedAttachments(shelf) : 0);
   const room = () => MAX_FILES - draft.current.images.length - held();
   const keep = (id: string, a: Attachment) => {
     have.current.add(a.id);
-    void keepImage(id, a);
+    return keepDraftFile(id, a).then((saved) => {
+      if (!saved && mounted.current && draft.current.images.some((item) => item.id === a.id)) setNotice(`${a.name} is attached in this window. Keel could not save it for a reload.`);
+    });
   };
   const drop = async (id: string, a: Attachment) => {
-    if (!a.file) await dropImage(id, a.id);
+    await dropDraftFile(id, a.id);
   };
   useEffect(() => {
     if (!sid) return;
     let live = true;
     let tookAt = 0; // the write whose text is in the box already: a repeat of it adds nothing
-    let ids = new Set<string>(); // the draft's files as last heard
+    let places = new Map<string, number>(); // the draft's latest file order, including uploads
     const take = async (d: Draft) => {
       if (!live) return;
       if (d.text && d.text_ms !== tookAt) {
@@ -416,17 +419,21 @@ const SessionComposer = memo(function SessionComposer({
         if (d.text_ms !== undefined) textTaken(sid, d.text_ms);
         setNotice(d.origin && d.origin !== "page" ? `Text added from ${d.origin}.` : "Text added from outside the page.");
       }
-      ids = new Set(d.attachments.map((f) => f.id));
-      const now = ids;
-      draftListed(now);
-      setImages((cur) => cur.filter((a) => a.file || now.has(a.id) || isKeeping(a.id)));
-      for (const f of d.attachments) {
+      const files = draftFiles(d);
+      places = new Map(files.map((f, i) => [f.id, i]));
+      const now = places;
+      draftListed(now.keys());
+      setImages((cur) => cur.filter((a) => (a.file && !d.uploads) || now.has(a.id) || isKeeping(a)));
+      for (const f of files) {
         if (have.current.has(f.id) || hasSavedImage(shelf, f.id)) continue;
         have.current.add(f.id);
         try {
           const a = await fromServer(sid, f);
           // Gone meanwhile, or dropped by a newer update while it loaded: not added.
-          if (a && live && ids.has(a.id) && !hasSavedImage(shelf, a.id)) setImages((cur) => (cur.some((x) => x.id === a.id) ? cur : [...cur, a]));
+          // Another draft frame can restore a file reference while an older
+          // picture is still downloading. Keep the owner's selection order.
+          if (a && live && places.has(a.id) && !hasSavedImage(shelf, a.id)) setImages((cur) => cur.some((x) => x.id === a.id) ? cur
+            : [...cur, a].sort((l, r) => (places.get(l.id) ?? Infinity) - (places.get(r.id) ?? Infinity)));
         } catch (e) {
           have.current.delete(f.id);
           reportError(e, { at: "draft image" });
@@ -523,7 +530,7 @@ const SessionComposer = memo(function SessionComposer({
       // Attachments in their order: a picture is kept in the server draft like a pasted one.
       const add = seed.blocks.map(fromBlock).slice(0, Math.max(0, room()));
       setImages((cur) => [...cur, ...add]);
-      if (sid) for (const a of add) if (!a.file) keep(sid, a);
+      if (sid) for (const a of add) void keep(sid, a);
     }
     // (What the owner asked to have put in the box: the keyboard goes with it as theirs.)
     requestAnimationFrame(() => {
@@ -726,11 +733,11 @@ const SessionComposer = memo(function SessionComposer({
         const a = await toAttachment(f);
         if (!mounted.current) continue;
         if (room() <= 0) {
-          setNotice(held() ? `Not attached: the draft takes ${MAX_FILES} images, counting the kept messages above. Send or discard one first.` : `Not attached: a message takes at most ${MAX_FILES} files.`);
+          setNotice(held() ? `Not attached: the draft takes ${MAX_FILES} files, counting the kept messages above. Send or discard one first.` : `Not attached: a message takes at most ${MAX_FILES} files.`);
           continue;
         }
         setImages((cur) => [...cur, a]);
-        if (sid && !a.file) keep(sid, a);
+        if (sid) await keep(sid, a);
       } catch (e) {
         setNotice(String((e as Error).message));
         reportError(e, { kind: "attach" });

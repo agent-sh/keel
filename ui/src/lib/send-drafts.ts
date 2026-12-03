@@ -51,8 +51,8 @@ export const onShelf = (f: () => void) => subscribe(f);
 // Every send waiting for the daemon, with its shelf.
 export const waitingSends = () => [...drafts].flatMap(([key, list]) => list.filter((d) => d.state === "waiting").map((d) => ({ key, d })));
 export const hasSavedImage = (key: string, id: string) => sendDrafts(key).some((d) => d.images.some((a) => a.id === id));
-// Images the shelf holds in the session's server draft, which takes 20 in all.
-export const savedImages = (key: string) => sendDrafts(key).reduce((n, d) => n + d.images.filter((a) => !a.file).length, 0);
+// Attachments the shelf holds in the session's server draft, which takes 20 in all.
+export const savedAttachments = (key: string) => sendDrafts(key).reduce((n, d) => n + d.images.length, 0);
 // An image a reload left in the session's server draft: its composer reads it.
 export const unread = (a: Attachment) => !a.file && !a.data;
 // What a reload would cut or lose: a request still out, and the New box's

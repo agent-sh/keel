@@ -11,6 +11,10 @@ export const MAX_EDGE = 1568;
 const MAX_BYTES = 3_750_000; // providers refuse a base64 image over 5 MB
 const SUPPORTED = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
+export function fileAttachment(ref: AttachmentBlock, id: string = crypto.randomUUID()): Attachment {
+  return { type: "image", media_type: ref.media_type, data: "", id, name: ref.name, url: `/api/attachments/${ref.id}`, bytes: ref.size, file: ref };
+}
+
 const toBase64 = (buf: ArrayBuffer) => {
   let s = "";
   const b = new Uint8Array(buf);
@@ -22,8 +26,7 @@ async function upload(file: File): Promise<Attachment> {
   const r = await fetch(`/api/attachments?name=${encodeURIComponent(file.name || "file")}`, { method: "POST", headers: { "content-type": file.type || "application/octet-stream" }, body: file });
   const body = await r.json();
   if (!r.ok) throw new Error(`${file.name}: ${body.error ?? `HTTP ${r.status}`}`);
-  const ref = body as AttachmentBlock;
-  return { type: "image", media_type: ref.media_type, data: "", id: crypto.randomUUID(), name: ref.name, url: `/api/attachments/${ref.id}`, bytes: ref.size, file: ref };
+  return fileAttachment(body as AttachmentBlock);
 }
 
 export async function toAttachment(file: File): Promise<Attachment> {
@@ -54,7 +57,7 @@ export const toBlock = (a: Attachment): PromptBlock => a.file ?? { type: "image"
 
 // A stored prompt's attachment back in the message box (a prompt forked back to be edited).
 export function fromBlock(b: PromptBlock, i: number): Attachment {
-  if (b.type === "attachment") return { type: "image", media_type: b.media_type, data: "", id: crypto.randomUUID(), name: b.name, url: `/api/attachments/${b.id}`, bytes: b.size, file: b };
+  if (b.type === "attachment") return fileAttachment(b);
   const bytes = Math.floor((b.data.length * 3) / 4);
   return { type: "image", media_type: b.media_type, data: b.data, id: crypto.randomUUID(), name: `image ${i + 1}`, url: `data:${b.media_type};base64,${b.data}`, bytes };
 }
