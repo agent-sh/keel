@@ -11,7 +11,7 @@ import { PHONE_QUERY } from "./phone.ts";
 export type Route =
   | { name: "new" }
   | { name: "session"; id: string }
-  | { name: "settings"; section: string }
+  | { name: "settings"; section: string; provider?: string }
   | { name: "customize"; section: string }
   | { name: "project"; id: string };
 

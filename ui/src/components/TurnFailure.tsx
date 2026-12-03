@@ -11,7 +11,7 @@ import type { Session, StoredEvent } from "../../../src/core/types.ts";
 import { type Failure, failureOf, LEAD, trimUrl, URL_RE } from "../lib/failure.ts";
 import { actions, reportError } from "../lib/store.ts";
 import { switchSession } from "../lib/switch.ts";
-import { navigate } from "../lib/ui.ts";
+import { navigate, setUI } from "../lib/ui.ts";
 import { clock, cn, fmtWait } from "../lib/utils.ts";
 import { useNow } from "./Mark.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
@@ -96,7 +96,7 @@ export function TurnFailure({ e, s, live }: { e: StoredEvent; s: Session; live: 
 // address the provider gave; another model. `retry`: the session stopped on
 // this failure, so trying again and another model apply (else only the pages).
 // The failure box in the transcript and a row of the Errors panel both show it.
-export function FailureActions({ f, s, retry = true, quiet, className }: { f: Failure; s?: Session; retry?: boolean; quiet?: boolean; className?: string }) {
+export function FailureActions({ f, s, provider, retry = true, quiet, className }: { f: Failure; s?: Session; provider?: string; retry?: boolean; quiet?: boolean; className?: string }) {
   const [picking, setPicking] = useState(false);
   const [pick, setPick] = useState("");
   const on = retry && s ? s : undefined;
@@ -109,7 +109,10 @@ export function FailureActions({ f, s, retry = true, quiet, className }: { f: Fa
     <div className={cn("flex flex-wrap items-center gap-1.5", className)} data-testid="failure-actions">
       {fix && ("href" in fix
         ? <a href={fix.href} target="_blank" rel="noreferrer noopener" data-testid="failure-fix" className={cn(button, primary)}><ExternalLink className="size-3" /> {fix.label}</a>
-        : <button type="button" data-testid="failure-fix" className={cn(button, primary)} onClick={() => navigate({ name: "settings", section: fix.settings })}>{fix.label}</button>)}
+        : <button type="button" data-testid="failure-fix" className={cn(button, primary)} onClick={() => {
+          setUI({ errors: false });
+          navigate({ name: "settings", section: fix.settings, provider });
+        }}>{fix.label}</button>)}
       {on && (
         <button type="button" data-testid="try-again" className={cn(button, fix ? plain : primary)} onClick={again}>
           <RotateCw className="size-3" /> Try again

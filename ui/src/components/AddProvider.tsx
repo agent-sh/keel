@@ -330,7 +330,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
               <div ref={keySection}>
                 <span className={label}>Key</span>
                 <Segmented<KeyMode> label="Key" value={form.key} onChange={(k) => { if (k !== form.key) set({ key: k, keepBothKeys: false }); }} options={[{ value: "none", label: "None" }, { value: "env", label: "Variable" }, { value: "keyring", label: "Keyring" }]} />
-                {form.keepBothKeys && <p className="mt-1 text-caption text-muted">Keel uses <code>${form.key_env}</code> when set and otherwise reads <code>{form.key_cred}</code> from the keyring.</p>}
+                {form.keepBothKeys && <p className="mt-1 text-caption text-muted">Keel uses <code>${form.key_env}</code> when set. Otherwise it looks for <code>{form.key_cred}</code> in the system keyring, then asks the credential helper.</p>}
                 <div className="mt-2 grid gap-3 sm:grid-cols-2">
                   {form.key === "env" && <input ref={credential} aria-label="Key environment variable" className={cn(field, "font-mono")} data-testid="provider-key-env" value={form.key_env} onChange={(e) => set({ key_env: e.target.value.trim() })} placeholder="MY_SERVER_API_KEY" />}
                   {form.key === "keyring" && (

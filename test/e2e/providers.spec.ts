@@ -147,10 +147,20 @@ key_cred = "unused-fallback"
     const daemon = await ownDaemon(root, 0, { KEEL_CRED_GET: helper, KEEL_TEST_PROVIDER_KEY_FILE: value, KEEL_TEST_HEALTHY_KEY: FAKE_KEY });
     try {
       await request.post(`${daemon.url}/api/providers/refresh`, { data: {} });
-      await page.goto(`${daemon.url}/settings/providers`);
+      await page.goto(`${daemon.url}/?errors=1`);
+      const errors = page.getByTestId("errors-panel");
+      const failure = errors.getByTestId("error-row").filter({ hasText: "Test provider" });
+      await failure.hover();
+      await failure.getByTestId("failure-fix").click();
+      await expect(errors).toHaveCount(0);
       const row = page.locator('[data-testid="provider-row"][data-provider="refused"]');
+      await expect(row).toBeFocused();
+      await expect(row).toBeInViewport();
+      await expect(row).toContainText("credential helper listing-recovery");
       await expect(row.getByTestId("provider-problem")).toContainText("HTTP 401");
       await expect(page.locator('[data-provider="healthy"]').getByTestId("provider-models-toggle")).toHaveText("2 models");
+      await expect(page.locator('[data-provider="healthy"]')).toContainText("$KEEL_TEST_HEALTHY_KEY");
+      await shoot(page, "providers-auth-error-destination");
       const healthyListings = other.listings.n;
       const retry = row.getByRole("button", { name: "Retry Test provider listing" });
       await retry.click();
@@ -177,6 +187,21 @@ key_cred = "unused-fallback"
         expect(saved.config).toMatchObject({ key_env: variable, key_cred: entry, label: `Renamed ${id}` });
         expect(JSON.stringify(saved)).not.toContain(FAKE_KEY);
       }
+      // The original failure still names the same provider after its label and credentials change.
+      await page.getByTestId("errors-button").click();
+      await failure.hover();
+      await failure.getByTestId("failure-fix").click();
+      await expect(errors).toHaveCount(0);
+      await expect(row).toBeFocused();
+      await expect(row).toContainText("Renamed refused");
+      await expect(row.getByTestId("provider-problem")).toHaveCount(0);
+      // The recorded failure can also outlive an endpoint.
+      expect((await request.delete(`${daemon.url}/api/providers/endpoints/refused`)).ok()).toBe(true);
+      await page.goto(`${daemon.url}/?errors=1`);
+      await failure.hover();
+      await failure.getByTestId("failure-fix").click();
+      await expect(errors).toHaveCount(0);
+      await expect(page.getByTestId("providers-panel")).toContainText("Provider “refused” is no longer configured.");
     } finally { daemon.proc.kill("SIGTERM"); await exited(daemon.proc); }
   } finally { target.server.close(); other.server.close(); }
 });

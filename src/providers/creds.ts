@@ -9,7 +9,7 @@ import { outputOf } from "../core/proc.ts";
 import { homeDir } from "../core/paths";
 
 const TTL = 5 * 60_000;
-const cache = new Map<string, { value: string; at: number }>();
+const cache = new Map<string, { value: string; at: number; source: "keyring" | "credential helper" }>();
 const missing = new Map<string, number>();
 
 export type KeySource = { env?: string; cred?: string };
@@ -69,7 +69,7 @@ async function ownKeyring(name: string): Promise<string | null> {
   locked.add(name);
   // The unlock may come later: a read that ends with a value then fills the cache.
   void read.then((v) => {
-    if (v && locked.delete(name)) { cache.set(name, { value: v, at: Date.now() }); missing.delete(name); }
+    if (v && locked.delete(name)) { cache.set(name, { value: v, at: Date.now(), source: "keyring" }); missing.delete(name); }
   });
   return null;
 }
@@ -104,13 +104,15 @@ export async function key(src: KeySource): Promise<string | null> {
   if (!src.cred) return null;
   const hit = cache.get(src.cred);
   if (hit && Date.now() - hit.at < TTL) return hit.value;
-  const out = (await ownKeyring(src.cred)) ?? (await helper(src.cred));
+  const stored = await ownKeyring(src.cred);
+  const out = stored ?? await helper(src.cred);
   if (!out) {
+    cache.delete(src.cred);
     missing.set(src.cred, Date.now());
     return null;
   }
   missing.delete(src.cred);
-  cache.set(src.cred, { value: out, at: Date.now() });
+  cache.set(src.cred, { value: out, at: Date.now(), source: stored ? "keyring" : "credential helper" });
   return out;
 }
 
@@ -157,8 +159,13 @@ export function forget(src: KeySource) {
   if (src.cred) cache.delete(src.cred);
 }
 
-export const shown = (src: KeySource) =>
-  src.env && process.env[src.env] ? `$${src.env}` : src.cred ? (locked.has(src.cred) ? `keyring ${src.cred} is locked` : `keyring ${src.cred}`) : "no key";
+export function shown(src: KeySource): string {
+  if (src.env && process.env[src.env]) return `$${src.env}`;
+  if (!src.cred) return "no key";
+  const last = cache.get(src.cred);
+  if (last) return `${last.source} ${src.cred}`;
+  return locked.has(src.cred) ? `keyring ${src.cred} is locked` : `keyring ${src.cred}`;
+}
 
 // A one-way fingerprint of what identifies an account and endpoint: the
 // endpoint, the key source, and an environment key's value (a keyring entry is

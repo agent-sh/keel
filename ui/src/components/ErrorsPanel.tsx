@@ -230,7 +230,7 @@ function Row({ e }: { e: ErrorRecord }) {
           // Where there is a pointer the acts appear on the row when it is hovered or a key is in it (they are in the tab
           // order meanwhile); on a touch screen they are a line of their own.
           <span className={cn("ml-[1.375rem] hidden flex-wrap items-center gap-1.5 group-open:flex sm:pointer-fine:flex", "sm:pointer-fine:absolute sm:pointer-fine:right-10 sm:pointer-fine:top-1.5 sm:pointer-fine:z-10 sm:pointer-fine:ml-0 sm:pointer-fine:rounded-md sm:pointer-fine:bg-raised sm:pointer-fine:pl-2 sm:pointer-fine:opacity-0 sm:pointer-fine:shadow-sm sm:pointer-fine:group-hover:bg-[image:linear-gradient(var(--hover),var(--hover))] sm:pointer-fine:group-hover:opacity-100 sm:pointer-fine:group-focus-within:opacity-100")} data-testid="error-acts">
-            {acts && <FailureActions f={failure!} s={session} retry={live} quiet />}
+            {acts && <FailureActions f={failure!} s={session} retry={live} quiet provider={typeof e.context?.provider === "string" ? e.context.provider : undefined} />}
             {fixable && (
               <button
                 type="button"

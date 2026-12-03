@@ -1,10 +1,10 @@
 // Settings > Providers: every provider with its listing state, the default
 // model and the Grok plan sign-in; the plugins are linked to their own page.
 import { ChevronDown, ChevronRight, ExternalLink, LogIn, Pencil, Plus, Puzzle, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type Ref } from "react";
 import { actions, api, reportError, useStore, type ProvidersReport, failed } from "../lib/store.ts";
 import { ago, cn } from "../lib/utils.ts";
-import { navigate } from "../lib/ui.ts";
+import { navigate, useUI } from "../lib/ui.ts";
 import { AddProviderHost, openAddProvider } from "./AddProvider.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { ProviderModels } from "./ProviderModels.tsx";
@@ -97,7 +97,7 @@ function MoveOut({ id }: { id: string }) {
   );
 }
 
-function ProviderRow({ p }: { p: Row }) {
+function ProviderRow({ p, ref }: { p: Row; ref?: Ref<HTMLDivElement> }) {
   const l = p.listing;
   const [open, setOpen] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -121,7 +121,7 @@ function ProviderRow({ p }: { p: Row }) {
   // A refused credential found by the listing is said once, as the problem.
   const listingSaid = p.problem?.source === "listing" && p.problem.message === l.error;
   return (
-    <div className="flex gap-3 border-b border-line py-3 last:border-0" data-testid="provider-row" data-provider={p.id}>
+    <div ref={ref} role="group" aria-label={p.label} tabIndex={-1} className="flex gap-3 border-b border-line py-3 outline-none last:border-0 focus:rounded-md focus:ring-2 focus:ring-ring" data-testid="provider-row" data-provider={p.id}>
       <Dot tone={tone(p)} />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
@@ -174,6 +174,15 @@ const KEYS_AGAIN_MS = 3000;
 
 export function ProvidersSettings() {
   const report = useStore((s) => s.providers);
+  const route = useUI((s) => s.route);
+  const target = route.name === "settings" ? route.provider : undefined;
+  // A new visit can ask for the same row. Ordinary report updates must leave keyboard focus alone.
+  const reveal = useCallback((row: HTMLDivElement | null) => {
+    if (row) {
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: "center" });
+    }
+  }, [route]);
   const defaultModel = useStore((s) => s.defaultModel);
   const [busy, setBusy] = useState(false);
   useEffect(() => { actions.loadProviders().catch(reportError); }, []);
@@ -220,10 +229,11 @@ export function ProvidersSettings() {
           </SettingRow>
         </Group>
         {!report && <Empty>Reading the providers.</Empty>}
+        {target && report && !unread && !rows.some((p) => p.id === target) && <Empty>Provider “{target}” is no longer configured.</Empty>}
         {unread && <p className="k-empty" role="status" data-testid="providers-keys-unread">Still reading the keys. A provider listed as set up may turn out to have none.</p>}
         {/* The providers in two groups of the kit, each with its count: what answers now, and what would after a key or a sign-in. */}
-        {ready.length > 0 && <Group title="Set up" count={ready.length} testid="providers-ready">{ready.map((p) => <ProviderRow key={p.id} p={p} />)}</Group>}
-        {idle.length > 0 && <Group title="Not set up" count={idle.length} testid="providers-idle">{idle.map((p) => <ProviderRow key={p.id} p={p} />)}</Group>}
+        {ready.length > 0 && <Group title="Set up" count={ready.length} testid="providers-ready">{ready.map((p) => <ProviderRow key={p.id} p={p} ref={target === p.id ? reveal : undefined} />)}</Group>}
+        {idle.length > 0 && <Group title="Not set up" count={idle.length} testid="providers-idle">{idle.map((p) => <ProviderRow key={p.id} p={p} ref={target === p.id ? reveal : undefined} />)}</Group>}
         {!!report?.plugins.length && (
           // The plugins themselves (state, check, plugins.toml) are on their own page.
           <Group>
