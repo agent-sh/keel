@@ -207,6 +207,42 @@ test("a run whose own server is up when the turn ends is waited on, and its end 
   expect(to(p.id).some((t) => t.includes("Tests started."))).toBe(false);
 });
 
+test("a job with outgoing TCP and connected UDP sockets is still a client", async () => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("up") });
+  const code = `const tcp = require("node:net").connect(${server.port}, "127.0.0.1");
+    await require("node:events").once(tcp, "connect");
+    const udp = require("node:dgram").createSocket("udp4");
+    await new Promise(resolve => udp.connect(${server.port}, "127.0.0.1", resolve));
+    console.log("connected"); setInterval(() => {}, 1000);`;
+  const j = bg(parentOf("socket client").id, `${process.execPath} -e '${code}'`);
+  try {
+    expect(await until(() => readFileSync(j.log, "utf8").includes("connected"))).toBe(true);
+    await jobs.sampleServing([j]);
+    expect(jobs.running(j)).toBe(true);
+    expect(jobs.listens(j)).toBe(false);
+  } finally {
+    server.stop(true);
+    await jobs.stopJob(j, "was stopped by the test");
+  }
+});
+
+test("a job's CPU time includes a child after the shell reaps it, in milliseconds", async () => {
+  const spin = `const start = process.cpuUsage(); let used;
+    do { const d = process.cpuUsage(start); used = (d.user + d.system) / 1000; } while (used < 150);
+    console.log(used);`;
+  // Keep the shell that reaped the child alive. Darwin drops its child CPU
+  // counter if bash replaces itself with the final command.
+  const j = bg(parentOf("child cpu").id, `${process.execPath} -e '${spin}'; echo reaped; sleep 30; :`);
+  try {
+    expect(await until(() => readFileSync(j.log, "utf8").includes("reaped"))).toBe(true);
+    const childMs = Number(readFileSync(j.log, "utf8").split("\n")[0]);
+    const jobMs = await jobs.cpuMs(j);
+    expect(jobMs).toBeGreaterThanOrEqual(childMs * 0.9);
+    // Also allow CPU used starting the runtime and by the shell.
+    expect(jobMs).toBeLessThan(childMs + 1000);
+  } finally { await jobs.stopJob(j, "was stopped by the test"); }
+});
+
 test("a run that keeps a processor busy beside its server is not taken for a server", async () => {
   const p = parentOf("busy run");
   const a = await spawn(p.id);
@@ -271,4 +307,6 @@ test("a listener serves once it held with the job idle; a busy run starts the ho
   expect(s).toEqual({ from: 0, cpu: 0, at: jobs.SERVE_HOLD_MS });
   expect(jobs.nextServe(s, { at: jobs.SERVE_HOLD_MS + 1000, listens: true, cpu: jobs.SERVE_HOLD_MS })).toEqual({ from: jobs.SERVE_HOLD_MS + 1000, cpu: jobs.SERVE_HOLD_MS, at: jobs.SERVE_HOLD_MS + 1000 });
   expect(jobs.nextServe(s, { at: jobs.SERVE_HOLD_MS + 1000, listens: false, cpu: 0 })).toBeUndefined();
+  const reset = jobs.nextServe(undefined, { at: 0, listens: true, cpu: 2000 });
+  expect(jobs.nextServe(reset, { at: jobs.SERVE_HOLD_MS, listens: true, cpu: 5 })).toEqual({ from: jobs.SERVE_HOLD_MS, cpu: 5, at: jobs.SERVE_HOLD_MS });
 });

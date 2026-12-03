@@ -10,6 +10,8 @@ function load() {
     proc_listpids: { args: ["u32", "u32", "ptr", "i32"], returns: "i32" },
     proc_pidinfo: { args: ["i32", "i32", "u64", "ptr", "i32"], returns: "i32" },
     proc_pidfdinfo: { args: ["i32", "i32", "i32", "ptr", "i32"], returns: "i32" },
+    proc_pid_rusage: { args: ["i32", "i32", "ptr"], returns: "i32" },
+    mach_timebase_info: { args: ["ptr"], returns: "i32" },
     getsid: { args: ["i32"], returns: "i32" },
     // libsystem_kernel's fixed-argument entry. libc's shm_open is variadic
     // and takes mode on the stack on Apple Silicon; Bun FFI calls fixed ABIs.
@@ -40,6 +42,67 @@ export function darwinProcess(pid: number) {
   const state = bsd.readUInt32LE(4) === 5 /* SZOMB */ ? "Z" : "live";
   return { state, ended: state === "Z", name: cString(bsd, 48, 16), parent: bsd.readUInt32LE(16),
     group: bsd.readUInt32LE(100), session: lib.getsid(pid), start: `${bsd.readBigUInt64LE(120)}.${bsd.readBigUInt64LE(128)}` };
+}
+
+// Concurrent CPU and listener checks share a scan. Yield while reading a
+// busy machine so a background agent cannot hold up a streaming turn.
+let readingTable: ReturnType<typeof readProcessTable> | undefined;
+export function darwinProcessTable() {
+  return readingTable ??= readProcessTable().finally(() => { readingTable = undefined; });
+}
+async function readProcessTable() {
+  const rows = new Map<number, NonNullable<ReturnType<typeof darwinProcess>>>();
+  const pids = darwinPids();
+  for (let i = 0; i < pids.length; i++) {
+    if (i && i % 64 === 0) await new Promise<void>((done) => setImmediate(done));
+    const pid = pids[i]!, row = darwinProcess(pid);
+    if (row) rows.set(pid, row);
+  }
+  return rows;
+}
+
+const usage = Buffer.alloc(144); // struct rusage_info_v1
+let msPerTick: number | undefined;
+export function darwinCpuMs(pid: number): number | undefined {
+  const lib = native();
+  if (msPerTick === undefined) {
+    const base = new Uint32Array(2);
+    if (lib.mach_timebase_info(ptr(base)) !== 0 || !base[1]) throw new Error("Could not read the Mac CPU timebase");
+    msPerTick = base[0]! / base[1] / 1_000_000;
+  }
+  if (lib.proc_pid_rusage(pid, 1 /* RUSAGE_INFO_V1 */, ptr(usage)) !== 0) return undefined;
+  // Own user and system time, plus that of children already reaped.
+  return Number(usage.readBigUInt64LE(16) + usage.readBigUInt64LE(24)
+    + usage.readBigUInt64LE(96) + usage.readBigUInt64LE(104)) * msPerTick;
+}
+
+const socket = Buffer.alloc(792); // struct socket_fdinfo
+function listeningSocket(pid: number, fd: number): boolean {
+  if (native().proc_pidfdinfo(pid, fd, 3 /* PROC_PIDFDSOCKETINFO */, ptr(socket), socket.length) !== socket.length) return false;
+  switch (socket.readInt32LE(256)) { // psi.soi_kind
+    case 2: return socket.readInt32LE(344) === 1; // SOCKINFO_TCP, tcpsi_state == TSI_S_LISTEN
+    case 3: return !!(socket.readUInt16LE(188) & 2); // SOCKINFO_UN, soi_options & SO_ACCEPTCONN
+    case 1: return socket.readInt32LE(180) === 17 && socket.readInt32LE(268) !== 0 && socket.readInt32LE(264) === 0; // UDP, local port without a peer
+    default: return false;
+  }
+}
+
+export async function darwinListens(pid: number): Promise<boolean> {
+  const lib = native();
+  // PROC_PIDLISTFDS gives one { int fd; uint32_t type; } per descriptor.
+  // Leave room for descriptors opened between sizing and reading the list.
+  const size = lib.proc_pidinfo(pid, 1, 0, null, 0);
+  if (size <= 0) return false;
+  let fds = Buffer.alloc(size + 128);
+  for (;;) {
+    const used = lib.proc_pidinfo(pid, 1, 0, ptr(fds), fds.length);
+    if (used === fds.length) { fds = Buffer.alloc(fds.length * 2); continue; }
+    for (let i = 0; i + 8 <= used; i += 8) {
+      if (i && i % 512 === 0) await new Promise<void>((done) => setImmediate(done));
+      if (fds.readUInt32LE(i + 4) === 2 /* PROX_FDTYPE_SOCKET */ && listeningSocket(pid, fds.readInt32LE(i))) return true;
+    }
+    return false;
+  }
 }
 
 function cString(buf: Buffer, offset: number, length: number): string {

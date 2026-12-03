@@ -9,7 +9,7 @@
 // exit code, and the next daemon adopts it (its output, its stop, the note to
 // the model when it ends). A PTY dies with the daemon that holds its terminal.
 import type { Subprocess } from "bun";
-import { darwinMark, darwinMarkName, darwinMarks, darwinMarksNow, darwinPids, darwinProcess, darwinWritesLog, openDarwinMark } from "./darwin-jobs.ts";
+import { darwinCpuMs, darwinListens, darwinMark, darwinMarkName, darwinMarks, darwinMarksNow, darwinPids, darwinProcess, darwinProcessTable, darwinWritesLog, openDarwinMark } from "./darwin-jobs.ts";
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -890,7 +890,7 @@ export const beingStopped = (sessionId: string, since: number) =>
 // come. A test run holds its own server while it works, so a listener alone is not enough: the run
 // keeps a processor busy, and a server waits for requests. The hold is the reviewer's "a few
 // seconds", long enough that a run whose server is up at the instant a turn ends is seen working.
-// Decided from samples (sampleServing), never read here: the read is off the loop.
+// Decided from samples (sampleServing), never read here.
 export const SERVE_HOLD_MS = 5_000;
 export const SERVE_IDLE = 0.1;
 export const serving = (j: Job, now = Date.now()) => running(j) && !!j.serve && j.serve.at - j.serve.from >= SERVE_HOLD_MS && now - j.serve.at < 3 * SERVE_HOLD_MS;
@@ -901,7 +901,7 @@ export const listens = (j: Job) => running(j) && !!j.serve;
 // had no listener or kept a processor busy over the run (ms of processor time against ms of clock).
 export function nextServe(prev: Job["serve"], s: { at: number; listens: boolean; cpu: number }): Job["serve"] {
   if (!s.listens) return undefined;
-  if (!prev || s.at <= prev.from) return { from: s.at, cpu: s.cpu, at: s.at };
+  if (!prev || s.at <= prev.from || s.cpu < prev.cpu) return { from: s.at, cpu: s.cpu, at: s.at };
   if ((s.cpu - prev.cpu) / (s.at - prev.from) > SERVE_IDLE) return { from: s.at, cpu: s.cpu, at: s.at };
   return { ...prev, at: s.at };
 }
@@ -923,22 +923,39 @@ export function servingInodes(kind: "tcp" | "udp" | "unix", table: string): Set<
   return out;
 }
 
-// One sample of jobs at a time, every read with the asynchronous calls (on the runtime's own threads,
-// not the loop): each job's processes, the sockets they hold, the tables of their network namespaces,
-// and the processor time they used (the cgroup's count, else each process's own and its reaped children's).
+// One sample of jobs at a time. Linux uses asynchronous procfs reads, sharing the network tables.
+// macOS reads libproc in batches, sharing the process table across the live jobs.
 let sampling: Promise<void> | undefined;
 export function sampleServing(list: Job[]): Promise<void> {
   const go = async () => {
+    const live = list.filter(running);
+    if (!live.length) return;
     const tables = new Map<string, Promise<Set<string>>>();
-    await Promise.all(list.filter(running).map(async (j) => {
+    const rows = mac ? await darwinProcessTable() : undefined;
+    await Promise.all(live.map(async (j) => {
       const at = Date.now();
-      const s = await sample(j, tables).catch(() => undefined);
+      const s = await (rows ? sampleMac(j, rows, true) : sample(j, tables)).catch(() => undefined);
       if (s && running(j)) j.serve = nextServe(j.serve, { at, ...s });
+      else if (rows && running(j)) j.serve = undefined; // An unreadable live Mac process cannot prove idleness.
     }));
   };
   const run = (sampling ?? Promise.resolve()).then(go, go);
-  sampling = run.finally(() => { if (sampling === run) sampling = undefined; });
-  return run;
+  sampling = run;
+  return run.finally(() => { if (sampling === run) sampling = undefined; });
+}
+async function sampleMac(j: Job, rows: Map<number, Row>, sockets: boolean): Promise<{ listens: boolean; cpu: number }> {
+  let cpu = 0, listens = false;
+  const group = members(j, { rows });
+  for (const [i, member] of group.entries()) {
+    if (i && i % 32 === 0) await new Promise<void>((done) => setImmediate(done));
+    const used = darwinCpuMs(member.pid);
+    const listener = sockets && !listens && await darwinListens(member.pid);
+    if (!lives(member.pid, member.start)) continue;
+    if (used === undefined) throw new Error(`Could not read CPU time for Mac process ${member.pid}`);
+    cpu += used;
+    if (listener) listens = true;
+  }
+  return { listens, cpu };
 }
 async function sample(j: Job, tables: Map<string, Promise<Set<string>>>): Promise<{ listens: boolean; cpu: number }> {
   const pids = await pidsOf(j);
@@ -972,6 +989,7 @@ async function sample(j: Job, tables: Map<string, Promise<Set<string>>>): Promis
 // The processor time a job's processes used, in ms (the cgroup's count, else each process's own and
 // its reaped children's), read with the asynchronous calls.
 export async function cpuMs(j: Job): Promise<number> {
+  if (mac) return (await sampleMac(j, await darwinProcessTable(), false)).cpu;
   if (j.cgroup) {
     const t = await fsp.readFile(`${j.cgroup}/cpu.stat`, "utf8");
     return Number(t.match(/^usage_usec (\d+)/m)?.[1] ?? 0) / 1000;
