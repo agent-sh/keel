@@ -1136,7 +1136,9 @@ function jsonMeasure(v: unknown): Measure {
 // encoder writes it: a surrogate pair is one character of four bytes, and a
 // surrogate with no partner (a high one before anything but a low one, a low
 // one alone) is written as the replacement character, three bytes.
-export const utf8Bytes = (s: string) => {
+// The daemon can count a string in native code without allocating an encoded copy.
+// The page uses the same measure without pulling a Buffer implementation into its bundle.
+export const utf8Bytes = typeof globalThis.Buffer === "function" ? (s: string) => globalThis.Buffer.byteLength(s, "utf8") : (s: string) => {
   let n = 0;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
