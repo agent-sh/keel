@@ -996,6 +996,17 @@ export function Transcript({ sessionId }: { sessionId: string }) {
     k.row.style.paddingBottom = room ? `${room}px` : "";
     if (!room) { kept.current = kept.current.filter((x) => x !== k); unseen.current?.unobserve(k.row); }
   };
+  const retainRoom = (el: HTMLElement, lost: number) => {
+    const row = lastRow.current as HTMLElement | null;
+    if (!row?.isConnected || row.getBoundingClientRect().top >= el.getBoundingClientRect().bottom) return;
+    const k = kept.current.find((x) => x.row === row) ?? { row, room: 0, mark: null, after: 0 };
+    if (!kept.current.includes(k)) kept.current.push(k);
+    setRoom(k, k.room + Math.ceil(lost));
+    unseen.current ??= new IntersectionObserver((seen) => {
+      for (const e of seen) if (!e.isIntersecting) { const gone = kept.current.find((x) => x.row === e.target); if (gone) setRoom(gone, 0); }
+    }, { root: el });
+    unseen.current.observe(row);
+  };
   // At the frame's layout: where the tail stands, and how much stands after each kept room.
   const standing = (c: HTMLElement) => {
     const end = c.getBoundingClientRect().bottom;
@@ -1006,20 +1017,12 @@ export function Transcript({ sessionId }: { sessionId: string }) {
   };
   // After an event's rows are drawn. `was`: the tail as it stood before them.
   const keepHeight = (was: { ref: Element | null; len: number }) => {
-    const c = content.current, el = scroller.current, row = lastRow.current as HTMLElement | null;
+    const c = content.current, el = scroller.current;
     if (!c || !el || !was.ref?.isConnected) return;
     const end = c.getBoundingClientRect().bottom;
     const lost = was.len - (end - yOf(was.ref));
     if (lost >= 1) {
-      // (Only for a row the reader can see: one below the view moves nothing by standing lower.)
-      if (!row || row.getBoundingClientRect().top >= el.getBoundingClientRect().bottom) return;
-      const k = kept.current.find((x) => x.row === row) ?? { row, room: 0, mark: null, after: 0 };
-      if (!kept.current.includes(k)) kept.current.push(k);
-      setRoom(k, k.room + Math.ceil(lost));
-      unseen.current ??= new IntersectionObserver((seen) => {
-        for (const e of seen) if (!e.isIntersecting) { const gone = kept.current.find((x) => x.row === e.target); if (gone) setRoom(gone, 0); }
-      }, { root: el });
-      unseen.current.observe(row);
+      retainRoom(el, lost);
       return;
     }
     // What this event added after a kept room stands where the blank was.
@@ -1060,7 +1063,24 @@ export function Transcript({ sessionId }: { sessionId: string }) {
   // grew meanwhile (a reply streams between the pin and its event) or shrank
   // (a streamed draft gave way to its stored reply, old rows were let go).
   const lastTop = useRef(0);
-  const pin = (el: HTMLElement) => { el.scrollTop = el.scrollHeight; lastTop.current = el.scrollTop; };
+  const dockLine = useRef<HTMLElement | null>(null);
+  const atWork = useRef<{ top: number; height: number } | null>(null);
+  const pin = (el: HTMLElement) => {
+    const working = dockLine.current?.dataset.watch === "work";
+    const was = atWork.current;
+    const height = el.clientHeight;
+    // At the last reply the action line disappears and the viewport gets taller.
+    // Keep the reader's position when the new footer fills only part of that space.
+    if (was && !working && height > was.height && dockLine.current?.offsetHeight === 0) {
+      const lost = Math.min(height - was.height, was.top - (el.scrollHeight - height));
+      if (lost >= 1) retainRoom(el, lost);
+    }
+    el.scrollTop = el.scrollHeight;
+    lastTop.current = el.scrollTop;
+    // The status and its layout can settle in separate commits. The reply
+    // can grow between them, so keep following until the viewport changes.
+    atWork.current = working || (was && height === was.height) ? { top: el.scrollTop, height } : null;
+  };
   const [away, setAway] = useState(false);
   // What the reader looks at when not following the end: the deepest block
   // crossing the top of the view, and its offset there. A
@@ -1528,7 +1548,7 @@ export function Transcript({ sessionId }: { sessionId: string }) {
     findLast();
     // (Not for another run of events, or an earlier part read above this one.)
     if (same) keepHeight(was);
-    else { foot.current = { ref: null, len: 0 }; for (const k of [...kept.current]) setRoom(k, 0); }
+    else { foot.current = { ref: null, len: 0 }; atWork.current = null; for (const k of [...kept.current]) setRoom(k, 0); }
     drawn.current = events;
     // The owner comes back to where they were, before the first paint.
     comeBack();
@@ -1638,8 +1658,10 @@ export function Transcript({ sessionId }: { sessionId: string }) {
     // not from the transcript the draft just measured.
     const el = scroller.current;
     const dock = box?.querySelector(":scope > .k-compose");
+    dockLine.current = dock?.querySelector<HTMLElement>(".k-now") ?? null;
     let dockView = el?.clientHeight;
     const dockChanged = new MutationObserver(() => {
+      if (!dockLine.current?.isConnected) dockLine.current = dock?.querySelector<HTMLElement>(".k-now") ?? null;
       if (!el || !stick.current || short.current || dockView === el.clientHeight) return;
       dockView = el.clientHeight;
       pin(el);
@@ -1652,6 +1674,8 @@ export function Transcript({ sessionId }: { sessionId: string }) {
       ro.disconnect();
       fit.stop();
       dockChanged.disconnect();
+      dockLine.current = null;
+      atWork.current = null;
       removeEventListener("keel:end", onEnd);
       // The same pane can switch to Conversation without remounting its composer.
       // Its tray must not use geometry measured in a transcript that is gone.
@@ -2149,6 +2173,7 @@ export function Transcript({ sessionId }: { sessionId: string }) {
           const up = el.scrollTop < lastTop.current, down = el.scrollTop > lastTop.current;
           if (near) stick.current = !reading?.end;
           else if (up) stick.current = false;
+          if (!stick.current) atWork.current = null;
           lastTop.current = el.scrollTop;
           if (away === stick.current) setAway(!stick.current);
           // The scroll this transcript made itself to hold the anchor in place is not the reader's.

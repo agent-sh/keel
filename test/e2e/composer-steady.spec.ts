@@ -110,6 +110,9 @@ test("typing moves neither the message box nor the conversation", async ({ page,
       top = now;
     }
     await expect.poll(() => idle(a), { timeout: 60_000 }).toBe(true);
+    await expect(page.getByTestId("dock-action")).toHaveCount(0);
+    await settle(page);
+    expect((await read(page)).top, "the conversation stays put when the working line closes").toBeGreaterThanOrEqual(top);
 
     // 5. Narrow panes, a larger text size and a fractional device scale: rows are parts of a
     // pixel high there, and the first key must not grow the box by the rest.
