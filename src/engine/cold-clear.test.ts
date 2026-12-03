@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { StoredEvent } from "../core/types.ts";
 import { clearedText, CLEAR_GAIN, KEEP_NEWEST, pickCleared } from "./cold-clear.ts";
+import { BYTES_PER_TOKEN, contextBytes, contextTokens, messagesBytes } from "./compact.ts";
 import { toMessages } from "./turn.ts";
 
 let seq = 0;
@@ -27,6 +28,46 @@ const resultText = (m: ReturnType<typeof toMessages>, id: string) => {
   for (const x of m) for (const b of x.content as any[]) if (b.type === "tool_result" && b.tool_use_id === id) return typeof b.content === "string" ? b.content : b.content.map((c: any) => c.text).join("");
   return undefined;
 };
+
+test("the count follows a cleared result on its branch until the provider measures the shorter request", () => {
+  const usage = (input: number) => ({ input, output: 2, cache_read: 0, cache_write: 0 });
+  const first = ev("user", { text: "first" });
+  const [call, result] = step("old", "Read", { file_path: "/repo/日本語.txt" }, "🐋".repeat(50_000));
+  const original = [first, call!, result!,
+    ev("assistant", { model: "first", blocks: [{ type: "text", text: "done" }], usage: usage(50_000) })];
+  const clear = ev("note", { kind: "cleared", ids: ["old"], dir: "/long path", thinking: original.at(-1)!.seq });
+  const cold = [...original, clear, ev("user", { text: "next" })];
+  const stub = toMessages(cold).flatMap((m) => m.content as any[]).find((b) => b.type === "tool_result");
+  const expected = contextBytes(original) - 3_000 - Buffer.byteLength(JSON.stringify(result!.data.results))
+    + Buffer.byteLength(JSON.stringify([stub])) + 4;
+  expect(contextBytes(cold)).toBe(expected);
+  expect(contextTokens(cold, "first", 42)).toEqual({ used: Math.round(expected / BYTES_PER_TOKEN) + 42, estimated: Math.round(expected / BYTES_PER_TOKEN), measured: 0 });
+  expect(contextTokens(original, "first").measured).toBe(50_002);
+  expect(messagesBytes(toMessages(cold))).toBeLessThan(1_000);
+  const measured = [...cold, ev("assistant", { model: "second", blocks: [{ type: "text", text: "okay" }], usage: usage(400) })];
+  expect(contextTokens(measured, "second").measured).toBe(402);
+  expect(contextTokens(measured, "first").measured).toBe(402);
+  const checkpoint = ev("compaction", { mode: "summary", summary: "handoff" });
+  expect(contextBytes([...measured, checkpoint])).toBe(contextBytes([checkpoint]));
+});
+
+test("recounting frozen results reuses the stub only for the matching branch and leaves sibling results intact", () => {
+  const original = step("same-id", "Read", { path: "/repo/a" }, "a".repeat(15_000));
+  const call = original[0]!.data.blocks[1];
+  const result = original[1]!.data.results[0];
+  Object.freeze(call); Object.freeze(result);
+  const extra = { type: "tool_result", tool_use_id: "sibling", content: [{ type: "image", media_type: "image/png", data: "AA==" }] };
+  const batch = ev("tool_result", { results: [result, extra] });
+  const clear = (dir: string) => ev("note", { kind: "cleared", ids: ["same-id"], dir });
+  const a = [...original, clear("/a")];
+  const b = [...original, clear("/b")];
+  const get = (events: StoredEvent[]) => toMessages(events).flatMap((m) => m.content as any[]).find((r) => r.tool_use_id === "same-id");
+  expect(get(a)).toBe(get(a));
+  expect(get(b).content).toContain("/b/cleared/same-id.txt");
+  expect(get(a).content).toContain("/a/cleared/same-id.txt");
+  expect(get(original)).toBe(result);
+  expect(contextBytes([original[0]!, batch, a.at(-1)!]) - contextBytes(a)).toBe(contextBytes([ev("tool_result", { results: [extra] })]) - 1);
+});
 
 test("a cold point clears old results but the newest ones, and earlier thinking", () => {
   const l = line();

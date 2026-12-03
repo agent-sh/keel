@@ -7,6 +7,7 @@
 import type { AssistantBlock, Message, PromptBlock, StoredEvent, ToolResultBlock, Usage } from "../core/types.ts";
 import { ownerPrompt } from "../core/owner.ts";
 import { denialReason } from "../core/stops.ts";
+import { clearingOf, resultProjection, type Clearing } from "./cold-clear.ts";
 import { imageTokens } from "./images.ts";
 import { fileTexts, type FileText } from "./work-calls.ts";
 import { probeOf, trailText, workOf, type Work } from "./trail.ts";
@@ -991,7 +992,7 @@ export function setRatio(model: string, ratio: number) {
 
 // Tokens the next request will carry: what the provider counted on the last
 // response of this context, plus the bytes appended since at the model's
-// bytes a token. A context with no counted reply (an imported history) is
+// bytes a token. A context with no counted reply (after a clear or import) is
 // estimated whole. A reply the owner interrupted is stored with no usage: it
 // measured nothing and is passed over (any other reply is taken as measured,
 // also one whose provider reports no usage: the search stops at it).
@@ -1006,38 +1007,24 @@ export function setRatio(model: string, ratio: number) {
 // (system prompt, tools), added to a count that is bytes alone: for holding
 // the whole request against the window (a measured count already has them).
 export function contextTokens(lineage: readonly StoredEvent[], model?: string, prefix = 0): { used: number; measured: number; estimated: number; last?: Usage } {
-  const cp = checkpointAt(lineage);
   const per = bytesPerToken(model);
-  let own = -1, other = -1;
-  for (let i = lineage.length - 1; i > cp.at; i--) {
-    const e = lineage[i]!;
-    if (e.kind !== "assistant" || !e.data.usage || e.data.stop === "refusal") continue;
-    if (e.data.stop === "interrupted") continue;
-    if (model && e.data.model && e.data.model !== model) { if (other < 0) other = i; continue; }
-    own = i;
-    break;
-  }
-  const tail = (from: number) => {
-    let bytes = 0;
-    for (let i = from; i < lineage.length; i++) bytes += tailBytes(lineage[i]!, per);
-    return Math.round(bytes / per);
-  };
-  // A reply measured before the checkpoint counted the history it replaced.
-  const whole = () => { const estimated = tail(Math.min(cp.keepFrom, cp.at < 0 ? cp.keepFrom : cp.at)); return { used: estimated + prefix, measured: 0, estimated }; };
-  const from = (at: number) => {
-    const last: Usage = lineage[at]!.data.usage;
-    const measured = last.input + last.cache_read + last.cache_write + last.output, estimated = tail(at + 1);
+  const { bytes, own, other } = measureContext(lineage, per, model, true);
+  const estimated = Math.round(bytes / per);
+  const whole = { used: estimated + prefix, measured: 0, estimated };
+  const from = (reply: CountedReply) => {
+    const last = reply.usage;
+    const measured = last.input + last.cache_read + last.cache_write + last.output;
+    const estimated = Math.round((bytes - reply.through) / per);
     // A count the bytes cannot be: the reply measured another context than
     // the one that lies before it here (a history imported whole from a
     // harness that had compacted it, each reply's count that of its context
     // then). The context is counted from its bytes, as one no reply measured.
     // (A provider that reports no usage at all measured nothing: its replies are not held to this.)
-    const bytes = whole();
-    if (measured > 0 && (measured + estimated) * RATIO_MAX * NOT_THIS_CONTEXT < bytes.estimated * per) return bytes;
+    if (measured > 0 && (measured + estimated) * RATIO_MAX * NOT_THIS_CONTEXT < whole.estimated * per) return whole;
     return { used: measured + estimated, measured, estimated, last };
   };
-  const mine = own >= 0 ? from(own) : whole();
-  if (other < 0) return mine;
+  const mine = own ? from(own) : whole;
+  if (!other) return mine;
   const floor = from(other);
   return floor.used > mine.used ? floor : mine;
 }
@@ -1045,11 +1032,63 @@ export function contextTokens(lineage: readonly StoredEvent[], model?: string, p
 // The bytes of the context as the next request carries it (the checkpoint's
 // summary and everything after it), in the estimate's own measure.
 export function contextBytes(lineage: readonly StoredEvent[], model?: string): number {
+  return measureContext(lineage, bytesPerToken(model)).bytes;
+}
+
+type CountedReply = { usage: Usage; through: number };
+const clearedReplies = new WeakMap<StoredEvent, number>();
+// Only signed Anthropic thinking is known to leave the wire at this marker. Keep
+// counting other providers' reasoning when a session switches back to them.
+const signedThinking = (b: AssistantBlock) => b.type === "thinking" && !!b.signature && b.opaque == null;
+
+// Walk oldest first so a replaced result uses the same call and path as toMessages.
+function projectedBytes(clear: Clearing | undefined, per: number) {
+  if (!clear) return (e: StoredEvent) => tailBytes(e, per);
+  const results = clear.ids.size ? resultProjection(clear) : undefined;
+  return (e: StoredEvent): number => {
+    if (e.kind === "assistant" && e.data.stop !== "refusal") {
+      const blocks: AssistantBlock[] = e.data.blocks ?? [];
+      results?.remember(blocks);
+      if (e.seq < clear.thinking) {
+        let kept = clearedReplies.get(e);
+        if (kept === undefined) clearedReplies.set(e, (kept = replyBytes(blocks.filter((b) => !signedThinking(b)))));
+        return kept;
+      }
+    } else if (results && e.kind === "tool_result") {
+      const items: ToolResultBlock[] = e.data.results ?? [];
+      if (items.some((r) => clear.ids.has(r.tool_use_id))) {
+        let bytes = items.length + 1; // JSON array brackets and commas
+        for (const r of items) bytes += blockBytes(results.result(r), per);
+        return bytes;
+      }
+    }
+    return tailBytes(e, per);
+  };
+}
+
+function measureContext(lineage: readonly StoredEvent[], per: number, model?: string, findUsage = false) {
   const cp = checkpointAt(lineage);
-  const per = bytesPerToken(model);
+  const clear = clearingOf(lineage, cp.keepFrom);
+  const size = projectedBytes(clear, per);
+  const boundary = Math.max(cp.at, clear?.at ?? -1);
+  let ownAt = -1, otherAt = -1;
+  // Only replies since the last change to the prefix measured this context.
+  if (findUsage) for (let i = lineage.length - 1; i > boundary; i--) {
+    const e = lineage[i]!;
+    if (e.kind !== "assistant" || !e.data.usage || e.data.stop === "interrupted" || e.data.stop === "refusal") continue;
+    if (model && e.data.model && e.data.model !== model) { if (otherAt < 0) otherAt = i; continue; }
+    ownAt = i;
+    break;
+  }
   let bytes = 0;
-  for (let i = Math.max(0, Math.min(cp.keepFrom, cp.at < 0 ? cp.keepFrom : cp.at)); i < lineage.length; i++) bytes += tailBytes(lineage[i]!, per);
-  return bytes;
+  let own: CountedReply | undefined, other: CountedReply | undefined;
+  for (let i = cp.at < 0 ? 0 : Math.min(cp.keepFrom, cp.at); i < lineage.length; i++) {
+    const e = lineage[i]!;
+    bytes += size(e);
+    if (i === ownAt) own = { usage: e.data.usage, through: bytes };
+    if (i === otherAt) other = { usage: e.data.usage, through: bytes };
+  }
+  return { bytes, own, other };
 }
 
 // What a turn's opening (the prompts and notes after the last reply) holds,
@@ -1109,7 +1148,7 @@ function blockMeasure(b: any): Measure {
 }
 function measureBlock(b: any): Measure {
   if (b.type === "text") return { bytes: utf8Bytes(String(b.text ?? "")), images: 0 };
-  if (b.type === "thinking") return { bytes: utf8Bytes(String(b.thinking ?? "")), images: 0 };
+  if (b.type === "thinking") return { bytes: b.bind === "stale" && signedThinking(b) ? 0 : utf8Bytes(String(b.thinking ?? "")), images: 0 };
   if (b.type === "tool_use") return { bytes: utf8Bytes(String(b.name)) + utf8Bytes(JSON.stringify(b.input ?? {})), images: 0 };
   if (b.type === "tool_result") return jsonMeasure(b);
   if (b.type === "image") return { bytes: 0, images: imageTokens(b) };
@@ -1180,13 +1219,19 @@ function tailBytes(e: StoredEvent, per = BYTES_PER_TOKEN): number {
 export async function countPaced(lineage: readonly StoredEvent[], model?: string): Promise<void> {
   const cp = checkpointAt(lineage);
   const per = bytesPerToken(model);
+  const clear = clearingOf(lineage, cp.keepFrom);
+  const size = projectedBytes(clear, per);
+  let started = performance.now();
   let worked = 0;
   for (let i = Math.max(0, Math.min(cp.keepFrom, cp.at < 0 ? cp.keepFrom : cp.at)); i < lineage.length; i++) {
     const e = lineage[i]!;
-    if (counted.has(e)) continue;
-    if ((worked += tailBytes(e, per)) >= PACE_BYTES) {
+    if (!clear && counted.has(e)) continue;
+    worked += size(e);
+    // Finding a saved path in a large archived result costs time even though the stub is short.
+    if (clear ? performance.now() - started >= 4 : worked >= PACE_BYTES) {
       worked = 0;
       await new Promise<void>((ok) => setImmediate(ok));
+      started = performance.now();
     }
   }
 }

@@ -19,8 +19,8 @@
 // in every request after it, from the same stored bytes. Nothing is rewritten,
 // a branch from before the note has the whole results again, and a request on
 // a warm cache never sees a change.
-import type { StoredEvent, ToolResultBlock } from "../core/types.ts";
-import { savedAt } from "../tools/spill.ts";
+import type { AssistantBlock, StoredEvent, ToolResultBlock, ToolUseBlock } from "../core/types.ts";
+import { savedAt } from "../tools/spill-note.ts";
 
 // A result shorter than this stays: the stub is about 250 characters, and a
 // small result is often what the model acts on.
@@ -46,13 +46,14 @@ export const isCleared = (e: StoredEvent): boolean => e.kind === "note" && e.dat
 
 // What the notes of the lineage (from `from`) say: the stubs' ids with the folder
 // of each note, and the seq before which thinking is left out.
-export type Clearing = { ids: Map<string, string>; thinking: number };
+export type Clearing = { ids: Map<string, string>; thinking: number; at: number };
 export function clearingOf(events: readonly StoredEvent[], from = 0): Clearing | undefined {
   let out: Clearing | undefined;
   for (let i = from; i < events.length; i++) {
     const e = events[i]!;
     if (!isCleared(e)) continue;
-    out ??= { ids: new Map(), thinking: -1 };
+    out ??= { ids: new Map(), thinking: -1, at: i };
+    out.at = i;
     for (const id of e.data.ids) if (typeof id === "string") out.ids.set(id, String(e.data.dir ?? ""));
     if (typeof e.data.thinking === "number") out.thinking = Math.max(out.thinking, e.data.thinking);
   }
@@ -96,6 +97,35 @@ export function stubOf(b: ToolResultBlock, call: { name: string; input: unknown 
   const what = call ? callWords(call.name, call.input) : "a call";
   const stub = `[Cleared to keep the context short (the cache had lapsed): the result of ${what}, ${text.length.toLocaleString("en-US")} characters. Its full text is in ${path}: Read it there, or make the call again.]`;
   return { ...b, content: typeof b.content === "string" ? stub : [{ type: "text", text: stub }] };
+}
+
+// Keep the projection of a frozen stored result with its call and folder. Recounting a
+// context or building the next request then never searches its archived text again.
+const stubs = new WeakMap<ToolResultBlock, { call?: ToolUseBlock; dir: string; result: ToolResultBlock }>();
+export function resultProjection(clear: Clearing) {
+  const calls = new Map<string, ToolUseBlock>();
+  return {
+    remember(blocks: readonly AssistantBlock[]) {
+      for (const b of blocks) if (b.type === "tool_use" && clear.ids.has(b.id)) calls.set(b.id, b);
+    },
+    result(b: ToolResultBlock): ToolResultBlock {
+      const dir = clear.ids.get(b.tool_use_id);
+      if (dir === undefined) return b;
+      const call = calls.get(b.tool_use_id);
+      const cache = Object.isFrozen(b) && (!call || Object.isFrozen(call));
+      const old = cache ? stubs.get(b) : undefined;
+      if (old && old.call === call && old.dir === dir) return old.result;
+      const result = stubOf(b, call, dir);
+      if (cache && result !== b) {
+        if (Array.isArray(result.content)) {
+          for (const part of result.content) Object.freeze(part);
+          Object.freeze(result.content);
+        }
+        stubs.set(b, { call, dir, result: Object.freeze(result) });
+      }
+      return result;
+    },
+  };
 }
 
 // Which results and thinking a cold point clears, from the branch as it is.

@@ -6,6 +6,36 @@ import { boxTools, SCRIPTED, shoot } from "./shots.ts";
 const FIXTURE = `${import.meta.dirname}/fixtures/bulk-mcp.ts`;
 const STAND_IN = "scripted:claude-stand-in";
 
+test("the meter and its breakdown count a cleared tool result before another reply arrives", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "needs the scripted provider");
+  const lines = [
+    { kind: "user", data: { text: "Read the build log." } },
+    { kind: "assistant", data: { blocks: [{ type: "tool_use", id: "log", name: "Read", input: { file_path: "/repo/build.log" } }] } },
+    { kind: "tool_result", data: { results: [{ type: "tool_result", tool_use_id: "log", content: "Build succeeded.\n".repeat(8_000) }] } },
+    { kind: "assistant", data: { blocks: [{ type: "text", text: "The build passed." }], model: STAND_IN, usage: { input: 50_000, output: 4, cache_read: 0, cache_write: 0 } } },
+    { kind: "note", data: { kind: "cleared", text: "One older tool result was shortened.", ids: ["log"], dir: "/sample", chars: 128_000 } },
+  ];
+  const header = { keel_export: 2, scope: "current branch", title: "Build review", model: STAND_IN, events: lines.length };
+  const data = [header, ...lines.map((e, i) => ({ ...e, ref: `e${i}`, ts: 1_700_000_000_000 + i }))].map((e) => JSON.stringify(e)).join("\n");
+  const made = await request.post("/api/sessions/import", { data, headers: { "content-type": "application/x-ndjson" } });
+  expect(made.ok()).toBe(true);
+  const id = (await made.json()).session.id;
+  const count = await (await request.get(`/api/sessions/${id}/context?view=count`)).json();
+  const detail = await (await request.get(`/api/sessions/${id}/context`)).json();
+  expect(count.measured_tokens).toBe(0);
+  expect(count.context_used_tokens).toBe(count.estimated_tokens);
+  expect(count.context_used_tokens).toBeGreaterThan(50);
+  expect(count.context_used_tokens).toBeLessThan(200);
+  expect(detail.context_used_tokens).toBe(count.context_used_tokens);
+  expect(detail.zones.find((z: any) => z.key === "tool_results").estimated_tokens).toBeLessThan(150);
+  await page.goto(`/s/${id}`);
+  const meter = (await boxTools(page)).getByTestId("context-meter");
+  await expect(meter).toHaveAttribute("title", /^About \d+ tokens in context/);
+  await meter.click();
+  await expect(page.getByTestId("context-summary")).toContainText(`~${count.context_used_tokens} of`);
+  await shoot(page, "context-cleared");
+});
+
 test.afterEach(async ({ request }) => {
   await request.delete("/api/mcp/servers/bulk").catch(() => {});
 });

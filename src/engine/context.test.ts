@@ -629,10 +629,13 @@ test("a lapsed cache clears old results once; a warm one and a tree that does no
     expect(wholeRead(r.sent.at(-1))).toBe(14);
 
     const cold = history(true);
+    // Above this line before clearing, below it with the four old results shortened.
+    r.store.updateSession(cold, { settings: { cold_clear: true, compact_at: 80_000 } });
     setSystemTime(new Date(T0 + 70 * MIN));
     r.engine.send(cold, "and the tests?");
     await r.idle(cold);
     expect(notes(cold)).toHaveLength(1);
+    expect(r.store.events(cold).some((e) => e.kind === "compaction")).toBe(false);
     expect(notes(cold)[0]!.data.ids).toEqual(["t0", "t1", "t2", "t3"]);
     expect(wholeRead(r.sent.at(-1))).toBe(10);
     expect(existsSync(join(r.dir, "spill", cold, "cleared", "t0.txt"))).toBe(true);

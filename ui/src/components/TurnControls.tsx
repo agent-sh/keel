@@ -340,7 +340,10 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, draft
   // any other is at its own.
   const fill = limit ? Math.min(1, (used / limit) * COMPACT_SHARE) : share;
   const windowText = !model ? "window unknown: the model is not in the current listing" : model.context_assumed ? `window unknown; ${fmtTokens(window_)} assumed for automatic compaction` : `${fmtTokens(window_)} window`;
-  const usedText = count?.estimated ? `${fmtTokens(used)} tokens (${fmtTokens(count.measured)} measured, ~${fmtTokens(count.estimated)} estimated since)` : `${fmtTokens(used)} tokens`;
+  let usedText = `${fmtTokens(used)} tokens`;
+  if (count?.estimated) usedText = count.measured
+    ? `${usedText} (${fmtTokens(count.measured)} measured, ~${fmtTokens(count.estimated)} added since)`
+    : `About ${fmtTokens(used)} tokens`;
   const working = session.phase === "working";
   const run = async (what: "compact" | "clear" | "build") => {
     setBusy(what);

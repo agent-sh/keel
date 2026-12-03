@@ -60,7 +60,7 @@ import { REWORD_SYSTEM, rewordHolds, rewordPrompt } from "../automation/successo
 import { cleanTitle, derivedTitle, firstReply, modelTitles, overLong, ownerPrompts, TITLE_OUTPUT, TITLE_SYSTEM, titleOwed, titlePrompt, weakStart } from "./title.ts";
 import { STALE_BIND } from "../providers/wires/binding.ts";
 import { derived } from "../core/message-facts.ts";
-import { clearedFile, clearedText, clearingOf, pickCleared, stubOf } from "./cold-clear.ts";
+import { clearedFile, clearedText, clearingOf, pickCleared, resultProjection } from "./cold-clear.ts";
 import { TRANSCRIPT_PARTS_MAX, transcriptPartsPaced, countPaced, bytesPerToken, capRatio, checkpointAt, OWNER_WORDS_BYTES, COMPACT_SHARE, contextBytes, contextTokens, openingBytes, messagesBytes, RATIO_MAX, headMoved, learnRatio, partPrompt, setRatio, transcriptParts, recut, condensePrompt, shorterPrompt, utf8Bytes, IDLE_MARGIN_MS, idleDue, idleMinTokens, type IdleFacts, checkpointData, settle, settleAsk, type Settled, lastWarm, preparedWarm, preparedFits, preparedHolds, PREPARE_SHARE, summarizable, summaryMessage, summaryPrompt, worthSummarizing, keptMessages, keptTexts, fixedContext } from "./compact.ts";
 import { effectiveEffort, LONGEST_KEEP_MS, longestSure, PAUSE_MARGIN_MS, retention, switchWarning } from "./cachewarn.ts";
 import { askedLife, cacheLives } from "../providers/wires/common.ts";
@@ -214,7 +214,7 @@ export function toMessages(events: readonly StoredEvent[]): Message[] {
   const out: Message[] = [];
   // What a cold point cleared (src/engine/cold-clear.ts): results as stubs, earlier thinking left out.
   const clr = clearingOf(events, cp.keepFrom);
-  const calls = clr ? new Map<string, { name: string; input: unknown }>() : undefined;
+  const results = clr?.ids.size ? resultProjection(clr) : undefined;
   // (The blocks made here of a stored body are made once per body: the same objects each request, src/core/message-facts.ts.)
   if (cp.at >= 0 && events[cp.at]!.data.mode === "summary") { const d = events[cp.at]!.data; out.push(derived(d, "summary", () => summaryMessage(d))); }
   for (let i = cp.keepFrom; i < events.length; i++) {
@@ -235,10 +235,10 @@ export function toMessages(events: readonly StoredEvent[]): Message[] {
       // Thinking a cold point left out is marked the same way: the wire takes out that oldest run.
       const dropped = clr && e.seq < clr.thinking;
       const kept = i < cp.at || dropped ? e.data.blocks.map((b: any) => ((b.type === "thinking" || b.type === "redacted_thinking") && (dropped || !b.bind) ? { ...b, bind: STALE_BIND } : b)) : e.data.blocks;
-      if (calls) for (const b of e.data.blocks) if (b.type === "tool_use") calls.set(b.id, { name: b.name, input: b.input });
+      results?.remember(e.data.blocks);
       if (kept.length) out.push({ role: "assistant", content: kept });
     } else if (e.kind === "tool_result") {
-      out.push({ role: "user", content: clr ? e.data.results.map((r: ToolResultBlock) => { const dir = clr.ids.get(r.tool_use_id); return dir === undefined ? r : stubOf(r, calls!.get(r.tool_use_id), dir); }) : e.data.results });
+      out.push({ role: "user", content: results ? e.data.results.map(results.result) : e.data.results });
     } else if (e.kind === "note" && e.data.model) {
       // A note meant for the model (a background job ended): stored, so the
       // same bytes come back on every later request.
@@ -3606,6 +3606,8 @@ export class Engine {
         await this.warmContext(id, toCount, "step");
         await countPaced(toCount, st.info.id);
         let events = this.lineage(id);
+        // Decide whether to summarize against what this request will carry after a cold clear.
+        if (this.clearOn(session) && this.cacheCold(id, events, st) && await this.clearCold(id, session, events, st)) events = this.lineage(id);
         const limit = this.limitOf(session, st.info.context);
         let mark: ReturnType<typeof followUpMark>;
         let priced: ReturnType<Engine["priced"]>;
@@ -3665,8 +3667,6 @@ export class Engine {
         } else if (!summaryFailed && used >= limit * (PREPARE_SHARE / COMPACT_SHARE)) {
           this.prepare(id, st);
         }
-        // The cache lapsed, so this request writes the whole context anyway: old results and earlier thinking are cleared first.
-        if (this.clearOn(session) && this.cacheCold(id, events, st) && await this.clearCold(id, session, events, st)) events = this.lineage(id);
         // A context no warm cache holds any more (just compacted or cleared, expired),
         // the owner's request, or a pin past its age: this build's tools and prompt from this request on.
         // An instruction file edited since the prompt was rendered: compared again now (instructionsEdited),

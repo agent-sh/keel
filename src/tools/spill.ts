@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
 import { conceal } from "../core/conceal.ts";
+import { savedAt } from "./spill-note.ts";
+export { savedAt };
 
 // Token efficiency: a tool output past the cap goes to a file; the model gets
 // the head, the tail and the path, and can Read or Grep the rest on demand.
@@ -39,12 +41,6 @@ const cut = (cap: number, head: number): [number, number] =>
   cap >= OUTPUT_CAP ? [OUTPUT_CAP * 0.6, OUTPUT_CAP * 0.3] : [Math.floor(cap * head), cap - Math.floor(cap * head)];
 
 const NOTE_ROOM = 2_000;
-// The line a cut output names its file with (spill's, and the shell tool's for an output too large).
-const SAVED = /chars cut; full output \(\d+ lines\) saved to ([^\r\n]+?) \.\.\.\]|Full output saved to: ([^\r\n]+)/;
-export function savedAt(text: string): string | undefined {
-  const m = SAVED.exec(text);
-  return m?.[1] ?? m?.[2];
-}
 
 // The one cap every tool's result is held to, enforced by the engine on what
 // a tool returned (the tool may have cut its output already: a result within
