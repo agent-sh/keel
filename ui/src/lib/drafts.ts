@@ -11,6 +11,34 @@ const base = (sid: string) => `/api/sessions/${sid}/draft`;
 
 export const getDraft = (sid: string) => api<Draft>(base(sid));
 
+// A detached Preview has no composer. Keep its picks until this session's box takes them,
+// even if the owner has switched sessions or reloaded. The popout windows share Web Locks.
+const previewKey = (sid: string) => `keel.preview.picks.${sid}`;
+export const appendDraftText = (text: string, addition: string) => text && !text.endsWith("\n") ? `${text}\n${addition}` : text + addition;
+
+export async function keepPreviewPick(sid: string, text: string) {
+  const key = previewKey(sid);
+  await navigator.locks.request(key, () => localStorage.setItem(key, appendDraftText(localStorage.getItem(key) ?? "", text)));
+}
+
+export function onPreviewPicks(sid: string, append: (text: string) => void) {
+  const key = previewKey(sid);
+  let live = true;
+  const take = () => {
+    if (!localStorage.getItem(key)) return;
+    void navigator.locks.request(key, () => {
+      const text = localStorage.getItem(key);
+      if (!live || !text) return;
+      append(text);
+      localStorage.removeItem(key);
+    }).catch((e) => reportError(e, { at: "preview draft" }));
+  };
+  const changed = (e: StorageEvent) => { if (e.storageArea === localStorage && e.key === key && e.newValue) take(); };
+  addEventListener("storage", changed);
+  take();
+  return () => { live = false; removeEventListener("storage", changed); };
+}
+
 // A file removed meanwhile (another window sent or dropped it) answers 404:
 // that is no attachment, never its error text as one.
 export async function fromServer(sid: string, f: DraftFile): Promise<Attachment | null> {

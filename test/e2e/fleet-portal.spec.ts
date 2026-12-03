@@ -45,17 +45,44 @@ test("portal: the session's dev server in the preview, assets and fetch inside, 
     await expect(frame.locator(".ws")).toHaveText(["hello from the dev server", "echo ping test-hmr"]);
     await shoot(page, "fleet-portal-01-preview");
 
+    const composer = page.getByTestId("composer");
+    await composer.fill("Please check these elements.");
     await page.getByTestId("preview-point").click();
     await expect(page.getByTestId("preview-point")).toHaveAttribute("aria-pressed", "true");
-    // The frame reloads with the picker; a click there seeds the message box.
-    await expect(async () => {
-      await frame.locator("h1").click();
-      await expect(page.getByTestId("composer")).toHaveValue(new RegExp(`preview \\(http://127\\.0\\.0\\.1:${PORT}/\\), the element \`html > body > h1\` \\("Portal works"\\)`), { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    const picked = (selector: string, text: string) => `In the preview (http://127.0.0.1:${PORT}/), the element \`${selector}\` ("${text}"): `;
+    const heading = picked("html > body > h1", "Portal works");
+    await frame.locator("h1").click();
+    await expect(composer).toHaveValue(`Please check these elements.\n${heading}`);
     await shoot(page, "fleet-portal-02-picked");
+
+    const opening = page.waitForEvent("popup");
+    await page.getByTestId("panel-popout").click();
+    const detached = await opening;
+    const popupFrame = detached.frameLocator('[data-testid="preview-frame"]');
+    const detail = picked("p#d", "fetched through the portal");
+    await popupFrame.locator("#d").click();
+    const draft = `Please check these elements.\n${heading}\n${detail}`;
+    await expect(composer).toHaveValue(draft);
+    await expect(detached.getByRole("status").filter({ hasText: "Added to session draft" })).toBeVisible();
+    await shoot(detached, "fleet-portal-04-detached-pick");
+
+    // Two picks made while the owner is writing elsewhere wait for this session alone.
+    await page.goto("/");
+    await composer.fill("A separate draft");
+    await popupFrame.locator("h1").click();
+    await popupFrame.locator("#d").click();
+    await expect(detached.getByRole("status").filter({ hasText: "3 elements added to session draft" })).toBeVisible();
+    await detached.getByTestId("panel-dock-here").click();
+    await expect.poll(() => detached.isClosed()).toBe(true);
+    await expect(composer).toHaveValue("A separate draft");
+    await page.goto(`/s/${s.id}`);
+    const fullDraft = `${draft}\n${heading}\n${detail}`;
+    await expect(composer).toHaveValue(fullDraft);
 
     // A page reload keeps the chosen server and uses the daemon's current portal URL.
     await page.reload();
+    await expect(composer).toHaveValue(fullDraft);
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
     await openPanel(page, "preview");
     await expect(frame.locator("#d")).toHaveText("fetched through the portal");
 

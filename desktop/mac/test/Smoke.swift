@@ -322,7 +322,8 @@ import WebKit
     addEventListener('message', event => {
       if (event.source !== parent || event.data !== 'read-preview') return;
       const h = document.querySelector('h1');
-      parent.postMessage({preview: [h.textContent, getComputedStyle(h).color, document.querySelector('#d')?.textContent,
+      const rect = h.getBoundingClientRect();
+      parent.postMessage({heading: [rect.left + rect.width / 2, rect.top + rect.height / 2], preview: [h.textContent, getComputedStyle(h).color, document.querySelector('#d')?.textContent,
         ...Array.from(document.querySelectorAll('.ws'), p => p.textContent)]}, '*');
     });
     """
@@ -336,7 +337,8 @@ import WebKit
               window.keelReadsPreview = true;
               addEventListener('message', e => {
                 if (e.source === document.querySelector('[data-testid=preview-frame]')?.contentWindow && Array.isArray(e.data?.preview))
-                  window.keelPreview = {source:e.source, values:e.data.preview};
+                  window.keelPreview = {source:e.source, values:e.data.preview, heading:e.data.heading};
+                if (e.data?.type === 'keel_point') window.keelClickedHeading = e.data.selector;
               });
             }
             frame.contentWindow.postMessage('read-preview', '*');
@@ -374,6 +376,34 @@ import WebKit
             guard let preview = detached().first(where: { $0.window?.title.contains("Window check - Preview") == true }) else { return false }
             return try await previewIn(preview)
         }
+        guard let preview = detached().first(where: { $0.window?.title.contains("Window check - Preview") == true }),
+              let window = preview.window else { throw failure("Missing detached Preview") }
+        let before = try await session.evaluateJavaScript("document.querySelector('[data-testid=composer]').value") as? String ?? ""
+        _ = try await preview.evaluateJavaScript("document.querySelector('[data-testid=preview-point]').click()")
+        try await wait("the picker in the reloaded Preview") {
+            guard try await preview.evaluateJavaScript("document.querySelector('[data-testid=preview-point]').getAttribute('aria-pressed') === 'true'") as? Bool == true else { return false }
+            return try await previewIn(preview)
+        }
+        guard let xy = try await preview.evaluateJavaScript("""
+          (() => { const r = document.querySelector('[data-testid=preview-frame]').getBoundingClientRect();
+            const [x, y] = window.keelPreview.heading; return [r.left + x, r.top + y]; })()
+          """) as? [Double], xy.count == 2 else { throw failure("Missing heading position") }
+        let previous = NSWorkspace.shared.frontmostApplication
+        defer { if NSApp.isActive, let previous, previous != .current { previous.activate() } }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        window.acceptsMouseMovedEvents = true
+        try await wait("keyboard focus in the detached Preview") { NSApp.keyWindow === window }
+        let location = preview.convert(NSPoint(x: xy[0], y: preview.isFlipped ? xy[1] : preview.bounds.height - xy[1]), to: nil)
+        for type in [NSEvent.EventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: type == .mouseMoved ? 0 : 1, pressure: 0) else { throw failure("Could not click the heading") }
+            window.sendEvent(event)
+        }
+        try await wait("the detached element appended to the original session draft") {
+            let text = try await session.evaluateJavaScript("document.querySelector('[data-testid=composer]').value") as? String ?? ""
+            return text.hasPrefix(before + (before.isEmpty || before.hasSuffix("\n") ? "" : "\n") + "In the preview (") && text.hasSuffix("`html > body > h1` (\"Portal works\"): ")
+        }
         _ = try await session.evaluateJavaScript("document.querySelector('[data-testid=panel-dock]').click()")
         try await wait("the selected server docked back in its session") { try await previewIn(session) }
         _ = try await session.evaluateJavaScript("document.querySelector('[data-testid=preview-port]').click()")
@@ -381,6 +411,10 @@ import WebKit
             try await session.evaluateJavaScript("!document.querySelector('[data-testid=preview-frame]')") as? Bool == true
         }
     } catch {
+        if let preview = detached().first(where: { $0.window?.title.contains("Window check - Preview") == true }), let state = try? await preview.evaluateJavaScript("""
+          JSON.stringify({hover:document.querySelector('[data-testid=preview-frame]')?.matches(':hover'), clicked:window.keelClickedHeading,
+            status:document.querySelector('[data-testid=preview-panel] [role=status]')?.textContent, picks: Object.keys(localStorage).filter(k => k.startsWith('keel.preview.picks.'))})
+          """) { print("Detached Preview when the check failed: \(state)") }
         if let state = try? await session.evaluateJavaScript("""
           JSON.stringify({visibility:document.visibilityState, texts:document.querySelector('[data-testid=side-panel]')?.innerText,
             frame:!!document.querySelector('[data-testid=preview-frame]'), rendered:window.keelPreview?.values})
@@ -389,5 +423,5 @@ import WebKit
         throw error
     }
     try await deleteSession()
-    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, docking, daemon recovery, draft restoration, attachment Save and Cancel, replacement, download failure, MCP App desktop context, saved Code Mode output, background program status and session Preview with live assets and WebSocket across windows")
+    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, docking, daemon recovery, draft restoration, attachment Save and Cancel, replacement, download failure, MCP App desktop context, saved Code Mode output, background program status, session Preview with live assets and WebSocket across windows, and picking into the session draft")
 }

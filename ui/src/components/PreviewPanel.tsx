@@ -4,9 +4,11 @@
 import { Crosshair, ExternalLink, Globe, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Session } from "../../../src/core/types.ts";
+import { keepPreviewPick } from "../lib/drafts.ts";
 import { splitId } from "../lib/fleet-ids.ts";
 import { machineName } from "../lib/fleet.ts";
 import { pointSeed } from "../lib/preview-point.ts";
+import { panelPlace } from "../lib/shell.ts";
 import { api, reportError } from "../lib/store.ts";
 import { seedComposer } from "../lib/ui.ts";
 import { cn } from "../lib/utils.ts";
@@ -27,6 +29,8 @@ function SessionPreview({ session }: { session: Session }) {
   const selectionKey = `keel.preview.port.${session.id}`;
   const [shown, setShown] = useState<number | null>(() => Number(localStorage.getItem(selectionKey)) || null);
   const [n, setN] = useState(0);
+  const [picked, setPicked] = useState(0);
+  const [pickFailed, setPickFailed] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
   // A session of another daemon: its daemon lists the ports (through the
   // forwarder), and the page opens them through this daemon's remote portal.
@@ -48,7 +52,16 @@ function SessionPreview({ session }: { session: Session }) {
       const by = { picking, over: !!frame.current?.matches(":hover") };
       if (e.data.type === "keel_point") {
         const seed = pointSeed(e.data, shown, remote ? (machineName(remote.machine) ?? remote.machine) : "", by);
-        if (seed) seedComposer(seed);
+        if (!seed) return;
+        if (panelPlace) {
+          void keepPreviewPick(session.id, seed).then(() => {
+            setPickFailed(false);
+            setPicked((count) => count + 1);
+          }, (e) => {
+            setPickFailed(true);
+            reportError(e, { at: "preview draft" });
+          });
+        } else seedComposer(seed, session.id, { append: true });
       }
       if (e.data.type === "keel_point_exit" && picking) toggle(shown, true, false);
     };
@@ -58,6 +71,8 @@ function SessionPreview({ session }: { session: Session }) {
   const toggle = async (port: number, open: boolean, point = false) => {
     const r = await api<{ ports: Port[] }>(`/api/sessions/${session.id}/portal`, { method: "POST", body: JSON.stringify({ port, open, point }) }).catch((e) => (reportError(e), null));
     if (!r) return;
+    setPicked(0);
+    setPickFailed(false);
     setPorts(r.ports.map(local));
     setShown(open ? port : null);
     if (open) localStorage.setItem(selectionKey, String(port));
@@ -86,6 +101,7 @@ function SessionPreview({ session }: { session: Session }) {
         ))}
         {cur && (
           <span className="ml-auto flex items-center gap-0.5">
+            {panelPlace && <span role="status" className="mr-1 text-caption text-muted">{pickFailed ? "Could not save the pick. Pick again." : picked === 1 ? "Added to session draft" : picked > 1 ? `${picked} elements added to session draft` : ""}</span>}
             <button type="button" title="Pick an element for the message box (Esc ends it)" aria-pressed={!!cur.point} data-testid="preview-point" onClick={() => toggle(cur.port, true, !cur.point)} className={cn("grid size-7 place-items-center rounded-md hover:bg-hover", cur.point ? "text-accent" : "text-faint")}><Crosshair className="size-3.5" /></button>
             <button type="button" title="Reload" onClick={() => setN((x) => x + 1)} className="grid size-7 place-items-center rounded-md text-faint hover:bg-hover hover:text-fg"><RefreshCw className="size-3.5" /></button>
             <a href={cur.url} target="_blank" rel="noreferrer" title="Open in a tab" className="grid size-7 place-items-center rounded-md text-faint hover:bg-hover hover:text-fg"><ExternalLink className="size-3.5" /></a>

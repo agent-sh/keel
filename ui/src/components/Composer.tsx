@@ -13,7 +13,7 @@ import { boxRefused, ownFocus, takeKeys } from "../lib/asks.ts";
 import { notePress } from "../lib/presses.ts";
 import { BACKGROUND_KEYS, composing, fuzzy, isMac, keyLabel, QUEUE_KEYS, SEND_KEYS } from "../lib/keys.ts";
 import { splitId } from "../lib/fleet-ids.ts";
-import { draftGone, draftHere, dropDraftFile, fromServer, getDraft, isKeeping, keepDraftFile, keeps, draftListed, keepText, keptText, textTaken, typing, type Draft } from "../lib/drafts.ts";
+import { appendDraftText, draftGone, draftHere, dropDraftFile, fromServer, getDraft, isKeeping, keepDraftFile, keeps, draftListed, keepText, keptText, onPreviewPicks, textTaken, typing, type Draft } from "../lib/drafts.ts";
 import { daemonAway, hasSavedImage, messageRefused, namedSends, savedAttachments, sendDrafts, setSendDraft, setSendImage, shelfKey, shown, unread, useSendDrafts, type SendDraft } from "../lib/send-drafts.ts";
 import { dropNewDraftFiles, keepNewDraftFile, newDraftFile, newDraftFiles, onNewDraftDrop } from "../lib/new-draft-files.ts";
 import { sendWaitingSoon } from "../lib/resend.ts";
@@ -544,11 +544,22 @@ const SessionComposer = memo(function SessionComposer({
   // What was typed in the last seconds before the browser's own process ended is not in
   // localStorage yet: the box takes it from where it was kept durably (lib/drafts.ts).
   useEffect(() => {
-    if (localStorage.getItem(key)) return;
     let live = true;
-    keptText(key).then((was) => { if (live && was && !draft.current.text && !localStorage.getItem(key)) setText(was); });
-    return () => { live = false; };
-  }, [key]);
+    let off: (() => void) | undefined;
+    const restore = async () => {
+      if (!localStorage.getItem(key)) {
+        const was = await keptText(key);
+        if (live && was && !draft.current.text && !localStorage.getItem(key)) setText(was);
+      }
+      if (live && sid) off = onPreviewPicks(sid, (picks) => {
+        const next = appendDraftText(draft.current.text, picks);
+        localStorage.setItem(key, next); // Keep the draft before acknowledging the picks, even if this window closes.
+        setText(next);
+      });
+    };
+    void restore();
+    return () => { live = false; off?.(); };
+  }, [key, sid]);
   const unsent = !!text.trim() || images.length > 0 || points.length > 0;
   const hasUnsent = unsent || saved.some((d) => d.state === "refused" || d.state === "parked" || d.state === "waiting");
   useEffect(() => (sid ? draftHere(sid, hasUnsent) : undefined), [hasUnsent, sid]);
@@ -563,7 +574,7 @@ const SessionComposer = memo(function SessionComposer({
     if (!seed || !newFilesReady) return;
     setUI({ composerSeed: null }); // consumed: another message box mounted later must not take it
     if (seed.replacing !== undefined) { setText((cur) => (cur === seed.replacing ? "" : cur)); return; }
-    setText((cur) => (seed.append && cur.trim() ? `${cur}${cur.endsWith("\n") ? "" : "\n"}${seed.text}` : seed.text));
+    setText((cur) => seed.append ? appendDraftText(cur, seed.text) : seed.text);
     if (seed.notice) setNotice(seed.notice);
     if (seed.blocks?.length) {
       // Attachments in their order: a picture is kept in the server draft like a pasted one.
