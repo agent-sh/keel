@@ -4,7 +4,7 @@ import { capsuleReportOf } from "../../automation/agents.ts";
 import { ownersMeta } from "../../core/owner.ts";
 import { leafOf, lineage } from "../../core/tree.ts";
 import { blockBytes, bytesPerToken, checkpointAt, contextTokens, countPaced, summaryMessage } from "../../engine/compact.ts";
-import { resolveAttachments } from "../../engine/attachments.ts";
+import { inspectAttachments } from "../../engine/attachments.ts";
 import { ORIGINS, originClass, saving, sizeParts, type Origin } from "../../engine/context-parts.ts";
 import { RetryTooLong } from "../../engine/retry.ts";
 import { DECISION_AHEAD, decisionBlocks } from "../../engine/queue-first.ts";
@@ -168,9 +168,11 @@ export const turnRoutes: RouteModule = (deps) => {
         const checkpoint = events[cp.at]?.data;
         const summaryLength = checkpoint?.mode === "summary" ? summaryMessage(checkpoint).content.length : 0;
         const per = bytesPerToken(s.model);
-        const messages = resolveAttachments(toMessages(events), { pdf: info?.pdf, name: info?.name ?? s.model });
+        const messages = inspectAttachments(toMessages(events), { pdf: info?.pdf, name: info?.name ?? s.model });
+        let nativePdfs = 0;
         messages.forEach((m, i) => {
           for (const [j, b] of m.content.entries()) {
+            if (b.type === "attachment" && b.media_type === "application/pdf") nativePdfs++;
             const n = blockBytes(b, per);
             if (i === 0 && j < summaryLength) zones.summary! += n;
             else if (b.type === "tool_result") zones.tool_results! += n;
@@ -214,6 +216,7 @@ export const turnRoutes: RouteModule = (deps) => {
         const zoneTokens = (k: string) => rows.reduce((n, r, i) => n + (r.section === "messages" && r.zone === k ? sized[i]! : 0), 0);
         return json({
           context_window: window,
+          native_pdfs: nativePdfs,
           // The model's learned bytes a token: the page counts a context no reply has measured with it, as the daemon does.
           bytes_per_token: bytesPerToken(s.model),
           // The listing gave no window: the number is the fallback compaction uses, not the model's.

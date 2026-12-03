@@ -236,6 +236,15 @@ export const attachmentsGiven = (sessionId: string): string[] => [...(given.get(
 
 // `sessionId`: the session the request is of, when its model may read the files with its tools.
 export function resolveAttachments(messages: Message[], info: Pick<ModelInfo, "pdf" | "name">, sessionId?: string): Message[] {
+  return projectAttachments(messages, info, "request", sessionId);
+}
+
+// The inspector counts a native PDF by its reference. Only a model request needs the encoded document.
+export function inspectAttachments(messages: Message[], info: Pick<ModelInfo, "pdf" | "name">): Message[] {
+  return projectAttachments(messages, info, "inspection");
+}
+
+function projectAttachments(messages: Message[], info: Pick<ModelInfo, "pdf" | "name">, purpose: "request" | "inspection", sessionId?: string): Message[] {
   if (!messages.some((m) => m.role === "user" && m.content.some((b: any) => b.type === "attachment"))) return messages;
   const note = (path: string) => {
     if (!sessionId) return;
@@ -253,7 +262,10 @@ export function resolveAttachments(messages: Message[], info: Pick<ModelInfo, "p
       note(path);
       // The original of an image stored scaled down: its path, for the model's tools.
       if (a.scaled) return { type: "text", text: `[The image before this was scaled from ${a.scaled.from.join("x")} to ${a.scaled.to.join("x")} to fit the providers' image limits; the original is at ${path}.]` };
-      if (a.media_type === "application/pdf" && info.pdf) return { type: "document", media_type: a.media_type, data: read(path).toString("base64"), name: a.name };
+      if (a.media_type === "application/pdf" && info.pdf) {
+        if (purpose === "inspection") return a;
+        return { type: "document", media_type: a.media_type, data: read(path).toString("base64"), name: a.name };
+      }
       const t = mayInlineText(a) ? attachmentText(read(path), a.charset) : { why: "it is not text" };
       if ("text" in t) return { type: "text", text: `<attached-file name="${a.name}" path="${path}">\n${t.text}\n</attached-file>` };
       // A PDF the listing does not say either way about is not sent inline, and

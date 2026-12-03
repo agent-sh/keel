@@ -62,6 +62,11 @@ test("text, PDF and other files attached to a prompt", async ({ page, request })
   await expect(reply).toContainText("KX-913");
   await expect(reply).toContainText("attachments/");
   await shoot(page, "attach-02-answered");
+  await (await boxTools(page)).getByTestId("context-meter").click();
+  await expect(page.getByTestId("context-popup")).toContainText("Only provider-reported totals include PDF contents.");
+  await shoot(page, "context-pdf-count");
+  await page.keyboard.press("Escape");
+  await closeBoxTools(page);
 
   // The prompt keeps only references; the file comes back from the store.
   const ev = (await (await request.get(`/api/sessions/${session.id}`)).json()).events.find((e: any) => e.kind === "user");

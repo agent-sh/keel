@@ -712,6 +712,7 @@ export type ContextParts = {
 type ContextCount = { context_used_tokens: number; measured_tokens: number; estimated_tokens: number };
 export type ContextInfo = ContextCount & {
   context_window: number;
+  native_pdfs?: number;
   bytes_per_token?: number;
   compacts_at_tokens: number;
   zones: { key: string; bytes: number; estimated_tokens: number; tokens?: number }[];

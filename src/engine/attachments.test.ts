@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Message } from "../core/types.ts";
 import { existsSync, readdirSync, readFileSync, statSync, utimesSync, mkdirSync } from "node:fs";
-import { ATTACHMENT_MAX, attachmentPath, resolveAttachments, saveAttachment, saveAttachmentStream, setAttachmentsRoot } from "./attachments.ts";
+import { ATTACHMENT_MAX, attachmentPath, inspectAttachments, resolveAttachments, saveAttachment, saveAttachmentStream, setAttachmentsRoot } from "./attachments.ts";
 
 const STATE = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "keel-att-"));
 setAttachmentsRoot(STATE);
@@ -50,6 +50,9 @@ test("a PDF the listing says nothing about is unverified, not unsupported", () =
   expect(note({ name: "M" })).toContain("PDF support of M is unverified");
   expect(note({ name: "M", pdf: false })).toContain("M does not read PDFs");
   expect(note({ name: "M", pdf: true })).toContain('"type":"document"');
+  const messages: Message[] = [{ role: "user", content: [a] }];
+  expect(inspectAttachments(messages, { name: "M", pdf: true })[0]!.content[0]).toBe(a);
+  expect(inspectAttachments(messages, { name: "M", pdf: false })).toEqual(resolveAttachments(messages, { name: "M", pdf: false }));
 });
 
 // An upload as a stream of chunks, where a page cannot time it: what is on the

@@ -395,6 +395,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
               <DraftEstimate draft={preview} modelId={session.model} model={model} info={info} />
             )}
             {info?.parts && <ContextPartsView parts={info.parts} estimated={info.estimated_tokens} measured={info.measured_tokens} />}
+            {!!info?.native_pdfs && <p className="mt-1 text-caption text-muted">Only provider-reported totals include PDF contents.</p>}
             {info && !info.parts && (
               <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-caption tabular-nums">
                 {info.zones.filter((z) => z.bytes).map((z) => (
