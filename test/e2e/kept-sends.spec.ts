@@ -260,19 +260,19 @@ test("the New session button marks a message kept in the New box", async ({ page
 // goes, with its mark on the row. A send is never taken for delivered by its
 // words: one that did not arrive stays, also when the same words arrived
 // under another send.
-test("an unconfirmed send clears itself once the daemon holds it, by its id and not its words", async ({ page, request }) => {
+test("an unconfirmed send clears itself once the daemon holds it, by its id and not its words", async ({ page, request, context }) => {
   const a = (await (await request.post("/api/sessions", { data: { model: HAIKU, title: "Unconfirmed, then seen" } })).json()).session.id as string;
   const messages = `/api/sessions/${a}/messages`;
   const row = page.locator(`[data-testid="session-row"][data-session="${a}"]`);
   // What the daemon holds of a send, asked by its id.
   expect(await (await request.get(`/api/sessions/${a}/sends/never-sent`)).json()).toEqual({ stored: false });
-  await page.goto(`/s/${a}`);
   const ids: string[] = [];
-  await page.route(messages, async (r) => {
+  await context.route(messages, async (r) => {
     ids.push(r.request().postDataJSON().client_id);
     expect((await r.fetch()).status()).toBe(201);
     await r.fulfill({ status: 502, json: { error: "The proxy lost the daemon." } });
   }, { times: 1 });
+  await page.goto(`/s/${a}`);
   await composer(page).fill("Arrived, though nobody said so.");
   await composer(page).press("Enter");
   await expect(page.getByTestId("user-message").filter({ hasText: "Arrived, though nobody said so." })).toHaveCount(1);
@@ -285,7 +285,7 @@ test("an unconfirmed send clears itself once the daemon holds it, by its id and 
   // The first then arrives. Its prompt is not the second's: the second stays for the owner.
   const late = Promise.withResolvers<void>();
   let posts = 0;
-  await page.route(messages, async (r) => {
+  await context.route(messages, async (r) => {
     if (++posts === 1) { await late.promise; return r.fallback(); }
     await r.fulfill({ status: 502, json: { error: "The proxy lost the daemon." } });
   });
@@ -311,13 +311,12 @@ test("an unconfirmed send clears itself once the daemon holds it, by its id and 
 // earlier answer ("not stored") is still on its way is asked about when that
 // answer returns: it was given before the prompt, and nothing else would ask
 // again until the session's next message or a reconnect.
-test("a send that arrives while an earlier question about it is out is asked about again", async ({ page, request }) => {
+test("a send that arrives while an earlier question about it is out is asked about again", async ({ page, request, context }) => {
   const a = (await (await request.post("/api/sessions", { data: { model: HAIKU, title: "Asked too early" } })).json()).session.id as string;
   const messages = `/api/sessions/${a}/messages`;
-  await page.goto(`/s/${a}`);
   // The message does not reach the daemon yet, and the page is told the proxy lost it.
   let body: Record<string, unknown> | undefined;
-  await page.route(messages, async (r) => {
+  await context.route(messages, async (r) => {
     body = r.request().postDataJSON();
     await r.fulfill({ status: 502, json: { error: "The proxy lost the daemon." } });
   }, { times: 1 });
@@ -325,13 +324,14 @@ test("a send that arrives while an earlier question about it is out is asked abo
   const back = Promise.withResolvers<void>();
   const firstAnswer = Promise.withResolvers<unknown>();
   let questions = 0;
-  await page.route(`**/api/sessions/${a}/sends/*`, async (r) => {
+  await context.route(`**/api/sessions/${a}/sends/*`, async (r) => {
     if (++questions > 1) return r.fallback();
     const answer = await r.fetch();
     firstAnswer.resolve(await answer.json());
     await back.promise;
     await r.fulfill({ response: answer });
   });
+  await page.goto(`/s/${a}`);
   await composer(page).fill("Late, but it got there.");
   await composer(page).press("Enter");
   await expect(saved(page)).toContainText("Delivery unconfirmed");
