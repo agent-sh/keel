@@ -53,6 +53,11 @@ window.addEventListener("message", (e) => {
 // The host's look, as the SDK's applyHostStyleVariables does it: its variables on the root, its theme as the color scheme.
 const look = (c) => {
   if (!c) return;
+  if (c.containerDimensions) {
+    document.body.dataset.hostWidth = String(c.containerDimensions.width);
+    document.body.dataset.hostMaxHeight = String(c.containerDimensions.maxHeight);
+    requestAnimationFrame(size);
+  }
   for (const [k, v] of Object.entries((c.styles && c.styles.variables) || {})) document.documentElement.style.setProperty(k, v);
   if (c.theme) { document.documentElement.style.colorScheme = c.theme; document.getElementById("theme").textContent = "theme: " + c.theme; }
 };

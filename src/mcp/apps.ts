@@ -214,8 +214,8 @@ export function readAppMessage(m: unknown): AppAsk {
 // screen (an app taller than that scrolls inside its frame).
 export const APP_MIN_PX = 48;
 export const APP_MAX_SHARE = 0.7;
+export const maxFrameHeight = (viewport: number) => Math.max(APP_MIN_PX, Math.round(viewport * APP_MAX_SHARE));
 export function frameHeight(asked: number | undefined, viewport: number, fallback = 160): number {
-  const max = Math.max(APP_MIN_PX, Math.round(viewport * APP_MAX_SHARE));
   const want = asked === undefined || !Number.isFinite(asked) ? fallback : asked;
-  return Math.round(Math.min(max, Math.max(APP_MIN_PX, want)));
+  return Math.round(Math.min(maxFrameHeight(viewport), Math.max(APP_MIN_PX, want)));
 }

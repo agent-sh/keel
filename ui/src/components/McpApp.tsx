@@ -8,7 +8,7 @@
 // Open. A message comes only from this frame's own window.
 import { AppWindow, ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { APP_PROTOCOL, frameHeight, readAppMessage } from "../../../src/mcp/apps.ts";
+import { APP_PROTOCOL, frameHeight, maxFrameHeight, readAppMessage } from "../../../src/mcp/apps.ts";
 import { useMcpApp, type AppCallRow } from "../lib/mcp-apps.ts";
 import { api } from "../lib/store.ts";
 import { isDark } from "../lib/ui.ts";
@@ -34,9 +34,9 @@ const looks = () => {
   return Object.fromEntries(Object.entries(VARS).map(([k, v]) => [k, cs.getPropertyValue(v).trim()]).filter(([, v]) => v));
 };
 const theme = () => (isDark() ? "dark" : "light");
-const context = (width: number) => ({
+const context = (containerDimensions: { width: number; maxHeight: number }) => ({
   theme: theme(), styles: { variables: looks() }, displayMode: "inline", availableDisplayModes: ["inline"],
-  containerDimensions: { width, maxHeight: frameHeight(Infinity, window.innerHeight) }, locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, platform: "web",
+  containerDimensions, locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, platform: "web",
 });
 
 // How long a page has to start speaking (its ui/initialize) before the owner is
@@ -56,6 +56,7 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
   const box = useRef<HTMLDivElement | null>(null);
   const [ready, setReady] = useState(false);
   const [height, setHeight] = useState<number | null>(null);
+  const [viewport, setViewport] = useState(() => window.innerHeight);
   const [link, setLink] = useState<{ url: string; answer: (opened: boolean) => void } | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const [stalled, setStalled] = useState(false);
@@ -69,7 +70,17 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
     const post = (m: unknown) => win()?.postMessage(m, "*");
     const answer = (id: string | number, result: unknown) => post({ jsonrpc: "2.0", id, result });
     const refuse = (id: string | number, code: number, message: string) => post({ jsonrpc: "2.0", id, error: { code, message } });
-    let initialized = false, lastSaved = 0, saveTimer: ReturnType<typeof setTimeout> | undefined;
+    let initialized = false, lastSaved = app!.height, saveTimer: ReturnType<typeof setTimeout> | undefined;
+    const dimensions = () => ({ width: frame.current?.clientWidth ?? box.current?.clientWidth ?? 640, maxHeight: maxFrameHeight(window.innerHeight) });
+    let sent = dimensions();
+    const resized = () => {
+      setViewport(window.innerHeight);
+      if (!initialized) return;
+      const next = dimensions();
+      if (sent.width === next.width && sent.maxHeight === next.maxHeight) return;
+      sent = next;
+      post({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { containerDimensions: next } });
+    };
     let spoke = false;
     setStalled(false);
     const handshake = setTimeout(() => { if (!spoke) setStalled(true); }, HANDSHAKE_MS);
@@ -82,15 +93,17 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
           spoke = true;
           clearTimeout(handshake);
           setStalled(false);
+          sent = dimensions();
           return answer(m.id, {
             protocolVersion: APP_PROTOCOL, hostInfo: { name: "keel", version: "1" },
             hostCapabilities: { serverTools: {}, openLinks: {}, logging: {}, message: { text: {} }, sandbox: { permissions: {}, csp: app!.csp } },
-            hostContext: { ...context(box.current?.clientWidth ?? 640), toolInfo: { tool: { name: app!.tool } } },
+            hostContext: { ...context(sent), toolInfo: { tool: { name: app!.tool } } },
           });
         case "initialized":
           if (initialized) return;
           initialized = true;
           setReady(true);
+          resized();
           post({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: app!.input ?? {} } });
           if (app!.result) post({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: app!.result });
           return;
@@ -98,11 +111,11 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
         case "mode": return answer(m.id, { mode: "inline" });
         case "size": {
           if (m.height === undefined) return;
-          const h = frameHeight(m.height, window.innerHeight);
+          const h = Math.round(m.height);
           setHeight(h);
           // The last height asked for is kept, so a reload draws the frame at it before the app speaks.
           clearTimeout(saveTimer);
-          if (Math.abs(h - lastSaved) >= 1) saveTimer = setTimeout(() => { lastSaved = h; api(`${base}/height`, { method: "PUT", body: JSON.stringify({ height: m.height }) }).catch(() => {}); }, 400);
+          if (h !== lastSaved) saveTimer = setTimeout(() => { lastSaved = h; api(`${base}/height`, { method: "PUT", body: JSON.stringify({ height: h }) }).catch(() => {}); }, 400);
           return;
         }
         case "log": return;
@@ -140,10 +153,20 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
       post({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: now, styles: { variables: looks() } } });
     });
     watch.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    return () => { window.removeEventListener("message", onMessage); watch.disconnect(); clearTimeout(saveTimer); clearTimeout(handshake); };
+    const bounds = new ResizeObserver(resized);
+    if (box.current) bounds.observe(box.current);
+    window.addEventListener("resize", resized);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      window.removeEventListener("resize", resized);
+      bounds.disconnect();
+      watch.disconnect();
+      clearTimeout(saveTimer);
+      clearTimeout(handshake);
+    };
   }, [usable, base, app]);
 
-  const drawn = height ?? (app?.height ? frameHeight(app.height, window.innerHeight) : null);
+  const drawn = frameHeight(height ?? app?.height ?? undefined, viewport);
   const open = (opened: boolean) => {
     if (!link) return;
     if (opened) window.open(link.url, "_blank", "noopener,noreferrer");
@@ -161,7 +184,7 @@ export function McpApp({ sessionId, shown }: { sessionId?: string; shown: AppSho
       {error ? (
         <p className="k-mcpapp-status" data-tone="fail" role="status" data-testid="mcp-app-error">The app could not be drawn: {error}</p>
       ) : !sessionId || (app && !app.page) ? null : (
-        <div className="k-mcpapp-frame" data-border={app?.prefers_border === false ? undefined : ""} style={drawn ? { height: `${drawn}px` } : undefined}>
+        <div className="k-mcpapp-frame" data-border={app?.prefers_border === false ? undefined : ""} style={{ height: drawn }}>
           {app && (
             <ContentFrame what="app" frameRef={frame} title={`${shown.server} app`} src={`${base}/page`} sandbox="allow-scripts" referrerPolicy="no-referrer"
               className="block size-full bg-transparent" data-testid="mcp-app-frame" />

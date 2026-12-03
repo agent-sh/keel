@@ -1,5 +1,6 @@
 import { expect, test } from "./isolate.ts";
 import { endsAre, SCRIPTED, shoot } from "./shots.ts";
+import { APP_MAX_SHARE } from "../../src/mcp/apps.ts";
 
 const FIXTURE = `${import.meta.dirname}/fixtures/app-mcp.ts`;
 const STAND_IN = "scripted:stand-in";
@@ -43,6 +44,15 @@ test("an MCP app and its downloadable score sheet survive a transcript reload", 
           expect(await download.text()).toBe("team,points\nblue,0\n");
         }
         if (nested) {
+          const view = page.getByTestId("mcp-app-frame");
+          const body = page.frameLocator('[data-testid="mcp-app-frame"]').locator("body");
+          const desktop = page.viewportSize()!;
+          for (const size of [desktop, { width: 390, height: 640 }, desktop]) {
+            await page.setViewportSize(size);
+            await expect(body).toHaveAttribute("data-host-max-height", String(Math.round(size.height * APP_MAX_SHARE)));
+            await expect.poll(async () => Number(await body.getAttribute("data-host-width")) - await view.evaluate(el => el.clientWidth)).toBe(0);
+            await expect.poll(() => body.evaluate(el => el.getBoundingClientRect().bottom - window.innerHeight)).toBeLessThanOrEqual(1);
+          }
           await shoot(page, "mcp-app-score-sheet");
           await page.getByTestId("composer").fill("script:find updated scores.csv");
           await page.keyboard.press("Enter");

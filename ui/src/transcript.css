@@ -299,7 +299,7 @@ button.k-line[aria-expanded="true"] > .k-line-end::after { transform: rotate(135
 .k-mcpapp-name { font-weight: 400; color: var(--muted); }
 .k-mcpapp-uri { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-micro); }
 .k-mcpapp-note { margin-left: auto; }
-.k-mcpapp-frame { position: relative; height: 10rem; overflow: hidden; border-radius: var(--radius-xl); background: var(--raised); transition: height var(--dur-move) ease; }
+.k-mcpapp-frame { position: relative; box-sizing: content-box; height: 10rem; overflow: hidden; border-radius: var(--radius-xl); background: var(--raised); transition: height var(--dur-move) ease; }
 .k-mcpapp-frame[data-border] { border: 1px solid var(--line); box-shadow: var(--shadow-1); }
 .k-mcpapp-frame > iframe { border: 0; }
 .k-mcpapp-status { margin: 0; font-size: var(--text-ui); color: var(--muted); }
