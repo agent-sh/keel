@@ -650,7 +650,8 @@ export type Meta = {
   kill_at?: number;  // when its call's limit kills it (Job.killAt)
   cgroup?: string; contain?: "cgroup" | "group"; contain_why?: string;
   state_id?: string; // the state folder whose daemon started it (stateIdOf)
-  kind?: "code";     // a program of run_code (codeJob): it cannot outlive its daemon, its end says it was interrupted
+  kind?: "code";     // a run_code program still running at restart is interrupted
+  code_result?: string; // bounded completion excerpt, kept only until the session has received it
   // An older build's record (no state_id): the state folder whose daemon took it back first, its scope
   // running with the job's mark. A copy of the folder made after that carries this folder's id.
   state_taken?: string;
@@ -669,7 +670,11 @@ function writeMeta(log: string, m: Meta) {
   writeFileSync(metaPath(log), JSON.stringify({ ...concealDeep(m, m.sessionId), concealed: true }));
 }
 function patchMeta(log: string, patch: Partial<Meta>) {
-  try { writeMeta(log, { ...JSON.parse(readFileSync(metaPath(log), "utf8")), ...patch }); } catch {}
+  try {
+    const record: Meta = { ...JSON.parse(readFileSync(metaPath(log), "utf8")), ...patch };
+    if (record.reported) delete record.code_result;
+    writeMeta(log, record);
+  } catch {}
 }
 
 type Row = { state: string; ended: boolean; name: string; parent: number; group: number; session: number; start: string };
@@ -792,7 +797,6 @@ function finish(job: Job, code: number | null, signal: string | null, at?: numbe
   job.exitCode = code;
   job.signal = signal;
   if (job.contain === "cgroup" && code !== 0 && !job.stopReason) job.oom = oomOf(job.log);
-  if (job.background) queueMicrotask(() => jobsChanged.tell?.(job.sessionId));
   // A background job's end counts as reported once its note is stored (ackNotices), not before:
   // a restart between the two reports it again.
   if (job.traceFile) {
@@ -803,59 +807,71 @@ function finish(job: Job, code: number | null, signal: string | null, at?: numbe
   try { jobDone.tell?.(job); } catch {}
   if (job.oom && job.background) try { jobMemoryKilled.tell?.(job); } catch {}
   try {
-    writeMeta(job.log, { ...meta(job, job.pid), reported: !job.background, pty: job.pty || undefined, ended: job.ended, exit_code: code, signal, stop_reason: job.stopReason, ...(job.oom ? { oom: job.oom } : {}) });
+    writeMeta(job.log, {
+      ...meta(job, job.pid), reported: !job.background, pty: job.pty || undefined,
+      ended: job.ended, exit_code: code, signal, stop_reason: job.stopReason,
+      code_result: job.kind === "code" && job.background ? job.result : undefined,
+      ...(job.oom ? { oom: job.oom } : {}),
+    });
   } catch {}
-  if (job.background) {
-    const what = jobWhat(job);
-    const code_ = job.kind === "code";
-    const how = job.stopReason ?? (job.oom ? killedHow(job) : signal ? `was killed by ${signal}` : code === null ? (code_ ? "was interrupted when its daemon went down; it is not run again, run it again if its work is still needed" : "ended; its exit code was not recorded (it ended under another daemon, or was killed)") : `exited with code ${code}`);
-    const noun = code_ ? "program" : "command";
-    const carried = code_ && job.result ? `\nWhat it printed since its call returned (all of it is in ${job.log}):\n${job.result}` : "";
-    // One that ended while no daemon watched it is told now, at this start: it says when it really ended.
-    const down = at !== undefined ? whileDown(at, lastDown()) : undefined;
-    const when = down ? ` It ended ${down}.` : "";
-    const note = (o: Pick<Notice, "key" | "stored"> = {}) => {
-      const list = notices.get(job.sessionId) ?? [];
-      list.push({ text: `Background ${noun} ${what} (ID ${job.id}) ${how}.${when} Output: ${job.log}${carried}`, job: job.id, log: job.log, ...o });
-      notices.set(job.sessionId, list);
-    };
-    // Named by words of its own that cannot read as a tag or a line of the harness inside an input.
-    // What it printed is not part of the input: it is tool output, read from the log with a tool.
-    const named = what.replace(/[<>\[\]]/g, "'").replace(/(?<=.)`(?=.)/g, "'");
-    // A command a cut call was waiting on: its end is what that turn waited for, so it starts one.
-    // The turn a restart continued, or one begun since, may still be at work when it ends: the end is
-    // also a note lined up for the session's next request, so that turn reads it at its next step and
-    // no turn is started for it afterwards (`read` takes back the input lined up).
-    if (job.wake && jobEnded.tell) {
-      const text = `[harness] The command you were running when the daemon restarted has ended, after ${span(job.ended - job.started)}: ${named} (ID ${job.id}) ${how}.${when} Its output is in ${job.log}.`;
-      const key = endKey(job);
-      job.owes = true;
-      const list = notices.get(job.sessionId) ?? [];
-      list.push({ text: text.replace(/^\[harness\] /, ""), job: job.id, log: job.log, key, stored: () => { if (!job.owes) return; job.owes = false; try { jobEnded.read?.(job); } catch {} } });
-      notices.set(job.sessionId, list);
-      jobEnded.tell(job, text, {
-        key,
-        sent: () => { job.owes = false; takeNotice(job.sessionId, key); patchMeta(job.log, { reported: true }); },
-        note: () => { job.owes = false; },
-      });
-      return;
-    }
-    // Any other the model started: its end starts a turn of its idle session, as Claude Code's
-    // background tasks do, and rides a turn at work. (Not a command the owner ran in the terminal pane.)
-    if (jobEnded.tell && endTold(job)) {
-      const key = endKey(job);
-      job.owes = true;
-      note({ key, stored: () => { if (!job.owes) return; job.owes = false; try { jobEnded.read?.(job); } catch {} } });
-      const text = `[harness] Your background ${noun} ${named} (ID ${job.id}) ${how}, after ${span(job.ended - job.started)}.${when} Its output is in ${job.log}.${carried}`;
-      jobEnded.tell(job, text, {
-        riding: key,
-        sent: () => { job.owes = false; takeNotice(job.sessionId, key); patchMeta(job.log, { reported: true }); },
-        note: () => { job.owes = false; },
-      });
-      return;
-    }
-    note();
+  reportEnd(job, at);
+}
+
+// An already finished program only owes its notice. Reuse the recorded outcome without
+// watching its former process, running finish hooks again, or assigning a new end time.
+function reportEnd(job: Job, at?: number) {
+  if (!job.background || job.ended === undefined) return;
+  queueMicrotask(() => jobsChanged.tell?.(job.sessionId));
+  const code = job.exitCode ?? null, signal = job.signal;
+  const what = jobWhat(job);
+  const code_ = job.kind === "code";
+  const how = job.stopReason ?? (job.oom ? killedHow(job) : signal ? `was killed by ${signal}` : code === null ? (code_ ? "was interrupted when its daemon went down; it is not run again, run it again if its work is still needed" : "ended; its exit code was not recorded (it ended under another daemon, or was killed)") : `exited with code ${code}`);
+  const noun = code_ ? "program" : "command";
+  const carried = code_ && job.result ? `\nWhat it printed since its call returned (all of it is in ${job.log}):\n${job.result}` : "";
+  // One that ended while no daemon watched it is told now, at this start: it says when it really ended.
+  const down = at !== undefined ? whileDown(at, lastDown()) : undefined;
+  const when = down ? ` It ended ${down}.` : "";
+  const note = (o: Pick<Notice, "key" | "stored"> = {}) => {
+    const list = notices.get(job.sessionId) ?? [];
+    list.push({ text: `Background ${noun} ${what} (ID ${job.id}) ${how}.${when} Output: ${job.log}${carried}`, job: job.id, log: job.log, ...o });
+    notices.set(job.sessionId, list);
+  };
+  // Named by words of its own that cannot read as a tag or a line of the harness inside an input.
+  // What it printed is not part of the input: it is tool output, read from the log with a tool.
+  const named = what.replace(/[<>\[\]]/g, "'").replace(/(?<=.)`(?=.)/g, "'");
+  // A command a cut call was waiting on: its end is what that turn waited for, so it starts one.
+  // The turn a restart continued, or one begun since, may still be at work when it ends: the end is
+  // also a note lined up for the session's next request, so that turn reads it at its next step and
+  // no turn is started for it afterwards (`read` takes back the input lined up).
+  if (job.wake && jobEnded.tell) {
+    const text = `[harness] The command you were running when the daemon restarted has ended, after ${span(job.ended - job.started)}: ${named} (ID ${job.id}) ${how}.${when} Its output is in ${job.log}.`;
+    const key = endKey(job);
+    job.owes = true;
+    const list = notices.get(job.sessionId) ?? [];
+    list.push({ text: text.replace(/^\[harness\] /, ""), job: job.id, log: job.log, key, stored: () => { if (!job.owes) return; job.owes = false; try { jobEnded.read?.(job); } catch {} } });
+    notices.set(job.sessionId, list);
+    jobEnded.tell(job, text, {
+      key,
+      sent: () => { job.owes = false; takeNotice(job.sessionId, key); patchMeta(job.log, { reported: true }); },
+      note: () => { job.owes = false; },
+    });
+    return;
   }
+  // Any other the model started: its end starts a turn of its idle session, as Claude Code's
+  // background tasks do, and rides a turn at work. (Not a command the owner ran in the terminal pane.)
+  if (jobEnded.tell && endTold(job)) {
+    const key = endKey(job);
+    job.owes = true;
+    note({ key, stored: () => { if (!job.owes) return; job.owes = false; try { jobEnded.read?.(job); } catch {} } });
+    const text = `[harness] Your background ${noun} ${named} (ID ${job.id}) ${how}, after ${span(job.ended - job.started)}.${when} Its output is in ${job.log}.${carried}`;
+    jobEnded.tell(job, text, {
+      riding: key,
+      sent: () => { job.owes = false; takeNotice(job.sessionId, key); patchMeta(job.log, { reported: true }); },
+      note: () => { job.owes = false; },
+    });
+    return;
+  }
+  note();
 }
 
 // The commands of a session that a cut call was waiting on and that still run: its turn ended
@@ -1227,6 +1243,14 @@ function* scanJobs(spillRoot: string, refused?: AdoptionRefusal): Generator<void
       // nothing ended it as an exit does) is ended below, as a daemon that exits ends its terminals' commands.
       // (Looked at once: the record says it ended, so a later start does not look for it again.)
       if (m.pty && m.ended === undefined) { terminals.push(j); patchMeta(log, { ended: m.started }); }
+      return;
+    }
+    if (m.kind === "code" && m.ended !== undefined) {
+      const job = historyOf(m, dir);
+      job.result = m.code_result;
+      jobs.set(job.id, job);
+      reportEnd(job);
+      finishStop(job);
       return;
     }
     let resolve!: () => void;

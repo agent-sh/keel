@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./isolate.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { daemon, exited, ROOT, sessionsFolder } from "./own-daemon.ts";
 import { savedAt } from "../../src/tools/spill-note.ts";
 import { endsAre, HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
 
@@ -175,6 +176,94 @@ test("two background programs finishing together show their own results in one t
     if (!existsSync(gate)) writeFileSync(gate, "{}");
     await request.delete(base);
     rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test("two completed programs deliver their saved outcomes once after a daemon restart", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "needs two local daemon processes and a scripted session");
+  test.setTimeout(90_000);
+  mkdirSync(ROOT, { recursive: true });
+  const state = mkdtempSync(join(ROOT, "queued-programs-"));
+  const workspace = sessionsFolder(state);
+  const gate = join(workspace, "release-readings");
+  let d = await daemon(state);
+  const shutdown = async () => {
+    const closed = exited(d.proc);
+    d.proc.kill("SIGTERM");
+    await closed;
+  };
+  try {
+    const { session } = await (await request.post(`${d.url}/api/sessions`, { data: { workspace, model: "scripted:claude-stand-in", title: "Queued station readings" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    const get = async (suffix: string) => (await request.get(d.url + base + suffix)).json();
+    const pace = (minutes: number) => request.patch(d.url + base, { data: { settings: { pace_min: minutes } } });
+    await pace(5);
+    await request.put(d.url + base + "/permissions", { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`${d.url}/s/${session.id}`);
+    const wait = 'while (!require("fs").existsSync("release-readings")) await Bun.sleep(20);';
+    const codes = [
+      `// North station\n${wait}\nconsole.log("Scanning station.\\n".repeat(10000)); return "North station is ready.";`,
+      `// South station\n${wait}\nthrow Error("South sensor needs calibration.");`,
+    ];
+    await page.getByTestId("composer").fill(`script:calls ${JSON.stringify(codes.map(code => ({ name: "run_code", input: { code, timeout: 1000 } })))}`);
+    await page.keyboard.press("Enter");
+    await endsAre(page, 1);
+    // An unattended turn starts the pace. Both programs finish while their next input waits.
+    await request.post(`${d.url}/api/waits`, { data: { session_id: session.id, spec: { kind: "timer", seconds: 1 } } });
+    await endsAre(page, 2);
+    writeFileSync(gate, "ready");
+    await expect.poll(async () => (await get("/pace?day=0")).waiting).toBe(2);
+    type RecordedJob = { id: string; ended: number; exit_code: number; signal: string | null; log: string; bytes: number };
+    const jobs: RecordedJob[] = (await get("/jobs")).jobs;
+    expect(jobs).toHaveLength(2);
+    const record = (job: RecordedJob) => JSON.parse(readFileSync(job.log.replace(/\.log$/, ".json"), "utf8"));
+    const outcomes = (list: RecordedJob[]) => list.map(j => [j.id, j.ended, j.exit_code, j.signal]).sort();
+    for (const job of jobs) {
+      expect(record(job).reported).toBe(false);
+      expect(record(job).code_result).toContain(job.exit_code === 0 ? "North station is ready." : "South sensor needs calibration.");
+    }
+    const original = outcomes(jobs);
+    await shutdown();
+    d = await daemon(state);
+    await expect.poll(async () => (await get("/pace?day=0")).waiting, { timeout: 20_000 }).toBe(2);
+    expect(outcomes((await get("/jobs")).jobs)).toEqual(original);
+    await pace(0);
+    await page.goto(`${d.url}/s/${session.id}`);
+    await endsAre(page, 3);
+    const notices = (await get("/events")).events.filter((e: any) => e.kind === "user" && e.data.parts?.some((p: any) => p.job));
+    expect(notices).toHaveLength(1);
+    expect(notices[0].data.text).toContain("North station is ready.");
+    expect(notices[0].data.text).toContain("Error: South sensor needs calibration.");
+    const message = notices[0].data.text;
+    console.log(`Recovered completion message: ${Buffer.byteLength(message)} bytes from ${jobs.reduce((total, job) => total + job.bytes, 0)} bytes of logs.`);
+    // Paths depend on the test machine. Bound the content that rides along with them.
+    const normalized = jobs.reduce((text, j) => text.replaceAll(j.log, basename(j.log)), message);
+    expect(Buffer.byteLength(normalized)).toBeLessThan(3000);
+    await expect.poll(() => jobs.every(j => {
+      const m = record(j);
+      return m.reported === true && m.code_result === undefined;
+    })).toBe(true);
+    const rows = page.getByTestId("job-notice");
+    for (const [station, answer] of [["North station", "North station is ready."], ["South station", "Error: South sensor needs calibration."]] as const) {
+      const row = rows.filter({ has: page.getByRole("button", { name: new RegExp(station) }) });
+      await row.getByRole("button").first().click();
+      await expect(row.getByTestId("code-completion")).toContainText(answer);
+    }
+    await shoot(page, "code-mode-recovered-completions");
+    // An acknowledged completion stays in history through another restart.
+    await shutdown();
+    d = await daemon(state);
+    await page.goto(`${d.url}/s/${session.id}`);
+    await expect(rows).toHaveCount(2);
+    await page.getByTestId("composer").fill("script:find calibration.");
+    await page.keyboard.press("Enter");
+    await endsAre(page, 4);
+    await expect(page.getByTestId("assistant-text").last()).toContainText("South sensor needs calibration.");
+    const reported = (await get("/events")).events.filter((e: any) => e.data.jobs?.length || e.data.job || e.data.parts?.some((p: any) => p.job));
+    expect(reported.filter((e: any) => e.kind === "note" || e.kind === "user")).toHaveLength(1);
+  } finally {
+    if (d.proc.exitCode === null && d.proc.signalCode === null) await shutdown();
+    rmSync(state, { recursive: true, force: true });
   }
 });
 

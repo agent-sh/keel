@@ -260,6 +260,28 @@ test.skipIf(process.platform !== "linux")("an ended run_code job's record is tak
   expect(jobsOf("s-ended-code-record").map((j) => j.id)).toEqual(["bcode1"]);
 });
 
+test("a completed program from an older build reports its recorded exit with its log", () => {
+  const root = mkdtempSync(join(RUN, "old-code-"));
+  const spill = join(root, "spill"), sessionId = "old-code-session", id = "old-code-job";
+  const dir = join(spill, sessionId, "jobs"), ended = Date.now() - 10_000;
+  mkdirSync(dir, { recursive: true });
+  const log = join(dir, `${id}.log`), path = join(dir, `${id}.json`);
+  writeFileSync(log, "Station report\n");
+  writeFileSync(path, JSON.stringify({
+    id, sessionId, num: 7, kind: "code", command: "run_code: station report", cwd: root,
+    background: true, reported: false, pid: 99999999, state_id: stateIdOf(spill),
+    started: ended - 1_000, ended, exit_code: 1, signal: null,
+  }));
+  adoptJobs(spill);
+  expect(findJob(sessionId, id)?.ended).toBe(ended);
+  const notes = drainNotices(sessionId);
+  expect(notes).toHaveLength(1);
+  expect(notes[0]!.text).toContain("exited with code 1");
+  expect(notes[0]!.text).toContain(log);
+  ackNotices(notes);
+  expect(JSON.parse(readFileSync(path, "utf8")).reported).toBe(true);
+});
+
 test("a command reaches the shell as written: its own braced variables and exit code survive the job scope", async () => {
   const root = mkdtempSync(join(RUN, "jobs-"));
   const j = startJob({ sessionId: "s-expand", command: 'x=5; a=(p q); echo "[${x}][${a[1]}][${#x}][$$]" | grep -c "\\[5\\]\\[q\\]\\[1\\]\\[[0-9]"; exit 7', cwd: root, logDir: join(root, "spill/s-expand/jobs") });
