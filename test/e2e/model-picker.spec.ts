@@ -15,9 +15,11 @@ test("model picker: favorites, hiding, folded groups, search", async ({ page, re
   try {
     const { models, default: def } = await (await request.get("/api/models")).json();
     expect(models.length).toBeGreaterThan(0);
-    const defProvider = models.find((m: any) => m.id === def).provider;
+    const defaultModel = models.find((m: any) => m.id === def);
+    const defProvider = defaultModel.provider;
+    const defaultGroup = defProvider === "acp" ? `agent:${defaultModel.model.split("/")[0]}` : defProvider;
 
-    const other = models.find((m: any) => m.provider !== defProvider && !m.hidden);
+    const other = models.find((m: any) => m.provider !== defProvider && !m.hidden && !m.unavailable);
     // A run that stopped half way may have left it pinned.
     await request.post("/api/providers/choices", { data: { unpin: [other.id], provider: other.provider, show: [other.model] } });
     const before = (await (await request.get("/api/providers")).json()).choices;
@@ -28,7 +30,7 @@ test("model picker: favorites, hiding, folded groups, search", async ({ page, re
     await expect(popup).toBeVisible();
     // The default's provider is the first provider group.
     const firstProvider = popup.locator('[data-testid="model-group"]:not([data-group="favorites"]):not([data-group="recent"])').first();
-    await expect(firstProvider).toHaveAttribute("data-group", defProvider);
+    await expect(firstProvider).toHaveAttribute("data-group", defaultGroup);
     await shoot(page, "picker-01-default-view");
 
     // Pin one model of another provider: it shows under Favorites.

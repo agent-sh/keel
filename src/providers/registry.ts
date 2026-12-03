@@ -655,7 +655,7 @@ export class Providers {
     // Else the newest model the owner has not hidden of the first provider
     // that is set up, in the order the providers are listed (the built-in
     // routes first): a new session never starts on a model taken out of the picker.
-    const shown = this.marked(models).filter((m) => !m.hidden);
+    const shown = this.marked(models).filter((m) => !m.hidden && !m.unavailable);
     for (const p of this.all()) {
       const own = shown.filter((m) => m.provider === p.id);
       if (own.length) return own[0]!.id;

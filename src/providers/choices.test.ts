@@ -68,3 +68,12 @@ test("the default and hiding agree in both orders", async () => {
   delete process.env.KEEL_DEFAULT_MODEL;
   expect((await choose({ provider: "q", hide: ["c"] })).status).toBe(200);
 });
+
+test("automatic selection passes over unavailable models and leaves the choice empty if none can run", async () => {
+  const offline = { ...fixture("acp", []), list: async () => [{ model: "agent", unavailable: "Sign in first" }] };
+  const providers = new Providers(dir, { providers: [offline, fixture("working", ["ready"])] });
+  providers.setChoices({ hidden: {} });
+  expect(await providers.defaultModel()).toBe("working:ready");
+  providers.setChoices({ hidden: { working: ["ready"] } });
+  expect(await providers.defaultModel()).toBe("");
+});
