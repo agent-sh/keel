@@ -87,6 +87,14 @@ export function imageSize(base64: string): { w: number; h: number } | undefined 
     }
     return undefined;
   };
+  // Thirty bytes cover PNG, GIF and all three WebP size headers. JPEG's
+  // frame often follows a few short tables, but can follow large metadata.
+  const head = read(bytes(base64.slice(0, 40)));
+  if (head || base64.length <= 40) return head ?? undefined;
+  if (head === null) {
+    const frame = read(bytes(base64.slice(0, 2048)));
+    if (frame || base64.length <= 2048) return frame ?? undefined;
+  }
   const r = read(bytes(base64.slice(0, 65_536)));
   if (r === null && base64.length > 65_536) return read(bytes(base64)) ?? undefined;
   return r ?? undefined;

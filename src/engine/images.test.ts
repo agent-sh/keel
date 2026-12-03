@@ -26,6 +26,15 @@ test("an image counts by its pixel size in the context estimate", () => {
   png.writeUInt32BE(800, 20);
   const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8, 0x02, 0x58, 0x03, 0x20, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   expect(imageSize(jpeg.toString("base64"))).toEqual({ w: 800, h: 600 });
+  // An APP segment can put the dimensions beyond both the short JPEG
+  // probe and the 48 KiB decoded prefix. The new probes must fall through.
+  for (const length of [500, 4_000, 60_000]) {
+    const metadata = Buffer.alloc(length + 2);
+    metadata.writeUInt16BE(0xffe1);
+    metadata.writeUInt16BE(length, 2);
+    const late = Buffer.concat([jpeg.subarray(0, 2), metadata, jpeg.subarray(2)]);
+    expect(imageSize(late.toString("base64"))).toEqual({ w: 800, h: 600 });
+  }
   const img = { type: "image", media_type: "image/png", data: png.toString("base64") };
   expect(imageTokens(img)).toBe(46 * 29);
   const line = [
