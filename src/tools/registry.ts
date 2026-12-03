@@ -103,6 +103,15 @@ const asBuilt = (list: Tool[]): Tool[] => {
   });
 };
 
+// Paired machines execute workspace tools from the harness that defines them.
+// Looking up a call needs none of the shared model-facing tool descriptions.
+export function peerTool(name: string): Tool | undefined {
+  for (const tools of byFamily.values()) {
+    const tool = asBuilt(tools).find((t) => (t.peerName ?? t.name) === name);
+    if (tool) return tool;
+  }
+}
+
 // Stable order (family tools, then shared sorted by name) so the tools prefix
 // of the request never changes between turns and stays cached.
 // `native`: the request can carry deferred tools (src/tools/defer.ts): the

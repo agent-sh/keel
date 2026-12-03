@@ -37,7 +37,7 @@ const terminal: Tool = {
 };
 
 const read: Tool = {
-  name: "read_file", readOnly: true, resultCap: Infinity,
+  name: "read_file", peerName: "grok:read_file", readOnly: true, resultCap: Infinity,
   description: "Read a file by target_file. Text starts at offset (line 1 by default) for up to limit lines (default 1000). For PDFs, pages selects a range and format is image or text.",
   input_schema: obj({ target_file: text, offset: { type: "integer", default: 1 }, limit: integer, pages: optionalText, format: optionalText }, ["target_file"]),
   async run(input, ctx) {

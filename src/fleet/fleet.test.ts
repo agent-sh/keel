@@ -30,12 +30,15 @@ test("the fence: every path spelling inside the granted root, links followed", (
   symlinkSync(out, join(root, "escape"));
   const spill = join(out, "spill");
   expect(outsideRoot({ file_path: "a.txt" }, root, root, spill)).toEqual([]);
+  expect(outsideRoot({ target_file: "a.txt" }, root, root, spill)).toEqual([]);
+  expect(outsideRoot({ target_file: "../x" }, root, root, spill)).toEqual(["../x"]);
   expect(outsideRoot({ file_path: "../x" }, root, root, spill)).toEqual(["../x"]);
   expect(outsideRoot({ path: "escape/f" }, root, root, spill)).toEqual(["escape/f"]);
   expect(outsideRoot({ absolute_path: "/etc/passwd" }, root, root, spill)).toEqual(["/etc/passwd"]);
   expect(outsideRoot({}, "/etc", root, spill)).toEqual(["/etc"]);
   expect(outsideRoot({ input: "*** Begin Patch\n*** Update File: ../../x\n*** End Patch" }, root, root, spill)).toEqual(["../../x"]);
   expect(outsideRoot({ file_path: join(spill, "out.txt") }, root, root, spill)).toEqual([]); // the connection's own output files
+  expect(outsideRoot({ file_path: join(spill, "out.txt") }, root, root)).toEqual([join(spill, "out.txt")]);
 });
 
 test("the proof binds the nonce and the answering daemon", () => {

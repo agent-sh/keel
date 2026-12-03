@@ -53,13 +53,14 @@ export function standInDaemon(name: string) {
 // Another Keel with nothing in it, started for one spec and stopped by it: a
 // state folder of its own under `dir`, scratch stores of the other harnesses
 // (`dir`/stores), the stand-in provider.
-export async function emptyKeel(dir: string): Promise<{ url: string; state: string; stop: () => Promise<void> }> {
+export async function emptyKeel(dir: string, more: Record<string, string> = {}): Promise<{ url: string; state: string; stop: () => Promise<void> }> {
   for (const d of ["state", "work", "config", "home", "stores"]) mkdirSync(join(dir, d), { recursive: true });
   const proc: ChildProcess = spawn("bun", ["src/main.ts", "serve", "--bind", "127.0.0.1:0", "--state-dir", join(dir, "state"), "--workspace", join(dir, "work")], {
     env: specEnv(dir, {
       KEEL_DRAIN_MS: undefined, KEEL_MCP_CONFIG: join(dir, "mcp.json"), KEEL_IMPORT_HOME: join(dir, "home"),
       KEEL_IMPORT_CLAUDE_DIR: join(dir, "stores/claude"), KEEL_IMPORT_CODEX_DIR: join(dir, "stores/codex"), KEEL_IMPORT_AGY_DIR: join(dir, "stores/agy"), KEEL_IMPORT_GEMINI_DIR: join(dir, "stores/gemini"),
       KEEL_IMPORT_KEEL_DB: join(dir, "stores/keel.db"), KEEL_IMPORT_HERMES_DIR: join(dir, "stores/hermes"), TACIT_BIN: TACIT_STANDIN,
+      ...more,
     }, join(dir, "work")),
     stdio: ["ignore", "pipe", "pipe"],
   });

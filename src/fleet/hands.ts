@@ -2,11 +2,11 @@
 // machine's daemon, over the paired link. The serving daemon runs the same tool
 // (same family, same name) fenced to the directory granted to the caller; the
 // calling daemon's permission gate has already judged the call.
-import { existsSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { confine, sandboxStatus } from "../safety/sandbox.ts";
-import { contains } from "../core/paths.ts";
-import { toolsFor } from "../tools/registry.ts";
+import { atCwd, contains, realOf } from "../core/paths.ts";
+import { peerTool } from "../tools/registry.ts";
 import type { ToolContext, ToolOutput } from "../tools/types.ts";
 import { dropCallEnv, setCallEnv } from "../tools/jobs.ts";
 import { SHELL_FIELDS, vault } from "../safety/secrets.ts";
@@ -33,9 +33,10 @@ export const WORKSPACE_TOOLS = new Set([
   "Bash", "TaskStop", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep",
   "exec_command", "write_stdin", "apply_patch", "view_image",
   "run_shell_command", "read_file", "write_file", "replace", "glob", "grep_search", "list_directory",
+  "grok:read_file", "run_terminal_command", "search_replace", "grep", "write", "kill_command_or_subagent", "get_command_or_subagent_output",
 ]);
 
-const PATH_KEYS = ["file_path", "absolute_path", "path", "notebook_path", "dir_path", "cwd", "workdir", "directory"];
+const PATH_KEYS = ["file_path", "target_file", "absolute_path", "path", "notebook_path", "dir_path", "cwd", "workdir", "directory"];
 
 export type HandsRequest = {
   session: string;
@@ -49,38 +50,25 @@ export type HandsRequest = {
   who?: "session" | "agent";
 };
 
-// Resolve through links where the path exists (its nearest existing ancestor
-// otherwise), so a link inside the root that points out of it is caught.
-function real(p: string): string {
-  let cur = p;
-  const rest: string[] = [];
-  while (!existsSync(cur)) {
-    const up = dirname(cur);
-    if (up === cur) return p;
-    rest.unshift(cur.slice(up.length + 1));
-    cur = up;
-  }
-  try { return join(realpathSync(cur), ...rest); } catch { return p; }
-}
-
 // Paths a call names that lie outside the root, in every spelling it carries.
-export function outsideRoot(input: any, cwd: string, root: string, spillDir: string): string[] {
-  const r = real(root);
+export function outsideRoot(input: any, cwd: string, root: string, readableSpill?: string): string[] {
+  const r = realOf(root);
+  const spill = readableSpill && realOf(readableSpill);
   const bad: string[] = [];
-  const check = (p: string, readOnly: boolean) => {
-    const full = real(isAbsolute(p) ? p : resolve(cwd, p));
+  const check = (p: string) => {
+    const full = realOf(atCwd(cwd, p));
     if (contains(r, full)) return;
-    if (readOnly && contains(real(spillDir), full)) return; // "Full output: <path>" written by this connection
+    if (spill && contains(spill, full)) return; // "Full output: <path>" written by this connection
     bad.push(p);
   };
-  if (!contains(r, real(cwd))) bad.push(cwd);
+  if (!contains(r, realOf(cwd))) bad.push(cwd);
   if (input && typeof input === "object") {
-    for (const k of PATH_KEYS) if (typeof input[k] === "string" && input[k]) check(input[k], true);
+    for (const k of PATH_KEYS) if (typeof input[k] === "string" && input[k]) check(input[k]);
     const patch = typeof input.patch === "string" ? input.patch : typeof input.input === "string" ? input.input : "";
-    const base = typeof input.workdir === "string" ? resolve(cwd, input.workdir) : cwd;
+    const base = typeof input.workdir === "string" ? atCwd(cwd, input.workdir) : cwd;
     for (const m of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm)) {
       const p = (m[1] ?? m[2])!.trim();
-      const full = real(isAbsolute(p) ? p : resolve(base, p));
+      const full = realOf(atCwd(base, p));
       if (!contains(r, full)) bad.push(p);
     }
   }
@@ -103,13 +91,14 @@ const seenBySession = new Map<string, Map<string, number>>();
 
 export async function runHands(q: HandsRequest, spillRoot: string, signal: AbortSignal): Promise<ToolOutput> {
   if (!WORKSPACE_TOOLS.has(q.tool)) return { content: `${q.tool} does not run on another machine.`, is_error: true };
-  // Tool names are distinct across families, so the name alone finds it.
-  const tool = (["claude", "gpt", "gemini"] as const).flatMap((f) => toolsFor(f)).find((t) => t.name === q.tool);
+  // A plain read_file from an older caller is Gemini's. Grok's wire name
+  // selects its own input schema and line format, including on retries.
+  const tool = peerTool(q.tool);
   if (!tool) return { content: `This machine has no tool ${q.tool}.`, is_error: true };
   if (q.sandbox && !sandboxStatus().available) return { content: `The session is sandboxed and this machine cannot sandbox commands (${sandboxStatus().reason}): nothing ran.`, is_error: true };
   if (!q.root || !existsSync(q.root)) return { content: `The granted directory ${q.root} does not exist on this machine.`, is_error: true };
   const spillDir = join(spillRoot, q.session);
-  const out = outsideRoot(q.input, q.cwd, q.root, spillDir);
+  const out = outsideRoot(q.input, q.cwd, q.root, tool.readOnly ? spillDir : undefined);
   if (out.length) return { content: `Error [OUTSIDE_WORKSPACE]: ${out.join(", ")} is outside the directory granted on this machine (${q.root}).`, is_error: true };
   const seen = seenBySession.get(q.session) ?? new Map();
   seenBySession.set(q.session, seen);

@@ -189,6 +189,9 @@ export type Tool = ToolSpec & {
   web?: WebUse;
   // A shared tool offered only to these families (default: every family).
   families?: string[];
+  // The name a paired daemon receives when two harnesses use the same
+  // model-facing name for different implementations.
+  peerName?: string;
   // It only waits on the owner's answer (a question, a plan to approve): a
   // restart leaves it without a result, and the continued turn runs it again
   // with the same call id, so the same card waits.

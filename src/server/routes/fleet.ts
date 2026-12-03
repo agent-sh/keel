@@ -202,14 +202,16 @@ export const fleetRoutes: RouteModule = (deps: Deps) => {
     // A move that ended while the daemon drained kept its queue release: done now that the drain is off.
     drainOff: () => moves.settleOwed(),
     beforeTool(s, call) {
-      if (WORKSPACE_TOOLS.has(call.tool.name) && moves.isMoving(s.id)) return { deny: "The session is moving to another place; its tools run again when the move ends." };
-      if (!s.machine || !WORKSPACE_TOOLS.has(call.tool.name)) return;
+      const peerName = call.tool.peerName ?? call.tool.name;
+      if (!WORKSPACE_TOOLS.has(peerName)) return;
+      if (moves.isMoving(s.id)) return { deny: "The session is moving to another place; its tools run again when the move ends." };
+      if (!s.machine) return;
       const m = f.row(s.machine);
       if (!m) return { deny: "This session's machine was removed from the fleet: its tools have nowhere to run." };
       if (!m.workspace_root) return { deny: `${m.name} has no granted directory: nothing runs there.` };
       const sandbox = gate?.perm(s.id).sandbox ?? "off";
       if (sandbox === "read-only" && !call.tool.readOnly) return { deny: "A read-only sandbox reaches no other machine." };
-      return { ctx: { dispatch: (tool, input, ctx) => remoteRun(f, m, ctx, { tool: tool.name, input, cwd: ctx.cwd, sandbox: sandbox !== "off" }) } };
+      return { ctx: { dispatch: (_tool, input, ctx) => remoteRun(f, m, ctx, { tool: peerName, input, cwd: ctx.cwd, sandbox: sandbox !== "off" }) } };
     },
   });
 
