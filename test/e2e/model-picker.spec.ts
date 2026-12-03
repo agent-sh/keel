@@ -122,9 +122,11 @@ test("model picker: counts, exact ids, the default, recent picks, two hide rules
   // A pick goes to the front of Recent.
   await search.fill("Scripted backup");
   await page.getByRole("option", { name: /Scripted backup/ }).first().click();
+  await expect(popup).toHaveCount(0);
   await page.getByTestId("model-picker").click();
   await expect(popup.locator('[data-group="recent"] [data-testid="model-option"]').first()).toHaveAttribute("data-model", "scripted:stand-in-backup");
   await page.keyboard.press("Escape");
+  await expect(popup).toHaveCount(0);
 
   // A refresh that reorders the listing under the highlight: Enter takes the
   // model that was highlighted, not the one that moved into its row. One that
@@ -145,6 +147,7 @@ test("model picker: counts, exact ids, the default, recent picks, two hide rules
   await expect(lit).not.toHaveAttribute("data-model", was!);
   await expect(popup.locator("[data-held]")).toHaveAttribute("data-model", was!);
   await search.press("Enter");
+  await expect(popup).toHaveCount(0);
   const wasName = models.find((m: any) => m.id === was).name;
   await expect(page.getByTestId("model-picker")).toContainText(wasName);
   await page.unroute("**/api/models?refresh");
@@ -446,6 +449,7 @@ test("model picker: the effort on each row, one Enter sets both", async ({ page,
     const menu = page.getByRole("menu");
     await expect(menu).toContainText("Effort, from the next turn");
     await menu.getByRole("menuitem", { name: "low" }).click();
+    await expect(page.getByTestId("box-more")).not.toHaveAttribute("data-popup-open", "");
     await expect((await boxTools(page)).getByTestId("effort-picker")).toContainText("low");
 
     // A phone: the effort sits on the row's last line and answers a tap. (The pickers move from the desk's + to the
