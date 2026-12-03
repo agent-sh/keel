@@ -363,7 +363,7 @@ export function runCodeTool(rec: CodeRecorder): Tool {
         const head = `The program did not finish within its ${Math.round(timeout / 1000)}s timeout and went on in the background with ID: ${j.id} (pid ${j.pid}). `
           + `You are told when it ends, with what it printed since and its value: do not run it again. It is listed with your other background tasks; stop it with TaskStop (ID ${j.id}) if you have that tool, or the owner can. `
           + `What it prints from now on is written to ${j.log} as it prints.`;
-        return ok(await spill(sofar ? `${head}\n\nPrinted so far:\n${sofar}` : head, ctx.spillDir, RUN_CODE, ctx.inline?.cap, ctx.inline?.head));
+        return { ...ok(await spill(sofar ? `${head}\n\nPrinted so far:\n${sofar}` : head, ctx.spillDir, RUN_CODE, ctx.inline?.cap, ctx.inline?.head)), shown: { background_job: j.id } };
       }
       const text = render(o);
       if (o.error || !o.finished) return fail(await spill(text, ctx.spillDir, RUN_CODE));

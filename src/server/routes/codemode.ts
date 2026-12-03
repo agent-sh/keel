@@ -6,6 +6,8 @@ import { registerShared } from "../../tools/registry.ts";
 import { RUN_CODE, runCodeTool, type CodeCall } from "../../tools/codemode.ts";
 import type { Deps, RouteModule } from "../app.ts";
 import { readsOf } from "../reads.ts";
+import { join } from "node:path";
+import { codeJobState } from "../../tools/jobs.ts";
 
 // Successful calls contribute only their identity and position to a folded program.
 // The other rows carry the original result so the page can explain how each call ended.
@@ -56,6 +58,12 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
   });
 
   return {
+    "/api/sessions/:id/code-jobs/:job": {
+      GET: async (req: any) => {
+        const parent = new URL(req.url).searchParams.get("parent") ?? "";
+        return Response.json({ state: await codeJobState(join(store.stateDir, "spill"), req.params.id, parent, req.params.job) });
+      },
+    },
     "/api/sessions/:id/code-calls": {
       GET: async (req: any) => {
         const query = new URL(req.url).searchParams;

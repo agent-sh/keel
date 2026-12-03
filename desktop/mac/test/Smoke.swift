@@ -298,5 +298,21 @@ import WebKit
     delegate.nextDownloadDestination = resultURL
     try await clickOutput()
     try await wait("all the saved program output on disk") { (try? Data(contentsOf: resultURL)) == expected }
-    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, docking, daemon recovery, draft restoration, attachment Save and Cancel, replacement, download failure, MCP App desktop context and saved Code Mode output")
+    let release = workspace.appendingPathComponent("finish-station-check")
+    _ = try await session.callAsyncJavaScript("""
+      const code = `while (!await Bun.file(${JSON.stringify(gate)}).exists()) await Bun.sleep(100); throw Error("Station unavailable");`;
+      const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code', input:{code, timeout:1000}}])})});
+      if (!response.ok) throw Error(await response.text());
+      """, arguments: ["id": id, "gate": release.path], in: nil, contentWorld: .page)
+    func backgroundState() async throws -> String? {
+        try await session.evaluateJavaScript("""
+          document.querySelector('[data-testid=work-fold][aria-expanded=false]')?.click();
+          document.querySelector('[data-testid=code-job-state]')?.textContent ?? ''
+          """) as? String
+    }
+    try await wait("the program to report running in the background") { try await backgroundState() == "running in background" }
+    try Data().write(to: release)
+    try await wait("the background failure in the native transcript") { try await backgroundState() == "failed in background" }
+    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, docking, daemon recovery, draft restoration, attachment Save and Cancel, replacement, download failure, MCP App desktop context, saved Code Mode output and background program status")
 }

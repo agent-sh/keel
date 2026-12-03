@@ -3,9 +3,38 @@
 // its results and reconnect listener when it leaves the transcript.
 import { useEffect, useState } from "react";
 import type { CodeCall } from "../../../src/tools/codemode.ts";
+import type { CodeJobState } from "../../../src/tools/jobs.ts";
 import { api, onFeature, readAtOpen, reportUnlessGone } from "./store.ts";
 
 export type { CodeCall };
+
+export function useCodeJob(sessionId: string | undefined, parent: string, job: string | undefined) {
+  const [saved, setSaved] = useState<{ key: string; state: CodeJobState | null }>();
+  const key = `${sessionId}\u0000${parent}\u0000${job}`;
+  useEffect(() => {
+    if (!sessionId || !job) return;
+    let current: AbortController | undefined;
+    let mounted = true;
+    const load = async () => {
+      if (!mounted) return;
+      current?.abort();
+      const request = new AbortController();
+      current = request;
+      try {
+        const { state } = await api<{ state: CodeJobState | null }>(`/api/sessions/${sessionId}/code-jobs/${encodeURIComponent(job)}?${new URLSearchParams({ parent })}`, { signal: request.signal });
+        if (request.signal.aborted) return;
+        setSaved({ key, state });
+        if (state && state !== "running") off();
+      } catch (e) { if (!request.signal.aborted) reportUnlessGone(e); }
+    };
+    const off = onFeature({
+      reconnect: readAtOpen(load),
+      frame(f) { if (f.name === "jobs" && f.session_id === sessionId) void load(); },
+    });
+    return () => { mounted = false; off(); current?.abort(); };
+  }, [sessionId, parent, job, key]);
+  return saved?.key === key ? saved.state : undefined;
+}
 type Row = CodeCall | Pick<CodeCall, "id" | "seq">;
 export const detailed = (row: Row): row is CodeCall => "tool" in row;
 const finished = (row: Row) => !detailed(row) || !!row.result;

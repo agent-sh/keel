@@ -68,7 +68,7 @@ const LABEL: Partial<Record<ToolKind, [string, string, string]>> = {
 // `event`: the event the call is of (a program asks for its marks again as it makes calls).
 // How much of a command a line names while its card is open and others of its step wait too.
 const NAMED_CHARS = 48;
-type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; sessionId?: string; cwd?: string; lead?: ReactNode; auto?: boolean; peek?: boolean; quiet?: boolean; event?: string; named?: boolean };
+type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; backgroundRunning?: boolean; sessionId?: string; cwd?: string; lead?: ReactNode; auto?: boolean; peek?: boolean; quiet?: boolean; event?: string; named?: boolean };
 
 type McpFileShown = { mcpTool?: string; mcpInputFile?: string };
 
@@ -169,7 +169,7 @@ function DiagnosticsRows({ d }: { d: ResultDiagnostics }) {
   );
 }
 
-export function ToolCall({ use: asked, result, live, sessionId, cwd, lead, auto, peek, quiet, event, named }: Props) {
+export function ToolCall({ use: asked, result, live, backgroundRunning, sessionId, cwd, lead, auto, peek, quiet, event, named }: Props) {
   const hook = hookOf(result);
   // Every call shows the input that ran.
   const use = hook?.input !== undefined ? { ...asked, input: hook.input } : asked;
@@ -182,7 +182,7 @@ export function ToolCall({ use: asked, result, live, sessionId, cwd, lead, auto,
   const kind = toolKind(use.name);
   const input: any = use.input ?? {};
   if (kind === "ask" && !live) return beside(<QuestionCard use={use} result={result} sessionId={sessionId} />);
-  const call = <GenericCall use={use} result={result} live={live} sessionId={sessionId} cwd={cwd} kind={kind} input={input} lead={lead} auto={auto} peek={peek} quiet={quiet} named={named} hook={hook} asked={asked.input} />;
+  const call = <GenericCall use={use} result={result} live={live} backgroundRunning={backgroundRunning} sessionId={sessionId} cwd={cwd} kind={kind} input={input} lead={lead} auto={auto} peek={peek} quiet={quiet} named={named} hook={hook} asked={asked.input} />;
   // The app its server drew with the result (an MCP App), under the call.
   const app = peek ? undefined : (result as (ToolResultBlock & { shown?: { mcp_app?: AppShown } }) | undefined)?.shown?.mcp_app;
   // A server asked the owner something while this call runs: a line says so under the call.
@@ -205,7 +205,7 @@ const NO_CALLS: { id: string; result?: unknown }[] = [];
 
 const INSTRUCTION_SCOPE = { owner: "Owner", parent: "Ancestor folder", folder: "Session folder", nested: "Nested folder" };
 
-function GenericCall({ use, result, live, sessionId, cwd, kind, input, lead, auto, peek, quiet, named, hook, asked }: Props & { kind: ToolKind; input: any; hook?: HookMark; asked?: any }) {
+function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kind, input, lead, auto, peek, quiet, named, hook, asked }: Props & { kind: ToolKind; input: any; hook?: HookMark; asked?: any }) {
   const { text: out, nested, memory, diagnostics } = useMemo(() => { const m = splitMemory(resultText(result)); const d = EDITS.has(kind) ? splitDiagnostics(m.text) : { text: m.text, diagnostics: [] }; return { ...splitNested(d.text), memory: m.memory, diagnostics: d.diagnostics }; }, [result, kind]);
   const images = resultImages(result);
   const saved = (result as (ToolResultBlock & { shown?: { files?: SavedFile[] } }) | undefined)?.shown?.files;
@@ -222,7 +222,7 @@ function GenericCall({ use, result, live, sessionId, cwd, kind, input, lead, aut
   // turned away before it ran, by the owner on its card or by the policy, the reviewer or the judge.
   const ended = result?.is_error ? stopKind(result.content) : undefined;
   const said = callState(result);
-  const state = live ? "live" : !result ? (waiting ? "waiting" : working || !sessionId ? "running" : "unfinished")
+  const state = live ? "live" : !result ? (waiting ? "waiting" : backgroundRunning || working || !sessionId ? "running" : "unfinished")
     : refused ? "refused" : said === "error" && marks.some((m) => m.kind === "denied") ? "denied" : said;
   // Whether it was carried out, in whole or in part: its verb says it ran only then.
   const ran = state === "live" || ranOf(state, result, familyOf(use.name) === "change");
@@ -348,7 +348,7 @@ function GenericCall({ use, result, live, sessionId, cwd, kind, input, lead, aut
           {shell.background && <span className="k-line-rest" data-testid="tool-background">background</span>}
           {shell.session && <span className="k-line-rest">session {shell.session}</span>}
           {lead && <ThoughtMark />}
-          {state === "running" && sessionId && <CallClock sessionId={sessionId} />}
+          {state === "running" && sessionId && !backgroundRunning && <CallClock sessionId={sessionId} />}
           {(state === "running" || state === "live") && <span className="k-line-run" aria-label="running" />}
         </span>
       </Collapsible.Trigger>

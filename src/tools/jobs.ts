@@ -412,6 +412,26 @@ export function codeJob(o: CodeJobOpts): Job {
   return job;
 }
 const codeEnds = new Map<string, () => void>();
+export type CodeJobState = "running" | "finished" | "failed" | "stopped" | "interrupted";
+
+// A program's original tool result stays as it was when the wait expired. Its own job
+// supplies the eventual outcome, including after an ended job leaves memory.
+export async function codeJobState(spillRoot: string, sessionId: string, parent: string, id: string): Promise<CodeJobState | null> {
+  if (!parent || !/^[\w-]+$/.test(sessionId) || !/^b[a-z0-9]+$/.test(id)) return null;
+  const job = jobs.get(id);
+  const settled = (code?: number | null, signal?: string | null, stop?: string): CodeJobState =>
+    stop ? "stopped" : signal || code == null ? "interrupted" : code === 0 ? "finished" : "failed";
+  if (job?.sessionId === sessionId && job.callId === parent && job.kind === "code") {
+    return job.ended === undefined ? "running" : settled(job.exitCode, job.signal, job.stopReason);
+  }
+  try {
+    const meta: Meta = JSON.parse(await fsp.readFile(join(spillRoot, sessionId, "jobs", `${id}.json`), "utf8"));
+    if (meta.kind === "code" && meta.id === id && meta.sessionId === sessionId && meta.call_id === parent && meta.ended !== undefined) {
+      return settled(meta.exit_code, meta.signal, meta.stop_reason);
+    }
+  } catch { /* the session may no longer retain this record */ }
+  return null;
+}
 // The most of what a program printed that its end's input carries (the whole is in the job's log).
 const CODE_CARRY = 8_000;
 // The program has ended (or was stopped): what it printed since its call returned goes to the log and, cut to

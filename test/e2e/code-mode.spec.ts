@@ -4,12 +4,69 @@ import { join } from "node:path";
 import { savedAt } from "../../src/tools/spill-note.ts";
 import { endsAre, HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
 
-async function openProgram(page: Page) {
-  const row = page.locator('[data-testid="tool-call"][data-tool="run_code"]').last();
+async function openProgram(page: Page, id?: string) {
+  const row = page.locator(`[data-testid="tool-call"][data-tool="run_code"]${id ? `[data-call=${JSON.stringify(id)}]` : ""}`).last();
   const trigger = row.getByRole("button").first();
   if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
   return row.getByTestId("code-calls");
 }
+
+test("a background program keeps its nested call running until the job ends", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses a scripted Claude profile and a gated local command");
+  const workspace = mkdtempSync(info.outputPath() + "-program-");
+  const gate = join(workspace, "continue");
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Background station checks" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`/s/${session.id}`);
+    const code = `const reading = await tools.Bash({command:"until test -f continue; do sleep 0.1; done; echo Station ready"});\nreturn reading;`;
+    await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code, timeout: 1000 } }])}`);
+    await page.keyboard.press("Enter");
+    await endsAre(page, 1);
+    const program = page.locator('[data-tool="run_code"]');
+    const state = program.getByTestId("code-job-state");
+    await expect(state).toHaveText("running in background");
+    // Reload a transcript written before results carried the background job separately.
+    await page.route(`**${base}?page=*`, async route => {
+      const response = await route.fetch();
+      const stored = await response.json();
+      for (const event of stored.events ?? []) if (event.kind === "tool_result") delete event.data.shown;
+      await route.fulfill({ response, json: stored });
+    });
+    await page.reload();
+    const child = (await openProgram(page)).locator('[data-tool="Bash"]');
+    await expect(state).toHaveText("running in background");
+    await expect(child).toHaveAttribute("data-state", "running");
+    await expect(program).not.toContainText("Did not finish");
+    await shoot(page, "code-mode-background-running");
+    writeFileSync(gate, "");
+    await expect(state).toHaveText("finished in background");
+    await expect(child).toHaveAttribute("data-state", "ok");
+    const { jobs } = await (await request.get(`${base}/jobs`)).json();
+    const job = jobs.find((j: any) => j.command.startsWith("run_code:"));
+    expect(job.exit_code).toBe(0);
+    const status = `${base}/code-jobs/${job.id}?parent=${encodeURIComponent(job.call_id)}`;
+    const finished = await request.get(status);
+    expect(await finished.json()).toEqual({ state: "finished" });
+    console.log(`Background program status used ${(await finished.body()).byteLength} bytes.`);
+    // Older jobs evicted from memory retain their outcome in the session's record.
+    const archived = job.log.replace(/[^/]+\.log$/, "barchive.json");
+    const meta = JSON.parse(readFileSync(job.log.replace(/\.log$/, ".json"), "utf8"));
+    writeFileSync(archived, JSON.stringify({ ...meta, id: "barchive", stop_reason: "stopped by the owner" }), { flag: "wx" });
+    try {
+      expect(await (await request.get(status.replace(job.id, "barchive"))).json()).toEqual({ state: "stopped" });
+      expect(await (await request.get(`${base}/code-jobs/barchive?parent=other-program`)).json()).toEqual({ state: null });
+    } finally { rmSync(archived, { force: true }); }
+    await shoot(page, "code-mode-background-finished");
+  } finally {
+    writeFileSync(gate, "");
+    const { jobs } = await (await request.get(`${base}/jobs`)).json();
+    for (const j of jobs) if (j.running && j.command.startsWith("run_code:")) await request.post(`${base}/jobs/${j.id}/stop`);
+    await request.delete(base);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
 
 test("Code Mode keeps downloadable tool files in the transcript after reload", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses a scripted model and a local MCP server returning three binary files");
@@ -440,12 +497,14 @@ test("Grok searches the session catalog inside Code Mode and calls its result", 
       const profile = await (await request.get(`${base}/profile`)).json();
       expect(profile.eager_tools).toContain("search_tool");
       expect(profile.eager_tools).not.toContain("search_tools");
+      let parent = "";
       const send = async (code: string, count: number) => {
         await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
         await page.keyboard.press("Enter");
         await endsAre(page, count);
         const events = (await (await request.get(base)).json()).events;
         const result = events.filter((e: any) => e.kind === "tool_result").at(-1).data.results[0];
+        parent = result.tool_use_id;
         expect(result.is_error, String(result.content)).toBeFalsy();
         return result.content as string;
       };
@@ -460,7 +519,7 @@ test("Grok searches the session catalog inside Code Mode and calls its result", 
       ].join("\n");
       const answer = await send(code, 1);
       expect(answer.trim()).toBe("42");
-      await expect((await openProgram(page)).locator('[data-tool="search_tool"]').first()).toContainText(name);
+      await expect((await openProgram(page, parent)).locator('[data-tool="search_tool"]').first()).toContainText(name);
       await shoot(page, "grok-search-tool");
       const wide = await send([search, `const p = await find("select:${name},${server}__large", null);`,
         `if (!p.results.some(g => g.tools.some(t => t.tool_name === "${name}"))) throw Error("Small result lost");`,
@@ -468,7 +527,7 @@ test("Grok searches the session catalog inside Code Mode and calls its result", 
       const saved = JSON.parse(readFileSync(wide.trim(), "utf8"));
       const large = saved.results.find((g: any) => g.server === server).tools.find((t: any) => t.tool_name === `${server}__large`);
       expect(large.input_schema.properties.input.description.length).toBeGreaterThan(1 << 20);
-      const wideCall = (await openProgram(page)).locator('[data-tool="search_tool"]');
+      const wideCall = (await openProgram(page, parent)).locator('[data-tool="search_tool"]');
       const wideTrigger = wideCall.getByRole("button").first();
       if ((await wideTrigger.getAttribute("aria-expanded")) !== "true") await wideTrigger.click();
       const wideDownload = wideCall.getByRole("link", { name: "Save full output" });
@@ -483,7 +542,7 @@ test("Grok searches the session catalog inside Code Mode and calls its result", 
       const full = readFileSync(savedAt(selected[0].result.content)!, "utf8");
       expect(JSON.parse(full).results[0].tools[0]).toEqual(large);
       console.log(`Grok tool discovery: ${Buffer.byteLength(full)} saved bytes, ${Buffer.byteLength(type)} bytes in the program result.`);
-      const catalogCall = (await openProgram(page)).locator('[data-tool="search_tool"]');
+      const catalogCall = (await openProgram(page, parent)).locator('[data-tool="search_tool"]');
       const catalogTrigger = catalogCall.getByRole("button").first();
       if ((await catalogTrigger.getAttribute("aria-expanded")) !== "true") await catalogTrigger.click();
       const download = catalogCall.getByRole("link", { name: "Save full output" });

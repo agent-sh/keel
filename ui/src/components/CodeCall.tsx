@@ -3,7 +3,7 @@ import { ToolOutputText } from "./ToolOutputText.tsx";
 import { SavedOutput } from "./SavedOutput.tsx";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ToolResultBlock, ToolUseBlock } from "../../../src/core/types.ts";
-import { detailed, useCodeCalls, type CodeCall } from "../lib/codemode.ts";
+import { detailed, useCodeCalls, useCodeJob, type CodeCall } from "../lib/codemode.ts";
 import { marksAgain, marksOf, useMarked } from "../lib/marks.ts";
 import { callHeld, callKey, letGo, useHeld, useLetGoUnseen } from "../lib/held.ts";
 import { useCallsLive } from "../lib/call-live.ts";
@@ -22,7 +22,13 @@ const PEEK = 3;
 export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
   const code = String((use.input as any)?.code ?? "");
   const out = resultText(result);
-  const state = live ? "live" : !result ? "running" : result.is_error ? "error" : "ok";
+  const shown = (result as (ToolResultBlock & { shown?: { background_job?: string } }) | undefined)?.shown;
+  // Previous transcripts identify their background job in the timeout notice.
+  const job = shown?.background_job ?? /^The program did not finish within its \d+s timeout and went on in the background with ID: (b[a-z0-9]+) \(pid \d+\)\./.exec(out)?.[1];
+  const jobState = useCodeJob(sessionId, use.id, job);
+  const state = live ? "live" : !result || jobState === "running" ? "running"
+    : jobState === "stopped" ? "stopped" : jobState === "interrupted" ? "cut"
+    : result.is_error || jobState === "failed" ? "error" : "ok";
   // Open while it runs, so its calls show as it makes them; closed once it has ended, with the calls
   // that must be seen under its line. What the owner opened or closed stays as they left it.
   // (It stays open as it stood until it has left the view: lib/held.ts.)
@@ -44,7 +50,8 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
   const mine = useMemo(() => (result || live ? [] : [{ id: use.id }]), [result, live, use.id]);
   const asks = !!useCallsLive(sessionId, mine).waiting;
   const own = asks && marked.includes(`${use.id} `) ? marksOf(sessionId, use.id).filter((m) => !m.within && m.kind !== "denied") : [];
-  const ended = (c: CodeCall): ToolResultBlock | undefined => c.result ?? (result ? { type: "tool_result", tool_use_id: c.id, is_error: true, content: "Did not finish: the program ended first." } : undefined);
+  const programEnded = !!result && (!job || (!!jobState && jobState !== "running"));
+  const ended = (c: CodeCall): ToolResultBlock | undefined => c.result ?? (programEnded ? { type: "tool_result", tool_use_id: c.id, is_error: true, content: "Did not finish: the program ended first." } : undefined);
   const states = calls.map((c) => callState(ended(c)));
   // How its calls ended, each said as what it is: failed, denied by the owner, refused.
   const count = (look: string) => states.filter((s) => s === look).length;
@@ -54,13 +61,14 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
   if (denied) ends.push(["own", `${denied} denied by you`]);
   if (refused) ends.push(["warn", `${refused} refused`]);
   const must = calls.filter((c, i) => states[i] === "error" || states[i] === "denied" || states[i] === "refused");
-  const inner = (c: CodeCall, peek: boolean) => <ToolCall key={c.id} use={{ type: "tool_use", id: c.id, name: c.tool, input: c.input }} result={ended(c)} sessionId={sessionId} cwd={cwd} peek={peek || undefined} auto={peek || undefined} />;
+  const inner = (c: CodeCall, peek: boolean) => <ToolCall key={c.id} use={{ type: "tool_use", id: c.id, name: c.tool, input: c.input }} result={ended(c)} backgroundRunning={jobState === "running"} sessionId={sessionId} cwd={cwd} peek={peek || undefined} auto={peek || undefined} />;
   return (
     <Collapsible.Root ref={root} open={open} onOpenChange={setOpen} className="k-tool-call group/tool" data-testid="tool-call" data-call={use.id} data-tool={use.name} data-state={state} data-kind="code" data-auto={picked === null ? "" : undefined} data-marked={own.length ? "" : undefined} data-calls-marked={must.some((c) => marked.includes(`${c.id} `)) ? "" : undefined}>
       <Collapsible.Trigger className="k-line">
         <span className="k-line-text" data-wrap={own.length ? "" : undefined}>
           <span className="k-line-verb">Code</span>{" "}
-          {state === "error" && <><span className="k-line-state" data-tone="fail">failed</span>{" "}</>}
+          {jobState ? <><span className="k-line-state" data-testid="code-job-state" data-tone={jobState === "failed" ? "fail" : jobState === "interrupted" ? "warn" : "idle"}>{jobState} in background</span>{" "}</>
+            : state === "error" && <><span className="k-line-state" data-tone="fail">failed</span>{" "}</>}
           {own.map((m) => <Fragment key={m.kind}><span className="k-line-state k-line-mark" data-tone="warn" data-testid="call-mark" data-mark={m.kind} title={m.why}>{m.short}</span>{" "}</Fragment>)}
           <span className="k-line-what" data-code="">{firstLine}</span>
         </span>
@@ -92,7 +100,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
         )}
         {out && (
           <div className="m-2.5 flex flex-col gap-1.5">
-            <div className="text-micro text-faint">Returned to the model</div>
+            <div className="text-micro text-faint">{job ? "Returned to the model at timeout" : "Returned to the model"}</div>
             <ToolOutputText text={out} failed={result?.is_error} testid="code-output" />
             <SavedOutput sessionId={sessionId} tool={use.name} text={out} />
           </div>
