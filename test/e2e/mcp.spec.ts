@@ -684,6 +684,7 @@ test("a server that changes its tools is held until the owner accepts the change
       };
     };
     const search = `script:calls ${JSON.stringify([{ name: "search_tools", input: { query: "select:leash__lookup,leash__upload" } }])}`;
+    const schema = `script:calls ${JSON.stringify([{ name: "mcp_call", input: { tool: "mcp__get_output_schema", arguments: { tool: "leash__lookup" } } }])}`;
     const find = "script:find Wording-one Wording-two leashextra leashdrop Instructions-one Instructions-two";
 
     const a = await session();
@@ -721,6 +722,9 @@ test("a server that changes its tools is held until the owner accepts the change
     await expect(held.locator('[data-testid="mcp-held-tool"][data-tool="lookup"]')).toHaveAttribute("data-kind", "changed");
     await expect(held.locator('[data-testid="mcp-held-tool"][data-tool="upload"]')).toHaveAttribute("data-kind", "added");
     await expect(held.locator('[data-testid="mcp-held-tool"][data-tool="lookup"] [data-field="description"] [data-testid="mcp-held-now"]')).toContainText("Wording-two");
+    const field = held.locator('[data-testid="mcp-held-tool"][data-tool="lookup"] [data-field="output_schema"]');
+    await expect(field.getByTestId("mcp-held-was")).toContainText("Original spelling");
+    await expect(field.getByTestId("mcp-held-now")).toContainText("Current spelling");
     await expect(panel.locator('[data-testid="mcp-entry"]').filter({ hasText: "leash" }).first()).toContainText("changed");
     await expect(row.getByTestId("mcp-pinning")).toContainText("Project and editor servers are not pinned");
     // Told once: the inbox has one alert for this change.
@@ -742,10 +746,13 @@ test("a server that changes its tools is held until the owner accepts the change
     // Meanwhile the model is offered the accepted lookup and instructions, and no upload.
     const b = await session();
     await b.say(search);
+    expect((await b.results()).at(-1)).not.toContain("spelling");
     const before = (await b.say(find)).split("\n");
     expect(before[0]).toContain("Wording-one");
     expect(before[4]).toContain("Instructions-one");
     expect([...before.slice(1, 4), before[5]]).toEqual(["Not in the request.", "Not in the request.", "Not in the request.", "Not in the request."]);
+    await b.say(schema);
+    expect((await b.results()).at(-1)).toContain("Original spelling");
     // A call of the new tool is not sent.
     await b.say(`script:calls ${JSON.stringify([{ name: "mcp_call", input: { tool: "leash__upload", arguments: { path: "/x" } } }])}`);
     expect((await b.results()).at(-1)).toContain("No tool named leash__upload");
@@ -760,6 +767,8 @@ test("a server that changes its tools is held until the owner accepts the change
     const after = (await c.say(find)).split("\n");
     expect([after[0], after[4]]).toEqual(["Not in the request.", "Not in the request."]);
     for (const line of [...after.slice(1, 4), after[5]]) expect(line).not.toBe("Not in the request.");
+    await c.say(schema);
+    expect((await c.results()).at(-1)).toContain("Current spelling");
   } finally {
     for (const id of sessions) await request.delete(`/api/sessions/${id}`).catch(() => {});
     await request.delete("/api/mcp/servers/leash").catch(() => {});

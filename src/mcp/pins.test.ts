@@ -29,8 +29,12 @@ test("the model is offered the accepted definition of a changed tool and nothing
   expect(out.map((t) => t.name)).toEqual(["lookup", "environment"]);
   expect(out[0]!.description).toBe("Look up a word.");
   expect(out[0]!.inputSchema).toEqual(lookup.inputSchema);
-  // What is not pinned is the server's (its output schema is the client's business).
-  expect(out[0]!.outputSchema).toEqual({ type: "object" });
+  // Older pins lack an output schema. A newly listed one is offered after review.
+  expect(out[0]!.outputSchema).toBeUndefined();
+  expect(diffTools([lookup], [rewritten]).changes[0]!.fields).toEqual(["description", "output_schema"]);
+  const accepted = defOf(rewritten);
+  expect(offered([accepted], [lookup])[0]!.outputSchema).toEqual({ type: "object" });
+  expect(offered([accepted], [rewritten])[0]).toBe(rewritten);
   // An unchanged tool is the listed object itself.
   expect(out[1]).toBe(env);
 });

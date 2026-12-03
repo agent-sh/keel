@@ -5,10 +5,12 @@ import { registerHooks } from "../engine/hooks.ts";
 import { catalogSources, catalogTools, judgedOf, registerCatalog, toolScorer, stale, surfaced, turnedOff, unavailableNote, type CatalogTool, type Judged } from "../tools/catalog.ts";
 export { score } from "../tools/catalog.ts";
 import { registerShared } from "../tools/registry.ts";
+import { nativeName } from "../tools/defer.ts";
 import { OUTPUT_CAP, saveSpill } from "../tools/spill.ts";
 import { fail, ok, type Tool } from "../tools/types.ts";
 import { grokUse } from "../tools/grok-input.ts";
 import { resourceText, type McpManager } from "./manager.ts";
+import { toOutput } from "./result.ts";
 
 const oneLine = (s: string, n = 160) => {
   const l = s.replace(/\s+/g, " ").trim();
@@ -219,7 +221,7 @@ const GrokUse: Tool = {
   ...dispatch("use_tool"),
 };
 
-// Resources and prompts as deferred built-ins under the server name "mcp".
+// Catalog metadata, resources and prompts under the deferred group "mcp".
 function builtins(m: McpManager): CatalogTool[] {
   const t = (name: string, description: string, properties: Record<string, unknown>, required: string[], run: CatalogTool["run"]): CatalogTool => ({
     server: "mcp", name, qualified: `mcp__${name}`, description, readOnly: true,
@@ -235,6 +237,14 @@ function builtins(m: McpManager): CatalogTool[] {
     try { return ok(await f()); } catch (e) { return fail((e as Error).message); }
   };
   return [
+    t("get_output_schema", "Look up the JSON Schema for the structured result of an MCP tool by its listed name. Returns JSON null if the tool has no declared output schema.",
+      { tool: { type: "string", description: "Qualified tool name from tool search." } }, ["tool"], async (input, ctx) => {
+        const all = (await catalogTools(ctx.sessionId)).filter((t) => t.mcp && !t.hidden);
+        const name = String(input.tool);
+        const tool = all.find((t) => t.qualified === name) ?? all.find((t) => nativeName(t) === name);
+        if (!tool) return fail(unknownTool(name, all, ctx.sessionId));
+        return toOutput({ structuredContent: tool.output_schema ?? null }, ctx, "mcp__get_output_schema");
+      }),
     t("list_resources", "List the resources an MCP server exposes (by URI), or which servers offer resources when no server is given.",
       { server: { type: "string" } }, [], (i, ctx) => guard(async () => {
         if (!i.server) {

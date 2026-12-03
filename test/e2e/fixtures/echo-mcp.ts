@@ -14,7 +14,13 @@ const observations = process.argv.includes("--observations");
 if (observations) tools.push({
   name: "observations", description: "Return the station readings for a survey.", annotations: { readOnlyHint: true },
   inputSchema: { type: "object", properties: { count: { type: "integer" } }, required: ["count"] },
-  ...(process.argv.includes("--survey-note") ? {} : { outputSchema: { type: "object", properties: { rows: { type: "array" } }, required: ["rows"] } }),
+  ...(process.argv.includes("--survey-note") ? {} : { outputSchema: {
+    type: "object", required: ["rows"], properties: { rows: {
+      type: "array", items: { type: "object", required: ["station", "note"], properties: {
+        station: { type: "integer", title: "Station number" }, note: { type: "string" },
+      } },
+    } },
+  } }),
 });
 if (process.argv.includes("--large-schema")) tools.push({ name: "large", description: "Large schema fixture", inputSchema: { type: "object", properties: { input: { type: "string", description: "field documentation ".repeat(2000) } } } });
 // --down-unless=FILE: it will not start while FILE is missing (a server that is down until the owner fixes it).

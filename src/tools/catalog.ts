@@ -12,6 +12,7 @@ export type CatalogTool = {
   qualified: string;       // `${server}__${name}`: what mcp_call takes
   description: string;
   input_schema: Record<string, unknown>;
+  output_schema?: Record<string, unknown>; // The accepted MCP definition, read on demand.
   readOnly?: boolean;
   // Its server's own readOnlyHint (the server's word: it never makes a call a read, src/mcp/manager.ts). A rewind reads it to say
   // which calls it cannot take back.

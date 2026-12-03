@@ -2278,7 +2278,7 @@ export class Engine {
       const name = nativeName(t);
       if (t.hidden || names.has(name)) continue;
       names.add(name);
-      add(`${t.mcp ? "mcp" : "catalog"}:${t.server}`, t.server === "mcp" ? "MCP resources and prompts" : t.server === "web" ? "Web tools" : t.server, t.mcp ? "mcp" : "catalog", native && loaded.has(name), t);
+      add(`${t.mcp ? "mcp" : "catalog"}:${t.server}`, t.server === "mcp" ? "MCP discovery, resources and prompts" : t.server === "web" ? "Web tools" : t.server, t.mcp ? "mcp" : "catalog", native && loaded.has(name), t);
     }
     return { system, tools: [...groups.values()], native };
   }

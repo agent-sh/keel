@@ -162,6 +162,62 @@ test("Code Mode filters complete MCP surveys while the transcript keeps a previe
   }
 });
 
+test("Code Mode looks up the output schema before reading a single survey field", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "needs scripted model profiles and a local MCP server declaring its output fields");
+  const workspace = mkdtempSync(info.outputPath() + "-schema-");
+  const server = `readings${Date.now()}`, tool = `${server}__observations`;
+  try {
+    expect((await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--observations"] } })).ok()).toBe(true);
+    for (const family of ["claude", "gpt", "gemini", "grok"]) {
+      const { session } = await (await request.post("/api/sessions", { data: { model: `scripted:${family}-stand-in`, workspace, title: "Read one station by its declared field" } })).json();
+      const base = `/api/sessions/${session.id}`;
+      try {
+        await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+        await page.goto(`/s/${session.id}`);
+        const composer = page.getByTestId("composer");
+        const name = JSON.stringify(family === "claude" ? `mcp__${tool}` : tool);
+        const code = [
+          `const name = ${name};`,
+          `const schema = await tools.mcp__get_output_schema({tool: name}, {result:"structured"});`,
+          `const [list, array] = Object.entries(schema.properties).find(([,s]) => s.type === "array");`,
+          `const [field] = Object.entries(array.items.properties).find(([,s]) => s.title === "Station number");`,
+          `return await tools[${JSON.stringify(tool)}]({count:12000}, {result:"structured", pointer:"/"+list+"/6000/"+field});`,
+        ].join("\n");
+        await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+        await page.keyboard.press("Enter");
+        await endsAre(page, 1);
+        const { events } = await (await request.get(base)).json();
+        const result = events.find((e: any) => e.kind === "tool_result").data.results[0];
+        expect(result.is_error, result.content).toBeFalsy();
+        expect(result.content).toBe("6001");
+        const { calls } = await (await request.get(`${base}/code-calls`)).json();
+        expect(calls).toHaveLength(2);
+        expect(calls.filter((c: any) => c.input.count === 12000)).toHaveLength(1);
+        if (family === "grok") {
+          const inner = (await openProgram(page)).locator('[data-tool="mcp__get_output_schema"]');
+          await inner.getByRole("button").first().click();
+          await expect(inner).toContainText("Station number");
+          await shoot(page, "code-mode-output-schema");
+          await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code: `const schema = await tools.mcp__get_output_schema({tool:"${server}__add"}, {result:"structured"}); return schema === null;` } }])}`);
+          await page.keyboard.press("Enter");
+          await endsAre(page, 2);
+          await expect(page.getByTestId("assistant-text").last()).toContainText("true");
+          expect((await request.post(`${base}/mcp/${server}/off`, { data: { off: true } })).ok()).toBe(true);
+          await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code: `return await tools.mcp__get_output_schema({tool:${name}});` } }])}`);
+          await page.keyboard.press("Enter");
+          await endsAre(page, 3);
+          const failed = (await (await request.get(base)).json()).events.filter((e: any) => e.kind === "tool_result").at(-1).data.results[0];
+          expect(failed.is_error).toBe(true);
+          expect(failed.content).not.toContain("Station number");
+        }
+      } finally { await request.delete(base); }
+    }
+  } finally {
+    await request.delete(`/api/mcp/servers/${server}`);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("Code Mode reads structured rows alongside a server note", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses a local server that returns rows and an independent text note");
   const workspace = mkdtempSync(info.outputPath() + "-structured-");

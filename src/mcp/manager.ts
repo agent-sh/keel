@@ -1136,6 +1136,7 @@ export class McpManager {
       source: binding(sourced(e.config), this.bindKey),
       description: t.description ?? t.title ?? "",
       input_schema: (t.inputSchema as Record<string, unknown>) ?? { type: "object" },
+      ...(t.outputSchema && { output_schema: t.outputSchema }),
       readOnly,
       ...(t.annotations?.readOnlyHint === true ? { hinted_read: true as const } : {}),
       ...(hints || interaction ? { hints: { ...hints, ...(interaction ? { interaction: true as const } : {}) } } : {}),

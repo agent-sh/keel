@@ -379,10 +379,10 @@ const HINT_SAYS = {
   open_world: "The server says it reaches services outside this machine.",
   idempotent: "The server says calling it again with the same arguments changes nothing more.",
 } as const;
-const FIELD_WORD: Record<ToolField, string> = { title: "title", description: "description", input_schema: "input schema", annotations: "annotations", interaction: "asks you on every call" };
+const FIELD_WORD: Record<ToolField, string> = { title: "title", description: "description", input_schema: "input schema", output_schema: "output schema", annotations: "annotations", interaction: "asks you on every call" };
 const fieldText = (d: ToolDef | undefined, f: ToolField) => {
   if (f === "interaction") return d?.requiresUserInteraction ? "yes: its server says you answer every call" : "no";
-  const v = d?.[f === "input_schema" ? "inputSchema" : f];
+  const v = d?.[f === "input_schema" ? "inputSchema" : f === "output_schema" ? "outputSchema" : f];
   // A schema on one line, wrapped: the two sides read against each other without scrolling.
   return v === undefined ? "(none)" : typeof v === "string" ? v : JSON.stringify(v).replace(/([,:])(?=["{[\w])/g, "$1 ");
 };
@@ -440,7 +440,7 @@ function ToolChanges({ s, base, act }: { s: McpServerState; base: string; act: A
               <span className="font-mono text-micro text-fg">{c.name}</span>
               <span className="text-micro text-faint">{c.kind === "added" ? "new tool" : `changed: ${c.fields.map((f) => FIELD_WORD[f]).join(", ")}`}</span>
             </div>
-            {(c.kind === "added" ? (["description", "input_schema"] as ToolField[]) : c.fields).map((f) => (
+            {(c.kind === "added" ? (["description", "input_schema", ...(c.now.outputSchema ? ["output_schema"] : [])] as ToolField[]) : c.fields).map((f) => (
               <div key={f} className={cn("mt-1 grid gap-1.5", c.kind === "changed" && "grid-cols-2")} data-testid="mcp-held-field" data-field={f}>
                 {c.kind === "changed" && (
                   <div className="min-w-0">
