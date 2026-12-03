@@ -4,7 +4,7 @@
 import { Crosshair, ExternalLink, Globe, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Session } from "../../../src/core/types.ts";
-import { keepPreviewPick } from "../lib/drafts.ts";
+import { keepPanelText } from "../lib/drafts.ts";
 import { splitId } from "../lib/fleet-ids.ts";
 import { machineName } from "../lib/fleet.ts";
 import { pointSeed } from "../lib/preview-point.ts";
@@ -54,7 +54,7 @@ function SessionPreview({ session }: { session: Session }) {
         const seed = pointSeed(e.data, shown, remote ? (machineName(remote.machine) ?? remote.machine) : "", by);
         if (!seed) return;
         if (panelPlace) {
-          void keepPreviewPick(session.id, seed).then(() => {
+          void keepPanelText(session.id, seed).then(() => {
             setPickFailed(false);
             setPicked((count) => count + 1);
           }, (e) => {

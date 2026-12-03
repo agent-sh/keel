@@ -54,6 +54,8 @@ test("render: streaming blocks, math, file links, colored output", async ({ page
   const view = page.getByTestId("file-view");
   await expect(view).toContainText("notes/plan.md");
   await expect(view.getByTestId("file-line")).toBeVisible();
+  await view.getByRole("button", { name: "Mention", exact: true }).click();
+  await expect(page.getByTestId("composer")).toHaveValue("@notes/plan.md:2 ");
   await shoot(page, "render-03-file-at-line");
 
   // A command's colors on its card.

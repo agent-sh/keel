@@ -1,9 +1,11 @@
-import { AtSign, ChevronLeft, File as FileIcon, Folder, Search } from "lucide-react";
+import { AtSign, Check, ChevronLeft, File as FileIcon, Folder, Search } from "lucide-react";
 import { FileBody, type Opened } from "./FileBody.tsx";
 import { OpenInEditor } from "./OpenInEditor.tsx";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { Session } from "../../../src/core/types.ts";
 import { autoState } from "../lib/automation.ts";
+import { keepPanelText } from "../lib/drafts.ts";
+import { panelPlace } from "../lib/shell.ts";
 import { api, getState, reportError } from "../lib/store.ts";
 import { seedComposer, setUI, useUI } from "../lib/ui.ts";
 import { cn } from "../lib/utils.ts";
@@ -17,6 +19,7 @@ type Hit = { path: string; dir: boolean };
 // it); Back, or Escape, returns to the list as it was: the same query, the
 // keys on the result that was opened, the list scrolled where it was.
 export function FilesPanel({ session }: { session: Session }) {
+  const [mentioned, setMentioned] = useState<string | null>();
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
   const [total, setTotal] = useState(0);
@@ -99,9 +102,17 @@ export function FilesPanel({ session }: { session: Session }) {
     to.focus();
   };
   const mention = (path: string) => {
-    const draft = localStorage.getItem(`keel.draft.${session.id}`) ?? "";
-    seedComposer(`${draft}${draft && !draft.endsWith(" ") ? " " : ""}@${path} `, session.id);
+    const text = `@${path} `;
+    if (!panelPlace) return seedComposer(text, session.id, { append: "inline" });
+    void keepPanelText(session.id, text, true).then(() => setMentioned(path), (e) => {
+      setMentioned(null);
+      reportError(e, { at: "file mention" });
+    });
   };
+
+  const notice = mentioned === null ? "Could not save the file mention. Try again." : mentioned ? `Added ${mentioned} to session draft` : "";
+  const feedback = panelPlace && <span role="status" title={notice} className="min-w-0 truncate text-caption text-muted empty:sr-only">{notice}</span>;
+  const mentionIcon = (path: string) => mentioned === path ? <Check className="size-3.5 text-accent" /> : <AtSign className="size-3.5" />;
 
   if (gone) {
     return (
@@ -121,6 +132,7 @@ export function FilesPanel({ session }: { session: Session }) {
     const src = from ?? session;
     // A file of an agent's worktree is mentioned by its whole path: the message box is this session's.
     const named = from ? `${from.workspace}/${open.path}` : open.path;
+    const reference = at.line ? `${named}:${at.line}${at.end && at.end > at.line ? `-${at.end}` : ""}` : named;
     const back = () => { setOpen(null); setFrom(null); };
     return (
       <div ref={view} tabIndex={-1} role="region" aria-label={`File ${open.path}`} className="flex h-full flex-col outline-none" data-testid="file-view" data-of={from?.id}
@@ -130,13 +142,14 @@ export function FilesPanel({ session }: { session: Session }) {
             <ChevronLeft className="size-4" />
           </button>
           <span className="min-w-0 flex-1 truncate font-mono text-caption text-muted" title={named}>{open.path}</span>
-          <button type="button" onClick={() => mention(named)} className="flex h-7 shrink-0 items-center gap-1 rounded-sm px-2 text-caption text-muted hover:bg-hover hover:text-fg">
-            <AtSign className="size-3.5" /> Mention
+          <button type="button" title={`Mention ${reference}`} onClick={() => mention(reference)} className="flex h-7 shrink-0 items-center gap-1 rounded-sm px-2 text-caption text-muted hover:bg-hover hover:text-fg">
+            {mentionIcon(reference)} Mention
           </button>
           {!src.machine && <OpenInEditor sessionId={src.id} path={open.path} />}
         </div>
         {from && <div className="truncate border-b border-line px-3 py-1.5 text-caption text-faint" data-testid="file-of" title={from.workspace}>In {from.title}'s worktree</div>}
         <FileBody session={src} first={open} line={at.line} end={at.end} />
+        {panelPlace && <div className={cn("shrink-0 px-3 py-1.5", notice ? "border-t border-line" : "sr-only")}>{feedback}</div>}
       </div>
     );
   }
@@ -159,14 +172,17 @@ export function FilesPanel({ session }: { session: Session }) {
             {/* In the Tab order from the start; quiet until the row is hovered or holds the keyboard, shown where nothing hovers. */}
             {!h.dir && (
               <button type="button" title="Mention in the message box" aria-label={`Mention ${h.path}`} onClick={() => mention(h.path)} className="grid size-6 shrink-0 place-items-center rounded-sm text-faint opacity-0 hover:bg-hover hover:text-fg focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 touch:size-8 touch:text-muted touch:opacity-100">
-                <AtSign className="size-3.5" />
+                {mentionIcon(h.path)}
               </button>
             )}
           </div>
         ))}
         {hits.length === 0 && <p className="k-empty px-2 py-4">No file matches.</p>}
       </div>
-      <div className="border-t border-line px-3 py-1.5 text-micro text-faint">{total.toLocaleString()} files</div>
+      <div className="flex shrink-0 items-baseline gap-3 border-t border-line px-3 py-1.5 text-micro text-faint">
+        <span className="shrink-0">{total.toLocaleString()} files</span>
+        {feedback}
+      </div>
     </div>
   );
 }

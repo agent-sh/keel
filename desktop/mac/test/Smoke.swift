@@ -144,6 +144,13 @@ import WebKit
         detached().contains { $0 !== panel && $0.window?.title.contains("Window check - Files") == true }
     }
     guard let files = detached().first(where: { $0 !== session }) else { throw failure("Missing Files panel for daemon recovery") }
+    try await wait("the workspace file in the detached Files list") {
+        try await files.evaluateJavaScript("!!document.querySelector('[aria-label=\"Mention serve.ts\"]')") as? Bool == true
+    }
+    _ = try await files.evaluateJavaScript("document.querySelector('[aria-label=\"Mention serve.ts\"]').click()")
+    try await wait("the detached file mention in the session draft") {
+        try await session.evaluateJavaScript("document.querySelector('[data-testid=composer]').value") as? String == "Still typing @serve.ts "
+    }
     _ = try await session.evaluateJavaScript("""
       const transfer = new DataTransfer();
       transfer.items.add(new File(['native draft contents'], 'design-review-approved.txt', {type:'text/plain'}));
@@ -173,7 +180,7 @@ import WebKit
     try await wait("draft, route and connection after starting the daemon from the panel") {
         let kept = try await session.callAsyncJavaScript("""
           if (!window.keelRecoveryProbe || location.pathname !== path || document.querySelector('[data-testid=daemon-away]')) return false;
-          if (document.querySelector('[data-testid=composer]')?.value !== 'Still typing') return false;
+          if (document.querySelector('[data-testid=composer]')?.value !== 'Still typing @serve.ts ') return false;
           try { const {ok,pid} = await (await fetch('/api/health')).json(); return ok && pid > 0 && pid !== before; }
           catch { return false; }
           """, arguments: ["path": path, "before": before], in: nil, contentWorld: .page)
@@ -185,7 +192,7 @@ import WebKit
         (try? await session.evaluateJavaScript("""
           (() => {
             const name = document.querySelector('[data-testid=attached-file] bdi');
-            return !window.keelSessionBeforeReload && document.querySelector('[data-testid=composer]')?.value === 'Still typing' &&
+            return !window.keelSessionBeforeReload && document.querySelector('[data-testid=composer]')?.value === 'Still typing @serve.ts ' &&
               name?.textContent === 'design-review-approved.txt' && name.clientWidth > 0 && name.scrollWidth <= name.clientWidth + 1;
           })()
           """)) as? Bool == true

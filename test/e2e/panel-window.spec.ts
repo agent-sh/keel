@@ -1,4 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "./isolate.ts";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { openPanel, shoot } from "./shots.ts";
 
 // Feature: a side panel popped out into a window of its own and docked back. The place /s/ID?panel=NAME
@@ -120,5 +122,56 @@ test("panel window: a session's own window does not read the panel the main wind
     expect(await page.evaluate(() => localStorage.getItem("keel.stationPanel"))).toBe(kept);
   } finally {
     await request.delete(`/api/sessions/${s.id}`).catch(() => {});
+  }
+});
+
+test("file mentions from the list and reader reach their session draft across windows", async ({ page, request }) => {
+  const { home } = await (await request.get("/api/workspaces")).json();
+  const root = join(home, ".cache/keel-work/bun/e2e-ws");
+  mkdirSync(root, { recursive: true });
+  const workspace = mkdtempSync(join(root, "file-mentions-"));
+  writeFileSync(join(workspace, "notes.md"), "# Review notes");
+  writeFileSync(join(workspace, "plan.md"), "# Plan");
+  let id: string | undefined;
+  try {
+    const { session } = await (await request.post("/api/sessions", { data: { model: MODEL, title: "Review files", workspace } })).json();
+    id = session.id;
+    await page.goto(`/s/${id}`);
+    const box = page.getByTestId("composer");
+    await openPanel(page, "files");
+    await box.fill("Review");
+    await page.getByRole("button", { name: "Mention notes.md" }).click();
+    await expect(box).toHaveValue("Review @notes.md ");
+    const opened = page.waitForEvent("popup");
+    await page.getByTestId("panel-popout").click();
+    const panel = await opened;
+    await panel.getByRole("button", { name: "Mention plan.md" }).click();
+    await expect(box).toHaveValue("Review @notes.md @plan.md ");
+    const status = panel.getByRole("status").filter({ hasText: "Added plan.md to session draft" });
+    await expect(status).toBeVisible();
+    await shoot(panel, "panel-window-05-file-mention");
+
+    await box.fill("Review both\n");
+    await page.goto("/");
+    await box.fill("A different draft");
+    await panel.getByRole("button", { name: "notes.md", exact: true }).click();
+    await panel.getByTestId("file-view").getByRole("button", { name: "Mention", exact: true }).click();
+    await expect(panel.getByRole("status").filter({ hasText: "Added notes.md to session draft" })).toBeVisible();
+    await panel.getByRole("button", { name: "Back to the file list" }).click();
+    await panel.getByRole("button", { name: "Mention plan.md" }).click();
+    await expect(status).toBeVisible();
+    await panel.getByTestId("panel-dock-here").click();
+    await expect.poll(() => panel.isClosed()).toBe(true);
+    await expect(box).toHaveValue("A different draft");
+    await page.goto(`/s/${id}`);
+    const expected = "Review both\n@notes.md @plan.md ";
+    await expect(box).toHaveValue(expected);
+    await page.reload();
+    await expect(box).toHaveValue(expected);
+    const { events } = await (await request.get(`/api/sessions/${id}`)).json();
+    expect(events.filter((e: { kind: string }) => e.kind === "user" || e.kind === "turn_start")).toEqual([]);
+  } finally {
+    if (id) await request.delete(`/api/sessions/${id}`);
+    rmSync(workspace, { recursive: true, force: true });
   }
 });

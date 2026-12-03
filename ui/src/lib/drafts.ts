@@ -11,27 +11,35 @@ const base = (sid: string) => `/api/sessions/${sid}/draft`;
 
 export const getDraft = (sid: string) => api<Draft>(base(sid));
 
-// A detached Preview has no composer. Keep its picks until this session's box takes them,
-// even if the owner has switched sessions or reloaded. The popout windows share Web Locks.
-const previewKey = (sid: string) => `keel.preview.picks.${sid}`;
-export const appendDraftText = (text: string, addition: string) => text && !text.endsWith("\n") ? `${text}\n${addition}` : text + addition;
-
-export async function keepPreviewPick(sid: string, text: string) {
-  const key = previewKey(sid);
-  await navigator.locks.request(key, () => localStorage.setItem(key, appendDraftText(localStorage.getItem(key) ?? "", text)));
+// Detached Files and Preview windows share this session's pending text. Keep the original key
+// so picks made before an update reach the composer too. File references join inline. Preview
+// descriptions start on a new line. A leading space records an inline start for a pending batch.
+const panelTextKey = (sid: string) => `keel.preview.picks.${sid}`;
+export function appendDraftText(text: string, addition: string, inline = false) {
+  const separated = inline ? /\s$/.test(text) : text.endsWith("\n");
+  return text && !separated ? text + (inline ? " " : "\n") + addition : text + addition;
 }
 
-export function onPreviewPicks(sid: string, append: (text: string) => void) {
-  const key = previewKey(sid);
+export async function keepPanelText(sid: string, text: string, inline = false) {
+  const key = panelTextKey(sid);
+  await navigator.locks.request(key, () => {
+    const pending = localStorage.getItem(key);
+    localStorage.setItem(key, pending ? appendDraftText(pending, text, inline) : (inline ? " " : "") + text);
+  });
+}
+
+export function onPanelText(sid: string, append: (text: string, inline: boolean) => void) {
+  const key = panelTextKey(sid);
   let live = true;
   const take = () => {
     if (!localStorage.getItem(key)) return;
     void navigator.locks.request(key, () => {
       const text = localStorage.getItem(key);
       if (!live || !text) return;
-      append(text);
+      const inline = text.startsWith(" ");
+      append(inline ? text.slice(1) : text, inline);
       localStorage.removeItem(key);
-    }).catch((e) => reportError(e, { at: "preview draft" }));
+    }).catch((e) => reportError(e, { at: "panel draft" }));
   };
   const changed = (e: StorageEvent) => { if (e.storageArea === localStorage && e.key === key && e.newValue) take(); };
   addEventListener("storage", changed);
