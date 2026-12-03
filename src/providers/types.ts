@@ -256,6 +256,8 @@ export interface Provider {
   // Looks again for a credential last found missing (at least `olderThanMs`
   // ago), so available() can change without a restart.
   recheck?(olderThanMs?: number): Promise<void>;
+  // Drop cached keys before retrying a listing whose credential was refused.
+  forgetCredentials?(): void;
   // Looks for a credential nobody has read yet. Until then available() counts
   // it as there; after it, available() says what was found.
   look?(): Promise<void>;

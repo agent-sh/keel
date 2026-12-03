@@ -78,6 +78,13 @@ export class EndpointProvider implements Provider {
     if (!this.keyless && !this.pastedKey) await recheck(this.src, olderThanMs);
   }
 
+  forgetCredentials() {
+    if (!this.keyless && !this.pastedKey) forget(this.src);
+    for (const header of Object.values(this.cfg.headers ?? {})) {
+      for (const ref of String(header).matchAll(REF)) if (ref[1] === "keyring") forget({ cred: ref[2] });
+    }
+  }
+
   async look() {
     if (!this.keyless && !this.pastedKey) await look(this.src);
   }
@@ -168,7 +175,7 @@ export class EndpointProvider implements Provider {
   private async listingPage(url: string, auth: { headers: Record<string, string>; secrets: string[] }, until?: number) {
     try { return await getJson(this.label, url, auth.headers, auth.secrets, until); }
     catch (e) {
-      if (e instanceof ProviderError && e.kind === "auth") forget(this.src);
+      if (e instanceof ProviderError && e.kind === "auth") this.forgetCredentials();
       throw e;
     }
   }
@@ -350,7 +357,7 @@ export class EndpointProvider implements Provider {
     const ctx = ctxFor(this.id, req, req.efforts ?? []);
     const common = {
       label: this.label, headers: a.headers, secrets: a.secrets, idleMs: this.cfg.stream_idle_timeout_ms,
-      onAuthFailure: async () => { forget(this.src); return null; },
+      onAuthFailure: async () => { this.forgetCredentials(); return null; },
     };
     const extra = { ...this.cfg.extra_body };
     if (this.wire === "anthropic_messages") {

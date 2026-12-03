@@ -1,10 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Providers } from "./registry.ts";
 import { EndpointProvider } from "./endpoint.ts";
 import { ownEnv } from "../../test/env.ts";
 import { KEYRING_WAIT_MS, key, keyringRead, shown } from "./creds.ts";
 
 // KEEL_CRED_GET names a program that prints nothing, so no helper of the machine is asked.
-ownEnv({ DISPLAY: undefined, WAYLAND_DISPLAY: undefined, KEEL_CRED_GET: "/bin/true", KEEL_KEYRING_SERVICE: "keel-creds-test" });
+ownEnv({ DISPLAY: undefined, WAYLAND_DISPLAY: undefined, KEEL_CRED_GET: existsSync("/usr/bin/true") ? "/usr/bin/true" : "/bin/true", KEEL_KEYRING_SERVICE: "keel-creds-test" });
 
 const real = keyringRead.get;
 afterEach(() => { keyringRead.get = real; });
@@ -47,10 +51,23 @@ test("refreshing a rejected listing reads the replacement key even with a config
       ? Response.json({ data: [{ id: "listed-model" }] })
       : Response.json({ error: { message: "Invalid API key" } }, { status: 401 });
   } });
+  const state = mkdtempSync(join(tmpdir(), "keel-listing-key-"));
+  const provider = new EndpointProvider({ id: "rotate", key_cred: "listing-rotation", base_url: endpoint.url.origin, models: ["fallback"] });
+  const registry = new Providers(state, { providers: [provider] });
+  registry.catalog.load = async () => {};
   try {
-    const provider = new EndpointProvider({ id: "rotate", key_cred: "listing-rotation", base_url: endpoint.url.origin, models: ["fallback"] });
-    await expect(provider.list()).rejects.toMatchObject({ kind: "auth" });
+    await registry.refresh(provider.id);
+    expect(registry.problem(provider.id)?.kind).toBe("auth");
+    expect(registry.listing(provider.id).models).toEqual([]);
+    // Opening Settings reads available keys before the owner replaces the refused one.
+    await registry.looked();
     stored = "new-test-key";
-    expect((await provider.list()).map(m => m.model)).toEqual(["listed-model"]);
-  } finally { endpoint.stop(true); }
+    await registry.refresh(provider.id);
+    expect(registry.listing(provider.id).models.map(m => m.model)).toEqual(["listed-model"]);
+    expect(registry.problem(provider.id)).toBeUndefined();
+  } finally {
+    registry.shutdown();
+    endpoint.stop(true);
+    rmSync(state, { recursive: true, force: true });
+  }
 });

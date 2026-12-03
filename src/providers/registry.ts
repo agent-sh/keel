@@ -385,7 +385,8 @@ export class Providers {
   async refresh(only?: string): Promise<void> {
     // The keys first, beside the catalog (a fetch that may take seconds): which
     // providers are set up does not wait for it.
-    void this.looked();
+    if (only) void this.get(only)?.look?.();
+    else void this.looked();
     await this.catalog.load();
     if (!only && !this.fixed) this.plugins.load();
     if (!this.fixed) await this.plugins.settled();
@@ -427,6 +428,8 @@ export class Providers {
     await p.broker?.reread(this.brokerFile);
     const base = p.broker?.value;
     try {
+      // A status read may have cached the refused key again before the owner replaced it.
+      if (this.problem(p.id)?.kind === "auth") p.forgetCredentials?.();
       const models = p instanceof EndpointProvider && p.cfg.listing === false ? this.sectionModels(p) : await p.list();
       if ((this.applied.get(p.id) ?? 0) > seq) return { ok: true };
       this.applied.set(p.id, seq);

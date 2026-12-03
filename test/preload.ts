@@ -97,7 +97,7 @@ const scratch: Record<string, string> = {
   // helper: both answer "no key" at once (the helper took seconds at times,
   // and a test that named a made-up key timed out waiting for it).
   KEEL_KEYRING_SERVICE: "keel-test-empty",
-  KEEL_CRED_GET: "/bin/false",
+  KEEL_CRED_GET: existsSync("/usr/bin/false") ? "/usr/bin/false" : "/bin/false",
 };
 Object.assign(process.env, scratch);
 // A path the shell names for one config file would point past the scratch folder.

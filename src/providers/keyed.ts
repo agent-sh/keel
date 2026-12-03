@@ -42,6 +42,10 @@ abstract class KeyedProvider implements Provider {
     return recheck(this.src, olderThanMs);
   }
 
+  forgetCredentials() {
+    forget(this.src);
+  }
+
   look() {
     return look(this.src);
   }
@@ -96,7 +100,7 @@ export class OpenAIProvider extends KeyedProvider {
     const ctx = ctxFor(this.id, req, req.efforts ?? []);
     return runEvents(codec, req, ctx, onDelta, httpEvents({
       label: this.label, url: `${this.base}/responses`, headers: { authorization: `Bearer ${k}` }, secrets: [k],
-      onAuthFailure: async () => { forget(this.src); return null; },
+      onAuthFailure: async () => { this.forgetCredentials(); return null; },
     }, req));
   }
 }

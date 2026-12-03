@@ -1,4 +1,9 @@
 import { expect, test, type Page } from "./isolate.ts";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { FAKE_KEY, startFake } from "./fixtures/fake-endpoint.ts";
+import { ownDaemon } from "./peer.ts";
+import { exited } from "./own-daemon.ts";
 import { boxTools, HAIKU, SCRIPTED, shoot } from "./shots.ts";
 
 // Feature: Settings > Providers shows every provider with its listing state and
@@ -116,4 +121,50 @@ test("a report whose keys are still being read says so and is read again", async
   // And no more reads once they are.
   await page.evaluate(() => new Promise((r) => setTimeout(r, 4000)));
   expect(reads).toBe(3);
+});
+
+test("retry a refused provider listing after replacing its key", async ({ page, request }, info) => {
+  const root = info.outputPath("listing-recovery");
+  const config = join(root, "config");
+  mkdirSync(config, { recursive: true });
+  const value = join(root, "test-key");
+  const helper = join(root, "read-test-key");
+  writeFileSync(value, "refused-test-key");
+  writeFileSync(helper, '#!/bin/sh\n[ "$1" = "listing-recovery" ] && cat "$KEEL_TEST_PROVIDER_KEY_FILE"\n', { mode: 0o755 });
+  const target = await startFake();
+  const other = await startFake();
+  writeFileSync(join(config, "providers.toml"), `[[endpoint]]
+id = "refused"
+label = "Test provider"
+base_url = "${target.url}/v1"
+key_cred = "listing-recovery"
+[[endpoint]]
+id = "healthy"
+label = "Healthy provider"
+base_url = "${other.url}/v1"
+key_env = "KEEL_TEST_HEALTHY_KEY"
+`);
+  try {
+    const daemon = await ownDaemon(root, 0, { KEEL_CRED_GET: helper, KEEL_TEST_PROVIDER_KEY_FILE: value, KEEL_TEST_HEALTHY_KEY: FAKE_KEY });
+    try {
+      await request.post(`${daemon.url}/api/providers/refresh`, { data: {} });
+      await page.goto(`${daemon.url}/settings/providers`);
+      const row = page.locator('[data-testid="provider-row"][data-provider="refused"]');
+      await expect(row.getByTestId("provider-problem")).toContainText("HTTP 401");
+      await expect(page.locator('[data-provider="healthy"]').getByTestId("provider-models-toggle")).toHaveText("2 models");
+      const healthyListings = other.listings.n;
+      const retry = row.getByRole("button", { name: "Retry Test provider listing" });
+      await retry.click();
+      await expect(row.getByRole("status")).toHaveText("Listing still unavailable.");
+      await shoot(page, "providers-06-retry-refused");
+      writeFileSync(value, FAKE_KEY);
+      await retry.click();
+      await expect(row.getByRole("status")).toHaveText("Listing updated.");
+      await expect(row.getByTestId("provider-models-toggle")).toHaveText("2 models");
+      await expect(row.getByTestId("provider-problem")).toHaveCount(0);
+      expect(other.listings.n).toBe(healthyListings);
+      expect(target.listings.n).toBe(1);
+      await shoot(page, "providers-07-recovered");
+    } finally { daemon.proc.kill("SIGTERM"); await exited(daemon.proc); }
+  } finally { target.server.close(); other.server.close(); }
 });

@@ -323,10 +323,13 @@ export const actions = {
       await actions.loadModels();
     }
   },
-  async loadProviders(refresh = false) {
-    const r = await api<ProvidersReport>(refresh ? "/api/providers/refresh" : "/api/providers", refresh ? { method: "POST", body: "{}" } : undefined);
+  async loadProviders(refresh: boolean | string = false) {
+    const r = refresh
+      ? await api<ProvidersReport>("/api/providers/refresh", { method: "POST", body: JSON.stringify(typeof refresh === "string" ? { provider: refresh } : {}) })
+      : await api<ProvidersReport>("/api/providers");
     set({ providers: r });
     if (refresh) await actions.loadModels();
+    return r;
   },
   async setDefaultModel(id: string) {
     const r = await api<ProvidersReport>("/api/providers/choices", { method: "POST", body: JSON.stringify({ default: id }) });

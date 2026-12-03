@@ -100,12 +100,25 @@ function MoveOut({ id }: { id: string }) {
 function ProviderRow({ p }: { p: Row }) {
   const l = p.listing;
   const [open, setOpen] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [retryResult, setRetryResult] = useState("");
+  async function retry() {
+    setRetrying(true);
+    setRetryResult("");
+    try {
+      const report = await actions.loadProviders(p.id);
+      const updated = report.providers.find((row) => row.id === p.id);
+      if (updated?.available) setRetryResult(updated.listing.state === "ok" ? "Listing updated." : "Listing still unavailable.");
+    } catch (e) {
+      setRetryResult(failed(e, { at: "retrying a provider listing", provider: p.id }));
+    } finally { setRetrying(false); }
+  }
   // An endpoint written by Keel, or a preset (an edit writes its own file over it).
   const editable = p.kind === "endpoint" && (p.source === "endpoints" || p.source === "preset");
   const all = useStore((s) => s.providers?.windows);
   const windows = useMemo(() => all?.filter((w) => w.provider === p.id) ?? [], [all, p.id]);
   // A refused credential found by the listing is said once, as the problem.
-  const listingSaid = p.problem?.source === "listing";
+  const listingSaid = p.problem?.source === "listing" && p.problem.message === l.error;
   return (
     <div className="flex gap-3 border-b border-line py-3 last:border-0" data-testid="provider-row" data-provider={p.id}>
       <Dot tone={tone(p)} />
@@ -129,12 +142,20 @@ function ProviderRow({ p }: { p: Row }) {
         </div>
         {p.detail && <div className="k-truncate text-caption text-faint" title={p.detail}>{p.detail}{p.account ? ` · ${p.account}` : ""}</div>}
         {p.available && l.fetched_ms && l.state !== "failed" && <div className="text-micro text-faint">listed {ago(l.fetched_ms)}</div>}
-        {p.available && p.problem && <ProblemNote p={p.problem} label={p.label} detail={p.problem.kind === "auth" ? p.detail : undefined} />}
+        {p.available && p.problem && <ProblemNote p={p.problem} label={p.label} inSettings />}
         {p.available && p.routes?.map((r) => <RouteProblemNote key={r.route} p={r} provider={p.id} />)}
         {p.available && l.state === "failed" && !listingSaid && (
           <div className="mt-0.5 text-caption text-danger" data-testid="listing-error">
             {l.models ? "The listing failed; the last good list is kept: " : "The listing failed: "}
             <span className="break-words">{l.error}</span>
+          </div>
+        )}
+        {p.available && (l.state === "failed" || retrying || retryResult) && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            {(l.state === "failed" || retrying) && <button type="button" className="k-btn" disabled={retrying} onClick={retry} aria-label={`Retry ${p.label} listing`}>
+              <RefreshCw className={cn("size-3.5", retrying && "animate-spin")} aria-hidden="true" /> {retrying ? "Checking…" : "Retry listing"}
+            </button>}
+            <span role="status" className="text-caption text-muted">{retryResult}</span>
           </div>
         )}
         {p.available && windows.length > 0 && <div className="mt-1.5" data-testid="provider-windows">{windows.map((w) => <WindowMeter key={w.id} w={w} />)}</div>}
