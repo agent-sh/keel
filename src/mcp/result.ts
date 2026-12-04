@@ -89,9 +89,25 @@ export async function toOutput(r: McpCallResult, ctx: ToolContext, label: string
   }
   // Put the requested value in the visible result as well, so hooks and the owner
   // see the same data as the program along with the server's other text.
-  const json = structured && serialized !== undefined ? conceal(serialized, ctx.sessionId) : serialized;
+  let root = r.structuredContent;
+  let source = serialized;
+  let json = structured && source !== undefined ? conceal(source, ctx.sessionId) : source;
   if (json !== undefined) texts.unshift(json);
   else if (!texts.length && r.structuredContent !== undefined) texts.push(JSON.stringify(r.structuredContent));
+  else if (structured && !schema && r.content?.length === 1 && r.content[0]?.type === "text" && texts[0] === r.content[0].text) {
+    // Older servers can send a JSON document as their sole text block. Keep the original
+    // formatting in the call record. A binary attachment or supplementary note is a different result.
+    const visible = conceal(texts[0], ctx.sessionId);
+    texts[0] = visible;
+    try {
+      root = JSON.parse(visible);
+      // Send the root compactly. For a field, reuse the parsed document unless decoding
+      // an escape could join characters into a concealed value.
+      source = !ctx.programResult?.pointer || visible.includes("\\") ? JSON.stringify(root) : visible;
+      json = source === visible ? visible : conceal(source, ctx.sessionId);
+      if (json !== source) texts[0] = json;
+    } catch { /* ordinary text has no structured value */ }
+  }
   const body = texts.join("\n");
   const is_error = r.isError || !!wrong || undefined;
   const program = !is_error && !images.length ? ctx.programResult : undefined;
@@ -107,7 +123,7 @@ export async function toOutput(r: McpCallResult, ctx: ToolContext, label: string
     if (program.pointer) {
       // Select from exactly the JSON the transcript can keep. Reuse the parsed MCP value
       // when concealment did not change it, so a small field needs no second full parse.
-      try { selected = selectedJson(json === serialized ? r.structuredContent : JSON.parse(json), program.pointer); }
+      try { selected = selectedJson(json === source ? root : JSON.parse(json), program.pointer); }
       catch { selected = undefined; }
     }
     program.capture(text, selected, savedPath);

@@ -331,7 +331,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
           const where = path ? ` at JSON Pointer ${JSON.stringify(path.length <= 160 ? path : path.slice(0, 78) + "…" + path.slice(-78))}` : "";
           savedPath = matched && !matched.missing ? matched.path : undefined;
           output = matched?.missing ? `No accessible value${where || " at the root of the structured result"}.`
-            : matched ? `The structured result${where} exceeds 1 MiB. ${savedPath ? `The first line of ${savedPath} holds the complete JSON.` : "Request a smaller field with a JSON Pointer."}`
+            : matched ? `The structured result${where} exceeds 1 MiB. ${savedPath ? `The saved output at ${savedPath} contains the complete JSON.` : "Request a smaller field with a JSON Pointer."}`
             : saved ? "The tool result was changed after the call. Its structured value is unavailable."
             : "This call has no accessible structured result. Its text output is recorded with the call.";
           c.structured_error = output;
@@ -601,7 +601,7 @@ export function runCodeTool(rec: CodeRecorder): Tool {
       "Batch workspace tool calls or filter large results in Bun JavaScript. Make simple single calls directly. " +
       "Call `await tools[name](input)` or `tools.call(name, input)`. Results are text. Pass `{result:\"plain\"}` as the options argument to remove ANSI styling before matching lines. Catch `ToolError` for failed or refused calls (`.tool`, `.message`). Use `Promise.all` for independent calls. " +
       "The program uses the session's shell sandbox. Each nested call is permission-checked and recorded. Only console logs, command output and your return enter context. Above 1 MiB each output stream, return or error keeps both ends. Write to a workspace file to keep every byte. " +
-      "Text-only MCP responses over 1 MiB carry a preview and saved path. For the server's JSON, use `await tools[name](input, {result:\"structured\"})`. Add `pointer:\"/rows/0\"` to select a field. Missing or oversized selections throw ToolError (1 MiB limit). When `error.savedPath` is set, its first line holds the complete JSON. Discover fields with `await tools.mcp__get_output_schema({tool:name}, {result:\"structured\"})`. " +
+      "For MCP structured content or a single JSON text block, use `await tools[name](input, {result:\"structured\", pointer:\"/rows/0\"})`. Omit `pointer` for the root. Missing or oversized selections throw ToolError (1 MiB limit). If `error.savedPath` exists, parse the saved file as JSON, or its first line when followed by server notes. Discover fields with `await tools.mcp__get_output_schema({tool:name}, {result:\"structured\"})`. " +
       "At timeout you get a background job ID and output so far. Completion delivers subsequent output and the return value automatically. Do not wait or rerun.",
     input_schema: {
       type: "object",

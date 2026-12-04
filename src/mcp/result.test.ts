@@ -100,6 +100,25 @@ test("structured program calls publish the concealed JSON and retain the server'
     await toOutput(result, program, "survey", { type: "array" });
     await toOutput({ ...result, content: [{ type: "image", mimeType: "image/png", data: "AAAA" }] }, program, "survey");
     expect(calls).toEqual([]);
+
+    const doc = '{\n  "reading": "fixture-private-value",\n  "offset": 0\n}';
+    const block = (text: string) => ({ type: "text" as const, text });
+    const pick = { ...program, programResult: { ...program.programResult, pointer: "/reading" } };
+    const visibleDoc = doc.replace("fixture-private-value", "[hidden]");
+    await toOutput({ content: [block(doc)] }, program, "survey");
+    expect(calls.pop()).toEqual([visibleDoc, '{"reading":"[hidden]","offset":0}']);
+    await toOutput({ content: [block(doc)] }, pick, "survey");
+    expect(calls.pop()).toEqual([visibleDoc, '"[hidden]"']);
+    await toOutput({ content: [block('{"reading":"fixture-\\u0070rivate-value"}')] }, pick, "survey");
+    expect(calls.pop()).toEqual(['{"reading":"[hidden]"}', '"[hidden]"']);
+    await toOutput({ content: [block("null")] }, program, "survey");
+    expect(calls.pop()).toEqual(["null", "null"]);
+    await toOutput({ content: [block("{}")] }, pick, "survey");
+    expect(calls.pop()).toEqual(["{}", undefined]);
+    await toOutput({ content: [block(doc), ...content] }, pick, "survey");
+    await toOutput({ content: [block(doc)], isError: true }, pick, "survey");
+    expect((await toOutput({ content: [block(doc)] }, pick, "survey", { type: "object" })).is_error).toBe(true);
+    expect(calls).toEqual([]);
   } finally { setConcealer(before); }
 });
 

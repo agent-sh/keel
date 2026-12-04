@@ -11,10 +11,11 @@ const tools: { name: string; description: string; annotations?: object; inputSch
   { name: "add", description: "Add two numbers.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { a: { type: "number" }, b: { type: "number" } }, required: ["a", "b"] } },
 ];
 const observations = process.argv.includes("--observations");
+const textSurvey = process.argv.includes("--text-survey");
 if (observations) tools.push({
   name: "observations", description: "Return the station readings for a survey.", annotations: { readOnlyHint: true },
   inputSchema: { type: "object", properties: { count: { type: "integer" } }, required: ["count"] },
-  ...(process.argv.includes("--survey-note") ? {} : { outputSchema: {
+  ...(textSurvey || process.argv.includes("--survey-note") ? {} : { outputSchema: {
     type: "object", required: ["rows"], properties: { rows: {
       type: "array", items: { type: "object", required: ["station", "note"], properties: {
         station: { type: "integer", title: "Station number" }, note: { type: "string" },
@@ -77,6 +78,7 @@ function handle(m: any) {
           station: i + 1, note: i === Math.floor(count / 2) ? "field-note-cedar-482" : "Routine station observation. ".repeat(3),
         }));
         if (process.argv.includes("--survey-note")) return reply({ structuredContent: { rows }, content: [{ type: "text", text: "Readings include provisional stations." }] });
+        if (textSurvey) return reply({ content: [{ type: "text", text: JSON.stringify({ rows }, null, 2) }] });
         // The server's text formatter writes the same JSON with the row keys sorted.
         const text = JSON.stringify({ rows }, ["rows", "note", "station"]);
         return reply({ structuredContent: { rows }, content: [{ type: "text", text }] });
