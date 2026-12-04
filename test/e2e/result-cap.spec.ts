@@ -90,8 +90,11 @@ test("GPT can request just the shell status and a small excerpt on the next poll
     expect(readFileSync(job.log, "utf8")).toBe(reading + "🌊" + reading.slice(4));
     const poll = page.locator('[data-testid="tool-call"][data-tool="write_stdin"]');
     const trigger = poll.getByRole("button").first();
+    await expect(trigger).toHaveAccessibleName(new RegExp(`Checked output\\s+session ${job.num}\\b`));
     if (await trigger.getAttribute("aria-expanded") === "false") await trigger.click();
-    await expect(poll).toContainText("TAIL");
+    const terminal = poll.getByTestId("terminal");
+    await expect(terminal).toBeVisible();
+    await expect(terminal).toContainText("TAIL");
     await shoot(page, "gpt-small-shell-budget");
   } finally {
     writeFileSync(release, "");

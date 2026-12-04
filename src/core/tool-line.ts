@@ -20,13 +20,20 @@ export const shortPath = (p: string, cwd?: string) => (cwd && p.startsWith(cwd +
 
 // A tool call as one line of what it does: "Running bun test", "Editing src/a.ts".
 const VERB: Partial<Record<ToolKind, string>> = {
-  shell: "Running", stdin: "Typing into", read: "Reading", edit: "Editing", write: "Writing", patch: "Patching",
+  shell: "Running", read: "Reading", edit: "Editing", write: "Writing", patch: "Patching",
   search: "Searching", glob: "Finding", list: "Listing", web: "Searching the web for", fetch: "Fetching", plan: "Planning",
   ask: "Asking you", skill: "Using skill", mcp: "Calling",
 };
 
+export const isTerminalPoll = (name: string, input: unknown): boolean =>
+  name === "write_stdin" && !(input as { chars?: string } | null)?.chars;
+
 export function toolLine(name: string, input: any, cwd?: string): string {
   const k = toolKind(name);
+  if (k === "stdin") {
+    const action = isTerminalPoll(name, input) ? "Checking output from" : "Typing into";
+    return input?.session_id == null ? `${action} terminal` : `${action} session ${input.session_id}`;
+  }
   const arg =
     k === "shell" ? input.cmd ?? input.command
     : k === "read" || k === "edit" || k === "write" ? shortPath(input.target_file ?? input.file_path ?? "", cwd)

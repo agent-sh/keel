@@ -4,6 +4,7 @@ import type { Asked, ToolResultBlock } from "../../../src/core/types.ts";
 
 import { shortPath, toolKind, toolLine, KINDS, type ToolKind } from "../../../src/core/tool-line.ts";
 export { shortPath, toolKind, toolLine, type ToolKind };
+export { isTerminalPoll } from "../../../src/core/tool-line.ts";
 
 export const PLAN_TOOLS = Object.keys(KINDS).filter((n) => KINDS[n] === "plan");
 

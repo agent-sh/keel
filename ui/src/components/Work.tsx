@@ -71,10 +71,12 @@ function lineKeys(e: KeyboardEvent<HTMLElement>) {
 const RUNNING: Record<string, string> = {
   Explored: "Exploring", Read: "Reading", Searched: "Searching", Listed: "Listing", "Searched the web": "Searching the web", Fetched: "Fetching",
   Edited: "Editing", Wrote: "Writing", Ran: "Running", Used: "Using",
+  "Checked output": "Checking output", "Sent input": "Sending input",
 };
 const PLAIN: Record<string, string> = {
   Explored: "Explore", Read: "Read", Searched: "Search", Listed: "List", "Searched the web": "Web search", Fetched: "Fetch",
   Edited: "Edit", Wrote: "Write", Ran: "Run", Used: "Use",
+  "Checked output": "Check output", "Sent input": "Send input",
 };
 
 // A mark on a closed line: the model thought on the way to it, and what it thought opens with the line.

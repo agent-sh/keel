@@ -166,6 +166,7 @@ test("gpt tools: exec_command and write_stdin, apply_patch, request_user_input",
     await ends(2);
     const results = (await events(request, session.id)).filter((e) => e.kind === "tool_result").flatMap(resultTexts);
     expect(results.some((t) => t.includes("got-stdin-ok"))).toBe(true);
+    await expect(page.locator('[data-testid="tool-call"][data-tool="write_stdin"] .k-line-verb').first()).toHaveText("Sent input");
     expect(readFileSync(join(ws, "notes.txt"), "utf8")).toBe("alpha\nbeta\n");
     await shoot(page, "gpt-03-exec-patch");
 

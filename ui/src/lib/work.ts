@@ -9,7 +9,7 @@ import type { InstructionEdit } from "../../../src/engine/instruction-marks.ts";
 import { commandOf } from "../../../src/core/command.ts";
 import { diffLines, splitLines } from "../../../src/tools/diff.ts";
 import { HOOK_BLOCKED, RESTART_CUT, notRun, stopKind, stoppedRunning, turnedAway } from "../../../src/core/stops.ts";
-import { patchFiles, resultText, shellStatus, toolKind, type ToolKind, splitDiagnostics, splitMemory, splitNested } from "./tools.ts";
+import { isTerminalPoll, patchFiles, resultText, shellStatus, toolKind, type ToolKind, splitDiagnostics, splitMemory, splitNested } from "./tools.ts";
 import { NEEDS, STATE_WORD, countWord } from "../../../src/core/state-words.ts";
 import { agentTitle } from "../../../src/automation/agent-title.ts";
 import { errorLine } from "./error-line.ts";
@@ -385,7 +385,9 @@ export function summarize(step: Step, live: Live = { working: true }): StepSumma
     name(named.flatMap((c) => changeOf(c.use).files.map((f) => changedName(f, live.cwd))), NAMED_CHANGES);
   } else if (step.family === "run") {
     const commands = work.filter((c) => toolKind(c.use.name) === "shell");
-    s.label = commands.length || !work.length ? "Ran" : toolKind(work[0]!.use.name) === "stop" ? "Stopped" : "Sent input";
+    if (commands.length || !work.length) s.label = "Ran";
+    else if (work.some(c => toolKind(c.use.name) === "stop")) s.label = "Stopped";
+    else s.label = work.every(c => isTerminalPoll(c.use.name, c.use.input)) ? "Checked output" : "Sent input";
     if (commands.length > 1) s.counts = plural(commands.length, "command", "commands");
     // A command of several lines is named by its first, with how many follow.
     name(named.filter((c) => toolKind(c.use.name) === "shell").map((c) => { const more = moreLines(c.use); return more ? `${targetOf(c.use)} (+${more} ${more === 1 ? "line" : "lines"})` : targetOf(c.use); }));

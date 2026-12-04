@@ -30,7 +30,7 @@ import { CallDiff, type CallFile } from "./DiffView.tsx";
 import { RESTART_RAN, denialReason, notRun, quietEnd, stopKind, stoppedByUser } from "../../../src/core/stops.ts";
 import { allowRetry, useBlocked } from "../lib/blocked.ts";
 import {
-  patchFiles, planItems, resultImages, resultText, shellBody, splitMemory, splitNested, shellStatus, shortPath, toolKind, type PlanItem,
+  isTerminalPoll, patchFiles, planItems, resultImages, resultText, shellBody, splitMemory, splitNested, shellStatus, shortPath, toolKind, type PlanItem,
   type ToolKind,
 } from "../lib/tools.ts";
 import { FLEET_LABEL, fleetSummary, MachineBadge } from "./Fleet.tsx";
@@ -76,7 +76,7 @@ function summary(kind: ToolKind, name: string, input: any, cwd?: string, shown?:
   switch (kind) {
     // The command itself: what the model calls it is the model's word for it (the line's tooltip).
     case "shell": return (commandOf(input) ?? "").split("\n").find((l) => l.trim())?.trim() ?? "";
-    case "stdin": return input.chars ? JSON.stringify(input.chars) : `poll session ${input.session_id ?? ""}`;
+    case "stdin": return input.chars ? JSON.stringify(input.chars) : input.session_id == null ? "" : `session ${input.session_id}`;
     case "stop": return input.task_id ?? input.shell_id ?? "";
     case "read": {
       const p = shortPath(pathOf(input) ?? "", cwd);
@@ -228,6 +228,8 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
   const soft = LOOKS.has(kind);
   const isShell = kind === "shell" || kind === "stdin";
   const shell = isShell ? shellStatus(out) : {};
+  const poll = isTerminalPoll(use.name, input);
+  const showSession = shell.session && (!poll || shell.session !== String(input.session_id));
   const plan = kind === "plan" ? planItems(use.name, input) : null;
   // Closed until asked for: its line says what it does or did, a command that runs too (its output
   // is a press away), so the reply above it stays the thing on screen.
@@ -277,7 +279,8 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
   const head = note && (state !== "waiting" || named) ? `${what}${more ? " …" : ""}` : "";
   const words = kind === "plan" || kind === "skill" || kind === "other" || kind === "mcp" || kind === "stop";
   // (A command of another harness's that the owner denied on its card did not run: its record says only what it returned.)
-  const verb = answered?.state === "denied" && isShell ? "Asked to run" : rejected ? "Plan update not applied" : state === "unrun" ? NOT_RUN : waits ? (state === "running" || state === "live" ? STATE_WORD.wait : ran ? "Waited" : "Wait") : LABEL[kind]?.[state === "running" || state === "live" ? 0 : ran ? 1 : 2] ?? FLEET_LABEL[use.name] ?? use.name;
+  const labels = poll ? ["Checking output", "Checked output", "Check output"] : LABEL[kind];
+  const verb = answered?.state === "denied" && isShell ? "Asked to run" : rejected ? "Plan update not applied" : state === "unrun" ? NOT_RUN : waits ? (state === "running" || state === "live" ? STATE_WORD.wait : ran ? "Waited" : "Wait") : labels?.[state === "running" || state === "live" ? 0 : ran ? 1 : 2] ?? FLEET_LABEL[use.name] ?? use.name;
   // What a change that was made, is being made or waits to be made adds and removes: one that failed or was turned away changed nothing.
   const changed = state === "ok" || state === "running" || state === "live" || state === "waiting";
   // A small change shows its lines under the closed line, as a failure shows its reason.
@@ -326,7 +329,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
           {head && <span className="k-line-cmd" data-testid="call-command">{state === "waiting" && head.length > NAMED_CHARS ? `${head.slice(0, NAMED_CHARS).trimEnd()}…` : head}</span>}
         </span>
         <span className="k-line-end">
-          {((more > 0 && !note) || (plan && plan.length > 0) || (change && changed) || nested.length > 0 || shell.background || shell.session) && <Apart />}
+          {((more > 0 && !note) || (plan && plan.length > 0) || (change && changed) || nested.length > 0 || shell.background || showSession) && <Apart />}
           {/* The lines of a command after its first: at the line's end, where nothing cuts it. */}
           {more > 0 && !note && <span className="k-line-rest" data-testid="more-lines">+{more} {more === 1 ? "line" : "lines"}</span>}
           <MachineBadge sessionId={sessionId} callId={use.id} />
@@ -336,7 +339,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
           {/* What it brought along and where it went on: quiet words, no chips (nothing of it needs the owner). */}
           {nested.length > 0 && <span className="k-line-rest" data-testid="tool-nested" title={nested.map((n) => n.path).join("\n")}>+ {nested.length === 1 ? shortPath(nested[0]!.path, cwd) : `${nested.length} instruction files`}</span>}
           {shell.background && <span className="k-line-rest" data-testid="tool-background">background</span>}
-          {shell.session && <span className="k-line-rest">session {shell.session}</span>}
+          {showSession && <span className="k-line-rest">session {shell.session}</span>}
           {lead && <ThoughtMark />}
           {state === "running" && sessionId && !backgroundRunning && <CallClock sessionId={sessionId} />}
           {(state === "running" || state === "live") && <span className="k-line-run" aria-label="running" />}
