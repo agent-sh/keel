@@ -4,7 +4,7 @@
 import { registerHooks } from "../../engine/hooks.ts";
 import { registerShared } from "../../tools/registry.ts";
 import { RUN_CODE, resultText, runCodeTool, type CodeCall } from "../../tools/codemode.ts";
-import { foldedShellOutput, SHELL_PREVIEW_LIMIT } from "../../core/error-line.ts";
+import { CODE_PREVIEW_LIMIT, foldedShellOutput } from "../../core/error-line.ts";
 import { gptShellStatus, isGptShell, taskCheckNotice } from "../../core/tool-line.ts";
 import type { Deps, RouteModule } from "../app.ts";
 import { readsOf } from "../reads.ts";
@@ -31,9 +31,18 @@ const foldedRow = `CASE WHEN data ->> '$.structured_error' IS NOT NULL
     AND COALESCE(data ->> '$.process_exit', 0) = 0 AND NOT ${olderShell}
   THEN json_object('id', id, 'seq', seq) ELSE data END`;
 
-// An expanded program needs the command and outcome while each terminal is closed.
-const expandedColumns = `CASE WHEN ${hasPreview} THEN ${previewRow} ELSE data END AS data,
-  (length(CAST(data AS BLOB)) > ${SHELL_PREVIEW_LIMIT} AND json_type(data, '$.process_preview') IS NULL
+// A file card names its path and range from its input. Leave annotated reads
+// and rich results intact so their notes, attachments and marks stay available.
+const plainRead = `data ->> '$.tool' IN ('Read', 'read_file') AND data ->> '$.result.type' = 'tool_result'
+  AND COALESCE(data ->> '$.result.is_error', 0) = 0 AND data ->> '$.structured_error' IS NULL
+  AND json_type(data, '$.result.shown') IS NULL AND json_type(data, '$.result.content') = 'text'
+  AND length(CAST(data ->> '$.result.content' AS BLOB)) > ${CODE_PREVIEW_LIMIT}
+  AND instr(data, '<nested-instructions') = 0 AND instr(data, '<memory') = 0 AND instr(data, '<diagnostics') = 0`;
+// Earlier desktop builds can fetch deferred terminals only.
+const expandedColumns = (deferReads: boolean) => `CASE WHEN ${hasPreview} THEN ${previewRow}
+  ${deferReads ? `WHEN ${plainRead} THEN json_set(data, '$.result.content', '', '$.output_deferred', json('true'))` : ""}
+  ELSE data END AS data,
+  (length(CAST(data AS BLOB)) > ${CODE_PREVIEW_LIMIT} AND json_type(data, '$.process_preview') IS NULL
     AND json_type(data, '$.process_exit') IS NOT 'null' AND ${recordedShell} AND json_type(data, '$.result.content') = 'text') AS expanded`;
 
 // Older recordings lack the saved status or preview. Apply the same rules on read.
@@ -129,7 +138,7 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
         const parent = query.get("parent");
         const view = query.get("view");
         const columns = view === "summary" ? `${foldedRow} AS data, ${olderShell} AS older, ${taskCheck} AS task`
-          : view === "preview" ? expandedColumns : "data";
+          : view === "preview" ? expandedColumns(query.get("defer_reads") === "1") : "data";
         const match = parent ? "session_id = ? AND parent = ?" : "session_id = ?";
         const rows = await readsOf(store).sql<HistoryRecord>(`SELECT ${columns} FROM code_calls WHERE ${match} ORDER BY parent, seq`,
           parent ? [req.params.id, parent] : [req.params.id]);

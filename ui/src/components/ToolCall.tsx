@@ -382,7 +382,8 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
           {gate.length > 0 && <p className="k-mark-why" data-testid="mark-why">{gate.map((m) => m.why).join(" ")}</p>}
           {lead}
           {/* (A stop's or a restart's words are written for the model, not printed by the command.) */}
-          {isShell && (pendingOutput ?? <Terminal name={use.name} input={input} command={command} onLine={!note} out={ended && !String(result?.content ?? "").startsWith(RESTART_RAN) ? "" : out} running={state === "running"} movable={movable(use.name, input)} held={held && !shell.background} failed={state === "error"} sessionId={sessionId} callId={use.id} quiet={result ? quietEnd(result.content) : state === "waiting" ? WAITS_FOR_YOU : undefined} />)}
+          {pendingOutput}
+          {isShell && !pendingOutput && <Terminal name={use.name} input={input} command={command} onLine={!note} out={ended && !String(result?.content ?? "").startsWith(RESTART_RAN) ? "" : out} running={state === "running"} movable={movable(use.name, input)} held={held && !shell.background} failed={state === "error"} sessionId={sessionId} callId={use.id} quiet={result ? quietEnd(result.content) : state === "waiting" ? WAITS_FOR_YOU : undefined} />}
           {plan && plan.length > 0 && <PlanCard items={plan} explanation={input.explanation} />}
           {files && (
             <CallDiff files={files} actions={(f) => (

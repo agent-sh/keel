@@ -1474,7 +1474,7 @@ test("a noisy failed program carries the nested tool and its recovery hint", asy
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
-test("a folded program loads its successful reads when opened", async ({ page, request }, info) => {
+test("opening a saved program lists its files and fetches only the read the owner selects", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses the scripted Claude profile to read eight instrument files");
   const workspace = mkdtempSync(info.outputPath() + "-history-");
   const marker = "instrument reading in the saved output";
@@ -1488,17 +1488,21 @@ test("a folded program loads its successful reads when opened", async ({ page, r
       await page.goto(`/s/${session.id}`);
       const code = [
         `const folder = ${JSON.stringify(workspace)};`,
-        'for (let i = 0; i < 8; i++) await tools.Read({file_path: `${folder}/observation-${i}.txt`});',
-        'return "finished";',
+        'let checked = 0;',
+        'for (let i = 0; i < 8; i++) { const text = await tools.Read({file_path: `${folder}/observation-${i}.txt`}); if (text.includes("239 instrument reading")) checked++; }',
+        'return `${checked} files checked`;',
       ].join("\n");
       await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
       await page.keyboard.press("Enter");
       await endsAre(page, 1);
+      await expect(page.getByTestId("assistant-text").last()).toContainText("8 files checked");
       const historyPath = `${base}/code-calls`;
       const views: (string | null)[] = [];
+      const selected: string[] = [];
       page.on("request", r => {
         const url = new URL(r.url());
         if (url.pathname === historyPath) views.push(url.searchParams.get("view"));
+        if (url.pathname.startsWith(historyPath + "/") && url.pathname.endsWith("/result")) selected.push(url.pathname);
       });
       const history = page.waitForResponse(r => new URL(r.url()).pathname === historyPath);
       await page.reload();
@@ -1507,18 +1511,59 @@ test("a folded program loads its successful reads when opened", async ({ page, r
       await expect(program.getByRole("button").first()).toHaveAttribute("aria-expanded", "false");
       const response = await history;
       const folded = await response.body();
-      const whole = await (await request.get(`${base}/code-calls?parent=${encodeURIComponent((await program.getAttribute("data-call"))!)}`)).body();
-      console.log(`Code Mode history body: ${folded.length} bytes folded, ${whole.length} bytes in full.`);
+      const recorded = `${historyPath}?parent=${encodeURIComponent((await program.getAttribute("data-call"))!)}`;
+      const whole = await (await request.get(recorded)).body();
+      expect(await (await request.get(recorded + "&view=preview")).body()).toEqual(whole);
       expect(whole.toString()).toContain(marker);
       expect(folded.length).toBeLessThan(whole.length / 20);
       expect(folded.toString()).not.toContain(marker);
       expect(views.length).toBeGreaterThan(0);
       expect(views.every(view => view === "summary")).toBe(true);
+      const opening = page.waitForResponse(r => new URL(r.url()).pathname === historyPath && new URL(r.url()).searchParams.get("view") === "preview");
       const inner = (await openProgram(page)).getByTestId("tool-call");
+      const expanded = await (await opening).body();
+      expect(expanded.length).toBeLessThan(whole.length / 20);
+      expect(expanded.toString()).not.toContain(marker);
       await expect(inner).toHaveCount(8);
-      await inner.first().getByRole("button").first().click();
-      await expect(inner.first()).toContainText(marker);
+      const file = inner.nth(3);
+      const disclosure = file.getByRole("button").first();
+      await expect(disclosure).toContainText("observation-3.txt");
+      expect(selected).toEqual([]);
+      // The original reading survives subsequent edits to the workspace.
+      writeFileSync(join(workspace, "observation-3.txt"), "File replaced after this turn.\n");
+      const read = JSON.parse(whole.toString()).calls[3];
+      const path = `${historyPath}/${read.id}/result`;
+      const fetch = page.waitForResponse(r => new URL(r.url()).pathname === path);
+      await disclosure.press("Enter");
+      const detail = await (await fetch).body();
+      expect(JSON.parse(detail.toString())).toEqual(read.result);
+      await expect(file).toContainText(`239 ${marker}`);
+      await disclosure.press("Enter");
+      await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+      await disclosure.press("Enter");
+      await expect(file).toContainText(`239 ${marker}`);
+      expect(selected).toEqual([path]);
+      console.log(`Eight file reads: ${whole.length} full history bytes, ${folded.length} folded, ${expanded.length} expanded, ${detail.length} bytes to inspect one saved result.`);
       await shoot(page, "code-mode-saved-read");
+
+      const station = join(workspace, "station");
+      mkdirSync(station);
+      writeFileSync(join(station, "AGENTS.md"), "Report station temperatures in Celsius.\n");
+      writeFileSync(join(station, "weather.txt"), observations);
+      writeFileSync(join(workspace, "gauge.png"), readFileSync(join(import.meta.dirname, "../../ui/public/icon-192.png")));
+      const files = [join(station, "weather.txt"), join(workspace, "gauge.png"), join(workspace, "observation-3.txt")];
+      const mixed = `for (const file_path of ${JSON.stringify(files)}) await tools.Read({file_path}); return "Station inspected";`;
+      await page.getByTestId("composer").fill(ask("Inspect the station readings, gauge image and short note.", `script:calls ${JSON.stringify([{ name: "run_code", input: { code: mixed } }])}`));
+      await page.keyboard.press("Enter");
+      await endsAre(page, 2);
+      const mixedParent = await program.last().getAttribute("data-call");
+      const mixedHistory = `${historyPath}?parent=${encodeURIComponent(mixedParent!)}`;
+      const rich = (await (await request.get(mixedHistory)).json()).calls;
+      expect(rich).toHaveLength(3);
+      expect(rich[0].result.content).toContain("<nested-instructions");
+      expect(rich[1].result.content).toEqual(expect.arrayContaining([expect.objectContaining({ type: "image" })]));
+      expect(rich[2].result.content).toContain("File replaced after this turn.");
+      expect((await (await request.get(mixedHistory + "&view=preview&defer_reads=1")).json()).calls).toEqual(rich);
     } finally { await request.delete(base); }
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
@@ -1958,7 +2003,7 @@ test("code mode dispatches each MCP call once under the session's tool profile",
 test("code mode reads through each native workspace tool profile", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses the four scripted model families to check their exact tool inputs");
   const ws = mkdtempSync(info.outputPath() + "-native-");
-  writeFileSync(join(ws, "notes.txt"), "detail kept in the program\nrelease marker: cedar\n");
+  writeFileSync(join(ws, "notes.txt"), "detail kept in the program\n".repeat(160) + "release marker: cedar\n");
   const profiles = [
     { family: "claude", tool: "Read", input: { file_path: join(ws, "notes.txt") } },
     { family: "gpt", tool: "exec_command", input: { cmd: "cat notes.txt" } },
@@ -2003,6 +2048,12 @@ test("code mode reads through each native workspace tool profile", async ({ page
         expect(calls.map((c: any) => c.tool)).toContain(tool);
         expect(calls.every((c: any) => c.result && !c.result.is_error)).toBe(true);
         expect(calls.at(-1).result.content).toContain("detail kept in the program");
+        if (tool === "read_file") {
+          const last = calls.at(-1);
+          const history = `/api/sessions/${session.id}/code-calls?parent=${encodeURIComponent(last.parent)}&view=preview&defer_reads=1`;
+          const saved = (await (await request.get(history)).json()).calls.at(-1);
+          expect(saved).toMatchObject({ id: last.id, input, output_deferred: true, result: { content: "" } });
+        }
         const events = (await (await request.get(`/api/sessions/${session.id}`)).json()).events;
         const results = events.filter((e: any) => e.kind === "tool_result").flatMap((e: any) => e.data.results);
         expect(results).toHaveLength(1);

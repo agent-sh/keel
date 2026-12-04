@@ -41,9 +41,9 @@ function useRecordedResponse(open: boolean, sessionId: string, parent: string, i
   return { result, pending };
 }
 
-// Mounted by the native terminal card's disclosure. Its parent keeps the
-// loaded result when the terminal closes and reuses it on the next open.
-function LoadShellResponse({ sessionId, call, receive }: { sessionId: string; call: CodeCall; receive: (result: ToolResultBlock) => void }) {
+// Mounted by the call's disclosure. Its parent keeps the loaded result when
+// the disclosure closes and reuses it on the next open.
+function LoadResponse({ sessionId, call, receive }: { sessionId: string; call: CodeCall; receive: (result: ToolResultBlock) => void }) {
   const { result, pending } = useRecordedResponse(true, sessionId, call.parent, call.id);
   useEffect(() => { if (result) receive(result); }, [result, receive]);
   return pending;
@@ -54,7 +54,7 @@ function NestedCall({ call, result, deferred, sessionId, cwd, peek, backgroundRu
 }) {
   const [loaded, receive] = useState<ToolResultBlock>();
   return <ToolCall use={{ type: "tool_use", id: call.id, name: call.tool, input: call.input }} result={deferred && loaded ? loaded : result}
-    pendingOutput={deferred && !loaded && sessionId ? <LoadShellResponse sessionId={sessionId} call={call} receive={receive} /> : undefined}
+    pendingOutput={deferred && !loaded && sessionId ? <LoadResponse sessionId={sessionId} call={call} receive={receive} /> : undefined}
     sessionId={sessionId} cwd={cwd} peek={peek} auto={peek} backgroundRunning={backgroundRunning} />;
 }
 
