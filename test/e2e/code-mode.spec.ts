@@ -1219,7 +1219,7 @@ test("readers can page through a long program source and jump to its return", as
     await page.goto(`/s/${session.id}`);
     const readings = Array.from({ length: 48 }, (_, i) => `  { station: ${i + 1}, celsius: ${12 + i / 4} },`);
     const code = [
-      "const readings = [", ...readings, "];",
+      "\t// Recorded at the weather station.", "", "const readings = [", ...readings, "];",
       "return readings.map(({ station, celsius }) => `Station ${station} · ${celsius}°C`).join('\\n');",
     ].join("\n");
     const composer = page.getByTestId("composer");
@@ -1229,6 +1229,7 @@ test("readers can page through a long program source and jump to its return", as
     await page.reload();
     await openProgram(page);
     const row = page.locator('[data-tool="run_code"]');
+    await expect(row.locator(":scope > button .k-line-what")).toHaveText("const readings = [");
     const source = row.getByTestId("code-source"), output = row.getByTestId("code-output");
     const outputTop = await output.evaluate(el => el.scrollTop);
     await expect(source).toHaveText(code, { useInnerText: false });

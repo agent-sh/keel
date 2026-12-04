@@ -19,6 +19,17 @@ type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; sess
 // How many of a program's calls stand under its closed line (as a step shows of its own).
 const PEEK = 3;
 
+function firstCodeLine(code: string): string {
+  for (let start = 0; start < code.length;) {
+    const newline = code.indexOf("\n", start);
+    const end = newline < 0 ? code.length : newline;
+    const line = code.slice(start, end).trim();
+    if (line && !line.startsWith("//")) return line;
+    start = end + 1;
+  }
+  return "";
+}
+
 function ProgramResultLabel({ text, atTimeout }: { text: string; atTimeout: boolean }) {
   const bytes = useMemo(() => new TextEncoder().encode(text).byteLength, [text]);
   return <div className="text-caption text-fg" data-testid="code-result-label">
@@ -116,7 +127,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
   const root = useRef<HTMLDivElement>(null);
   useLetGoUnseen(root, key, held);
   useCallSearchHit(peek ? undefined : sessionId, use.id, root, pick);
-  const firstLine = code.split("\n").find((l) => l.trim() && !l.trim().startsWith("//"))?.trim() ?? "";
+  const firstLine = useMemo(() => firstCodeLine(code), [code]);
   // What the policy says of the calls it made is asked for as they come.
   useEffect(() => { if (sessionId && event && rows.length) marksAgain(sessionId, event); }, [sessionId, event, rows.length]);
   const marked = useMarked(sessionId, useMemo(() => [use, ...calls], [use, calls]));
