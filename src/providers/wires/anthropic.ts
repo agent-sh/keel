@@ -6,6 +6,7 @@ import { ProviderError } from "../http.ts";
 import { project, type WireRules } from "../project.ts";
 import { bindReply, carry, unbind, type Binder } from "./binding.ts";
 import type { ProviderRequest, ProviderResult } from "../types.ts";
+import { anthropicTool } from "./function-tools.ts";
 import { operatorTail, parseArgs, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
 
 // The error types of a stream's error event that pass by waiting (the API's errors page).
@@ -155,14 +156,11 @@ export function anthropicBody(req: ProviderRequest, ctx: WireCtx, systemPrefix?:
   const eager = req.tools.filter((t) => !t.defer);
   const deferred = req.tools.filter((t) => t.defer);
   const tools = [
-    ...eager.map((t, i) => ({
-      name: t.name,
-      description: t.description,
-      input_schema: t.input_schema,
-      eager_input_streaming: true,
-      ...(cache && i === eager.length - 1 ? { cache_control: cache } : {}),
-    })),
-    ...deferred.map((t) => ({ name: t.name, description: t.description, input_schema: t.input_schema, defer_loading: true })),
+    ...eager.map((t, i) => {
+      const definition = anthropicTool(t);
+      return cache && i === eager.length - 1 ? { ...definition, cache_control: cache } : definition;
+    }),
+    ...deferred.map(anthropicTool),
   ];
   // Breakpoints (4 at most): the tools, the system text every session shares,
   // the text the sessions of one folder share (the place and its instruction

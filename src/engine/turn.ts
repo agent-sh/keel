@@ -30,7 +30,7 @@ import { testBuild } from "../core/build.ts";
 import { BuildPins, coldReason, pinAged } from "./build-pin.ts";
 import { SCHEMA_RESENDS, ToolFit, targetOf, wireOf as fitWireOf } from "./tool-fit.ts";
 import { fitTools } from "../providers/wires/schema-fit.ts";
-import { responsesLoadedFunction, responsesToolDefinition } from "../providers/wires/responses.ts";
+import { defersTools, toolDefinition, toolsBytes } from "./tool-bytes.ts";
 import type { AssistantBlock, ErrorRecord, Message, QueueItem, Session, StoredEvent, ToolResultBlock, ToolUseBlock, TurnStatus, Usage, UserBlock } from "../core/types.ts";
 import { addUsage, emptyUsage } from "../core/types.ts";
 import type { Providers } from "../providers/registry.ts";
@@ -711,15 +711,6 @@ function gainedBytes(base: readonly Message[], built: readonly Message[], model:
   const added = built.filter((m) => !had.delete(m));
   return messagesBytes(added, model) - messagesBytes([...had], model);
 }
-
-// Bytes of the tool definitions a request carries in its prompt: a deferred
-// tool is not in the prompt until a call loads it.
-function toolDefinition(tool: ProviderRequest["tools"][number], provider: Provider) {
-  if (provider.wire === "openai_responses") return tool.defer ? responsesLoadedFunction(tool) : responsesToolDefinition(tool, provider.responsesDialect ?? "openai");
-  return [tool.name, tool.description, tool.input_schema];
-}
-const toolsBytes = (tools: ProviderRequest["tools"], provider: Provider) =>
-  utf8Bytes(JSON.stringify(tools.filter((t) => !t.defer).map((t) => toolDefinition(t, provider))));
 
 // A request counted over the model's window is not sent. `unsent` tells it
 // from a provider's refusal: nothing was learned about the model's count.
@@ -2279,16 +2270,17 @@ export class Engine {
       groups.set(key, g);
       return g;
     };
-    const carry = (g: ToolGroup, tool: ProviderRequest["tools"][number]) => {
+    const carry = (g: ToolGroup, tool: ProviderRequest["tools"][number], bySearch: boolean) => {
       g.carried++;
-      g.bytes += utf8Bytes(JSON.stringify(toolDefinition(tool, r.provider)));
+      g.bytes += utf8Bytes(JSON.stringify(toolDefinition(tool, r.provider, bySearch)));
     };
     const names = new Set<string>();
+    const defers = defersTools(list, r.provider);
     for (const t of list) {
       names.add(t.name);
       const g = group("builtin", "Built-in tools", "builtin");
       const referencedHere = loaded.delete(t.name);
-      if (!t.defer || referencedHere) carry(g, t);
+      if (!defers || !t.defer || referencedHere) carry(g, t, !!t.defer && defers);
     }
     const sources = new Map<string, ToolGroup>();
     const definitions: Tool[] = [];
@@ -2311,7 +2303,7 @@ export class Engine {
       const pinned = this.pins.loaded(id, fit.tools, loaded, "inspect");
       for (const { name, why } of fit.left) pinned.push(missingTool(name, why));
       for (const t of this.toolFit.overlay(id, pinned)) {
-        carry(sources.get(t.name) ?? group("retained", "Previously loaded tools", "retained"), t);
+        carry(sources.get(t.name) ?? group("retained", "Previously loaded tools", "retained"), t, true);
       }
     }
     return { system, tools: [...groups.values()], native };

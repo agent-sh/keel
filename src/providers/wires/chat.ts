@@ -5,6 +5,7 @@ import type { AssistantBlock } from "../../core/types.ts";
 import { emptyUsage } from "../../core/types.ts";
 import { project, resultText, type WireRules } from "../project.ts";
 import type { ProviderRequest } from "../types.ts";
+import { chatTool } from "./function-tools.ts";
 import { effortFor, parseArgs, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
 
 export type ChatOpts = {
@@ -90,7 +91,7 @@ export function chatBody(req: ProviderRequest, ctx: WireCtx, o: ChatOpts = {}, s
     stream_options: { include_usage: true },
   };
   if (req.tools.length) {
-    body.tools = req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.input_schema } }));
+    body.tools = req.tools.map(chatTool);
     body.tool_choice = "auto";
   }
   const effort = effortFor(req, ctx);

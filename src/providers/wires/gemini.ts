@@ -5,6 +5,7 @@ import { emptyUsage } from "../../core/types.ts";
 import { ProviderError } from "../http.ts";
 import { project, toolNames, type WireRules } from "../project.ts";
 import type { ProviderRequest } from "../types.ts";
+import { geminiTools } from "./function-tools.ts";
 import { effortFor, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
 
 export type GeminiOpts = {
@@ -72,7 +73,7 @@ export function geminiBody(req: ProviderRequest, ctx: WireCtx, o: GeminiOpts = {
   if (systemPrefix) sys.unshift({ text: systemPrefix });
   const body: Record<string, any> = { contents, systemInstruction: { parts: sys } };
   if (req.tools.length) {
-    body.tools = [{ functionDeclarations: req.tools.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.input_schema })) }];
+    body.tools = geminiTools(req.tools);
   }
   const gen: Record<string, any> = {};
   if (req.maxTokens) gen.maxOutputTokens = req.maxTokens;
