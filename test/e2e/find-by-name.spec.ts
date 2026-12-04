@@ -84,7 +84,7 @@ test("modes and panels are grouped and say what they do", async ({ page, request
 
     // The search palette lists a panel once: its own row (the Work board, Landing and Review had that and a
     // generic "Open the ... panel" row beside it).
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     for (const name of ["work board", "landing", "review the branch"]) {
       await page.getByTestId("palette-input").fill(name);
       await expect(page.getByRole("option").filter({ hasText: new RegExp(name, "i") }).first()).toBeVisible();
