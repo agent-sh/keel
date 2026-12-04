@@ -58,13 +58,14 @@ export type Choices = { default?: string; hidden: Record<string, string[]>; hidd
 // many times in a row it was marked, each past the time of the one before.
 export type Problem = { kind: "auth" | "billing" | "access"; message: string; at: number; source: "listing" | "turn"; link?: string; until?: number; strikes?: number };
 
-// Keep each provider's listing timeouts in their own recoverable group.
-const timeoutGroup = (id: string) => `provider listing timeout: ${Bun.hash(id).toString(16).replace(/\d/g, (n) => String.fromCharCode(103 + Number(n)))}`;
+// Digits are folded in error fingerprints. Encode the provider hash in letters
+// so similarly named endpoints have independent recoveries.
+const listingGroup = (id: string, failure: "timeout" | "auth") => `provider listing ${failure}: ${Bun.hash(id).toString(16).replace(/\d/g, (n) => String.fromCharCode(103 + Number(n)))}`;
 const USAGE_MAX_AGE = 60_000;
 
 type ListingResult = { ok: true } | { ok: false; error: unknown };
 
-type Opts = { capture?: (source: "provider", e: unknown, ctx?: unknown, at?: { recovered?: true; group?: string }) => void; recover?: (group: string) => void; providers?: Provider[] };
+type Opts = { capture?: (source: "provider", e: unknown, ctx?: unknown, at?: { recovered?: true; group?: string }) => void; recover?: (group: string, legacyListingAuthFor?: string) => void; providers?: Provider[] };
 
 // When a problem stops gating new work: its own time, or (a mark saved before marks had one) the
 // first time from when it was made.
@@ -445,7 +446,8 @@ export class Providers {
       this.cleared(p.id, "listing");
       this.brokerAnswered(p, base);
       if (base === p.broker?.value && !(p instanceof EndpointProvider && p.cfg.listing === false)) {
-        this.opts.recover?.(timeoutGroup(p.id));
+        this.opts.recover?.(listingGroup(p.id, "timeout"));
+        this.opts.recover?.(listingGroup(p.id, "auth"), p.id);
         this.outages.answered(p.id);
       }
       return { ok: true };
@@ -472,7 +474,8 @@ export class Providers {
       const timedOut = !!(e as { listingTimeout?: boolean })?.listingTimeout;
       const outage = (unreachable(e) || timedOut) && this.outages.known(p.id);
       if (prev?.error !== error && !outage) {
-        this.opts.capture?.("provider", e, { provider: p.id, at: "listing" }, timedOut ? { group: timeoutGroup(p.id) } : undefined);
+        const failure = timedOut ? "timeout" : accountState(e) === "auth" ? "auth" : undefined;
+        this.opts.capture?.("provider", e, { provider: p.id, at: "listing" }, failure ? { group: listingGroup(p.id, failure) } : undefined);
       }
       this.note(p.id, e, "listing");
       return { ok: false, error: e };
@@ -751,7 +754,7 @@ export class Providers {
           this.admission.answered(ticket);
           if (base === p.broker?.value) {
             this.brokerAnswered(p, base);
-            if (this.outages.known(p.id)) this.opts.recover?.(timeoutGroup(p.id));
+            if (this.outages.known(p.id)) this.opts.recover?.(listingGroup(p.id, "timeout"));
             this.outages.answered(p.id);
           }
           req.onAnswer?.();

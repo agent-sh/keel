@@ -557,6 +557,58 @@ test("a listing timeout is recovered by its own provider, not another one", asyn
   }
 });
 
+test("credential repair recovers the exact provider's listing across old and new error records", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keel-listing-auth-"));
+  const store = new Store(dir);
+  const errors = new ErrorTracker(store, new Bus());
+  const accepted = new Set<string>();
+  const fake = (id: string): Provider => ({
+    id, family: "other", available: () => true, stream: async () => { throw new Error("unused"); },
+    async list() {
+      if (!accepted.has(id)) throw new ProviderError("auth", "Shared credential refused", 401);
+      return [{ model: "sample" }];
+    },
+  });
+  const providers = new Providers(dir, {
+    providers: [fake("test1"), fake("test2")],
+    capture: (source, error, ctx, at) => errors.capture(source, error, ctx, at),
+    recover: (group, legacyId) => errors.recoverGroup("provider", group, legacyId),
+  });
+  providers.catalog.load = async () => {};
+  try {
+    const capture = (message: string, provider: string, at = "listing", group?: string) =>
+      errors.capture("provider", new ProviderError("auth", message, 401), { at, provider }, { group });
+    const legacy = capture("Old refusal", "test1");
+    const seen = store.readError(legacy.id, true)!.read_ts;
+    const ambiguous = capture("Same old refusal", "test2");
+    capture("Same old refusal", "test1");
+    const turn = capture("Turn refused", "test1", "turn");
+    const otherGroup = capture("Other refusal", "test1", "listing", "unrelated group");
+    await providers.refresh();
+    const failures = errors.list().filter((e) => e.message === "Shared credential refused");
+    expect(failures).toHaveLength(2);
+    const rowFor = (id: string) => failures.find((e) => (e.context as { provider: string }).provider === id)!;
+    const first = rowFor("test1");
+    const second = rowFor("test2");
+    accepted.add("test1");
+    await providers.refresh("test1");
+    expect(errors.get(first.id)?.recovered_ts).toBeTruthy();
+    expect(errors.get(first.id)?.read_ts).toBeTruthy();
+    expect(errors.get(legacy.id)?.recovered_ts).toBeTruthy();
+    expect(errors.get(legacy.id)?.read_ts).toBe(seen);
+    for (const row of [second, ambiguous, turn, otherGroup]) expect(errors.get(row.id)?.recovered_ts).toBeUndefined();
+    accepted.delete("test1");
+    await providers.refresh("test1");
+    expect(errors.get(first.id)?.count).toBe(2);
+    expect(errors.get(first.id)?.recovered_ts).toBeUndefined();
+    expect(errors.get(first.id)?.read_ts).toBeUndefined();
+  } finally {
+    providers.shutdown();
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a waiting Bedrock turn follows its broker to a new loopback port", async () => {
   const { AnthropicProvider } = await import("./anthropic.ts");
   const dir = mkdtempSync(join(tmpdir(), "keel-broker-move-"));

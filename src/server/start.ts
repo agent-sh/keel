@@ -196,7 +196,7 @@ export async function startDaemon(opts: { stateDir?: string; bind: string; works
   startMark("log thread");
   const providers = new Providers(stateDir, {
     capture: (source, e, ctx, at) => errors.capture(source, e, ctx, at),
-    recover: (group) => errors.recoverGroup("provider", group),
+    recover: (group, legacyListingAuthFor) => errors.recoverGroup("provider", group, legacyListingAuthFor),
   });
   startMark("providers");
   const engine = new Engine(store, bus, providers, errors, join(stateDir, "spill"));

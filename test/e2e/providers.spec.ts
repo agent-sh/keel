@@ -173,6 +173,11 @@ key_cred = "unused-fallback"
       await expect(row.getByTestId("provider-problem")).toHaveCount(0);
       expect(other.listings.n).toBe(healthyListings);
       expect(target.listings.n).toBe(1);
+      const history = async () => (await (await request.get(`${daemon.url}/api/errors`)).json()).errors.find((e: any) => e.context?.provider === "refused" && e.context?.at === "listing");
+      const healed = await history();
+      console.log(`After credential repair: models=2, error recovered=${!!healed?.recovered_ts}, error read=${!!healed?.read_ts}.`);
+      expect(healed.recovered_ts).toBeGreaterThan(0);
+      expect(healed.read_ts).toBeGreaterThan(0);
       await shoot(page, "providers-07-recovered");
       // One endpoint uses its keyring fallback, the other its variable. Editing a label keeps both sources.
       for (const [id, active, variable, entry] of [["refused", "cred", "KEEL_TEST_UNSET_KEY", "listing-recovery"], ["healthy", "env", "KEEL_TEST_HEALTHY_KEY", "unused-fallback"]] as const) {
@@ -189,6 +194,10 @@ key_cred = "unused-fallback"
       }
       // The original failure still names the same provider after its label and credentials change.
       await page.getByTestId("errors-button").click();
+      await expect(failure).toHaveCount(0);
+      await errors.getByRole("tab", { name: /Recovered/ }).click();
+      await expect(failure.getByTestId("error-recovered")).toBeVisible();
+      await shoot(page, "providers-09-recovered-error");
       await failure.hover();
       await failure.getByTestId("failure-fix").click();
       await expect(errors).toHaveCount(0);
@@ -198,6 +207,7 @@ key_cred = "unused-fallback"
       // The recorded failure can also outlive an endpoint.
       expect((await request.delete(`${daemon.url}/api/providers/endpoints/refused`)).ok()).toBe(true);
       await page.goto(`${daemon.url}/?errors=1`);
+      await errors.getByRole("tab", { name: /Recovered/ }).click();
       await failure.hover();
       await failure.getByTestId("failure-fix").click();
       await expect(errors).toHaveCount(0);

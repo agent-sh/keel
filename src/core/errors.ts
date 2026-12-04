@@ -133,16 +133,27 @@ export class ErrorTracker {
 
   // A daemon-wide failure has no session site to heal. Its producer names
   // the exact group whose own retry has recovered.
-  recoverGroup(source: ErrorRecord["source"], group: string) {
+  recoverGroup(source: ErrorRecord["source"], group: string, legacyListingAuthFor?: string) {
     try {
-      const row = this.store.db.query<{ id: string }, [string]>(`SELECT e.id FROM errors e JOIN error_tally t ON t.error_id = e.id
-        WHERE e.fingerprint = ? AND e.session_id IS NULL AND t.open > 0`).get(`${source}\u0000${fingerprint(group)}`);
-      if (!row) return;
-      this.sites.healGroup(row.id);
-      const rec = this.get(row.id);
-      if (rec) {
-        if (!rec.read_ts) this.store.readError(rec.id, true);
-        this.bus.emit({ t: "error", error: this.get(rec.id)! });
+      const fp = `${source}\u0000${fingerprint(group)}`;
+      type Row = { id: string; read_ts: number | null };
+      const rows = this.store.db.query<Row, [string]>(`SELECT e.id, e.read_ts FROM errors e JOIN error_tally t ON t.error_id = e.id
+        WHERE e.fingerprint = ? AND e.session_id IS NULL AND t.open > 0`).all(fp);
+      // Older builds grouped listing refusals by message, possibly across providers or turns.
+      // A single occurrence with the exact capture context can still be attributed after upgrade.
+      if (source === "provider" && legacyListingAuthFor) {
+        const older = this.store.db.query<Row & { fingerprint: string; message: string }, [string, string]>(`SELECT e.id, e.read_ts, e.fingerprint, e.message
+          FROM errors e JOIN error_tally t ON t.error_id = e.id
+          WHERE e.source = 'provider' AND e.session_id IS NULL AND e.count = 1 AND t.open > 0 AND e.fingerprint != ?
+          AND json_extract(e.context, '$.at') = 'listing' AND json_extract(e.context, '$.failure') = 'auth'
+          AND json_extract(e.context, '$.provider') = ?`).all(fp, legacyListingAuthFor);
+        for (const row of older) if (row.fingerprint === `${source}\u0000${fingerprint(row.message)}`) rows.push(row);
+      }
+      for (const { id, read_ts } of rows) {
+        this.sites.healGroup(id);
+        if (read_ts === null) this.store.readError(id, true);
+        const rec = this.get(id);
+        if (rec) this.bus.emit({ t: "error", error: rec });
       }
     } catch (e) { console.error(`[errors] a healed failure was not marked: ${(e as Error).message}`); }
   }
