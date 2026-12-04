@@ -1298,6 +1298,7 @@ test("a program's calls stand under its line and mark it, after a reload too", a
   await page.reload();
   // (The first program is of the turn before this one: its run is one line now, opened here.)
   await expect(page.getByTestId("work-fold")).toHaveCount(1, { timeout: 30_000 });
+  await expect(page.getByTestId("work-fold")).toContainText("Ran code");
   await openFolds(page);
   await expect(second.getByTestId("code-call-count")).toHaveText("12 calls, 12 failed");
   await expect(second.getByTestId("code-peek").getByTestId("tool-call")).toHaveCount(3);

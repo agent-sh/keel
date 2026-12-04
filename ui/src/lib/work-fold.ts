@@ -9,7 +9,7 @@
 // caller says so), and one with a call that failed only once the owner moved
 // past it: what needs a look stays in view.
 import type { Family, Step } from "./work.ts";
-import { callState, callsOf } from "./work.ts";
+import { callState, callsOf, ranOf } from "./work.ts";
 import { isTerminalPoll, taskOutputOutcome, taskOutputTarget, toolKind } from "./tools.ts";
 
 const SAID: Record<Family, string> = {
@@ -40,6 +40,13 @@ export function foldWords(steps: Step[]): string {
   const seen: string[] = [];
   for (const s of steps) {
     let w = SAID[s.family];
+    if (s.family === "card") {
+      const call = callsOf(s)[0];
+      if (call?.use.name === "run_code") {
+        const state = callState(call.result, call.use.name);
+        w = ranOf(state, call.result) ? "ran code" : "requested code execution";
+      }
+    }
     if (s.family === "run") {
       const calls = callsOf(s);
       const only = calls.length === 1 ? calls[0] : undefined;
