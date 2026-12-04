@@ -4,7 +4,7 @@ import { darwinMarkName, darwinProcess } from "./darwin-jobs.ts";
 import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stopKind } from "../core/stops.ts";
-import { ackNotices, adoptJobs, adoptStats, awaited, cutCommand, drainNotices, endKey, hasNotice, jobEnded, findJob, jobsOf, procfs, running, startJob, stateIdFrom, stateIdOf, stopJob, takeUnread, toolEnv, waitJob, registerEnvDrop } from "./jobs.ts";
+import { ackNotices, adoptJobs, adoptStats, awaited, cutCommand, drainNotices, endKey, hasNotice, jobEnded, findJob, jobsOf, procfs, running, startJob, stateIdFrom, stateIdOf, stopJob, takeUnread, toolEnv, UNREAD_CAP, waitJob, registerEnvDrop } from "./jobs.ts";
 import { sandboxStatus } from "../safety/sandbox.ts";
 import { ownEnv } from "../../test/env.ts";
 
@@ -83,13 +83,18 @@ test("after a restart a job goes on from what the model read, its end is said on
 
 test("a read past the cap keeps the start and the end, and says what it left out", async () => {
   const root = mkdtempSync(join(RUN, "jobs-"));
-  const j = startJob({ sessionId: "s3", command: "printf FIRST-LINE; head -c 2000000 /dev/zero | tr '\\0' x; printf LAST-LINE", cwd: root, logDir: join(root, "jobs") });
+  // Both cuts land halfway through an emoji. The final, unfinished character is real input.
+  const half = UNREAD_CAP / 2;
+  const head = "FIRST-LINE".padEnd(half - 2, "x");
+  const middle = "🌊" + "z".repeat(10_000) + "🌊";
+  const tail = "LAST-LINE".padStart(half - 4, "y");
+  const data = Buffer.concat([Buffer.from(head + middle + tail), Buffer.from([0xf0, 0x9f])]);
+  writeFileSync(join(root, "reading.log"), data);
+  const j = startJob({ sessionId: "s3", command: "cat reading.log", cwd: root, logDir: join(root, "jobs") });
   expect(await waitJob(j, 4000)).toBe(true);
   const out = takeUnread(j);
-  expect(out.startsWith("FIRST-LINE")).toBe(true);
-  expect(out.endsWith("LAST-LINE")).toBe(true);
-  expect(out).toContain(`bytes not shown here; the whole output is in ${j.log}`);
-  expect(j.taken).toBe(2_000_019);
+  expect(out === `${head}\n[... ${Buffer.byteLength(middle)} bytes not shown here; the whole output is in ${j.log} ...]\n${tail}�`).toBe(true);
+  expect(j.taken).toBe(data.length);
 });
 
 // A job whose process has ended and stays as a zombie (its parent never reads its end) is over.

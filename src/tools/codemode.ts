@@ -19,6 +19,7 @@ import type { ToolResultBlock } from "../core/types.ts";
 import { stripSgr } from "../core/ansi.ts";
 import { logDir, shq } from "./shell.ts";
 import { codeJob, endCodeJob, sessionScope, sessionVars, toolEnv, UNREAD_CAP, type Job } from "./jobs.ts";
+import { incompleteUTF8 } from "../core/text.ts";
 import { OUTPUT_CAP, saveSpill, spill, spillEdges, spillPreview } from "./spill.ts";
 import { OUTPUT_EDGE, outputExcerpt } from "../core/shell-preview.ts";
 import { conceal } from "../core/conceal.ts";
@@ -211,17 +212,6 @@ function printedSince(frame: Printed | null, from: { printed: number; dropped: n
     printedTail = dropped ? Buffer.from(printedTail).subarray(-dropped).toString("utf8") : "";
   }
   return { printed: frame?.printed.slice(from.printed) ?? "", printedTail, dropped: dropped - Buffer.byteLength(printedTail) };
-}
-
-// Bytes of an unfinished UTF-8 character at the end of a retained prefix.
-function incompleteUTF8(b: Uint8Array) {
-  let i = b.length - 1;
-  while (i > 0 && i >= b.length - 3 && (b[i]! & 0xc0) === 0x80) i--;
-  const lead = b[i] ?? 0;
-  if (lead < 0xc2 || lead > 0xf4) return 0;
-  const available = b.length - i;
-  const width = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
-  return available < width ? available : 0;
 }
 
 // Drain the pipe even after the budget fills. Reserve the last 4 KiB for the

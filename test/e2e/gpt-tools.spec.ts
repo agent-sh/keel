@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext } from "./isolate.ts";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { daemon, exited, ROOT, sessionsFolder } from "./own-daemon.ts";
 import { ask, SCRIPTED, shoot } from "./shots.ts";
 
 const FIXTURE = `${import.meta.dirname}/fixtures/echo-mcp.ts`;
@@ -23,6 +24,58 @@ const workspace = (name: string) => {
 };
 const events = async (request: APIRequestContext, id: string) => (await (await request.get(`/api/sessions/${id}`)).json()).events as any[];
 const resultTexts = (e: any) => (e.data.results as any[]).map((r) => (typeof r.content === "string" ? r.content : (r.content ?? []).map((c: any) => c.text ?? "").join("\n")) as string);
+
+test("a shell delivers a split Unicode character once after a daemon restart", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "needs a scripted GPT model and a restartable scratch daemon");
+  test.setTimeout(60_000);
+  mkdirSync(ROOT, { recursive: true });
+  const state = mkdtempSync(join(ROOT, "shell-utf8-"));
+  const ws = sessionsFolder(state), release = join(ws, "release-reading");
+  let d = await daemon(state);
+  const shutdown = async () => {
+    const closed = exited(d.proc);
+    d.proc.kill("SIGTERM");
+    await closed;
+  };
+  try {
+    const { session } = await (await request.post(`${d.url}/api/sessions`, { data: { model: STAND_IN, workspace: ws, title: "Coastal reading" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    await request.put(d.url + base + "/permissions", { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`${d.url}/s/${session.id}`);
+    const send = async (words: string, call: unknown) => {
+      await page.getByTestId("composer").fill(ask(words, calls([call])));
+      await page.getByTestId("composer").press("Enter");
+    };
+    const cmd = "printf 'Reading: \\360\\237'; while [ ! -f release-reading ]; do sleep 0.1; done; printf '\\214\\212 arrived.\\n'";
+    await send("Start the coastal reading.", { name: "exec_command", input: { cmd, login: false, yield_time_ms: 1000 } });
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
+    const { jobs } = await (await request.get(d.url + base + "/jobs")).json();
+    const job = jobs.find((j: any) => j.command === cmd);
+    const side = job.log.replace(/\.log$/, ".json");
+    await shutdown();
+    const record = JSON.parse(readFileSync(side, "utf8"));
+    // Reopen a record an older daemon saved after reading the first two emoji bytes.
+    writeFileSync(side, JSON.stringify({ ...record, read_off: Buffer.byteLength("Reading: ") + 2 }));
+    d = await daemon(state);
+    await page.goto(`${d.url}/s/${session.id}`);
+    writeFileSync(release, "");
+    await send("Collect the rest of the reading.", { name: "write_stdin", input: { session_id: job.num, chars: "", yield_time_ms: 5000 } });
+    const outputs = async () => (await (await request.get(d.url + base)).json()).events.filter((e: any) => e.kind === "tool_result").flatMap(resultTexts) as string[];
+    await expect.poll(async () => (await outputs()).length).toBe(2);
+    const history = await outputs();
+    expect(history[0]).toContain("Output:\nReading: ");
+    expect(history[1]).toContain("Output:\n🌊 arrived.");
+    expect(history.join("")).not.toContain("�");
+    expect(record.read_off).toBe(Buffer.byteLength("Reading: "));
+    expect(readFileSync(job.log, "utf8")).toBe("Reading: 🌊 arrived.\n");
+    await expect(page.getByTestId("assistant-text").last()).toContainText("Output: 🌊 arrived.");
+    await shoot(page, "gpt-shell-recovered-reading");
+  } finally {
+    writeFileSync(release, "");
+    if (d.proc.exitCode === null && d.proc.signalCode === null) await shutdown();
+    rmSync(state, { recursive: true, force: true });
+  }
+});
 
 // Feature: GPT's own tools on the Responses wire. The model finds an MCP tool
 // with its client tool_search (the server's tools load as the namespace

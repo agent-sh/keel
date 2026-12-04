@@ -15,6 +15,7 @@ import * as fsp from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { conceal, concealDeep, secretPairs, streamConcealer } from "../core/conceal.ts";
+import { incompleteUTF8 } from "../core/text.ts";
 import { contains, realOf, xdgStateDir } from "../core/paths.ts";
 import { tempEnv } from "../core/temp.ts";
 import { readStat } from "../core/pid.ts";
@@ -102,7 +103,7 @@ export type Job = {
   boot?: string;         // its process's start time, read when it started (Linux)
   readOff: number;       // bytes of the log already handed to the model
   taken?: number;        // bytes the last read covered (more than it showed when it was cut)
-  decoder: TextDecoder;
+  resumeRead?: boolean;  // an older daemon may have recorded a cursor inside a UTF-8 character
   left?: number[];       // what a stop could not end of its group (it still runs)
   leftStart?: Map<number, string>;   // each one's start time, so a pid given to another process is not taken for it
   proc?: Subprocess<any, any, any>;   // absent for a job adopted after a restart
@@ -326,7 +327,7 @@ export function startJob(o: StartOpts): Job {
   // What is kept and shown is the command with placeholders: a value the
   // secret hook put in only reaches the process.
   const job = { id, num, sessionId: o.sessionId, command: conceal(o.command, o.sessionId), description: o.description && conceal(o.description, o.sessionId), cwd: o.cwd, pty: !!o.pty,
-    log, started, background: !!o.background, readOff: 0, decoder: new TextDecoder(), callId: o.callId, by: o.by, handle: o.handle, stops: o.stops, traceFile: o.traceFile, slot: o.slot, stateId,
+    log, started, background: !!o.background, readOff: 0, callId: o.callId, by: o.by, handle: o.handle, stops: o.stops, traceFile: o.traceFile, slot: o.slot, stateId,
     ...(o.wrap ? {} : { unconfined: true as const }) } as Job;
   const unit = `keel-job-${id}-${Math.random().toString(36).slice(2, 8)}.scope`;
   // The owner's own command is his whatever its session's turn: no need to ask whether one is attended.
@@ -406,7 +407,7 @@ export function codeJob(o: CodeJobOpts): Job {
   const log = join(o.logDir, `${id}.log`);
   writeFileSync(log, "");
   let settle!: () => void;
-  const job = { id, num, sessionId: o.sessionId, command: conceal(o.command, o.sessionId), cwd: o.cwd, pty: false, log, started: Date.now(), background: true, readOff: 0, decoder: new TextDecoder(),
+  const job = { id, num, sessionId: o.sessionId, command: conceal(o.command, o.sessionId), cwd: o.cwd, pty: false, log, started: Date.now(), background: true, readOff: 0,
     callId: o.callId, kind: "code", proc: o.proc, pid: o.proc.pid, stateId: stateIdOf(dirname(dirname(o.logDir))),
     ...(o.cgroup ? { cgroup: o.cgroup, contain: "cgroup" as const } : { contain: "group" as const }),
     exited: new Promise<void>((r) => (settle = r)) } as Job;
@@ -1276,7 +1277,7 @@ function* scanJobs(spillRoot: string, refused?: AdoptionRefusal): Generator<void
 // A job as its record names it, and one that ended as history (its log opens under its ID).
 function baseOf(m: Meta, dir: string) {
   return { id: m.id, num: m.num, sessionId: m.sessionId, command: m.command, description: m.description, cwd: m.cwd,
-    pty: !!m.pty, log: join(dir, `${m.id}.log`), started: m.started, background: m.background, pid: m.pid, boot: m.boot, readOff: m.read_off ?? 0, decoder: new TextDecoder(),
+    pty: !!m.pty, log: join(dir, `${m.id}.log`), started: m.started, background: m.background, pid: m.pid, boot: m.boot, readOff: m.read_off ?? 0, resumeRead: !!m.read_off,
     callId: m.call_id, by: m.by, handle: m.handle, released: m.released, killAt: typeof m.kill_at === "number" ? m.kill_at : undefined, traceFile: traceIn(dir, m.trace_file), cgroup: m.cgroup, contain: m.contain ?? "group", containWhy: m.contain_why, stateId: m.state_id, stateTaken: m.state_taken, kind: m.kind, oomCap: m.oom_cap };
 }
 const historyOf = (m: Meta, dir: string): Job => {
@@ -1511,22 +1512,40 @@ export async function waitJob(j: Job, ms: number, signal?: AbortSignal): Promise
 export function takeUnread(j: Job): string {
   const end = size(j.log);
   if (end <= j.readOff) { j.taken = 0; return ""; }
-  const from = j.readOff;
+  let from = j.readOff;
   const fd = openSync(j.log, "r");
-  const read = (at: number, n: number) => { const b = Buffer.alloc(n); readSync(fd, b, 0, n, at); return b; };
+  const read = (at: number, n: number) => {
+    const b = Buffer.allocUnsafe(n);
+    return b.subarray(0, readSync(fd, b, 0, n, at));
+  };
   try {
-    let text: string;
-    if (end - from <= UNREAD_CAP) text = j.decoder.decode(read(from, end - from), { stream: true });
-    else {
-      const half = UNREAD_CAP / 2;
-      const head = new TextDecoder().decode(read(from, half));
-      const tail = j.decoder.decode(read(end - half, half), { stream: true });
-      text = `${head}\n[... ${end - from - 2 * half} bytes not shown here; the whole output is in ${j.log} ...]\n${tail}`;
+    if (j.resumeRead) {
+      const back = Math.min(from, 3);
+      from -= incompleteUTF8(read(from - back, back));
     }
-    j.readOff = end;
-    j.taken = end - from;
-    if (!j.pty) patchMeta(j.log, { read_off: end });
-    return text;
+    const tailAt = end - from > UNREAD_CAP ? end - UNREAD_CAP / 2 : from;
+    const tail = read(tailAt, end - tailAt);
+    // Leave unfinished bytes in the file until the next poll, including across restarts.
+    const tailEnd = tail.length - (j.ended === undefined ? incompleteUTF8(tail) : 0);
+    const next = tailAt + tailEnd;
+    let text: string;
+    if (next - from <= UNREAD_CAP) {
+      // At the limit, those unfinished bytes can be the only ones that did not fit.
+      const all = tailAt === from ? tail : Buffer.concat([read(from, tailAt - from), tail]);
+      text = all.toString("utf8", 0, next - from);
+    } else {
+      const head = read(from, UNREAD_CAP / 2);
+      const headEnd = head.length - incompleteUTF8(head);
+      let skip = 0;
+      while (skip < Math.min(tailEnd, 3) && (tail[skip]! & 0xc0) === 0x80) skip++;
+      const omitted = tailAt + skip - from - headEnd;
+      text = `${head.toString("utf8", 0, headEnd)}\n[... ${omitted} bytes not shown here; the whole output is in ${j.log} ...]\n${tail.toString("utf8", skip, tailEnd)}`;
+    }
+    j.resumeRead = false;
+    j.taken = next - from;
+    if (next !== j.readOff && !j.pty) patchMeta(j.log, { read_off: next });
+    j.readOff = next;
+    return from === 0 && text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   } finally { closeSync(fd); }
 }
 

@@ -21,3 +21,19 @@ export function decodeText(b: Uint8Array, opts: { charset?: string; fatal?: bool
   const dec = new TextDecoder(encoding, { fatal: opts.fatal });
   return { text: dec.decode(b), encoding: dec.encoding, bom };
 }
+
+// How many trailing bytes could still become one UTF-8 character on the next write.
+// Invalid sequences are ready to decode as replacement characters immediately.
+export function incompleteUTF8(bytes: Uint8Array): number {
+  let at = bytes.length - 1;
+  while (at > 0 && at >= bytes.length - 3 && (bytes[at]! & 0xc0) === 0x80) at--;
+  const lead = bytes[at] ?? 0;
+  if (lead < 0xc2 || lead > 0xf4) return 0;
+  const available = bytes.length - at;
+  const width = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
+  if (available >= width) return 0;
+  const second = bytes[at + 1];
+  if (second !== undefined && ((lead === 0xe0 && second < 0xa0) || (lead === 0xed && second > 0x9f)
+    || (lead === 0xf0 && second < 0x90) || (lead === 0xf4 && second > 0x8f))) return 0;
+  return available;
+}
