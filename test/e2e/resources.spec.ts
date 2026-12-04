@@ -83,6 +83,13 @@ test("the daemon tile distinguishes physical footprint from resident bytes and a
   await expect(tile).toContainText("Daemon footprint");
   await expect(tile).toContainText("80 MB");
   await expect(tile).toContainText("peak 120 MB · 240 MB resident");
+  await page.setViewportSize({ width: 772, height: 781 });
+  const resident = tile.getByText("240 MB resident", { exact: true });
+  expect(await resident.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return new Set(Array.from(range.getClientRects(), (r) => r.top)).size;
+  })).toBe(1);
   daemon = { ...daemon, footprint: undefined };
   await page.reload();
   await expect(tile).toContainText("240 MB");

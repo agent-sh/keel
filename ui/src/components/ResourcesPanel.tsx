@@ -90,7 +90,7 @@ export function ResourcesPanel() {
   const hourly = d.growth.per_hour_bytes;
   const growth = hourly == null ? undefined : `${hourly >= 0 ? "+" : "−"}${fmtBytes(Math.abs(hourly))} an hour`;
   const daemonDetail = d.footprint
-    ? `peak ${fmtBytes(d.footprint.peak_bytes)} · ${fmtBytes(d.rss_bytes)} resident${growth ? ` (${growth})` : ""}`
+    ? <><span className="whitespace-nowrap">peak {fmtBytes(d.footprint.peak_bytes)}</span> · <span className="whitespace-nowrap">{fmtBytes(d.rss_bytes)} resident</span>{growth && ` (${growth})`}</>
     : growth ?? `peak ${fmtBytes(d.peak_rss_bytes)}`;
 
   const P: Record<string, Col> = { name: { head: "Process", grow: true }, kind: { head: "Kind", minor: true }, mem: { head: "Memory", end: true }, cpu: { head: "CPU", end: true }, time: { head: "CPU time", end: true, minor: true }, threads: { head: "Threads", end: true, minor: true } };
