@@ -291,7 +291,9 @@ test("Code Mode reports display and copy colored shell readings", async ({ page,
   test.skip(!(process.env.KEEL_TEST_MODEL ?? "scripted:stand-in").startsWith("scripted:"), "the stand-in returns known shell readings from a program");
   const workspace = test.info().outputPath("code-stations");
   mkdirSync(workspace, { recursive: true });
-  writeFileSync(join(workspace, "report.sh"), "printf '\\033[2;38;2;153;153;153;48;2;153;153;153mPressure stable\\033[0m\\nInternal diagnostic\\n'\n");
+  const pressure = "2;38;2;153;153;153;48;2;153;153;153";
+  const temperature = "1;38:2::220:160:4;48:2:0:10:20:0";
+  writeFileSync(join(workspace, "report.sh"), `printf '\\033[${pressure}mPressure stable\\033[0m\\n\\033[${temperature}mTemperature rising\\033[0m\\nInternal diagnostic\\n'\n`);
   const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Pressure readings" } })).json();
   const base = `/api/sessions/${session.id}`;
   try {
@@ -300,22 +302,27 @@ test("Code Mode reports display and copy colored shell readings", async ({ page,
     await page.goto(`/s/${session.id}`);
     const code = [
       'const readings = await tools.Bash({command: "sh report.sh"});',
-      'return readings.split("\\n")[0] + "\\nLiteral notation: \\\\x1b[32m";',
+      'return readings.split("\\n").slice(0, 2).join("\\n") + "\\nLiteral notation: \\\\x1b[32m";',
     ].join("\n");
     await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
     await page.getByTestId("composer").press("Enter");
     await expect(page.getByTestId("turn-end")).toHaveCount(1);
     const { events } = await (await request.get(base)).json();
-    const report = "Pressure stable\nLiteral notation: \\x1b[32m";
-    const raw = "\x1b[2;38;2;153;153;153;48;2;153;153;153mPressure stable\x1b[0m\nLiteral notation: \\x1b[32m";
+    const report = "Pressure stable\nTemperature rising\nLiteral notation: \\x1b[32m";
+    const raw = `\x1b[${pressure}mPressure stable\x1b[0m\n\x1b[${temperature}mTemperature rising\x1b[0m\nLiteral notation: \\x1b[32m`;
     expect(events.find((e: any) => e.kind === "tool_result").data.results[0].content).toBe(raw);
     expect(events.findLast((e: any) => e.kind === "assistant").data.blocks.find((b: any) => b.type === "text").text).toContain(raw);
-    expect(await page.getByTestId("assistant-text").last().innerText()).toContain(report.replace("\n", " "));
+    expect(await page.getByTestId("assistant-text").last().innerText()).toContain(report.replaceAll("\n", " "));
     const program = page.locator('[data-tool="run_code"]');
     const toggle = program.getByRole("button").first();
     if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
     const output = program.getByTestId("code-output");
     expect(await output.textContent()).toBe(report);
+    const alert = output.getByText("Temperature rising", { exact: true });
+    await expect(alert).toHaveCSS("color", "rgb(220, 160, 4)");
+    await expect(alert).toHaveCSS("background-color", "rgb(10, 20, 0)");
+    await expect(alert).toHaveCSS("text-decoration-line", "none");
+    await expect(alert).toHaveClass(/font-semibold/);
     const reading = output.getByText("Pressure stable", { exact: true });
     await page.emulateMedia({ contrast: "more" });
     await expect(page.locator("html[data-high-text-contrast]")).toHaveCount(1);

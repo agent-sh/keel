@@ -21,6 +21,22 @@ test("other escapes go, progress redraws keep their last frame", () => {
   expect(stripAnsiText("line\r\nnext")).toBe("line\nnext");
 });
 
+test("extended color fields stay inside their attribute", () => {
+  for (const mode of ["terminal", "report"] as const) {
+    for (const fg of ["38;2;220;160;4", "38:2::220:160:4", "38:2:0:220:160:4", "38:2:220:160:4", "38;2:220:160:4"]) {
+      expect(parseAnsi(`\x1b[1;${fg};48:2::10:20:0mGauge`, mode)).toEqual([
+        { text: "Gauge", bold: true, fg: "rgb(220, 160, 4)", bg: "rgb(10, 20, 0)" },
+      ]);
+    }
+    expect(parseAnsi("\x1b[38:5:1;4:3mA\x1b[4:0;58;2;4;2;0;38:2::999:1:3;0:2mB", mode)).toEqual([
+      { text: "A", fg: "var(--danger-ink)", underline: true },
+      { text: "B", fg: "var(--danger-ink)" },
+    ]);
+    expect(parseAnsi("\x1b[38;48:2::10:20:0mA", mode)).toEqual([{ text: "A", bg: "rgb(10, 20, 0)" }]);
+  }
+  expect(parseAnsi("\x1b[32mA\x1b[<0;2;4mB")).toEqual([{ text: "AB", fg: "var(--ok-ink)" }]);
+});
+
 test("a Code Mode report keeps carriage returns, other controls and literal escape notation", () => {
   const data = "first\rsecond\x1b[2K\n\\x1b[32m";
   const report = `\x1b[1m${data}\x1b[0m`;

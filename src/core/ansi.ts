@@ -23,11 +23,55 @@ function xterm(n: number, foreground: boolean): string | undefined {
 
 type Style = Omit<Seg, "text">;
 
-function apply(st: Style, params: number[]): Style {
-  const s = { ...st };
+function extendedColor(fields: string[], foreground: boolean): string | undefined {
+  const mode = Number(fields[0]);
+  if (mode === 5 && fields.length === 2) return xterm(Number(fields[1]), foreground);
+  // Colon RGB may reserve a color-space slot before the three channels.
+  if (mode !== 2 || (fields.length !== 4 && fields.length !== 5)) return;
+  const rgb = fields.slice(-3).map(Number);
+  if (rgb.every(v => Number.isInteger(v) && v >= 0 && v <= 255)) return `rgb(${rgb.join(", ")})`;
+}
+
+function apply(st: Style, sequence: string): Style {
+  let s = { ...st };
+  const params = sequence.split(";");
   for (let i = 0; i < params.length; i++) {
-    const p = params[i]!;
-    if (p === 0) { for (const k of Object.keys(s)) delete (s as any)[k]; }
+    const param = params[i]!;
+    const group = param.includes(":") ? param.split(":") : undefined;
+    const p = Number(group ? group[0] : param);
+    if (p === 38 || p === 48 || p === 58) {
+      let fields: string[];
+      if (group) fields = group.slice(1);
+      else {
+        const next = params[i + 1];
+        if (!next) continue;
+        if (next.includes(":")) {
+          fields = next.split(":");
+          const mode = Number(fields[0]);
+          if (mode !== 2 && mode !== 5) continue;
+          i++;
+        } else {
+          const mode = Number(next);
+          if (mode !== 2 && mode !== 5) continue;
+          const count = mode === 2 ? 4 : 2;
+          fields = params.slice(i + 1, i + 1 + count);
+          i += count;
+        }
+      }
+      // Keel draws underlines in the text color. Consume their color fields as a unit.
+      if (p === 58) continue;
+      const color = extendedColor(fields, p === 38);
+      if (color) s[p === 38 ? "fg" : "bg"] = color;
+      continue;
+    }
+    if (group) {
+      if (p === 4 && group.length === 2) {
+        const variant = Number(group[1]);
+        if (variant >= 0 && variant <= 5) s.underline = variant > 0;
+      }
+      continue;
+    }
+    if (p === 0) s = {};
     else if (p === 1) s.bold = true;
     else if (p === 2) s.dim = true;
     else if (p === 3) s.italic = true;
@@ -39,15 +83,6 @@ function apply(st: Style, params: number[]): Style {
     else if ((p >= 40 && p <= 47) || (p >= 100 && p <= 107)) s.bg = NAMED[p % 10];
     else if (p === 39) delete s.fg;
     else if (p === 49) delete s.bg;
-    else if (p === 38 || p === 48) {
-      const key = p === 38 ? "fg" : "bg";
-      if (params[i + 1] === 5) { const c = xterm(params[i + 2] ?? -1, key === "fg"); if (c) s[key] = c; i += 2; }
-      else if (params[i + 1] === 2) {
-        const [r, g, b] = [params[i + 2], params[i + 3], params[i + 4]];
-        if ([r, g, b].every((v) => v !== undefined && v >= 0 && v <= 255)) s[key] = `rgb(${r}, ${g}, ${b})`;
-        i += 4;
-      }
-    }
   }
   for (const k of Object.keys(s) as (keyof Style)[]) if (s[k] === false || s[k] === undefined) delete s[k];
   return s;
@@ -89,8 +124,8 @@ export function parseAnsi(input: string, mode: "terminal" | "report" = "terminal
     push(s.slice(at, m.index));
     at = m.index + m[0].length;
     if (m[2] !== "m") continue; // cursor moves, erases: dropped
-    const params = m[1] === "" ? [0] : m[1]!.split(/[;:]/).map((x) => (x === "" ? 0 : Number(x)));
-    st = apply(st, params);
+    if (/[<=>?]/.test(m[1]!)) continue; // private CSI, including mouse reports
+    st = apply(st, m[1]!);
   }
   push(s.slice(at));
   return out;

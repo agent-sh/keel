@@ -39,7 +39,7 @@ export function bounded(text: string, max = SHOWN, slack = max === SHOWN ? SLACK
   const gone = text.slice(0, at);
   SGR.lastIndex = 0;
   for (let m = SGR.exec(gone); m; m = SGR.exec(gone)) {
-    if (m[1] === "" || m[1]!.split(/[;:]/)[0] === "0" || m[1] === "0") carry = [];
+    if (/^0*(?:;|$)/.test(m[1]!)) carry = [];
     carry.push(m[0]);
     if (carry.length > 16) carry.shift();
   }

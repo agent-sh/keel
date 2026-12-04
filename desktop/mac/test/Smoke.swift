@@ -435,7 +435,8 @@ import WebKit
     _ = try await session.callAsyncJavaScript("""
       const code = `const nl = String.fromCharCode(10), esc = String.fromCharCode(27);
         console.log(Array(80).fill("Collecting readings.").join(nl));
-        return esc + "[1mSensor report" + esc + "[0m" + nl + esc + "[2;33mPressure warning" + esc + "[0m" + nl + Array(32).fill("Sensor ready.").join(nl);`;
+        return esc + "[1mSensor report" + esc + "[0m" + nl + esc + "[2;33mPressure warning" + esc + "[0m" + nl +
+          esc + "[1;38:2::220:160:4;48:2:0:10:20:0mTemperature rising" + esc + "[0m" + nl + Array(32).fill("Sensor ready.").join(nl);`;
       const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code', input:{code}}])})});
       if (!response.ok) throw Error(await response.text());
@@ -454,6 +455,17 @@ import WebKit
           })()
           """) as? Bool == true
     }
+    let temperatureOK = try await session.evaluateJavaScript("""
+      (() => {
+        const label = Array.from(document.querySelectorAll('[data-testid=code-output] .k-ansi')).find(el => el.textContent === 'Temperature rising');
+        if (!label) return false;
+        const style = getComputedStyle(label);
+        return style.getPropertyValue('--ansi-fg').trim() === 'rgb(220, 160, 4)' &&
+          style.getPropertyValue('--ansi-bg').trim() === 'rgb(10, 20, 0)' &&
+          style.textDecorationLine === 'none' && label.classList.contains('font-semibold');
+      })()
+      """) as? Bool
+    guard temperatureOK == true else { throw failure("The native report lost the temperature reading's color or weight") }
     let ratios = try await session.evaluateJavaScript("""
       (() => {
         const root = document.documentElement;

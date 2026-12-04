@@ -37,6 +37,8 @@ test("the colors in force at the cut lead what is kept", () => {
   expect(segs.at(-1)).toEqual({ text: "plain\n" });
   // Nothing set at the cut: nothing is added.
   expect(bounded("\x1b[32mok\x1b[0m\n" + "plain\n".repeat(3000), 5000).text.startsWith("plain\n")).toBe(true);
+  const grouped = "\x1b[38:2::220:160:4m\x1b[0:2mheading\n" + "reading\n".repeat(3000);
+  expect(parseAnsi(bounded(grouped, 5000).text)[0]!.fg).toBe("rgb(220, 160, 4)");
 });
 
 test("one long line is cut between characters and outside escape sequences", () => {
