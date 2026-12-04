@@ -12,7 +12,7 @@
 import { ChevronDown, ChevronUp, LoaderCircle, Search, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import type { StoredEvent } from "../../../src/core/types.ts";
-import { findKey, fold, placeAgain, placesOf, rangesOf, tally, unitsOf, type Outside, type Place } from "../lib/find.ts";
+import { findKey, fold, placeAgain, placeAt, placesOf, rangesOf, selectedRange, tally, unitsOf, type Outside, type Place } from "../lib/find.ts";
 import { paneHasFindKeys } from "../lib/find-ask.ts";
 import { composing, isMac } from "../lib/keys.ts";
 import { api, reportError } from "../lib/store.ts";
@@ -132,7 +132,7 @@ export type FindProps = {
   // A view that draws a place by itself (the Conversation lens opens the stretch that holds it):
   // called in place of the search hit's way, and `stands` says where a place stands in it.
   reach?: (p: Place) => void;
-  stands?: (p: Place) => Element | null;
+  stands?: (p: Pick<Place, "ev" | "seq">) => Element | null;
   // Places before this seq are not in the view (the lens reaches back a few days): not counted.
   from?: number;
 };
@@ -170,14 +170,13 @@ export function FindBar({ sessionId, events, head, before, after, whole, content
 
   const units = useMemo(() => unitsOf(events), [events]);
   const list = useMemo(() => {
-    if (!needle) return [];
     const out = theirs?.places ?? [];
     return placesOf(units, from === undefined ? out : out.filter((o) => o.seq >= from), needle, events[0]?.seq ?? 0);
   }, [units, theirs, needle, events, from]);
   // The current place, kept by what it is: the list changes under it as parts are read.
   const [cur, setCur] = useState<Place | null>(null);
   const at = cur ? placeAgain(list, cur) : -1;
-  const now = at >= 0 ? list[at]! : null;
+  const now = placeAt(list, at);
   const ev = now?.ev, call = now?.call;
   useLayoutEffect(() => {
     if (!ev || !pinMatch) return;
@@ -193,7 +192,7 @@ export function FindBar({ sessionId, events, head, before, after, whole, content
     const t = textOf(els);
     // Build a DOM Range only for the selected occurrence. If the rendered
     // text contains fewer matches than the stored text, keep the last one.
-    const offsets = rangesOf(t.text, needle, p.k + 1).at(-1);
+    const offsets = selectedRange(t.text, needle, p.k);
     const r = offsets ? rangeAt(t, ...offsets) : null;
     mark(NOW, r ? [r] : []);
     return r ?? els[0]!.ownerDocument.createRange();
@@ -253,24 +252,32 @@ export function FindBar({ sessionId, events, head, before, after, whole, content
 
   // A new text: the first place at or under the top of the view that the page holds, else the last one above it.
   useEffect(() => {
-    if (!needle || !list.length) { reach.current++; setCur(null); return; }
-    const same = cur ? list[placeAgain(list, cur)] : undefined;
-    if (same && same.key === cur?.key) {
+    if (!needle || !list.total) { reach.current++; setCur(null); return; }
+    if (now && now.key === cur?.key) {
       // A changed query can still match this call, on a different line of it.
-      setCur(same);
-      go(same);
+      setCur(now);
+      go(now);
       return;
     }
     const c = content.current;
     const top = c?.closest(".k-reading")?.getBoundingClientRect().top ?? 0;
     // (Where a place stands: its row, drawn or held as a light box; a row not on the page yet is above the view.)
-    const stands = (p: Place) => (standsIn ? standsIn(p) : c?.querySelector(`[data-event-id="${CSS.escape(p.ev)}"], [data-events~="${CSS.escape(p.ev)}"]`));
-    const first = list.find((p) => { const el = (p.held || !!standsIn) && stands(p); return !!el && el.getClientRects().length > 0 && el.getBoundingClientRect().bottom > top; });
+    const stands = (p: Pick<Place, "ev" | "seq">) => (standsIn ? standsIn(p) : c?.querySelector(`[data-event-id="${CSS.escape(p.ev)}"], [data-events~="${CSS.escape(p.ev)}"]`));
+    let index = -1;
+    for (const group of list.groups) {
+      if (!group.held && !standsIn) continue;
+      const el = stands(group);
+      if (el && el.getClientRects().length > 0 && el.getBoundingClientRect().bottom > top) {
+        index = group.start;
+        break;
+      }
+      index = group.start + group.count - 1;
+    }
     // None under it (a reader at the end): the nearest above, the newest the page holds.
-    const pick = first ?? list.findLast((p) => p.held || !!standsIn) ?? null;
+    const pick = placeAt(list, index);
     setCur(pick);
     if (pick) go(pick);
-  }, [needle, list.length > 0]);
+  }, [needle, list.total > 0]);
 
   // Every match drawn in and near the view is marked, again when the view moves or the transcript
   // changes (a row drawn, a step opened). Only the rows within a view's height of it are read: a long
@@ -299,18 +306,17 @@ export function FindBar({ sessionId, events, head, before, after, whole, content
   useEffect(() => () => { reach.current++; mark(ALL, []); mark(NOW, []); }, []);
 
   const step = (dir: 1 | -1) => {
-    if (!list.length) return;
-    const i = at < 0 ? (dir > 0 ? 0 : list.length - 1) : (at + dir + list.length) % list.length;
-    const p = list[i]!;
+    if (!list.total) return;
+    const i = at < 0 ? (dir > 0 ? 0 : list.total - 1) : (at + dir + list.total) % list.total;
+    const p = placeAt(list, i)!;
     setCur(p);
     go(p);
   };
   const close = () => { reach.current++; onClose(); };
   useFindOn(step, input);
 
-  const total = list.length;
+  const { total, notHeld } = list;
   const more = !!theirs?.more;
-  const notHeld = list.filter((p) => !p.held).length;
   const says = !needle ? "" : searching && !total ? "Searching" : at < 0 && total ? `${total}${more ? "+" : ""} ${total === 1 ? "match" : "matches"}` : tally(at, total, more);
   const room = useRoom(content);
   return (

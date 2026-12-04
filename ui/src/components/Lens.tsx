@@ -286,7 +286,7 @@ export function Lens({ sessionId }: { sessionId: string }) {
     setReveal(run ? { key: keyOf(run), seq: p.seq } : null);
     setUI({ focusCall: p.call ? { session: sessionId, id: p.call, byFind: true } : null });
   };
-  const stands = (p: Place) => {
+  const stands = (p: Pick<Place, "ev" | "seq">) => {
     const run = runAt(p.seq);
     return content.current?.querySelector(`[data-lens-key="${CSS.escape(run ? keyOf(run) : p.ev)}"]`) ?? null;
   };

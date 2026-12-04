@@ -1824,7 +1824,9 @@ test("Find visits each occurrence in the program source and return value", async
       "const archiveGauge = [",
       ...Array.from({ length: 52 }, (_, i) => `  "Station ${i + 1} checked.",`),
       "];",
-      'return archiveGauge.join("\\n") + "\\n" + ["archive", "Gauge"].join("");',
+      'const mark = String.fromCharCode(35);',
+      'const grid = Array.from({ length: 80 }, (_, row) => `Lane ${row + 1}  ${mark.repeat(40)}`).join("\\n");',
+      'return archiveGauge.join("\\n") + "\\n" + ["archive", "Gauge"].join("") + "\\n" + grid;',
     ].join("\n");
     // JSON escapes the identifier in the scripted prompt. The executed source
     // has it literally, and the report returns it past the assistant's excerpt.
@@ -1863,6 +1865,19 @@ test("Find visits each occurrence in the program source and return value", async
     await find.fill("const archiveGauge");
     await expect(count).toHaveText("1 of 1");
     await expect.poll(location).toMatchObject({ block: "code-source", text: "const archiveGauge", visible: true });
+    // More cells than the viewport's highlight limit. Going back from the first
+    // still finds and scrolls to the last cell, and Enter wraps to the first.
+    await find.fill("#");
+    await expect(count).toHaveText("1 of 3200");
+    const gridText = await program.getByTestId("code-output").textContent();
+    await expect.poll(location).toMatchObject({ block: "code-output", offset: gridText!.indexOf("#"), visible: true });
+    await find.press("Shift+Enter");
+    await expect(count).toHaveText("3200 of 3200");
+    await expect.poll(location).toMatchObject({ block: "code-output", offset: gridText!.lastIndexOf("#"), visible: true });
+    await shoot(page, "find-last-survey-cell");
+    await find.press("Enter");
+    await expect(count).toHaveText("1 of 3200");
+    await expect.poll(location).toMatchObject({ block: "code-output", offset: gridText!.indexOf("#"), visible: true });
     await expect(find).toBeFocused();
     await find.press("Escape");
     await expect(find).toHaveCount(0);

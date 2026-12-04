@@ -32,19 +32,36 @@ export function foldMap(s: string): { text: string; at: number[] } {
   return { text, at };
 }
 
-// Where the needle (folded) stands in a text: ranges of the text, one after the other.
+// ASCII folds letter for letter. Only other text needs a map back to its original offsets.
+function searchable(s: string) {
+  return /^[\x00-\x7f]*$/.test(s) ? { text: s.toLowerCase(), at: null } : foldMap(s);
+}
+
 export function rangesOf(s: string, needle: string, limit = Infinity): [number, number][] {
   if (!needle || limit <= 0) return [];
   const out: [number, number][] = [];
-  // (Plain ASCII folds to itself, letter for letter: no map to make.)
-  const map = /^[\x00-\x7f]*$/.test(s) ? null : foldMap(s);
-  const text = map?.text ?? s.toLowerCase();
+  const { text, at } = searchable(s);
   for (let start = text.indexOf(needle); start >= 0; start = text.indexOf(needle, start + needle.length)) {
     const end = start + needle.length;
-    out.push(map ? [map.at[start]!, map.at[end]!] : [start, end]);
+    out.push(at ? [at[start]!, at[end]!] : [start, end]);
     if (out.length >= limit) break;
   }
   return out;
+}
+
+// The selected occurrence only. A card may draw a clipped result, so land on its last match if needed.
+export function selectedRange(s: string, needle: string, k: number): [number, number] | null {
+  if (!needle || k < 0) return null;
+  const { text, at } = searchable(s);
+  let start = text.indexOf(needle);
+  if (start < 0) return null;
+  for (let i = 0; i < k; i++) {
+    const next = text.indexOf(needle, start + needle.length);
+    if (next < 0) break;
+    start = next;
+  }
+  const end = start + needle.length;
+  return at ? [at[start]!, at[end]!] : [start, end];
 }
 
 export function count(hay: string, needle: string): number {
@@ -107,50 +124,69 @@ export function unitsOf(events: readonly StoredEvent[]): Unit[] {
 export type Place = { key: string; ev: string; call?: string; seq: number; k: number; held: boolean };
 // What the daemon found outside the part the page holds.
 export type Outside = { event: string; seq: number; call?: string; count: number };
+type MatchGroup = Omit<Place, "k"> & { start: number; count: number };
+type Places = { groups: MatchGroup[]; total: number; notHeld: number };
 
-// Every match, in the branch's order: the daemon's places before the part held,
-// the part's own, the daemon's after it. A unit both name (the part grew
-// meanwhile) is the page's. `first`: the seq of the first event the page holds.
-export function placesOf(units: readonly Unit[], outside: readonly Outside[], needle: string, first: number): Place[] {
-  const held: Place[] = [];
+// Keep one contiguous range of match numbers per unit, even for thousands of hits in one output.
+// The daemon's earlier units come first, then the page's, then the daemon's later units.
+export function placesOf(units: readonly Unit[], outside: readonly Outside[], needle: string, first: number): Places {
+  if (!needle) return { groups: [], total: 0, notHeld: 0 };
+  const held: MatchGroup[] = [];
   const keys = new Set<string>();
   for (const u of units) {
     const n = count(fold(u.text), needle);
     if (!n) continue;
     keys.add(u.key);
-    for (let k = 0; k < n; k++) held.push({ key: u.key, ev: u.ev, call: u.call, seq: u.seq, k, held: true });
+    held.push({ key: u.key, ev: u.ev, call: u.call, seq: u.seq, held: true, start: 0, count: n });
   }
-  const before: Place[] = [], after: Place[] = [];
-  // (A call's output adds to the count of the call the daemon named before it.)
-  const outs = new Map<string, number>();
-  const order: Outside[] = [];
+  const before: MatchGroup[] = [], after: MatchGroup[] = [];
+  const remote = new Map<string, MatchGroup>();
+  let notHeld = 0;
   for (const o of outside) {
     const key = o.call ? `call:${o.call}` : o.event;
-    if (keys.has(key)) continue;
-    if (outs.has(key)) { outs.set(key, outs.get(key)! + o.count); continue; }
-    outs.set(key, o.count);
-    order.push(o);
+    if (keys.has(key) || o.count <= 0) continue;
+    notHeld += o.count;
+    const existing = remote.get(key);
+    if (existing) {
+      existing.count += o.count; // The daemon found both the input and the return of this call.
+      continue;
+    }
+    const group = { key, ev: o.event, call: o.call, seq: o.seq, held: false, start: 0, count: o.count };
+    remote.set(key, group);
+    (o.seq < first ? before : after).push(group);
   }
-  for (const o of order) {
-    const key = o.call ? `call:${o.call}` : o.event;
-    const list = o.seq < first ? before : after;
-    for (let k = 0; k < outs.get(key)!; k++) list.push({ key, ev: o.event, call: o.call, seq: o.seq, k, held: false });
+  const groups = [...before, ...held, ...after];
+  let total = 0;
+  for (const group of groups) {
+    group.start = total;
+    total += group.count;
   }
-  return [...before, ...held, ...after];
+  return { groups, total, notHeld };
+}
+
+export function placeAt(list: Places, index: number): Place | null {
+  if (index < 0 || index >= list.total) return null;
+  let lo = 0, hi = list.groups.length - 1;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi + 1) / 2);
+    if (list.groups[mid]!.start <= index) lo = mid;
+    else hi = mid - 1;
+  }
+  const { key, ev, call, seq, held, start } = list.groups[lo]!;
+  return { key, ev, call, seq, held, k: index - start };
 }
 
 // Where the place that was current stands in a new list (the part grew, the
 // text arrived): the same unit and match, else the nearest of the same unit.
-export function placeAgain(list: readonly Place[], was: Place | null): number {
-  if (!was || !list.length) return list.length ? 0 : -1;
-  let best = -1;
-  for (let i = 0; i < list.length; i++) {
-    const p = list[i]!;
-    if (p.key !== was.key) continue;
-    if (p.k === was.k) return i;
-    if (best < 0 || Math.abs(p.k - was.k) < Math.abs(list[best]!.k - was.k)) best = i;
+export function placeAgain(list: Places, was: Place | null): number {
+  if (!was || !list.total) return list.total ? 0 : -1;
+  let nearest: MatchGroup | undefined;
+  for (const group of list.groups) {
+    if (group.key !== was.key) continue;
+    if (was.k < group.count) return group.start + was.k;
+    if (!nearest || group.count > nearest.count) nearest = group;
   }
-  return best >= 0 ? best : 0;
+  return nearest ? nearest.start + nearest.count - 1 : 0;
 }
 
 // What the bar says of the matches: "3 of 12", "No matches", "12+" when the daemon stopped reading.
