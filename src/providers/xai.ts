@@ -72,6 +72,7 @@ export class XaiProvider implements Provider {
   readonly broker = new BrokerAddress("KEEL_XAI_PLAN_BASE_URL", process.env.KEEL_XAI_PLAN_BASE_URL);
   readonly label = "Grok plan";
   readonly wire = "openai_responses" as const;
+  readonly responsesDialect = "xai" as const;
   readonly family = "grok" as const;
   private refreshing: Promise<Grant> | null = null;
   private signIn: SignIn = { state: "idle" };
@@ -344,7 +345,7 @@ export class XaiProvider implements Provider {
   async stream(req: ProviderRequest, onDelta: (d: Delta) => void) {
     let g = await this.fresh();
     const ctx = ctxFor(this.id, req, req.efforts ?? []);
-    const run = (gr: Grant) => runEvents(responsesWire("xai"), req, ctx, onDelta, httpEvents({
+    const run = (gr: Grant) => runEvents(responsesWire(this.responsesDialect), req, ctx, onDelta, httpEvents({
       label: this.label, url: `${this.base(gr)}/responses`, headers: this.headers(gr, req.model, req.sessionKey), secrets: [gr.access_token],
       onAuthFailure: async () => {
         g = await this.fresh(true);

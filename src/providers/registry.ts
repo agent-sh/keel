@@ -728,6 +728,7 @@ export class Providers {
       id: p.id,
       family: info.family,
       wire: p.wireOf?.(info.model) ?? p.wire,
+      responsesDialect: p.responsesDialect,
       caching: p.caching,
       label: p.label,
       available: () => p.available(),

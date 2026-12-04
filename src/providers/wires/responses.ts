@@ -81,8 +81,10 @@ export const FUNCTION_NAME = /^[a-zA-Z0-9_-]{1,128}$/;
 
 // Freeform tools (a grammar, raw text in and out: apply_patch, exec) go as
 // OpenAI custom tools, as Codex sends them; xAI gets the JSON form.
-const customOf = (req: ProviderRequest, d: ResponsesDialect) =>
-  new Set(d === "xai" ? [] : req.tools.filter((t) => t.freeform).map((t) => t.name));
+type ResponseTool = ProviderRequest["tools"][number];
+const grammarOf = (t: ResponseTool, dialect: ResponsesDialect) => dialect === "xai" ? undefined : t.freeform;
+const customOf = (req: ProviderRequest, dialect: ResponsesDialect) =>
+  new Set(req.tools.filter((t) => grammarOf(t, dialect)).map((t) => t.name));
 const rawInput = (input: unknown) => (typeof input === "string" ? input : typeof (input as any)?.input === "string" ? (input as any).input : undefined);
 
 // Deferred tools (src/tools/defer.ts): the request declares the client
@@ -110,6 +112,19 @@ const memberOf = (name: string, namespace?: string) => namespace ? name.slice(na
 const calledName = (it: { name?: string; namespace?: string }) =>
   it.namespace && it.namespace !== it.name ? `${it.namespace}__${it.name}` : String(it.name ?? "");
 
+// The definition carried at a reference inside tool_search_output, possibly inside a namespace.
+export function responsesLoadedFunction(t: ResponseTool) {
+  return { type: "function", name: memberOf(t.name, namespaceOf(t)), description: t.description, strict: false, defer_loading: true, parameters: t.input_schema };
+}
+
+// The definition carried in the request's top-level tools array. The context estimate sizes this same object.
+export function responsesToolDefinition(t: ResponseTool, dialect: ResponsesDialect) {
+  if (t.search) return { type: "tool_search", execution: "client", description: t.description, parameters: t.input_schema };
+  const grammar = grammarOf(t, dialect);
+  if (grammar) return { type: "custom", name: t.name, description: t.description, format: { type: "grammar", syntax: grammar.syntax, definition: grammar.definition } };
+  return { type: "function", name: wireName(dialect, t.name), description: t.description, parameters: dialect === "xai" ? xaiSchema(t.input_schema) : t.input_schema, strict: false };
+}
+
 function loaded(req: ProviderRequest, names: string[]): any[] {
   const out: any[] = [];
   const spaces = new Map<string, any>();
@@ -117,7 +132,7 @@ function loaded(req: ProviderRequest, names: string[]): any[] {
     const t = req.tools.find((x) => x.name === n && x.defer);
     if (!t) continue;
     const namespace = namespaceOf(t);
-    const fn = { type: "function", name: memberOf(t.name, namespace), description: t.description, strict: false, defer_loading: true, parameters: t.input_schema };
+    const fn = responsesLoadedFunction(t);
     if (!namespace) { out.push(fn); continue; }
     let ns = spaces.get(namespace);
     if (!ns) { ns = { type: "namespace", name: namespace, description: `Tools in the ${namespace} namespace.`, tools: [] }; spaces.set(namespace, ns); out.push(ns); }
@@ -175,17 +190,7 @@ export function responsesBody(req: ProviderRequest, ctx: WireCtx, dialect: Respo
     flush();
     if (tail) input.push({ type: "message", role: "developer", content: m.content.slice(-tail).map((b) => ({ type: "input_text", text: (b as { text: string }).text })) });
   }
-  const tools = req.tools.filter((t) => !(search && t.defer)).map((t) => t.search
-    ? { type: "tool_search", execution: "client", description: t.description, parameters: t.input_schema }
-    : custom.has(t.name)
-    ? { type: "custom", name: t.name, description: t.description, format: { type: "grammar", syntax: t.freeform!.syntax, definition: t.freeform!.definition } }
-    : {
-      type: "function",
-      name: wireName(dialect, t.name),
-      description: t.description,
-      parameters: dialect === "xai" ? xaiSchema(t.input_schema) : t.input_schema,
-      strict: false,
-    });
+  const tools = req.tools.filter((t) => !(search && t.defer)).map((t) => responsesToolDefinition(t, dialect));
   const system = systemPrefix ? `${systemPrefix}\n\n${req.system}` : req.system;
   // The same bytes on every step: a WebSocket continuation finds it in the
   // input the server holds and sends only the new items.

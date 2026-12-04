@@ -235,6 +235,8 @@ export interface Provider {
   readonly broker?: import("./broker-address.ts").BrokerAddress;
   readonly label?: string;
   readonly wire?: Wire;
+  // A Responses route whose tool declarations differ from the standard Responses form.
+  readonly responsesDialect?: import("./wires/responses.ts").ResponsesDialect;
   // How the provider keeps a prompt's cache, when it says so itself (else its
   // wire's documented behaviour, src/engine/cache-plans.ts): for how long a
   // request's prefix is kept for sure, and whether a read refreshes that.

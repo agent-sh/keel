@@ -1,10 +1,63 @@
 import { expect, test } from "./isolate.ts";
 import { mkdirSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { boxTools, SCRIPTED, shoot } from "./shots.ts";
 
 const FIXTURE = `${import.meta.dirname}/fixtures/bulk-mcp.ts`;
 const STAND_IN = "scripted:claude-stand-in";
+
+test("the fresh GPT context meter sizes the tool definitions received by a Responses endpoint", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "needs the isolated test daemon for a temporary local provider");
+  const provider = "context-wire";
+  const model = "gpt-context-test";
+  let sent: { name?: string; type: string; format?: { type: string; definition: string } }[] = [];
+  const server = createServer(async (req, res) => {
+    if (req.url === "/v1/models") {
+      res.setHeader("content-type", "application/json");
+      return res.end(JSON.stringify({ data: [{ id: model, object: "model" }] }));
+    }
+    if (req.url !== "/v1/responses") { res.writeHead(404); return res.end(); }
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { tools } = JSON.parse(body);
+    if (tools?.length) sent = tools;
+    res.setHeader("content-type", "text/event-stream");
+    const item = { type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Ready." }] };
+    const response = { id: "r1", output: [item], usage: { input_tokens: 100, output_tokens: 2 } };
+    res.write(`data: ${JSON.stringify({ type: "response.output_item.done", output_index: 0, item })}\n\n`);
+    res.end(`data: ${JSON.stringify({ type: "response.completed", response })}\n\n`);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const endpoint = `/api/providers/endpoints/${provider}`;
+  let id: string | undefined;
+  try {
+    const base_url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    expect((await request.put(endpoint, { data: { config: { id: provider, label: "Context test", base_url, wire: "openai_responses", auth: "none" } } })).ok()).toBe(true);
+    const made = await request.post("/api/sessions", { data: { model: `${provider}:${model}`, title: "Patch review" } });
+    expect(made.ok()).toBe(true);
+    id = (await made.json()).session.id;
+    const before = await (await request.get(`/api/sessions/${id}/context`)).json();
+    expect(before.parts.measured).toBe(false);
+    await page.goto(`/s/${id}`);
+    await (await boxTools(page)).getByTestId("context-meter").click();
+    await expect(page.getByTestId("context-summary")).toHaveAttribute("title", `About ${before.parts.total_tokens.toLocaleString()} tokens`);
+    await shoot(page, "context-gpt-grammar");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("composer").fill("Say when you are ready.");
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Ready.", { exact: true }).first()).toBeVisible();
+    const patch = sent.find((t) => t.name === "apply_patch");
+    expect(patch).toMatchObject({ type: "custom", format: { type: "grammar", definition: expect.stringContaining("begin_patch") } });
+    const bytes = sent.reduce((n, t) => n + Buffer.byteLength(JSON.stringify(t)), 0);
+    expect(before.parts.tools.tokens).toBe(Math.round(bytes / before.bytes_per_token));
+  } finally {
+    if (id) await request.delete(`/api/sessions/${id}`);
+    await request.delete(endpoint);
+    server.close();
+  }
+});
 
 test("the meter and its breakdown count a cleared tool result before another reply arrives", async ({ page, request }) => {
   test.skip(!SCRIPTED, "needs the scripted provider");

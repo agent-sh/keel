@@ -30,6 +30,7 @@ import { testBuild } from "../core/build.ts";
 import { BuildPins, coldReason, pinAged } from "./build-pin.ts";
 import { SCHEMA_RESENDS, ToolFit, targetOf, wireOf as fitWireOf } from "./tool-fit.ts";
 import { fitTools } from "../providers/wires/schema-fit.ts";
+import { responsesLoadedFunction, responsesToolDefinition } from "../providers/wires/responses.ts";
 import type { AssistantBlock, ErrorRecord, Message, QueueItem, Session, StoredEvent, ToolResultBlock, ToolUseBlock, TurnStatus, Usage, UserBlock } from "../core/types.ts";
 import { addUsage, emptyUsage } from "../core/types.ts";
 import type { Providers } from "../providers/registry.ts";
@@ -713,7 +714,12 @@ function gainedBytes(base: readonly Message[], built: readonly Message[], model:
 
 // Bytes of the tool definitions a request carries in its prompt: a deferred
 // tool is not in the prompt until a call loads it.
-const toolsBytes = (tools: Pick<Tool, "name" | "description" | "input_schema" | "defer">[]) => utf8Bytes(JSON.stringify((tools ?? []).filter((t) => !t.defer).map((t) => [t.name, t.description, t.input_schema])));
+function toolDefinition(tool: ProviderRequest["tools"][number], provider: Provider) {
+  if (provider.wire === "openai_responses") return tool.defer ? responsesLoadedFunction(tool) : responsesToolDefinition(tool, provider.responsesDialect ?? "openai");
+  return [tool.name, tool.description, tool.input_schema];
+}
+const toolsBytes = (tools: ProviderRequest["tools"], provider: Provider) =>
+  utf8Bytes(JSON.stringify(tools.filter((t) => !t.defer).map((t) => toolDefinition(t, provider))));
 
 // A request counted over the model's window is not sent. `unsent` tells it
 // from a provider's refusal: nothing was learned about the model's count.
@@ -2273,9 +2279,9 @@ export class Engine {
       groups.set(key, g);
       return g;
     };
-    const carry = (g: ToolGroup, tool: Pick<Tool, "name" | "description" | "input_schema">) => {
+    const carry = (g: ToolGroup, tool: ProviderRequest["tools"][number]) => {
       g.carried++;
-      g.bytes += utf8Bytes(JSON.stringify([tool.name, tool.description, tool.input_schema]));
+      g.bytes += utf8Bytes(JSON.stringify(toolDefinition(tool, r.provider)));
     };
     const names = new Set<string>();
     for (const t of list) {
@@ -2820,7 +2826,7 @@ export class Engine {
   // resolved for this model) is counted against the model's window from it,
   // and one over the window is refused here instead of sent.
   private async call(id: string, st: Step, messages: Message[], signal: AbortSignal, partial: Streamed, session: Session, quiet = false, purpose: ProviderRequest["purpose"] = quiet ? "side" : "turn", fit?: Fit): Promise<ProviderResult> {
-    const counted = fit ? { messages: fit.base ?? messages, tools: toolsBytes(st.tools) } : undefined;
+    const counted = fit ? { messages: fit.base ?? messages, tools: toolsBytes(st.tools, st.provider) } : undefined;
     // A call to a provider the session's folder does not allow is never sent (src/safety/content-routes.ts).
     // A turn's, a summary's and a warm read's refusal is told by what fails on it; the rest are told here.
     const cross = crossing(this.store, id, purpose ?? "turn", st.info.id, st.provider.id);
@@ -2902,7 +2908,7 @@ export class Engine {
     // The caller's count plus what the request gained since, at the model's bytes a token.
     const fits = () => {
       if (!fit || !counted) return;
-      const gained = gainedBytes(counted.messages, req.messages, st.info.id) + toolsBytes(req.tools) - counted.tools;
+      const gained = gainedBytes(counted.messages, req.messages, st.info.id) + toolsBytes(req.tools, st.provider) - counted.tools;
       const tokens = fit.tokens + Math.round(gained / bytesPerToken(st.info.id));
       const held = fit.least === undefined ? tokens : fit.least + Math.round(gained / RATIO_MAX);
       if (held >= st.info.context) throw overWindow(st.info, tokens);
@@ -4950,7 +4956,7 @@ export class Engine {
   // Bytes of what every request carries before the conversation and the
   // provider counts: a deferred tool is not in the prompt until a call loads it.
   private prefixBytes(st: Step): number {
-    return utf8Bytes(st.system ?? "") + toolsBytes(st.tools);
+    return utf8Bytes(st.system ?? "") + toolsBytes(st.tools, st.provider);
   }
 
   // Tokens the next request of this context carries, as this model counts
