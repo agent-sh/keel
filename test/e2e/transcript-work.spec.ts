@@ -310,7 +310,8 @@ test("a reply then two commands that run without asking: the reply stays in view
   await expect(opened.getByTestId("live-output")).toBeVisible();
   const move = opened.getByTestId("move-to-background");
   await expect(move).toBeVisible();
-  await expect(move).toHaveAttribute("title", /\(Ctrl Alt B\)$/);
+  const macKeys = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+  await expect(move).toHaveAttribute("title", macKeys ? /\(⌃ ⌥ B\)$/ : /\(Ctrl Alt B\)$/);
   await expect(opened.getByTestId("move-keys")).toHaveCount(0);
   await shoot(page, "work-20-command-opened");
   await request.post(`/api/sessions/${session.id}/interrupt`, { data: { by: "owner" } });
@@ -745,7 +746,7 @@ test("a search hit in a failed call of a folded step opens the step and the call
   await request.post(`/api/sessions/${session.id}/messages`, { data: { text: `script:batch ${JSON.stringify(calls)}` } });
   await expect.poll(async () => { const r = await (await request.get(`/api/sessions/${session.id}`)).json(); return !r.running && r.events.some((e: any) => e.kind === "turn_end"); }, { timeout: 60_000 }).toBe(true);
   await page.goto("/");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill(`veto-${tag}`);
   const hit = page.getByRole("option").filter({ hasText: "Tool output" });
   await expect(hit).toHaveCount(1, { timeout: 30_000 });
