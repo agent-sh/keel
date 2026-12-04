@@ -809,6 +809,54 @@ test("a print-only Code Mode report keeps its final observations beyond the capt
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
+test("a noisy command and a printed report both reach the next model request", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "inspects the next scripted model request");
+  const workspace = mkdtempSync(info.outputPath() + "-inspection-");
+  const sample = "ghp_" + "a1B2c3".repeat(6);
+  const commands = `Cedar inspection started.\nFixture value ${sample}\n` + "Reading sensor.\n".repeat(6000) + "Maple inspection ended.";
+  const verdict = "Willow station passed 🧭";
+  try {
+    writeFileSync(join(workspace, "inspection.log"), commands);
+    writeFileSync(join(workspace, "verdict.txt"), verdict);
+    const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Inspection results" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+      await page.goto(`/s/${session.id}`);
+      const code = [
+        'console.log("Scanning rows.\\n".repeat(6000));',
+        'const command = Bun.spawnSync(["cat", "inspection.log"], {stdout:"inherit"});',
+        'if (command.exitCode) throw Error("Inspection failed.");',
+        'console.log(await Bun.file("verdict.txt").text());',
+      ].join("\n");
+      const composer = page.getByTestId("composer");
+      await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+      await composer.press("Enter");
+      await endsAre(page, 1);
+      const { events } = await (await request.get(base)).json();
+      const result = events.find((e: any) => e.kind === "tool_result").data.results[0].content as string;
+      expect(result).toContain("[output of commands]\nCedar inspection started.");
+      const placeholder = result.match(/Fixture value (\[secret:[a-f0-9]+\])/)?.[1];
+      expect(placeholder).toBeTruthy();
+      expect(result).not.toContain(sample);
+      expect(result).toContain("Maple inspection ended.\n\n[printed output]\nScanning rows.");
+      expect(result.endsWith(verdict)).toBe(true);
+      expect(result.length).toBeLessThan(5000);
+      const captured = "Scanning rows.\n".repeat(6000) + "\n" + verdict + "\n\n[output of commands]\n" + commands;
+      expect(readFileSync(savedAt(result)!, "utf8")).toBe(captured.replace(sample, placeholder!));
+      await openProgram(page);
+      const row = page.locator('[data-tool="run_code"]');
+      await expect(row.getByRole("button", { name: "End of output" })).toHaveAttribute("aria-current", "location");
+      await expect(row.getByRole("link", { name: "Save program output" })).toBeVisible();
+      await shoot(page, "code-mode-inspection-results");
+      await composer.fill("script:find Cedar Maple Willow");
+      await composer.press("Enter");
+      await endsAre(page, 2);
+      await expect(page.getByTestId("assistant-text").last()).toHaveText(/Cedar inspection started\.\s+Maple inspection ended\.\s+Willow station passed 🧭/);
+    } finally { await request.delete(base); }
+  } finally { rmSync(workspace, { recursive: true, force: true }); }
+});
+
 test("a large Code Mode return carries the report header and verdict into the next model request", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "inspects the actual input of the scripted provider");
   const workspace = mkdtempSync(info.outputPath() + "-report-");

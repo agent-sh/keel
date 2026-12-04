@@ -370,17 +370,20 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
   }
 }
 
-// The text the model gets back.
+const commandsLabel = "[output of commands]\n";
+const cut = (n: number, what: string) => (n > 0 ? `\n[${n} more bytes of ${what} were not kept]` : "");
+const commandBlock = (o: Outcome) => commandsLabel + o.output.trimEnd() + cut(o.outputDropped, "command output");
+
+// The full capture, in the order used in the saved log.
 function programOutput(o: Outcome): string {
   // Ordinary console output already ends in a newline. Preserve its spacing before the return value.
   if (!o.dropped && !o.outputDropped && !o.output.trim()) return (o.printed + o.printedTail + o.returned).trimEnd();
   const parts: string[] = [];
-  const cut = (n: number, what: string) => (n > 0 ? `\n[${n} more bytes of ${what} were not kept]` : "");
   const head = o.printedTail ? o.printed : o.printed.trimEnd();
   const separator = o.dropped && o.printedTail ? "\n" : "";
   const printed = head + cut(o.dropped, "printed output") + separator + o.printedTail;
   if (printed) parts.push(printed.trimEnd());
-  if (o.output.trim() || o.outputDropped) parts.push(`[output of commands]\n${o.output.trimEnd()}${cut(o.outputDropped, "command output")}`);
+  if (o.output.trim() || o.outputDropped) parts.push(commandBlock(o));
   // Keep the answer at the end so it also survives the inline head/tail preview.
   return [parts.join("\n\n"), o.returned].filter(Boolean).join("\n").trimEnd();
 }
@@ -427,11 +430,43 @@ function programEdges(text: string, ending: string, failed: boolean, cap: number
   return { head, tail: last.length + head, from: 0, complete: true };
 }
 
+function lastPrint(o: Outcome) {
+  const length = o.lastPrintLength ?? 0;
+  if (!length) return "";
+  if (!o.dropped && o.printedTail.length < length) {
+    return o.printed.slice(o.printedTail.length - length) + o.printedTail;
+  }
+  return (o.printedTail || o.printed).slice(-length);
+}
+
 // When console was the program's only output, give the recovered last print
 // the same space as an explicit return. A short verdict needs little context.
 function reportEnding(o: Outcome) {
   if (o.returned || !o.printedTail || o.output.trim() || o.outputDropped) return o.returned;
-  return o.printedTail.slice(-(o.lastPrintLength ?? o.printedTail.length));
+  return lastPrint(o);
+}
+
+// In the saved log the last console message can sit between two long streams.
+// Excerpt each channel from the concealed capture and put the console verdict in view.
+function mixedPreview(o: Outcome, text: string, cap: number, location: string, sessionId: string | null = null) {
+  if (programError(o) || o.returned || !o.lastPrintLength || (!o.output.trim() && !o.outputDropped)) return;
+  const raw = commandBlock(o);
+  const commands = text.endsWith(raw) ? raw : conceal(raw, sessionId);
+  const split = text.length - commands.length - 2;
+  if (split <= 0 || text.slice(split, split + 2) !== "\n\n" || !commands.startsWith(commandsLabel) || !text.endsWith(commands)) return;
+  const printed = text.slice(0, split);
+  const output = commands.slice(commandsLabel.length);
+  const excerpt = (channel: string, budget: number, ending = "") => {
+    if (channel.length <= budget) return channel;
+    const edges = programEdges(channel, ending, false, budget, sessionId);
+    const edge = Math.min(OUTPUT_EDGE, Math.floor(budget / 2));
+    const { beginning, end, omitted } = outputExcerpt(channel, edges?.head ?? edge, edges?.tail ?? edge, edges?.from);
+    return `${beginning}\n[... ${omitted} characters cut ...]\n${end}`;
+  };
+  const commandBudget = Math.floor(cap / 2);
+  const diagnostic = excerpt(output, commandBudget);
+  const verdict = excerpt(printed, cap - Math.min(commandBudget, diagnostic.length), lastPrint(o));
+  return `${location}\n\n${commandsLabel}${diagnostic}\n\n[printed output]\n${verdict}`;
 }
 
 // An inline excerpt can skip the marker in the file. Tell the model which bytes
@@ -446,6 +481,8 @@ const CODE_CARRY = 8_000;
 function backgroundOutput(o: Outcome, sessionId: string) {
   const text = conceal(contextOutput(o, CODE_CARRY).trim(), sessionId);
   if (text.length <= CODE_CARRY) return text;
+  const mixed = mixedPreview(o, text, CODE_CARRY, "See the saved job log for the full capture.", sessionId);
+  if (mixed) return withCaptureGap(o, mixed);
   const error = programError(o);
   const edges = programEdges(text, error?.trimEnd() ?? reportEnding(o), !!error, CODE_CARRY, sessionId);
   const { beginning, end, omitted } = outputExcerpt(text, edges?.head ?? CODE_CARRY / 2, edges?.tail ?? CODE_CARRY / 2, edges?.from);
@@ -460,6 +497,8 @@ async function completedOutput(o: Outcome, ctx: ToolContext): Promise<ToolOutput
   const result = error ? fail : ok;
   if (text.length <= cap) return error ? { ...fail(text), shown: { error_at_end: true } } : ok(text);
   const saved = await saveSpill(text, ctx.spillDir, RUN_CODE);
+  const mixed = mixedPreview(o, saved.text, cap, `Full output saved to: ${saved.path}`);
+  if (mixed) return { ...ok(withCaptureGap(o, mixed)), shown: { return_at_end: true } };
   const edges = programEdges(saved.text, error ?? reportEnding(o), !!error, cap);
   if (edges) {
     return { ...result(withCaptureGap(o, spillPreview(saved, edges.head, edges.tail, edges.from))),
