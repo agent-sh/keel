@@ -171,6 +171,38 @@ test("bytes held across the timeout snapshot reach the background result and log
   expect(readFileSync(job.log, "utf8")).toBe("After timeout 🧭\n");
 });
 
+test("command stderr preserves UTF-8 across a timeout and captures new output once", async () => {
+  const c = ctx(), gate = Bun.file(join(c.cwd, "continue"));
+  const compass = Buffer.from("🧭");
+  const before = "Opening inspection.\n" + "北🌲".repeat(160000) + "\nWaiting for inspection.";
+  const after = " Resuming inspection.\n" + "北🌲".repeat(160000) + "\nInspection complete.";
+  await Bun.write(join(c.cwd, "before"), Buffer.concat([Buffer.from(before), compass.subarray(0, 2)]));
+  await Bun.write(join(c.cwd, "after"), Buffer.concat([compass.subarray(2), Buffer.from(after)]));
+  const snapshot = await runProgram(`
+    const emit = file => Bun.spawnSync(["sh", "-c", 'cat "$1" >&2', "sh", file], {stderr:"inherit"});
+    emit("before");
+    while (!await Bun.file("continue").exists()) await Bun.sleep(20);
+    emit("after");
+  `, c, rec, 1000);
+  const job = snapshot.moved!;
+  try {
+    expect(snapshot.output).toStartWith("Opening inspection.");
+    expect(snapshot.output).toEndWith("Waiting for inspection.");
+    expect(snapshot.output).toContain("more bytes of stderr were not kept]");
+    expect(snapshot.output).not.toContain("\uFFFD");
+  } finally { await Bun.write(gate, ""); }
+  await job.exited;
+  const log = readFileSync(job.log, "utf8");
+  for (const text of [log, job.result!]) {
+    expect(text).toContain("🧭 Resuming inspection.");
+    expect(text).toContain("Inspection complete.");
+    expect(text).toContain("more bytes of stderr were not kept]");
+    expect(text).not.toContain("Waiting for inspection.");
+    expect(text).not.toContain("\uFFFD");
+  }
+  expect(log.match(/Resuming inspection\./g)).toHaveLength(1);
+});
+
 test("a background diagnosis over the capture limit keeps the cause and remedy in its completion", async () => {
   const { moved } = await runProgram(`
     await Bun.sleep(350);

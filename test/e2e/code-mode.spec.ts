@@ -829,7 +829,7 @@ test("a noisy command and a printed report both reach the next model request", a
   test.skip(!SCRIPTED, "inspects the next scripted model request");
   const workspace = mkdtempSync(info.outputPath() + "-inspection-");
   const sample = "ghp_" + "a1B2c3".repeat(6);
-  const commands = `Cedar inspection started.\nFixture value ${sample}\n` + "Reading sensor.\n".repeat(6000) + "Maple inspection ended.";
+  const commands = `Cedar inspection started.\nFixture value ${sample}.\n` + "🧭北\n".repeat(160000) + "Result\nMaple inspection ended.";
   const verdict = "Willow station passed 🧭";
   try {
     writeFileSync(join(workspace, "inspection.log"), commands);
@@ -858,8 +858,20 @@ test("a noisy command and a printed report both reach the next model request", a
       expect(result).toContain("Maple inspection ended.\n\n[printed output]\nScanning rows.");
       expect(result.endsWith(verdict)).toBe(true);
       expect(result.length).toBeLessThan(5000);
-      const captured = "Scanning rows.\n".repeat(6000) + "\n" + verdict + "\n\n[output of commands]\n" + commands;
-      expect(readFileSync(savedAt(result)!, "utf8")).toBe(captured.replace(sample, placeholder!));
+      const capture = readFileSync(savedAt(result)!, "utf8");
+      const printed = "Scanning rows.\n".repeat(6000) + "\n" + verdict + "\n\n[output of commands]\n";
+      expect(capture.startsWith(printed)).toBe(true);
+      expect(capture).not.toContain(sample);
+      expect(capture).not.toContain("\uFFFD");
+      const saved = capture.slice(printed.length).replace(placeholder!, sample);
+      const gap = /\n\[(\d+) more bytes of stdout were not kept\]\n/.exec(saved)!;
+      expect(result).toContain(gap[0].trim());
+      const head = saved.slice(0, gap.index), tail = saved.slice(gap.index + gap[0].length);
+      expect(commands.startsWith(head)).toBe(true);
+      expect(commands.endsWith(tail)).toBe(true);
+      expect(Buffer.byteLength(head + tail)).toBeLessThanOrEqual(1 << 20);
+      expect(Buffer.byteLength(head + tail) + Number(gap[1])).toBe(Buffer.byteLength(commands));
+      console.log(`Command capture: ${Buffer.byteLength(commands)} source bytes, ${gap[1]} omitted, ${result.length} characters in the tool result.`);
       await openProgram(page);
       const row = page.locator('[data-tool="run_code"]');
       await expect(row.getByRole("button", { name: "End of output" })).toHaveAttribute("aria-current", "location");
