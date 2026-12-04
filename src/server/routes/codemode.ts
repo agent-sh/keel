@@ -3,7 +3,8 @@
 // model's context holds only the program and what it printed.
 import { registerHooks } from "../../engine/hooks.ts";
 import { registerShared } from "../../tools/registry.ts";
-import { RUN_CODE, runCodeTool, type CodeCall } from "../../tools/codemode.ts";
+import { RUN_CODE, resultText, runCodeTool, type CodeCall } from "../../tools/codemode.ts";
+import { gptShellStatus, isGptShell } from "../../core/tool-line.ts";
 import type { Deps, RouteModule } from "../app.ts";
 import { readsOf } from "../reads.ts";
 import { join } from "node:path";
@@ -11,10 +12,21 @@ import { codeJobState } from "../../tools/jobs.ts";
 
 // A folded program needs only a successful call's identity and position. If the program
 // couldn't read a structured field, include its diagnostic. Other outcomes carry the result.
+const olderShell = `(data ->> '$.tool' IN ('exec_command', 'write_stdin') AND json_type(data, '$.process_exit') IS NULL
+  AND data ->> '$.result.type' = 'tool_result' AND COALESCE(data ->> '$.result.is_error', 0) = 0 AND data ->> '$.structured_error' IS NULL)`;
 const foldedRow = `CASE WHEN data ->> '$.structured_error' IS NOT NULL
   THEN json_object('id', id, 'seq', seq, 'tool', data ->> '$.tool', 'structured_error', data ->> '$.structured_error')
   WHEN data ->> '$.result.type' = 'tool_result' AND COALESCE(data ->> '$.result.is_error', 0) = 0
+    AND COALESCE(data ->> '$.process_exit', 0) = 0 AND NOT ${olderShell}
   THEN json_object('id', id, 'seq', seq) ELSE data END`;
+
+// Older recordings kept the process status only in the shell result. Fold successful calls
+// before sending their potentially lengthy output to the page, just as for a new recording.
+function historyJson(row: { data: string; older?: number }) {
+  if (!row.older) return row.data;
+  const c: CodeCall = JSON.parse(row.data);
+  return gptShellStatus(resultText(c.result!))?.exit ? row.data : JSON.stringify({ id: c.id, seq: c.seq });
+}
 
 // What the page keeps of one call's input and result: the model never reads
 // these rows, the owner does, so a long read is cut for the page only.
@@ -43,6 +55,7 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
     const result = c.result && store.redact(sessionId, "tool_result", c.result);
     const row: CodeCall = { ...c, input: clipInput(store.redact(sessionId, "assistant", c.input)), result: clipResult(result),
       structured_error: c.structured_error && store.redact(sessionId, "tool_result", c.structured_error) };
+    if (result && isGptShell(c.tool)) row.process_exit = gptShellStatus(resultText(result))?.exit ?? null;
     try {
       store.db.query("INSERT INTO code_calls (id, session_id, parent, seq, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data")
         .run(c.id, sessionId, c.parent, c.seq, JSON.stringify(row));
@@ -81,12 +94,11 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
       GET: async (req: any) => {
         const query = new URL(req.url).searchParams;
         const parent = query.get("parent");
-        const row = query.get("view") === "summary" ? foldedRow : "data";
+        const columns = query.get("view") === "summary" ? `${foldedRow} AS data, ${olderShell} AS older` : "data";
         const match = parent ? "session_id = ? AND parent = ?" : "session_id = ?";
-        const rows = await readsOf(store).sql<{ data: string }>(`SELECT ${row} AS data FROM code_calls WHERE ${match} ORDER BY parent, seq`,
+        const rows = await readsOf(store).sql<{ data: string; older?: number }>(`SELECT ${columns} FROM code_calls WHERE ${match} ORDER BY parent, seq`,
           parent ? [req.params.id, parent] : [req.params.id]);
-        // Each row was already encoded on write. Keep the stored JSON intact on the way to the page.
-        return new Response(`{"calls":[${rows.map(r => r.data).join(",")}]}`, { headers: { "content-type": "application/json" } });
+        return new Response(`{"calls":[${rows.map(historyJson).join(",")}]}`, { headers: { "content-type": "application/json" } });
       },
     },
   };

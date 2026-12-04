@@ -98,7 +98,7 @@ export function useCodeCalls(sessionId: string | undefined, parent: string, open
         const call = f.data as CodeCall;
         if (call.parent !== parent) return;
         const { id, seq, tool, structured_error } = call;
-        const row = !open && call.result && !call.result.is_error
+        const row = !open && call.result && !call.result.is_error && (!call.process_exit || structured_error)
           ? structured_error ? { id, seq, tool, structured_error } : { id, seq }
           : call;
         duringRead?.set(row.id, row);

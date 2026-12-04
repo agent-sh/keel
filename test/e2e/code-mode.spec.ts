@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { basename, join } from "node:path";
 import { daemon, exited, ROOT, sessionsFolder } from "./own-daemon.ts";
 import { savedAt } from "../../src/tools/spill-note.ts";
-import { endsAre, HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
+import { ask, endsAre, HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
 
 async function openProgram(page: Page, id?: string) {
   const row = page.locator(`[data-testid="tool-call"][data-tool="run_code"]${id ? `[data-call=${JSON.stringify(id)}]` : ""}`).last();
@@ -425,6 +425,42 @@ test("Code Mode filters plain lines from colored native shell results", async ({
       await expect(page.getByTestId("assistant-text").last()).toContainText(/east pump offline\s+Not in the request\./);
     } finally { await request.delete(base); }
   }
+});
+
+test("a folded GPT program shows a failed shell check after reload", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "needs the scripted GPT profile to run native shell tools inside Code Mode");
+  const workspace = info.outputPath("station-check");
+  mkdirSync(workspace, { recursive: true });
+  writeFileSync(join(workspace, "readings.log"), "Process exited with code 19\n" + "station ready\n".repeat(2000));
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:gpt-stand-in", workspace, title: "Station report" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    const code = [
+      'await tools.exec_command({cmd: "cat readings.log", login: false});',
+      'const check = await tools.exec_command({cmd: "echo missing station report >&2; exit 23", login: false});',
+      'return check.includes("Process exited with code 23") ? "Report needs attention." : "Report ready.";',
+    ].join("\n");
+    await page.goto(`/s/${session.id}`);
+    await page.getByTestId("composer").fill(ask("Check whether the station report is ready.", `script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`));
+    await page.keyboard.press("Enter");
+    await endsAre(page, 1);
+    const { calls } = await (await request.get(`${base}/code-calls?view=summary`)).json();
+    expect(calls).toHaveLength(2);
+    expect(Object.keys(calls[0]).sort()).toEqual(["id", "seq"]);
+    expect(calls[1].result?.content).toContain("Process exited with code 23");
+    expect(calls[1].result.is_error).toBeFalsy();
+    const program = page.locator('[data-testid="tool-call"][data-tool="run_code"]');
+    await expect(program.getByTestId("code-call-count")).toHaveText("2 calls, 1 failed");
+    await page.reload();
+    await expect(program).toHaveAttribute("data-state", "ok");
+    const trigger = program.getByRole("button").first();
+    if (await trigger.getAttribute("aria-expanded") === "true") await trigger.click();
+    await expect(program.getByTestId("code-call-count")).toHaveText("2 calls, 1 failed");
+    await expect(program.getByTestId("code-peek").getByTestId("call-state")).toHaveText("exit 23");
+    await expect(page.getByTestId("assistant-text").last()).toContainText("Report needs attention.");
+    await shoot(page, "code-mode-shell-exit");
+  } finally { await request.delete(base); }
 });
 
 test("Code Mode filters complete MCP surveys while the transcript keeps a preview", async ({ page, request }, info) => {

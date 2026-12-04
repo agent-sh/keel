@@ -28,6 +28,19 @@ const VERB: Partial<Record<ToolKind, string>> = {
 export const isTerminalPoll = (name: string, input: unknown): boolean =>
   name === "write_stdin" && !(input as { chars?: string } | null)?.chars;
 
+export const isGptShell = (name?: string) => name === "exec_command" || name === "write_stdin";
+
+// The process status precedes stdout. A command may itself print an exit code or a session ID.
+// A queued Keel command starts with its wait notice. Older Codex records start with "Exit code:".
+const GPT_STATUS = /^(?:\[Waited [^\r\n]+ for a heavy-command slot [^\r\n]*\]\r?\n)?(?:Chunk ID:[^\r\n]*\r?\nWall time:[^\r\n]*\r?\n(?:Process exited with code (-?\d+)|Process running with session ID (\d+))|Exit code: (-?\d+))(?=\r?\n|$)/;
+
+export function gptShellStatus(text: string): { exit?: number; session?: string } | undefined {
+  const status = GPT_STATUS.exec(text);
+  if (!status) return undefined;
+  const exit = status[1] ?? status[3];
+  return { exit: exit === undefined ? undefined : Number(exit), session: status[2] };
+}
+
 export function toolLine(name: string, input: any, cwd?: string): string {
   const k = toolKind(name);
   if (k === "stdin") {

@@ -2,8 +2,8 @@
 // the few shapes (plans, questions, shell results) normalized.
 import type { Asked, ToolResultBlock } from "../../../src/core/types.ts";
 
-import { shortPath, toolKind, toolLine, KINDS, type ToolKind } from "../../../src/core/tool-line.ts";
-export { shortPath, toolKind, toolLine, type ToolKind };
+import { gptShellStatus, isGptShell, shortPath, toolKind, toolLine, KINDS, type ToolKind } from "../../../src/core/tool-line.ts";
+export { isGptShell, shortPath, toolKind, toolLine, type ToolKind };
 export { isTerminalPoll } from "../../../src/core/tool-line.ts";
 
 export const PLAN_TOOLS = Object.keys(KINDS).filter((n) => KINDS[n] === "plan");
@@ -109,19 +109,9 @@ export function splitDiagnostics(text: string): { text: string; diagnostics: Res
 export const resultImages = (r?: ToolResultBlock) =>
   !r || typeof r.content === "string" ? [] : r.content.filter((c): c is { type: "image"; media_type: string; data: string } => c.type === "image");
 
-export const isGptShell = (name?: string) => name === "exec_command" || name === "write_stdin";
-
-// The process status precedes stdout. A command may itself print an exit code or a session ID.
-// A queued Keel command starts with its wait notice. Older Codex records start with "Exit code:".
-const GPT_STATUS = /^(?:\[Waited [^\r\n]+ for a heavy-command slot [^\r\n]*\]\r?\n)?(?:Chunk ID:[^\r\n]*\r?\nWall time:[^\r\n]*\r?\n(?:Process exited with code (-?\d+)|Process running with session ID (\d+))|Exit code: (-?\d+))(?=\r?\n|$)/;
-
 // What the shell said about the run, read from each family's result wording.
 export function shellStatus(name: string, text: string): { exit?: number; background?: string; session?: string } {
-  if (isGptShell(name)) {
-    const status = GPT_STATUS.exec(text);
-    const exit = status?.[1] ?? status?.[3];
-    return { exit: exit === undefined ? undefined : Number(exit), session: status?.[2] };
-  }
+  if (isGptShell(name)) return gptShellStatus(text) ?? {};
   const exit = /^(?:Exit code|Exit Code:|Process exited with code) ?(-?\d+)/m.exec(text);
   const bg = /(?:in background|moved to the background) with ID: (\w+)/.exec(text) ?? /Background PIDs: (\d+)/.exec(text);
   const session = /Process running with session ID (\d+)/.exec(text);
@@ -130,7 +120,7 @@ export function shellStatus(name: string, text: string): { exit?: number; backgr
 
 // Shell output without the result's own framing lines.
 export function shellBody(name: string, text: string): string {
-  if (isGptShell(name)) return GPT_STATUS.test(text) ? text.replace(/^[\s\S]*?\r?\n(?:Final output|Output):(?:\r?\n|$)/, "") : text;
+  if (isGptShell(name)) return gptShellStatus(text) ? text.replace(/^[\s\S]*?\r?\n(?:Final output|Output):(?:\r?\n|$)/, "") : text;
   if (name === "run_shell_command") return (/^Output: ([\s\S]*?)\nExit Code:/m.exec(text)?.[1] ?? text);
   return text.replace(/^Exit code \d+\n?/, "");
 }
