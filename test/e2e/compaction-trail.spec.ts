@@ -41,6 +41,12 @@ test("a compaction keeps the work's artifact trail and says what it kept", async
   const id = made.session.id;
 
   await page.goto(`/s/${id}`);
+  const poll = page.locator('[data-testid="tool-call"][data-tool="write_stdin"]');
+  await expect(poll.getByTestId("call-state")).toHaveText("exit 23");
+  await expect(poll.getByTestId("tool-why")).toHaveCount(0);
+  await poll.getByRole("button").first().click();
+  await expect(poll.getByTestId("terminal")).toContainText("Exit code 0");
+  await poll.getByRole("button").first().click();
   await (await boxTools(page)).getByTestId("context-meter").click();
 
   // A compaction whose summary never answers is stopped by Stop: it ends at once, nothing is stored,

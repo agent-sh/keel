@@ -304,7 +304,10 @@ export function failureLine(result?: ToolResultBlock, cwd?: string, name?: strin
   const own = splitNested(splitDiagnostics(splitMemory(resultText(result)).text).text).text.replace(/<memory [^>]*>[\s\S]*?(<\/memory>|$)/g, "");
   const output = name && isGptShell(name) ? shellBody(name, own) : own;
   const lines = output.replace(/\u001b\[[0-9;]*m/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
-  const body = lines.filter((l) => !/^(Exit code|Exit Code:|Process exited with code) ?-?\d+$/.test(l));
+  const body = lines.filter((l) => !/^(?:Exit code:?|Process exited with code) -?\d+$/i.test(l));
+  // A native process header already supplies the row's exit code. Output containing
+  // only exit-code lines belongs in the expanded terminal, not in its failure reason.
+  if (!body.length && output !== own) return "";
   const line = shortPaths(body[errorLine(body)] ?? body[0] ?? lines[0] ?? "", cwd);
   if (line.length <= LINE_MAX) return line;
   const head = line.slice(0, LINE_MAX);
