@@ -93,16 +93,16 @@ function useJobs(sessionId: string, working: boolean) {
     const off = onFeature({ frame: (f) => { if (f.name === "jobs" && f.session_id === sessionId) void load(); }, reconnect: again });
     return () => { stop = true; refresh.current = null; off(); };
   }, [sessionId, turn]);
-  const popupRef = useCallback((node: HTMLDivElement | null) => {
-    setOpen(!!node);
-    if (node) refresh.current?.(true);
+  const showOutput = useCallback((visible: boolean) => {
+    setOpen(visible);
+    if (visible) refresh.current?.(true);
   }, []);
   // An exited command can leave live children. Their disappearance is discovered on a read.
   const follow = jobs.some((j) => j.running && j.background && (open || remote || j.ended !== undefined));
   useEffect(() => follow ? every(2000, () => refresh.current?.(false)) : undefined, [follow, sessionId]);
   // Age completed commands out between reads, including on older daemons that send the full list.
   const since = recentJobsSince();
-  return { jobs: jobs.filter((j) => j.background && (j.running || (j.ended ?? 0) > since)), popupRef };
+  return { jobs: jobs.filter((j) => j.background && (j.running || (j.ended ?? 0) > since)), showOutput };
 }
 
 
@@ -144,7 +144,12 @@ function BoardChangesPart({ sessionId, root, changed }: { sessionId: string; roo
 
 // The session's background commands: one chip in the line of the plan and the agents that opens each command, its
 // last line and its end, with Stop for one that runs.
-function JobsChip({ sessionId, jobs, calls, cut, popupRef }: { sessionId: string; jobs: JobView[]; calls: WaitRecord[]; cut: Set<string>; popupRef: (node: HTMLDivElement | null) => void }) {
+function JobsChip({ sessionId, jobs, calls, cut, showOutput }: { sessionId: string; jobs: JobView[]; calls: WaitRecord[]; cut: Set<string>; showOutput: (visible: boolean) => void }) {
+  const popup = useRef<HTMLDivElement>(null);
+  const attach = useCallback((node: HTMLDivElement | null) => {
+    popup.current = node;
+    showOutput(!!node);
+  }, [showOutput]);
   const n = jobs.length + calls.length;
   const running = jobs.filter((j) => j.running).length + calls.length;
   // Commands, MCP calls that went on in the background, or both under one word.
@@ -159,7 +164,7 @@ function JobsChip({ sessionId, jobs, calls, cut, popupRef }: { sessionId: string
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner sideOffset={8} align="end" side="top" className="z-50 outline-none">
-          <Popover.Popup ref={popupRef} data-testid="dock-jobs-popup" className="w-[min(30rem,calc(100vw-1rem))] max-h-[70vh] overflow-y-auto rounded-lg border border-line bg-raised py-1 shadow-3 outline-none">
+          <Popover.Popup ref={attach} initialFocus={popup} tabIndex={-1} aria-label="Background work" data-testid="dock-jobs-popup" className="w-[min(30rem,calc(100vw-1rem))] max-h-[70vh] overflow-y-auto rounded-lg border border-line bg-raised py-1 shadow-3">
             {jobs.map((j) => <JobRow key={j.id} sessionId={sessionId} j={j} cut={cut} />)}
             {calls.map((w) => <McpCallRow key={w.id} w={w} />)}
           </Popover.Popup>
@@ -289,7 +294,7 @@ export function SessionDock({ sessionId, panel }: { sessionId: string; panel?: b
     return () => { stop = true; };
   }, [key]);
   const plan = held?.plan ?? (older?.key === key ? older.plan : null);
-  const { jobs, popupRef } = useJobs(sessionId, working);
+  const { jobs, showOutput } = useJobs(sessionId, working);
   const allWaits = useAuto((s) => s.waits);
   const calls = useMemo(() => Object.values(allWaits).filter((w) => w.session_id === sessionId && w.kind === "mcp_call" && w.status === "active").sort((a, b) => (a.spec as any).started - (b.spec as any).started), [allWaits, sessionId]);
   const changed = useChanged(sessionId);
@@ -347,7 +352,7 @@ export function SessionDock({ sessionId, panel }: { sessionId: string; panel?: b
       {asksEl}
       {elsewhere && <NeedElsewhere ids={elsewhere} />}
       {agents && <AgentsDock sessionId={sessionId} />}
-      {(jobs.length > 0 || calls.length > 0) && <JobsChip sessionId={sessionId} jobs={jobs} calls={calls} cut={cut} popupRef={popupRef} />}
+      {(jobs.length > 0 || calls.length > 0) && <JobsChip sessionId={sessionId} jobs={jobs} calls={calls} cut={cut} showOutput={showOutput} />}
     </div>
   ) : null;
   return (

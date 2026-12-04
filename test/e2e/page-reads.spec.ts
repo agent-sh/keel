@@ -108,14 +108,21 @@ test("live command output is read while its dock is open", async ({ page, reques
     await page.keyboard.press("Enter");
     const line = page.getByTestId("dock-job-last");
     await expect(line).toHaveText("Reviewed"); // opening catches up while the page's clock is paused
+    await page.clock.resume(); // Base UI places keyboard focus on the next animation frame
+    const popup = page.getByTestId("dock-jobs-popup");
+    await expect(popup).toBeFocused();
+    await expect(popup).toHaveAccessibleName("Background work");
+    await page.keyboard.press("Enter"); // a second Enter while reading does not activate Stop
     writeFileSync(join(workspace, "Saved"), "");
     await expect.poll(last).toBe("Saved");
     await page.clock.fastForward(2100);
     await expect(line).toHaveText("Saved");
-    await page.clock.resume();
     await shoot(page, "page-reads-open-job-output");
+    await page.keyboard.press("Tab");
+    await expect(page.getByTestId("dock-job-stop")).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(line).toHaveCount(0);
+    await expect(chip).toBeFocused();
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 500));
     expect(await closedReads(), "closing the popup stops output reads").toBe(0);
     writeFileSync(join(workspace, "Finished"), "");
