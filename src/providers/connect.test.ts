@@ -6,7 +6,7 @@ import { checkEndpoint, endpointToml, type EndpointConfig } from "./config.ts";
 import { explain, wireOfPackage } from "./connect.ts";
 import { wireBase } from "./endpoint.ts";
 
-const listing = { url: "http://127.0.0.1:8000/models", wire: "chat_completions" as const, keyless: true, step: "listing" as const };
+const listing = { url: "http://127.0.0.1:8000/models", wire: "chat_completions" as const, step: "listing" as const };
 
 test("a failed test names the problem and the change that fixes it", () => {
   expect(explain({ code: "ConnectionRefused", message: "Unable to connect." }, listing).problem).toBe("Nothing answers at 127.0.0.1:8000.");
@@ -14,8 +14,10 @@ test("a failed test names the problem and the change that fixes it", () => {
   // A base URL without its version: the fix says /v1.
   expect(explain({ status: 404, message: "Not Found" }, listing).fix).toContain("/v1");
   expect(explain({ status: 200, message: "not JSON", contentType: "text/html", body: "<!doctype html>" }, { ...listing, url: "https://x.dev/v1/models" }).problem).toContain("web page");
-  expect(explain({ status: 401, message: "bad key" }, { ...listing, keyless: false, keyWhere: "$X_KEY" }).problem).toContain("$X_KEY");
+  expect(explain({ status: 401, message: "bad key" }, { ...listing, credential: "the key from $X_KEY" }).problem).toContain("$X_KEY");
   expect(explain({ status: 401, message: "no key" }, listing).fix).toContain("environment variable or a keyring entry");
+  expect(explain({ status: 403, message: "forbidden" }, listing).problem).toContain("denied permission to list models");
+  expect(explain({ status: 403, message: "forbidden" }, { ...listing, step: "model", model: "m1", credential: "the key entered for this check" }).problem).toContain("denied permission to use m1");
   expect(explain({ status: 404, message: "model not found" }, { ...listing, step: "model", model: "m1" }).problem).toContain("m1");
   expect(explain({ status: 503, message: "Loading model" }, { ...listing, step: "model" }).problem).toContain("loading");
 });

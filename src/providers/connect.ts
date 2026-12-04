@@ -68,7 +68,7 @@ export function catalogTemplates(list: CatalogProvider[], builtin: Set<string>):
 
 export type Failure = { status?: number; code?: string; message: string; contentType?: string; body?: string };
 export type Explained = { problem: string; fix: string };
-type Ctx = { url: string; wire: Wire; keyless: boolean; keyWhere?: string; step: "listing" | "model"; model?: string };
+type Ctx = { url: string; wire: Wire; credential?: string; step: "listing" | "model"; model?: string };
 
 const hostPort = (url: string) => {
   try { const u = new URL(url); return u.port ? `${u.hostname}:${u.port}` : u.hostname; } catch { return url; }
@@ -94,9 +94,13 @@ export function explain(f: Failure, c: Ctx): Explained {
         ? versioned(c.url) ? "Check the path: the base URL is the part before /chat/completions. If the server has no /models, list the models by hand." : "The base URL usually ends in /v1 (for example http://127.0.0.1:8000/v1)."
         : c.wire === "anthropic_messages" ? "The base URL is the part before /v1/messages." : "The base URL is the part before /v1beta/models.",
     };
-  if (f.status === 401 || f.status === 403) {
-    if (c.keyless) return { problem: `${at} wants a key (HTTP ${f.status}).`, fix: "Choose where the key is: an environment variable or a keyring entry." };
-    return { problem: `The key${c.keyWhere ? ` in ${c.keyWhere}` : ""} was refused (HTTP ${f.status}).`, fix: "Check the key is current and belongs to this service. If it is right, the endpoint may expect it in another header: try the other key header." };
+  if (f.status === 401) {
+    if (!c.credential) return { problem: `${at} wants a key (HTTP 401).`, fix: "Choose an environment variable or a keyring entry that holds the provider’s key." };
+    return { problem: `Authentication failed with ${c.credential} (HTTP 401).`, fix: "Check that the key is current and that its header matches the provider’s settings." };
+  }
+  if (f.status === 403) {
+    const action = c.step === "listing" ? "list models" : `use ${c.model ?? "this model"}`;
+    return { problem: `The provider denied permission to ${action} (HTTP 403).`, fix: c.credential ? `Verify the account’s access and check ${c.credential}.` : `Choose a credential with permission to ${action}.` };
   }
   if (f.status === 402) return { problem: "The account has no credit left (HTTP 402).", fix: "Add credit on the provider's site, then test again." };
   if (f.status === 429) return { problem: "The endpoint is rate limiting or the quota is spent (HTTP 429).", fix: "Wait a moment and test again, or check the plan's limits." };
@@ -134,9 +138,7 @@ const keyWhere = (c: EndpointConfig) => [c.key_env && `$${c.key_env}`, c.key_cre
 
 // A raw GET of the listing's first page, keeping what explain() reads (status,
 // code, content type) and the page itself, which is read once.
-async function getListing(p: EndpointProvider, signal?: AbortSignal): Promise<{ ok: true; first: any } | { ok: false; f: Failure }> {
-  let a: Awaited<ReturnType<EndpointProvider["auth"]>>;
-  try { a = await p.auth(); } catch (e) { return { ok: false, f: failureOf(e) }; }
+async function getListing(p: EndpointProvider, a: Awaited<ReturnType<EndpointProvider["auth"]>>, signal?: AbortSignal): Promise<{ ok: true; first: any } | { ok: false; f: Failure }> {
   try {
     const r = await fetch(p.listUrl, { headers: { accept: "application/json", ...a.headers }, signal: requestDeadline(10_000, signal) });
     const body = await r.text();
@@ -184,19 +186,21 @@ export async function testEndpoint(cfg: EndpointConfig, o: { pastedKey?: string;
   const p = new EndpointProvider({ ...cfg, id: cfg.id || "draft" }, o.pastedKey);
   // A connection check should see a key just rotated in its named store.
   if (o.only !== "model") p.forgetCredentials();
-  if (p.keyless) steps.push({ id: "key", ok: true, detail: "no key is sent" });
-  else if (o.pastedKey) steps.push({ id: "key", ok: true, detail: "using the key entered for this check" });
-  else {
-    try {
-      await p.auth();
-      steps.push({ id: "key", ok: true, detail: `found in ${shown({ env: cfg.key_env, cred: cfg.key_cred })}` });
-    } catch (e) {
-      steps.push({ id: "key", ok: false, detail: keyWhere(cfg) ?? "", problem: (e as Error).message.replace(/^[^:]+: /, ""), fix: cfg.key_env ? `Export ${cfg.key_env} where the daemon starts, or save the key to the keyring here.` : "Save the key to the keyring here, or name a variable that holds it." });
-      return done();
-    }
+  let auth: Awaited<ReturnType<EndpointProvider["auth"]>>;
+  try {
+    auth = await p.auth();
+  } catch (e) {
+    steps.push({ id: "key", ok: false, detail: keyWhere(cfg) ?? "", problem: (e as Error).message.replace(/^[^:]+: /, ""), fix: "Check that the named environment variable or credential entry holds a key and that any header references resolve." });
+    return done();
   }
+  let credential: string | undefined;
+  // Extra header references can supply or override the primary key, so a refusal
+  // cannot be attributed to the primary key alone.
+  if (auth.secrets.length > (p.keyless ? 0 : 1)) credential = "the configured authentication headers";
+  else if (!p.keyless) credential = o.pastedKey ? "the key entered for this check" : `the key from ${shown({ env: cfg.key_env, cred: cfg.key_cred })}`;
+  steps.push({ id: "key", ok: true, detail: credential ? `using ${credential}` : "no key is sent" });
 
-  const ctx = { url: p.listUrl, wire, keyless: p.keyless, keyWhere: keyWhere(cfg), step: "listing" as const };
+  const ctx = { url: p.listUrl, wire, credential, step: "listing" as const };
   let t = Date.now();
   let provider = p;
   let suggest: TestResult["suggest"];
@@ -213,19 +217,19 @@ export async function testEndpoint(cfg: EndpointConfig, o: { pastedKey?: string;
     });
   } else {
     // The listing, with /v1 tried when the base URL lacks a version.
-    let got = await getListing(p, o.signal);
+    let got = await getListing(p, auth, o.signal);
     const wrongPath = (f: Failure) => f.status === 404 || /html/.test(f.contentType ?? "") || f.message === "not JSON";
     if (!got.ok && (wire === "chat_completions" || wire === "openai_responses") && !versioned(p.base) && wrongPath(got.f)) {
       // The API under /v1: what it answers there (a listing, or a refused key) is the real state.
       const alt = new EndpointProvider({ ...cfg, id: cfg.id || "draft", base_url: `${p.base}/v1` }, o.pastedKey);
-      const again = await getListing(alt, o.signal);
+      const again = await getListing(alt, auth, o.signal);
       if (again.ok || !wrongPath(again.f)) { got = again; provider = alt; suggest = { base_url: alt.base }; ctx.url = alt.listUrl; }
     }
     if (got.ok) {
       try { models = await provider.list(got.first, o.signal); } catch (e) { o.signal?.throwIfAborted(); got = { ok: false, f: failureOf(e) }; }
     }
     if (!got.ok) {
-      if (cfg.models?.length) {
+      if (cfg.models?.length && got.f.status !== 401 && got.f.status !== 403) {
         steps.push({ id: "listing", ok: true, detail: `no listing (${explain(got.f, ctx).problem}); the ${cfg.models.length} models named by hand are offered`, ms: Date.now() - t });
         models = cfg.models.map((model) => ({ model }));
       } else {
