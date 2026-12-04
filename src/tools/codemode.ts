@@ -193,7 +193,7 @@ export function resultText(r: ToolResultBlock): string {
 }
 
 // One call a program made, as the owner's page shows it under the program.
-export type CodeCall = { id: string; parent: string; seq: number; tool: string; input: any; result?: RecordedToolResult; structured_error?: string; process_exit?: number | null; started: number; ended?: number };
+export type CodeCall = { id: string; parent: string; seq: number; tool: string; input: any; result?: RecordedToolResult; structured_error?: string; process_exit?: number | null; process_preview?: string | null; started: number; ended?: number };
 
 export type CodeRecorder = { start(sessionId: string, c: CodeCall): void; end(sessionId: string, c: CodeCall): void };
 

@@ -12,7 +12,7 @@ import { HOOK_BLOCKED, RESTART_CUT, notRun, stopKind, stoppedRunning, turnedAway
 import { isGptShell, isTerminalPoll, patchFiles, resultText, shellBody, shellStatus, toolKind, type ToolKind, splitDiagnostics, splitMemory, splitNested } from "./tools.ts";
 import { NEEDS, STATE_WORD, countWord } from "../../../src/core/state-words.ts";
 import { agentTitle } from "../../../src/automation/agent-title.ts";
-import { errorLine } from "./error-line.ts";
+import { preferredFailureLine } from "../../../src/core/error-line.ts";
 
 // `card`: a call with a card of its own (a question, code, readers): always a step by itself, as is a plan update.
 // `agents`: agents started; the ones started one after another are one step, also across the few words
@@ -303,12 +303,7 @@ export function failureLine(result?: ToolResultBlock, cwd?: string, name?: strin
   // instructions that were loaded, what a language server found).
   const own = splitNested(splitDiagnostics(splitMemory(resultText(result)).text).text).text.replace(/<memory [^>]*>[\s\S]*?(<\/memory>|$)/g, "");
   const output = name && isGptShell(name) ? shellBody(name, own) : own;
-  const lines = output.replace(/\u001b\[[0-9;]*m/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
-  const body = lines.filter((l) => !/^(?:Exit code:?|Process exited with code) -?\d+$/i.test(l));
-  // A native process header already supplies the row's exit code. Output containing
-  // only exit-code lines belongs in the expanded terminal, not in its failure reason.
-  if (!body.length && output !== own) return "";
-  const line = shortPaths(body[errorLine(body)] ?? body[0] ?? lines[0] ?? "", cwd);
+  const line = shortPaths(preferredFailureLine(output, output !== own), cwd);
   if (line.length <= LINE_MAX) return line;
   const head = line.slice(0, LINE_MAX);
   // Back to the last whole word, unless that gives up most of the line (one long path or token).

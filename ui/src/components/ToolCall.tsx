@@ -68,7 +68,7 @@ const LABEL: Partial<Record<ToolKind, [string, string, string]>> = {
 // `event`: the event the call is of (a program asks for its marks again as it makes calls).
 // How much of a command a line names while its card is open and others of its step wait too.
 const NAMED_CHARS = 48;
-type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; backgroundRunning?: boolean; sessionId?: string; cwd?: string; lead?: ReactNode; auto?: boolean; peek?: boolean; quiet?: boolean; event?: string; named?: boolean };
+type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; backgroundRunning?: boolean; sessionId?: string; cwd?: string; lead?: ReactNode; auto?: boolean; peek?: boolean; quiet?: boolean; event?: string; named?: boolean; pendingOutput?: ReactNode };
 
 type McpFileShown = { mcpTool?: string; mcpInputFile?: string };
 
@@ -170,7 +170,7 @@ function DiagnosticsRows({ d }: { d: ResultDiagnostics }) {
   );
 }
 
-export function ToolCall({ use: asked, result, live, backgroundRunning, sessionId, cwd, lead, auto, peek, quiet, event, named }: Props) {
+export function ToolCall({ use: asked, result, live, backgroundRunning, sessionId, cwd, lead, auto, peek, quiet, event, named, pendingOutput }: Props) {
   const hook = hookOf(result);
   // Every call shows the input that ran.
   const use = hook?.input !== undefined ? { ...asked, input: hook.input } : asked;
@@ -183,7 +183,7 @@ export function ToolCall({ use: asked, result, live, backgroundRunning, sessionI
   const kind = toolKind(use.name);
   const input: any = use.input ?? {};
   if (kind === "ask" && !live) return beside(<QuestionCard use={use} result={result} sessionId={sessionId} />);
-  const call = <GenericCall use={use} result={result} live={live} backgroundRunning={backgroundRunning} sessionId={sessionId} cwd={cwd} kind={kind} input={input} lead={lead} auto={auto} peek={peek} quiet={quiet} named={named} hook={hook} asked={asked.input} />;
+  const call = <GenericCall use={use} result={result} live={live} backgroundRunning={backgroundRunning} sessionId={sessionId} cwd={cwd} kind={kind} input={input} pendingOutput={pendingOutput} lead={lead} auto={auto} peek={peek} quiet={quiet} named={named} hook={hook} asked={asked.input} />;
   // The app its server drew with the result (an MCP App), under the call.
   const app = peek ? undefined : (result as (ToolResultBlock & { shown?: { mcp_app?: AppShown } }) | undefined)?.shown?.mcp_app;
   // A server asked the owner something while this call runs: a line says so under the call.
@@ -206,7 +206,7 @@ const NO_CALLS: { id: string; result?: unknown }[] = [];
 
 const INSTRUCTION_SCOPE = { owner: "Owner", parent: "Ancestor folder", folder: "Session folder", nested: "Nested folder" };
 
-function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kind, input, lead, auto, peek, quiet, named, hook, asked }: Props & { kind: ToolKind; input: any; hook?: HookMark; asked?: any }) {
+function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kind, input, lead, auto, peek, quiet, named, hook, asked, pendingOutput }: Props & { kind: ToolKind; input: any; hook?: HookMark; asked?: any }) {
   const { text: out, nested, memory, diagnostics } = useMemo(() => { const m = splitMemory(resultText(result)); const d = EDITS.has(kind) ? splitDiagnostics(m.text) : { text: m.text, diagnostics: [] }; return { ...splitNested(d.text), memory: m.memory, diagnostics: d.diagnostics }; }, [result, kind]);
   const instructionEdits = instructionEditsOf(result);
   const refused = useBlocked(sessionId).find((b) => b.calls?.includes(use.id));
@@ -382,7 +382,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
           {gate.length > 0 && <p className="k-mark-why" data-testid="mark-why">{gate.map((m) => m.why).join(" ")}</p>}
           {lead}
           {/* (A stop's or a restart's words are written for the model, not printed by the command.) */}
-          {isShell && <Terminal name={use.name} input={input} command={command} onLine={!note} out={ended && !String(result?.content ?? "").startsWith(RESTART_RAN) ? "" : out} running={state === "running"} movable={movable(use.name, input)} held={held && !shell.background} failed={state === "error"} sessionId={sessionId} callId={use.id} quiet={result ? quietEnd(result.content) : state === "waiting" ? WAITS_FOR_YOU : undefined} />}
+          {isShell && (pendingOutput ?? <Terminal name={use.name} input={input} command={command} onLine={!note} out={ended && !String(result?.content ?? "").startsWith(RESTART_RAN) ? "" : out} running={state === "running"} movable={movable(use.name, input)} held={held && !shell.background} failed={state === "error"} sessionId={sessionId} callId={use.id} quiet={result ? quietEnd(result.content) : state === "waiting" ? WAITS_FOR_YOU : undefined} />)}
           {plan && plan.length > 0 && <PlanCard items={plan} explanation={input.explanation} />}
           {files && (
             <CallDiff files={files} actions={(f) => (
@@ -405,7 +405,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
           {!isShell && !plan && out && (!files || state === "error") && (
             <ToolOutputText text={out} failed={result?.is_error && !ended} />
           )}
-          {out && <SavedOutput sessionId={sessionId} tool={use.name} text={out} />}
+          {!pendingOutput && out && <SavedOutput sessionId={sessionId} tool={use.name} text={out} />}
           {nested.map((n) => (
             <details key={n.path} className="rounded-md border border-line bg-sunken" data-testid="nested-instructions">
               <summary className="cursor-pointer px-2.5 py-1.5 text-caption text-muted">Instructions loaded: <span className="font-mono">{shortPath(n.path, cwd)}</span></summary>

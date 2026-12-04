@@ -432,34 +432,75 @@ test("a folded GPT program shows a failed shell check after reload", async ({ pa
   const workspace = info.outputPath("station-check");
   mkdirSync(workspace, { recursive: true });
   writeFileSync(join(workspace, "readings.log"), "Process exited with code 19\n" + "station ready\n".repeat(2000));
+  const diagnostic = "Error: station report is missing";
+  const marker = "station sample received";
+  writeFileSync(join(workspace, "verify.sh"), "until test -f ready; do sleep 0.05; done\ncat diagnostics.log\nexit 23\n");
+  writeFileSync(join(workspace, "diagnostics.log"), `Process exited with code 0\n${(marker + "\n").repeat(400)}${diagnostic}\n`);
   const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:gpt-stand-in", workspace, title: "Station report" } })).json();
   const base = `/api/sessions/${session.id}`;
   try {
     await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
     const code = [
       'await tools.exec_command({cmd: "cat readings.log", login: false});',
-      'const check = await tools.exec_command({cmd: "echo missing station report >&2; exit 23", login: false});',
+      'const check = await tools.exec_command({cmd: "sh verify.sh", login: false, yield_time_ms: 30000, max_output_tokens: 10000});',
       'return check.includes("Process exited with code 23") ? "Report needs attention." : "Report ready.";',
     ].join("\n");
     await page.goto(`/s/${session.id}`);
     await page.getByTestId("composer").fill(ask("Check whether the station report is ready.", `script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`));
     await page.keyboard.press("Enter");
-    await endsAre(page, 1);
-    const { calls } = await (await request.get(`${base}/code-calls?view=summary`)).json();
-    expect(calls).toHaveLength(2);
-    expect(Object.keys(calls[0]).sort()).toEqual(["id", "seq"]);
-    expect(calls[1].result?.content).toContain("Process exited with code 23");
-    expect(calls[1].result.is_error).toBeFalsy();
     const program = page.locator('[data-testid="tool-call"][data-tool="run_code"]');
+    const trigger = program.getByRole("button").first();
+    await expect(program.locator('[data-tool="exec_command"]')).toHaveCount(2);
+    await expect(program.locator('[data-tool="exec_command"]').last()).toHaveAttribute("data-state", "running");
+    await trigger.click();
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    writeFileSync(join(workspace, "ready"), "");
+    await endsAre(page, 1);
+    const full = await (await request.get(`${base}/code-calls`)).text();
+    const folded = await (await request.get(`${base}/code-calls?view=summary`)).text();
+    const records = JSON.parse(full).calls;
+    const calls = JSON.parse(folded).calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual({ id: records[0].id, seq: records[0].seq });
+    expect(records[1].result.content).toContain(marker);
+    expect(records[1].result.is_error).toBeFalsy();
+    expect(folded).not.toContain(marker);
+    expect(Buffer.byteLength(folded)).toBeLessThan(Buffer.byteLength(records[1].result.content) / 5);
     await expect(program.getByTestId("code-call-count")).toHaveText("2 calls, 1 failed");
+    await expect(program.getByTestId("code-peek").getByTestId("tool-why")).toHaveText(diagnostic);
     await page.reload();
     await expect(program).toHaveAttribute("data-state", "ok");
-    const trigger = program.getByRole("button").first();
     if (await trigger.getAttribute("aria-expanded") === "true") await trigger.click();
     await expect(program.getByTestId("code-call-count")).toHaveText("2 calls, 1 failed");
     await expect(program.getByTestId("code-peek").getByTestId("call-state")).toHaveText("exit 23");
     await expect(page.getByTestId("assistant-text").last()).toContainText("Report needs attention.");
+    const failed = program.getByTestId("code-peek").locator('[data-tool="exec_command"]');
+    await expect(failed.getByTestId("tool-why")).toHaveText(diagnostic);
+    await expect(failed).toContainText("sh verify.sh");
     await shoot(page, "code-mode-shell-exit");
+    const detailPath = `${base}/code-calls/${calls[1].id}/result`;
+    let reads = 0;
+    await page.route(url => url.pathname === detailPath, route => ++reads === 1
+      ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "Temporarily unavailable" }) }) : route.continue());
+    const openLog = failed.getByRole("button").first();
+    await openLog.press("Enter");
+    const retry = failed.getByRole("button", { name: /Retry/ });
+    await expect(retry).toBeVisible();
+    await expect(failed.getByTestId("terminal")).toHaveCount(0);
+    const selected = page.waitForResponse(r => new URL(r.url()).pathname === detailPath, { timeout: 10_000 });
+    await retry.press("Enter");
+    expect((await selected).ok()).toBe(true);
+    await expect(failed.getByTestId("terminal")).toContainText(marker);
+    await expect(failed.getByTestId("terminal")).toContainText("Process exited with code 0");
+    await openLog.click();
+    await expect(openLog).toHaveAttribute("aria-expanded", "false");
+    await openLog.press("Enter");
+    await expect(failed.getByTestId("terminal")).toContainText(diagnostic);
+    expect(reads).toBe(2);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    const returned = (await (await request.get(base)).json()).events.find((e: any) => e.kind === "tool_result").data.results[0];
+    expect(returned.content).toBe("Report needs attention.");
+    console.log(`GPT shell check: ${Buffer.byteLength(folded)} folded history bytes, ${Buffer.byteLength(full)} detailed history bytes, ${Buffer.byteLength(records[1].result.content)} failed output bytes, ${Buffer.byteLength(returned.content)} program result bytes.`);
   } finally { await request.delete(base); }
 });
 

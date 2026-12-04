@@ -19,17 +19,15 @@ type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; sess
 // How many of a program's calls stand under its closed line (as a step shows of its own).
 const PEEK = 3;
 
-function SavedResponse({ row, sessionId, parent, label }: { row: Row; sessionId: string; parent: string; label: string }) {
-  const [picked, setOpen] = useKept(sessionId, `code-response:${parent}:${row.id}`);
-  const open = picked === true;
+function useRecordedResponse(open: boolean, sessionId: string, parent: string, id: string, known?: ToolResultBlock) {
   const [loaded, setLoaded] = useState<ToolResultBlock>();
   const [failed, setFailed] = useState(false);
-  const result = (detailed(row) && row.result) || loaded;
+  const result = known ?? loaded;
   useEffect(() => {
     if (!open || result || failed) return;
     const request = new AbortController();
     const query = new URLSearchParams({ parent });
-    api<ToolResultBlock>(`/api/sessions/${sessionId}/code-calls/${encodeURIComponent(row.id)}/result?${query}`, { signal: request.signal })
+    api<ToolResultBlock>(`/api/sessions/${sessionId}/code-calls/${encodeURIComponent(id)}/result?${query}`, { signal: request.signal })
       .then(value => { if (!request.signal.aborted) setLoaded(value); })
       .catch(error => {
         if (request.signal.aborted) return;
@@ -37,7 +35,30 @@ function SavedResponse({ row, sessionId, parent, label }: { row: Row; sessionId:
         setFailed(true);
       });
     return () => request.abort();
-  }, [open, result, failed, sessionId, parent, row.id]);
+  }, [open, result, failed, sessionId, parent, id]);
+  const pending = failed ? <button type="button" className="k-line-more k-line-more-open" onClick={() => setFailed(false)}>Couldn’t load this response. Retry</button>
+    : <p role="status" className="text-caption text-muted">Loading response…</p>;
+  return { result, pending };
+}
+
+// Mounted by the native terminal card's disclosure. Its parent keeps the
+// loaded result when the terminal closes and reuses it on the next open.
+function LoadShellResponse({ sessionId, call, receive }: { sessionId: string; call: CodeCall; receive: (result: ToolResultBlock) => void }) {
+  const { result, pending } = useRecordedResponse(true, sessionId, call.parent, call.id);
+  useEffect(() => { if (result) receive(result); }, [result, receive]);
+  return pending;
+}
+
+function FoldedShell({ call, sessionId, cwd }: { call: CodeCall; sessionId: string; cwd?: string }) {
+  const [result, receive] = useState<ToolResultBlock>();
+  return <ToolCall use={{ type: "tool_use", id: call.id, name: call.tool, input: call.input }} result={result ?? call.result}
+    pendingOutput={result ? undefined : <LoadShellResponse sessionId={sessionId} call={call} receive={receive} />} sessionId={sessionId} cwd={cwd} peek auto />;
+}
+
+function SavedResponse({ row, sessionId, parent, label }: { row: Row; sessionId: string; parent: string; label: string }) {
+  const [picked, setOpen] = useKept(sessionId, `code-response:${parent}:${row.id}`);
+  const open = picked === true;
+  const { result, pending } = useRecordedResponse(open, sessionId, parent, row.id, detailed(row) ? row.result : undefined);
   const text = open && result ? resultText(result) : "";
   return <Collapsible.Root open={open} onOpenChange={value => setOpen(value)}>
     <Collapsible.Trigger className="k-line-more-open group/response px-1.5 py-1 text-caption break-words text-muted" title="Inspect this tool response">
@@ -50,8 +71,7 @@ function SavedResponse({ row, sessionId, parent, label }: { row: Row; sessionId:
           {text ? <ToolOutputText text={text} failed={result.is_error} /> : <p className="text-caption text-muted">No text in this response.</p>}
           {text && <SavedOutput sessionId={sessionId} tool={row.tool ?? ""} text={text} />}
           <ResultAttachments result={result} sessionId={sessionId} />
-        </> : failed ? <button type="button" className="k-line-more k-line-more-open" onClick={() => setFailed(false)}>Couldn’t load this response. Retry</button>
-          : <p role="status" className="text-caption text-muted">Loading response…</p>}
+        </> : pending}
       </div>
     </Collapsible.Panel>
   </Collapsible.Root>;
@@ -120,6 +140,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
       if (label) return <SavedResponse key={`${sessionId}:${use.id}:${c.id}`} row={c} sessionId={sessionId} parent={use.id} label={label} />;
     }
     if (!detailed(c)) return null;
+    if (c.output_deferred && sessionId) return <FoldedShell key={`${sessionId}:${use.id}:${c.id}`} call={c} sessionId={sessionId} cwd={cwd} />;
     return <Fragment key={c.id}>
       <ToolCall use={{ type: "tool_use", id: c.id, name: c.tool, input: c.input }} result={ended(c)} backgroundRunning={jobState === "running"} sessionId={sessionId} cwd={cwd} peek={peek || undefined} auto={peek || undefined} />
       {c.structured_error && <p className="px-1.5 text-caption break-words text-muted">{c.structured_error}</p>}

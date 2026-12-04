@@ -2,7 +2,7 @@
 // the few shapes (plans, questions, shell results) normalized.
 import type { Asked, ToolResultBlock } from "../../../src/core/types.ts";
 
-import { gptShellStatus, isGptShell, shortPath, taskOutputSummary, toolKind, toolLine, KINDS, type ToolKind } from "../../../src/core/tool-line.ts";
+import { gptShellBody, gptShellStatus, isGptShell, shortPath, taskOutputSummary, toolKind, toolLine, KINDS, type ToolKind } from "../../../src/core/tool-line.ts";
 export { isGptShell, shortPath, toolKind, toolLine, type ToolKind };
 export { isTerminalPoll } from "../../../src/core/tool-line.ts";
 export { taskOutputTarget } from "../../../src/core/tool-line.ts";
@@ -125,7 +125,7 @@ export function shellStatus(name: string, text: string): { exit?: number; backgr
 
 // Shell output without the result's own framing lines.
 export function shellBody(name: string, text: string): string {
-  if (isGptShell(name)) return gptShellStatus(text) ? text.replace(/^[\s\S]*?\r?\n(?:Final output|Output):(?:\r?\n|$)/, "") : text;
+  if (isGptShell(name)) return gptShellBody(text);
   if (name === "run_shell_command") return (/^Output: ([\s\S]*?)\nExit Code:/m.exec(text)?.[1] ?? text);
   return text.replace(/^Exit code \d+\n?/, "");
 }

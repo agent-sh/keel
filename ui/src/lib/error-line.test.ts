@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { errorLine } from "./error-line.ts";
+import { errorLine } from "../../../src/core/error-line.ts";
 
 const at = (text: string) => { const lines = text.split("\n"); const i = errorLine(lines); return i < 0 ? null : lines[i]!.trim(); };
 

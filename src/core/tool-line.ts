@@ -75,6 +75,10 @@ export function gptShellStatus(text: string): { exit?: number; session?: string 
   return { exit: exit === undefined ? undefined : Number(exit), session: status[2] };
 }
 
+export function gptShellBody(text: string): string {
+  return gptShellStatus(text) ? text.replace(/^[\s\S]*?\r?\n(?:Final output|Output):(?:\r?\n|$)/, "") : text;
+}
+
 export function toolLine(name: string, input: any, cwd?: string): string {
   const k = toolKind(name);
   if (k === "task-output") return `Checking output from ${taskOutputTarget(input?.task_ids)}`;

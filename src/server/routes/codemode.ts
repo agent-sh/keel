@@ -4,6 +4,7 @@
 import { registerHooks } from "../../engine/hooks.ts";
 import { registerShared } from "../../tools/registry.ts";
 import { RUN_CODE, resultText, runCodeTool, type CodeCall } from "../../tools/codemode.ts";
+import { foldedShellOutput } from "../../core/error-line.ts";
 import { gptShellStatus, isGptShell, taskCheckNotice } from "../../core/tool-line.ts";
 import type { Deps, RouteModule } from "../app.ts";
 import { readsOf } from "../reads.ts";
@@ -11,13 +12,16 @@ import { join } from "node:path";
 import { codeJobState } from "../../tools/jobs.ts";
 
 // A folded program needs only an ordinary successful call's identity and position.
-// A structured-result diagnostic or a task check that needs attention can fetch its log on demand.
-const olderShell = `(data ->> '$.tool' IN ('exec_command', 'write_stdin') AND json_type(data, '$.process_exit') IS NULL
+// Recorded diagnostics can fetch the selected log on demand.
+const olderShell = `(data ->> '$.tool' IN ('exec_command', 'write_stdin')
+  AND (json_type(data, '$.process_exit') IS NULL OR (COALESCE(data ->> '$.process_exit', 0) != 0 AND json_type(data, '$.process_preview') IS NULL))
   AND data ->> '$.result.type' = 'tool_result' AND COALESCE(data ->> '$.result.is_error', 0) = 0 AND data ->> '$.structured_error' IS NULL)`;
 const taskCheck = `(data ->> '$.tool' = 'get_command_or_subagent_output' AND json_type(data, '$.result.shown.task_ends') = 'object'
   AND data ->> '$.result.type' = 'tool_result' AND COALESCE(data ->> '$.result.is_error', 0) = 0 AND data ->> '$.structured_error' IS NULL)`;
 const foldedRow = `CASE WHEN data ->> '$.structured_error' IS NOT NULL
   THEN json_object('id', id, 'seq', seq, 'tool', data ->> '$.tool', 'structured_error', data ->> '$.structured_error')
+  WHEN json_type(data, '$.process_preview') = 'text' THEN
+    json_remove(json_set(data, '$.result.content', data ->> '$.process_preview', '$.output_deferred', json('true')), '$.process_preview')
   WHEN ${taskCheck} THEN json_object('id', id, 'seq', seq, 'task_ids',
     CASE WHEN json_type(data, '$.result.shown.hook.input') IS NOT NULL THEN data -> '$.result.shown.hook.input.task_ids' ELSE data -> '$.input.task_ids' END,
     'shown', json_object('task_ends', data -> '$.result.shown.task_ends', 'task_running', data ->> '$.result.shown.task_running', 'task_missing', data ->> '$.result.shown.task_missing'))
@@ -25,8 +29,7 @@ const foldedRow = `CASE WHEN data ->> '$.structured_error' IS NOT NULL
     AND COALESCE(data ->> '$.process_exit', 0) = 0 AND NOT ${olderShell}
   THEN json_object('id', id, 'seq', seq) ELSE data END`;
 
-// Older recordings kept the process status only in the shell result. Fold successful calls
-// before sending their potentially lengthy output to the page, just as for a new recording.
+// Older recordings lack the saved status or diagnostic. Apply the same folding rules on read.
 function historyJson(row: { data: string; older?: number; task?: number }) {
   if (row.task) {
     const { id, seq, task_ids, shown } = JSON.parse(row.data);
@@ -34,7 +37,10 @@ function historyJson(row: { data: string; older?: number; task?: number }) {
   }
   if (!row.older) return row.data;
   const c: CodeCall = JSON.parse(row.data);
-  return gptShellStatus(resultText(c.result!))?.exit ? row.data : JSON.stringify({ id: c.id, seq: c.seq });
+  const result = c.result!;
+  if (!(c.process_exit ?? gptShellStatus(resultText(result))?.exit)) return JSON.stringify({ id: c.id, seq: c.seq });
+  const preview = typeof result.content === "string" ? foldedShellOutput(result.content) : undefined;
+  return preview === undefined ? row.data : JSON.stringify({ ...c, result: { ...result, content: preview }, output_deferred: true });
 }
 
 // What the page keeps of one call's input and result: the model never reads
@@ -64,7 +70,12 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
     const result = c.result && store.redact(sessionId, "tool_result", c.result);
     const row: CodeCall = { ...c, input: clipInput(store.redact(sessionId, "assistant", c.input)), result: clipResult(result),
       structured_error: c.structured_error && store.redact(sessionId, "tool_result", c.structured_error) };
-    if (result && isGptShell(c.tool)) row.process_exit = gptShellStatus(resultText(result))?.exit ?? null;
+    if (result && isGptShell(c.tool)) {
+      row.process_exit = gptShellStatus(resultText(result))?.exit ?? null;
+      if (row.process_exit && !result.is_error && !row.structured_error && typeof row.result?.content === "string") {
+        row.process_preview = foldedShellOutput(row.result.content) ?? null;
+      }
+    }
     try {
       store.db.query("INSERT INTO code_calls (id, session_id, parent, seq, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data")
         .run(c.id, sessionId, c.parent, c.seq, JSON.stringify(row));

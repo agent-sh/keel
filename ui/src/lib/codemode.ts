@@ -1,5 +1,5 @@
-// A folded program gets the full rows for calls it may need to explain. Opening
-// it loads every row. Each mounted program follows its own live calls and drops
+// A folded program keeps the outcomes it needs to explain. Opening it loads
+// every recorded row. Each mounted program follows its own live calls and drops
 // its results and reconnect listener when it leaves the transcript.
 import { useEffect, useState } from "react";
 import type { CodeCall } from "../../../src/tools/codemode.ts";
@@ -49,8 +49,9 @@ export function useCodeJob(sessionId: string | undefined, parent: string, job: s
   }, [sessionId, parent, job, key]);
   return saved?.key === key ? saved.state : undefined;
 }
-export type Row = CodeCall | (Pick<CodeCall, "id" | "seq" | "structured_error"> & { tool?: string; task_check?: string });
-export const detailed = (row: Row): row is CodeCall => "started" in row;
+type DetailedRow = CodeCall & { output_deferred?: boolean };
+export type Row = DetailedRow | (Pick<CodeCall, "id" | "seq" | "structured_error"> & { tool?: string; task_check?: string });
+export const detailed = (row: Row): row is DetailedRow => "started" in row;
 export const taskNoticeOf = (row: Row) => {
   if (!detailed(row)) return row.task_check;
   if (toolKind(row.tool) !== "task-output" || !row.result || row.result.is_error) return;
@@ -106,9 +107,13 @@ export function useCodeCalls(sessionId: string | undefined, parent: string, open
         const call = f.data as CodeCall;
         if (call.parent !== parent) return;
         const { id, seq, tool, structured_error } = call;
-        const row = !open && call.result && !call.result.is_error && (!call.process_exit || structured_error)
-          ? structured_error ? { id, seq, tool, structured_error } : { id, seq, task_check: taskNoticeOf(call) }
-          : call;
+        let row: Row = call;
+        if (!open && call.process_preview && call.result) {
+          const { process_preview, ...recorded } = call;
+          row = { ...recorded, result: { ...call.result, content: process_preview }, output_deferred: true };
+        } else if (!open && call.result && !call.result.is_error && (!call.process_exit || structured_error)) {
+          row = structured_error ? { id, seq, tool, structured_error } : { id, seq, task_check: taskNoticeOf(call) };
+        }
         duringRead?.set(row.id, row);
         save(old => ({ key, rows: merge(old?.key === key ? old.rows : EMPTY, [row]), failed: old?.key === key && old.failed }));
       },

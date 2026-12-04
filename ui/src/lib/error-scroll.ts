@@ -1,7 +1,7 @@
-import { errorLine } from "./error-line.ts";
+import { errorLine } from "../../../src/core/error-line.ts";
 
 // Scrolls a box of a command's output so the first line that says the error
-// (lib/error-line.ts) stands near its top, with `context` lines above it.
+// (src/core/error-line.ts) stands near its top, with `context` lines above it.
 // The box's text is what it shows (no color codes); false when no line says it.
 export function scrollToError(box: HTMLElement, context = 2): boolean {
   const i = errorLine((box.textContent ?? "").split("\n"));
