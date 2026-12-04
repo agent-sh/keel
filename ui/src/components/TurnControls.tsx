@@ -2,7 +2,7 @@
 // prompts), the context meter with compaction, and the effort picker.
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
-import { ArrowUp, ArrowUpCircle, ArrowUpToLine, Check, ChevronDown, CornerDownRight, Gauge, GitBranch, Image as ImageIcon, Layers, ListPlus, Pencil, Play, RotateCcw, Send, Undo2, X } from "lucide-react";
+import { ArrowUp, ArrowUpCircle, ArrowUpToLine, Check, ChevronDown, CircleAlert, CornerDownRight, Gauge, GitBranch, Image as ImageIcon, Layers, ListPlus, Pencil, Play, RotateCcw, Send, Undo2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, memo } from "react";
 import { branchLine } from "../lib/rows.ts";
 import { COMPACT_SHARE, contextTokens, messagesBytes, bytesPerToken, setRatio } from "../../../src/engine/compact.ts";
@@ -281,13 +281,15 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
   const all = useStore((s) => s.events[sessionId]);
   const session = useStore((s) => s.sessions[sessionId]);
   const models = useStore((s) => s.models);
-  const [info, setInfo] = useState<ContextInfo | null>(null);
+  const [inspection, setInspection] = useState<{ id: string; head: string | null; model: string; info: ContextInfo; build: BuildState | null } | null>(null);
+  const current = inspection?.id === sessionId && inspection.head === session?.head && inspection.model === session.model ? inspection : null;
+  const info = current?.info;
+  const build = current?.build;
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<ComposerDraft | null>(null);
-  useEffect(() => setInfo(null), [sessionId, session?.model]);
+  const [refresh, setRefresh] = useState(0);
   const [focus, setFocus] = useState("");
   const [busy, setBusy] = useState<"" | "compact" | "clear" | "build">("");
-  const [build, setBuild] = useState<BuildState | null>(null);
   const [error, setError] = useState("");
   const model = models.find((m) => m.id === session?.model);
   const window_ = model?.context ?? 0;
@@ -315,21 +317,18 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
   // The breakdown follows the conversation while the popup is open: it loads
   // again on each committed event (not on streaming text); only the latest
   // answer is kept.
-  const seq = useRef(0);
-  const reload = () => {
-    const n = ++seq.current;
-    // A daemon from before sessions were pinned to a build has no such route: the popup shows the rest.
-    return Promise.all([actions.context(sessionId), actions.buildState(sessionId).catch(() => null)]).then(([x, b]) => {
-      if (n !== seq.current) return;
-      if (x.bytes_per_token && session) setRatio(session.model, x.bytes_per_token);
-      setInfo(x);
-      setBuild(b);
-    });
-  };
   useEffect(() => {
-    if (open) reload().catch(reportError);
-    return () => { seq.current++; };
-  }, [open, sessionId, session?.head, session?.model]);
+    if (!open || !session) return;
+    const { head, model } = session;
+    let active = true;
+    // A daemon from before sessions were pinned to a build has no such route: the popup shows the rest.
+    Promise.all([actions.context(sessionId), actions.buildState(sessionId).catch(() => null)]).then(([info, build]) => {
+      if (!active) return;
+      if (info.bytes_per_token) setRatio(model, info.bytes_per_token);
+      setInspection({ id: sessionId, head, model, info, build });
+    }).catch(reportError);
+    return () => { active = false; };
+  }, [open, sessionId, session?.head, session?.model, refresh]);
   if (!session) return null;
   // No model row (the listing lacks it): counts and actions stay, without a share.
   const share = window_ ? Math.min(1, used / window_) : 0;
@@ -343,11 +342,19 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
   const requestSize = info?.parts?.total_tokens ?? used;
   const requestShare = window_ ? Math.min(1, requestSize / window_) : 0;
   const estimatedRequest = info ? !info.measured_tokens || requestSize > info.measured_tokens : !!count?.estimated;
+  const atWindow = window_ > 0 && requestSize >= window_;
+  const excess = requestSize - window_;
+  const windowName = model?.context_assumed ? "the assumed window" : "the window";
+  const windowStatus = excess > 0
+    ? `${estimatedRequest ? "About " : ""}${excess.toLocaleString()} ${excess === 1 ? "token" : "tokens"} over ${windowName}`
+    : `${estimatedRequest ? "Estimated to fill" : "Fills"} ${windowName}`;
   const windowText = !model ? "window unknown: the model is not in the current listing" : model.context_assumed ? `window unknown; ${fmtTokens(window_)} assumed for automatic compaction` : `${fmtTokens(window_)} window`;
   let usedText = `${fmtTokens(used)} tokens`;
   if (count?.estimated) usedText = count.measured
     ? `${usedText} (${fmtTokens(count.measured)} measured, ~${fmtTokens(count.estimated)} added since)`
     : `About ${fmtTokens(used)} conversation tokens`;
+  const meterTitle = atWindow ? windowStatus : `${usedText} in context · ${windowText}${limit ? `. Automatic compaction at ${fmtTokens(limit)} tokens (${Math.round(COMPACT_SHARE * 100)}% on the ring)` : ""}`;
+  const meterText = atWindow ? (excess > 0 ? "Over" : "Full") : `${fill < 0.01 && used ? "<1" : Math.round(fill * 100)}%`;
   const working = session.phase === "working";
   const run = async (what: "compact" | "clear" | "build") => {
     setBusy(what);
@@ -357,14 +364,14 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
       else if (what === "build") await actions.adoptBuild(sessionId);
       else await actions.clear(sessionId);
       setFocus("");
-      await reload();
+      setRefresh((n) => n + 1);
     } catch (e) {
       setError(failed(e, { at: "TurnControls" }));
     } finally {
       setBusy("");
     }
   };
-  if (above !== undefined && fill < above && !open) return null;
+  if (above !== undefined && fill < above && !atWindow && !open) return null;
   return (
     <Popover.Root onOpenChange={(next) => {
       setOpen(next);
@@ -372,12 +379,13 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
     }}>
       <Popover.Trigger
         data-testid="context-meter"
-        title={`${usedText} in context; ${windowText}`}
+        title={meterTitle}
+        aria-label={`Context. ${meterTitle}`}
         className="k-ctx-meter inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-caption text-muted tabular-nums hover:bg-hover hover:text-fg outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
       >
-        <Ring share={fill} />
+        {atWindow ? <CircleAlert aria-hidden="true" className="size-4 text-danger" /> : <Ring share={fill} />}
         {/* As wide for "<1%" as for "88%": the tools beside it do not move as it fills. */}
-        <span className="k-ctx-num min-w-[1.75rem] text-left">{!window_ ? fmtTokens(used) : `${fill < 0.01 && used ? "<1" : Math.round(fill * 100)}%${model?.context_assumed ? "?" : ""}`}</span>
+        <span className={cn("k-ctx-num min-w-[1.75rem] text-left", atWindow && "font-medium text-danger")}>{!window_ ? fmtTokens(used) : `${meterText}${model?.context_assumed ? "?" : ""}`}</span>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="top" align="end" sideOffset={8} className="z-50">
@@ -390,6 +398,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
             <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-sunken">
               <div className={cn("h-full rounded-full", requestShare >= 1 || fill >= COMPACT_SHARE ? "bg-danger" : fill >= 0.6 ? "bg-warn" : "bg-accent")} style={{ width: `${requestShare * 100}%` }} />
             </div>
+            {atWindow && <p className="mt-1 text-caption font-medium text-danger tabular-nums">{windowStatus}</p>}
             {!!limit && <p className="mt-1 text-caption text-faint tabular-nums">Compaction threshold · {fmtTokens(limit)} {info?.parts && !info.measured_tokens ? "message tokens" : "tokens"}</p>}
             {preview && info && (preview.text.trim() || preview.images.length > 0) && (
               <DraftEstimate draft={preview} modelId={session.model} model={model} info={info} />

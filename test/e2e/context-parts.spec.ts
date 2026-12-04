@@ -20,8 +20,8 @@ test("a tool search near the context limit counts newly loaded definitions befor
     { kind: "tool_result", data: { results: [{ type: "tool_result", tool_use_id: "inventory", content: names.map((tool_name) => ({ type: "tool_reference", tool_name })) }] } },
   ];
   const sessions: string[] = [];
-  const imported = async (measured: boolean) => {
-    const events = measured ? [...lines, { kind: "assistant", data: { blocks: [{ type: "text", text: "Inventory tools ready." }], model: STAND_IN, usage, stop: "end_turn" } }] : lines;
+  const imported = async (lastInput?: number) => {
+    const events = lastInput === undefined ? lines : [...lines, { kind: "assistant", data: { blocks: [{ type: "text", text: "Inventory tools ready." }], model: STAND_IN, usage: { ...usage, input: lastInput }, stop: "end_turn" } }];
     const header = { keel_export: 2, scope: "current branch", title: "Inventory tools", model: STAND_IN, events: events.length };
     const data = [header, ...events.map((e, i) => ({ ...e, ref: `e${i}`, ts: 1_700_000_000_000 + i }))].map((e) => JSON.stringify(e)).join("\n");
     const response = await request.post("/api/sessions/import", { data, headers: { "content-type": "application/x-ndjson" } });
@@ -32,16 +32,26 @@ test("a tool search near the context limit counts newly loaded definitions befor
   };
   try {
     expect((await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [FIXTURE] } })).ok()).toBe(true);
-    const fresh = await imported(false);
+    const fresh = await imported();
     await expect.poll(async () => {
       const context = await (await request.get(`/api/sessions/${fresh}/context`)).json();
       return context.parts.tools.groups.find((g: any) => g.key === `mcp:${server}`)?.carried;
     }).toBe(names.length);
+    let inspected = 0;
+    page.on("request", (r) => { if (r.url().endsWith(`/api/sessions/${fresh}/context`)) inspected++; });
     await page.goto(`/s/${fresh}`);
-    await (await boxTools(page)).getByTestId("context-meter").click();
+    const meter = (await boxTools(page)).getByTestId("context-meter");
+    await expect(meter).toHaveText("99%");
+    expect(inspected).toBe(0);
+    await meter.click();
     const estimate = await (await request.get(`/api/sessions/${fresh}/context`)).json();
     expect(estimate.parts.total_tokens).toBeGreaterThan(model.context);
     await expect(page.getByTestId("context-summary")).toHaveAttribute("title", `About ${estimate.parts.total_tokens.toLocaleString()} tokens`);
+    const overage = estimate.parts.total_tokens - model.context;
+    const warning = `About ${overage.toLocaleString()} tokens over the window`;
+    await expect(page.getByTestId("context-popup")).toContainText(warning);
+    await expect(meter).toHaveText("Over");
+    await expect(meter).toHaveAccessibleName(`Context. ${warning}`);
     await shoot(page, "context-search-loaded");
     await page.keyboard.press("Escape");
     const side = page.waitForResponse((r) => r.url().endsWith(`/api/sessions/${fresh}/side`) && r.request().method() === "POST");
@@ -53,11 +63,28 @@ test("a tool search near the context limit counts newly loaded definitions befor
     await expect(page.getByTestId("side-failed")).toContainText("so it was not sent");
     await shoot(page, "context-search-fit");
 
-    const measured = await imported(true);
+    // Clearing from another client replaces this history while the inspector is closed.
+    expect((await request.post(`/api/sessions/${fresh}/clear`)).ok()).toBe(true);
+    await expect(page.getByTestId("cleared")).toBeVisible();
+    const cleared = (await boxTools(page)).getByTestId("context-meter");
+    await expect(cleared).not.toHaveText("Over");
+    expect(inspected).toBe(1);
+    await cleared.click();
+    await expect(page.getByTestId("context-summary")).toContainText("Next request");
+    await expect(page.getByTestId("context-popup")).not.toContainText("over the window");
+
+    const measured = await imported(usage.input);
     const after = await (await request.get(`/api/sessions/${measured}/context`)).json();
     expect(after.parts.total_tokens).toBe(usage.input + usage.output);
     const answer = await request.post(`/api/sessions/${measured}/side`, { data: { question: "Are these tools ready?" } });
     expect(answer.ok()).toBe(true);
+
+    // A provider-measured input and output can fill the window exactly, even before opening the inspector.
+    const full = await imported(model.context - usage.output);
+    await page.goto(`/s/${full}`);
+    const fullMeter = (await boxTools(page)).getByTestId("context-meter");
+    await expect(fullMeter).toHaveText("Full");
+    await expect(fullMeter).toHaveAccessibleName("Context. Fills the window");
   } finally {
     for (const id of sessions) await request.delete(`/api/sessions/${id}`);
     await request.delete(`/api/mcp/servers/${server}`);
