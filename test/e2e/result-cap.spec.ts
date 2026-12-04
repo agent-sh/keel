@@ -1,7 +1,7 @@
 import { expect, test } from "./isolate.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { shoot } from "./shots.ts";
+import { ask, SCRIPTED, shoot } from "./shots.ts";
 
 // Feature: no tool stores more than the one cap. A search asked for five
 // thousand matching lines returns half a megabyte: the session keeps its
@@ -10,6 +10,66 @@ import { shoot } from "./shots.ts";
 // asked again without end).
 const MODEL = "scripted:stand-in";
 const CAP = 30_000;
+
+test("native shell excerpts keep color codes whole at both cuts", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "needs scripted models to request each family's exact output budget");
+  const workspace = info.outputPath("transfer-audit");
+  mkdirSync(workspace, { recursive: true });
+  await page.setViewportSize({ width: 1920, height: 1040 });
+  const command = "cat transfer.log", description = "Read the transfer audit";
+  const profiles = [
+    { family: "claude", name: "Bash", input: { command, description }, head: 1000, tail: 1000 },
+    { family: "gpt", name: "exec_command", input: { cmd: command, max_output_tokens: 100, login: false }, head: 200, tail: 200 },
+    { family: "gemini", name: "run_shell_command", input: { command, description }, head: 15000, tail: 13500 },
+    { family: "grok", name: "run_terminal_command", input: { command, description }, head: 10000, tail: 9000 },
+  ];
+  const color = "\x1b[38;2;79;93;141m";
+  const pad = (length: number) => "\x1b[0m".repeat(Math.floor(length / 4)) + " ".repeat(length % 4);
+  for (const { family, name, input, head, tail } of profiles) {
+    const first = "Meter A17 verified\n", checkpoint = "Source verified", resume = "Destination verified", last = "\nMeter B29 verified";
+    const log = first + pad(head - 5 - first.length - checkpoint.length) + checkpoint + color
+      + "Record verified.\n".repeat(2000) + color + resume + pad(tail - 5 - resume.length - last.length) + last;
+    writeFileSync(join(workspace, "transfer.log"), log);
+    const { session } = await (await request.post("/api/sessions", { data: { model: `scripted:${family}-stand-in`, workspace, title: "Transfer audit" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+      await page.goto(`/s/${session.id}`);
+      const send = async (prompt: string) => {
+        await page.getByTestId("composer").fill(prompt);
+        await page.getByTestId("composer").press("Enter");
+      };
+      await send(ask(description, `script:calls ${JSON.stringify([{ name, input }])}`));
+      await expect(page.getByTestId("turn-end")).toHaveCount(1);
+      const { events } = await (await request.get(base)).json();
+      const stored = events.find((e: any) => e.kind === "tool_result").data.results[0].content;
+      // A smaller session budget can cut the native excerpt again. Inspect both cuts.
+      const spill = /chars cut; full output \(\d+ lines\) saved to ([^\n]+?) \.\.\.\]/.exec(stored);
+      const native = spill ? readFileSync(spill[1]!, "utf8") : stored;
+      expect(native, family).toContain(`${checkpoint}\n`);
+      expect(native, family).toContain(`\n${resume}`);
+      expect(stored.replaceAll("\x1b[0m", ""), family).not.toMatch(/\x1b|^\s*(?:\[?0?m|;141m)(?:\s|$)/m);
+      const { jobs } = await (await request.get(`${base}/jobs`)).json();
+      expect(readFileSync(jobs.find((j: any) => j.command === command).log, "utf8")).toBe(log);
+      if (family === "claude") {
+        const card = page.getByTestId("tool-call").last();
+        await card.locator(".k-line").click();
+        const output = card.getByTestId("terminal").locator("pre").last();
+        await expect(output).toHaveText(/^\s*Destination verified\s*Meter B29 verified\s*$/);
+        await expect(output).toBeVisible();
+        await page.waitForFunction(() => document.getAnimations().every(a => a.playState !== "running" || a.effect?.getComputedTiming().iterations === Infinity));
+        await shoot(page, "transfer-audit-excerpt");
+      }
+      await send(ask("Check which readings reached you.", "script:find A17 B29 141m"));
+      await expect(page.getByTestId("turn-end")).toHaveCount(2);
+      const reply = page.getByTestId("assistant-text").last();
+      await expect(reply).toContainText(first.trim());
+      await expect(reply).toContainText(last.trim());
+      await expect(reply).toContainText("Not in the request.");
+      await expect(reply).not.toContainText("141m");
+    } finally { await request.delete(base); }
+  }
+});
 
 test("a result past the cap is kept as its head, its tail and a file", async ({ page, request }) => {
   const s = (await (await request.post("/api/sessions", { data: { model: MODEL, title: `Result cap ${Date.now()}` } })).json()).session;

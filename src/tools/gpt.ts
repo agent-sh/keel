@@ -5,6 +5,7 @@ import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { atCwd, realOf } from "../core/paths.ts";
 import { heldFile } from "../core/store-files.ts";
+import { terminalExcerpt } from "../core/shell-preview.ts";
 import { hold } from "./files.ts";
 import { APPLY_PATCH_GRAMMAR as grammar } from "./apply_patch_grammar.ts";
 import { ask, ruledText, shownOf, type Question } from "./interact.ts";
@@ -26,9 +27,9 @@ const clamp = (v: unknown, def: number, lo: number, hi: number) => Math.min(Math
 function truncate(text: string, maxTokens: number, log?: string): { text: string; original?: number } {
   const budget = maxTokens * 4;
   if (text.length <= budget) return { text };
-  const head = text.slice(0, Math.floor(budget / 2));
-  const tail = text.slice(-Math.floor(budget / 2));
-  return { text: `${head}\n…${Math.ceil((text.length - budget) / 4)} tokens truncated${log ? ` (the whole output is in ${log})` : ""}…\n${tail}`, original: Math.ceil(text.length / 4) };
+  const half = Math.floor(budget / 2);
+  const { beginning, end, omitted } = terminalExcerpt(text, half, half);
+  return { text: `${beginning}\n…${Math.ceil(omitted / 4)} tokens truncated${log ? ` (the whole output is in ${log})` : ""}…\n${end}`, original: Math.ceil(text.length / 4) };
 }
 
 // The model names its own output budget in tokens (max_output_tokens, 10,000

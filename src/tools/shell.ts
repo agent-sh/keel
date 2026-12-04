@@ -11,6 +11,7 @@ import { TRACE_CAP } from "../checks/named.ts";
 import type { ToolContext } from "./types.ts";
 import { SessionMap } from "../core/session-map.ts";
 import { contains } from "../core/paths.ts";
+import { terminalExcerpt } from "../core/shell-preview.ts";
 import { markSeen } from "./shell-seen.ts";
 import { shellSaw } from "./reading.ts";
 
@@ -157,7 +158,6 @@ export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 // Head and tail of a long text, with what was cut in the middle.
 export function headTail(text: string, cap: number): string {
   if (text.length <= cap) return text;
-  const head = text.slice(0, Math.floor(cap * 0.5));
-  const tail = text.slice(-Math.floor(cap * 0.45));
-  return `${head}\n\n[... ${text.length - head.length - tail.length} characters cut ...]\n\n${tail}`;
+  const { beginning, end, omitted } = terminalExcerpt(text, Math.floor(cap * 0.5), Math.floor(cap * 0.45));
+  return `${beginning}\n\n[... ${omitted} characters cut ...]\n\n${end}`;
 }

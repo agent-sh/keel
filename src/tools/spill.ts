@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
 import { conceal } from "../core/conceal.ts";
-import { outputExcerpt } from "../core/shell-preview.ts";
+import { outputExcerpt, terminalExcerpt } from "../core/shell-preview.ts";
+import { toolKind } from "../core/tool-line.ts";
 import { savedAt } from "./spill-note.ts";
 export { savedAt };
 
@@ -25,7 +26,10 @@ export async function spill(text: string, dir: string, label: string, cap = OUTP
 
 // Both excerpts come from the concealed file. Give the tail priority if concealment shortened it.
 export function spillPreview({ text, path }: { text: string; path: string }, head: number, tail: number, from = 0): string {
-  const { beginning, end, omitted } = outputExcerpt(text, head, tail, from);
+  return formatPreview(text, path, outputExcerpt(text, head, tail, from));
+}
+
+function formatPreview(text: string, path: string, { beginning, end, omitted }: ReturnType<typeof outputExcerpt>): string {
   const lines = text.split("\n").length;
   return `${beginning}\n\n[... ${omitted} chars cut; full output (${lines} lines) saved to ${path} ...]\n\n${end}`;
 }
@@ -74,13 +78,18 @@ export async function capResult<B extends { type: string }>(content: string | B[
   const keep = sized && sized.cap < cap ? sized : { cap: OUTPUT_CAP, head: 0.6 };
   cap = (sized && sized.cap < cap ? sized.cap : cap) + NOTE_ROOM;
   const hold = async (text: string) => {
-    if (text.length <= cap) return text;
+    if (text.length <= cap || (dir && text.length <= keep.cap)) return text;
     // Cut and saved by the tool itself already (an MCP result): cut again, the line naming its file would go.
     if (keep === sized && text.length <= OUTPUT_CAP + NOTE_ROOM && savedAt(text)) return text;
-    if (dir) return spill(text, dir, label, keep.cap, keep.head);
     const [a, b] = spillEdges(keep.cap, keep.head);
-    const head = text.slice(0, a), tail = text.slice(-b);
-    return `${head}\n\n[... ${text.length - head.length - tail.length} chars cut and not kept: narrow the call to see them ...]\n\n${tail}`;
+    const kind = toolKind(label);
+    const excerpt = typeof content === "string" && (kind === "shell" || kind === "stdin") ? terminalExcerpt : outputExcerpt;
+    if (dir) {
+      const saved = await saveSpill(text, dir, label);
+      return formatPreview(saved.text, saved.path, excerpt(saved.text, a, b));
+    }
+    const { beginning, end, omitted } = excerpt(text, a, b);
+    return `${beginning}\n\n[... ${omitted} chars cut and not kept: narrow the call to see them ...]\n\n${end}`;
   };
   if (typeof content === "string") return hold(content);
   // Blocks: the cap is for all the text of the result, not for each block.
