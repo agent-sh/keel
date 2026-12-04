@@ -1,5 +1,5 @@
 import { expect, test } from "./isolate.ts";
-import { boxTools, HAIKU, openPanel, shoot } from "./shots.ts";
+import { boxTools, HAIKU, openPanel, SCRIPTED, shoot } from "./shots.ts";
 
 // Feature: a compaction keeps the artifact trail of the work. Beside the
 // model's summary it stores a block made from the events by the harness: the
@@ -32,6 +32,8 @@ test("a compaction keeps the work's artifact trail and says what it kept", async
   round("Bash", { command: "bun test src/export.test.ts" }, "Exit code 1\n1 fail: MAX_ROWS", true);
   round("Edit", { file_path: "/work/app/src/export.ts", old_string: "b", new_string: "c" }, "The file /work/app/src/export.ts has been updated successfully.");
   round("Bash", { command: "bun test src/export.test.ts" }, "9 pass");
+  round("exec_command", { cmd: "make package-export-check" }, "Chunk ID: a1\nWall time: 0.25 seconds\nProcess running with session ID 42\nOutput:\nExit code 0");
+  round("write_stdin", { session_id: 42, chars: "" }, "Chunk ID: a2\nWall time: 0.1 seconds\nProcess exited with code 23\nOutput:\nExit code 0");
   round("Bash", { command: "git commit -am 'Fix the export'" }, "[fix-export 1a2b3c4d5e] Fix the export\n 9 files changed");
   add("assistant", { blocks: [{ type: "text", text: "The export is fixed on fix-export in 1a2b3c4d5e; MAX_ROWS is unchanged." }], stop: "end_turn", imported: true });
   const file = [{ keel_export: 2, events: lines.length, scope: "current branch", title: "Trail check", model: HAIKU, workspace: "", created: 1_700_000_000_000 }, ...lines].map((l) => JSON.stringify(l)).join("\n") + "\n";
@@ -72,6 +74,8 @@ test("a compaction keeps the work's artifact trail and says what it kept", async
   expect(cp.trail_text).toContain("- /work/app/src/export.ts (edited 2 times)");
   expect(cp.trail_text).toContain("- /work/app/src/part-8.ts (created, edited)");
   expect(cp.trail_text).toContain("- bun test src/export.test.ts -> 0 (2 runs)");
+  expect(cp.trail.commands).toContainEqual({ cmd: "make package-export-check", exit: 23, runs: 1 });
+  expect(cp.trail_text).toContain("- make package-export-check -> 23");
   expect(cp.trail_text).toContain("- 1a2b3c4d5e Fix the export (fix-export)");
   expect(cp.trail_text).toContain("- /work/app/BRIEF.md");
   expect(cp.probe).toMatchObject({ files: 9, files_kept: 9, unsupported: 0 });
@@ -86,6 +90,7 @@ test("a compaction keeps the work's artifact trail and says what it kept", async
   await expect(page.getByTestId("compacted-trail")).toContainText("Artifact trail, made from the events by the harness");
   await expect(page.getByTestId("compacted-trail")).toContainText("/work/app/src/export.ts (edited 2 times)");
   await expect(page.getByTestId("compacted-trail")).toContainText("Fix the export (fix-export)");
+  await expect(page.getByTestId("compacted-trail")).toContainText("make package-export-check -> 23");
   await page.getByTestId("compacted-trail").scrollIntoViewIfNeeded();
   await shoot(page, "compaction-trail-01-transcript");
 
@@ -118,4 +123,11 @@ test("a compaction keeps the work's artifact trail and says what it kept", async
   await line.click();
   await expect(usage.getByTestId("compaction-detail")).toContainText(`9 of 9 files written and ${cp.probe.anchors} of ${cp.probe.anchors} recurring identifiers, with a trail of`);
   await shoot(page, "compaction-trail-03-usage");
+
+  if (SCRIPTED) {
+    await page.goto(`/s/${id}`);
+    await page.getByTestId("composer").fill("script:find package-export-check");
+    await page.getByTestId("composer").press("Enter");
+    await expect(page.getByTestId("assistant-text").last()).toContainText("make package-export-check -> 23");
+  }
 });

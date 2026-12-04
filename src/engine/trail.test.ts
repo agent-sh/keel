@@ -160,6 +160,43 @@ test("a command killed or cut says it stopped, a long one is cut at a word, and 
   expect([...anchorsOf("token [secret:1a2b3c4d] at 20261123 for deadbeef1 in MAX_ROWS")]).toEqual(["deadbeef1", "MAX_ROWS"]);
 });
 
+test("GPT command exits in the trail come from the shell header and the matching final poll", () => {
+  const result = (status: string, output = "") => `Chunk ID: abc123\nWall time: 0.25 seconds\n${status}\nOutput:\n${output}`;
+  const first = trailOf([
+    ...round("exec_command", { cmd: "make docs" }, result("Process exited with code 0", "Exit code 91")),
+    ...round("exec_command", { cmd: "make release" }, result("Process running with session ID 17", "Exit code 0")),
+    ...round("exec_command", { cmd: "make lint" }, "Exit code: 3\nOutput:\nExit code 0"),
+    ...round("exec_command", { cmd: "make check" }, "Chunk ID: 1\nProcess exited with code 12\nOutput:\nExit code 0"),
+    ...round("write_stdin", { session_id: 17, chars: "" }, result("Process running with session ID 17", "Process exited with code 5")),
+  ]);
+  expect(first.commands.map(({ cmd, exit }) => [cmd, exit])).toEqual([["make docs", 0], ["make release", null], ["make lint", 3], ["make check", 12]]);
+  expect(trailText(first)).not.toContain("session ID 17");
+  const second = trailOf([
+    ...round("write_stdin", { session_id: 18 }, result("Process exited with code 7")),
+    ...round("write_stdin", { session_id: 17, chars: "y\n" }, "stdin is closed", true),
+    ...round("write_stdin", { session_id: 17, chars: "" }, result("Process exited with code 23", "Exit code 0")),
+    ...round("write_stdin", { session_id: 17 }, result("Process exited with code 99")),
+  ], first);
+  expect(second.commands).toEqual([
+    { cmd: "make docs", exit: 0, runs: 1 }, { cmd: "make release", exit: 23, runs: 1 }, { cmd: "make lint", exit: 3, runs: 1 }, { cmd: "make check", exit: 12, runs: 1 },
+  ]);
+  expect(trailText(second)).toContain("- make release -> 23");
+  expect(trailText(first)).toContain("- make release -> still running");
+});
+
+test("a late poll cannot replace the latest run of a repeated command or guess a legacy trail's terminal", () => {
+  const first = trailOf([
+    ...round("exec_command", { cmd: "make release" }, "Chunk ID: aa\nWall time: 1 second\nProcess running with session ID 11\nOutput:\n"),
+    ...round("exec_command", { cmd: "make release" }, "Chunk ID: bb\nWall time: 1 second\nProcess running with session ID 22\nOutput:\n"),
+    ...round("write_stdin", { session_id: 11 }, "Exit code: 4\nOutput:\n"),
+  ]);
+  expect(trailText(first)).toContain("- make release -> still running when last seen (2 runs)");
+  const final = round("write_stdin", { session_id: 22 }, "Exit code: 31\nOutput:\n");
+  expect(trailOf(final, first).commands).toEqual([{ cmd: "make release", exit: 31, runs: 2 }]);
+  const legacy = { ...first, commands: [{ cmd: "make release", exit: null, runs: 2 }] };
+  expect(trailOf(final, legacy).commands).toEqual(legacy.commands);
+});
+
 test("a long reply with no file extension does not keep rescanning the same text for paths", () => {
   const reply = `${"x".repeat(80_000)} ${"part/".repeat(10_000)}final`;
   expect([...anchorsOf(`${reply} './src/one.ts' or /src/two.ts or prefix//three/four.ts or #123/src/five.ts`)]).toEqual([

@@ -32,7 +32,7 @@ export const isGptShell = (name?: string) => name === "exec_command" || name ===
 
 // The process status precedes stdout. A command may itself print an exit code or a session ID.
 // A queued Keel command starts with its wait notice. Older Codex records start with "Exit code:".
-const GPT_STATUS = /^(?:\[Waited [^\r\n]+ for a heavy-command slot [^\r\n]*\]\r?\n)?(?:Chunk ID:[^\r\n]*\r?\nWall time:[^\r\n]*\r?\n(?:Process exited with code (-?\d+)|Process running with session ID (\d+))|Exit code: (-?\d+))(?=\r?\n|$)/;
+const GPT_STATUS = /^(?:\[Waited [^\r\n]+ for a heavy-command slot [^\r\n]*\]\r?\n)?(?:Chunk ID:[^\r\n]*\r?\n(?:Wall time:[^\r\n]*\r?\n)?(?:Process exited with code (-?\d+)|Process running with session ID (\d+))|Exit code: (-?\d+))(?=\r?\n|$)/;
 
 export function gptShellStatus(text: string): { exit?: number; session?: string } | undefined {
   const status = GPT_STATUS.exec(text);

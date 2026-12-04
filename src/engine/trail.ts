@@ -16,6 +16,7 @@
 // summary names that nothing it read holds.
 //
 // Pure: no disk, no daemon (the read thread may load it).
+import { gptShellStatus } from "../core/tool-line.ts";
 import type { StoredEvent } from "../core/types.ts";
 import { fileReads, resultText, segments } from "./work-calls.ts";
 
@@ -31,7 +32,8 @@ const KEEP = { files: 120, commands: 40, commits: 30, branches: 20, ids: 250 };
 
 export type TrailFile = { path: string; created?: boolean; edits?: number; writes?: number; reads?: number; deleted?: boolean; moved_to?: string };
 // `stopped`: killed or cut before it ended (a timeout, a stop, a steer): it has no exit code.
-export type TrailCommand = { cmd: string; exit: number | null; runs: number; stopped?: boolean };
+// A running GPT terminal's session_id links its final poll across compactions.
+export type TrailCommand = { cmd: string; exit: number | null; runs: number; stopped?: boolean; session_id?: string };
 export type Trail = { files: TrailFile[]; commands: TrailCommand[]; commits: { sha: string; branch?: string; subject: string }[]; branches: string[]; ids: string[] };
 export type Probe = {
   files: number; files_summary: number; files_kept: number;
@@ -69,11 +71,10 @@ function eventText(e: StoredEvent): string {
 }
 
 // The exit code a shell result reports: 0 for a plain success, null while it runs on.
-function exitOf(name: string, text: string, isError: boolean): number | null {
+function exitOf(text: string, isError: boolean): number | null {
   const m = text.match(/^Exit code (-?\d+)/m) ?? text.match(/^Process exited with code (-?\d+)/m) ?? text.match(/^Exit Code: (-?\d+)/m);
   if (m) return Number(m[1]);
   if (/^(Command running in background|Command did not complete|Command moved to the background|Process running with session ID)/m.test(text)) return null;
-  if (name === "exec_command" && !isError) return null;
   return isError ? 1 : 0;
 }
 
@@ -153,10 +154,11 @@ export function trailOf(span: readonly StoredEvent[] | Span, prior?: Trail): Tra
 // How a shell command ended, from its result: its exit code, null while it
 // runs on, "stopped" when it was killed or cut (a timeout, a stop, a steer),
 // "not run" when it was cut before it ran.
-function endOf(name: string, text: string, isError: boolean): number | null | "stopped" | "not run" {
+function endOf(name: string, text: string, isError: boolean, status: ReturnType<typeof gptShellStatus>): number | null | "stopped" | "not run" {
   if (/^Interrupted\b[^\n]*before this tool ran/.test(text)) return "not run";
   if (/^(Interrupted\b|Command was (killed|interrupted|stopped)|Command timed out|Error: Command timed out|Killed by )/.test(text.trimStart())) return "stopped";
-  return exitOf(name, text, isError);
+  if (name === "exec_command") return status?.exit ?? (isError ? 1 : null);
+  return exitOf(text, isError);
 }
 
 // A command as the trail shows it: its first line, cut at a word's end.
@@ -174,6 +176,8 @@ function commandLine(shell: string): string {
 function walk(span: readonly StoredEvent[], seed?: Omit<Trail, "ids">): Omit<Trail, "ids"> {
   const files = new Map<string, TrailFile>((seed?.files ?? []).map((f) => [f.path, { ...f }]));
   const commands = new Map<string, TrailCommand>((seed?.commands ?? []).map((c) => [c.cmd, { ...c }]));
+  const terminals = new Map<string, TrailCommand>();
+  for (const c of commands.values()) if (c.session_id) terminals.set(c.session_id, c);
   let commits: Trail["commits"] = [...(seed?.commits ?? [])];
   const branches: string[] = [...(seed?.branches ?? [])];
   let current: string | undefined = commits.at(-1)?.branch;
@@ -199,6 +203,17 @@ function walk(span: readonly StoredEvent[], seed?: Omit<Trail, "ids">): Omit<Tra
     const text = resultText(r.content);
     const { name, input } = call;
     if (r.verdict === "denied" || r.verdict === "none") continue; // it did not run
+    if (name === "write_stdin") {
+      const session = String(input?.session_id);
+      const command = terminals.get(session);
+      const exit = command && !r.is_error ? gptShellStatus(text)?.exit : undefined;
+      if (command && exit !== undefined) {
+        command.exit = exit;
+        delete command.session_id;
+        terminals.delete(session);
+      }
+      continue;
+    }
     for (const p of fileReads(name, input)) if (!r.is_error) { const f = file(p); f.reads = (f.reads ?? 0) + 1; }
     const key = WRITERS[name];
     if (key && typeof input?.[key] === "string" && !r.is_error) {
@@ -223,12 +238,22 @@ function walk(span: readonly StoredEvent[], seed?: Omit<Trail, "ids">): Omit<Tra
       continue;
     }
     if (!shell) continue;
-    const end = endOf(name, text, !!r.is_error);
+    const status = name === "exec_command" ? gptShellStatus(text) : undefined;
+    const end = endOf(name, text, !!r.is_error, status);
     if (end === "not run") continue;
     const cmd = commandLine(shell);
     const c = commands.get(cmd);
+    if (c?.session_id) terminals.delete(c.session_id);
+    const latest: TrailCommand = { cmd, exit: end === "stopped" ? null : end, runs: (c?.runs ?? 0) + 1 };
+    if (end === "stopped") latest.stopped = true;
+    if (end === null && status?.session) {
+      const previous = terminals.get(status.session);
+      if (previous) delete previous.session_id;
+      latest.session_id = status.session;
+      terminals.set(status.session, latest);
+    }
     commands.delete(cmd);
-    commands.set(cmd, { cmd, exit: end === "stopped" ? null : end, ...(end === "stopped" ? { stopped: true } : {}), runs: (c?.runs ?? 0) + 1 });
+    commands.set(cmd, latest);
     if (end !== 0 && end !== null) continue;
     const fx = shellEffects(shell);
     for (const p of fx.deleted) {
