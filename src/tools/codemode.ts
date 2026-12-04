@@ -460,7 +460,7 @@ export function render(o: Outcome): string {
 function foldedEcho(o: Outcome, cap: number, sessionId: string | null, concealed?: string) {
   const note = "[Printed and returned]\n";
   // The print already includes one copy of the report and its final newline.
-  if (!o.finished || o.error !== null || o.dropped || o.printedTail || o.output || o.endingGap
+  if (!o.finished || o.error !== null || o.dropped || o.printedTail || o.endingGap || o.commandGaps.length || o.output.length > cap
     || o.printed.length - 1 + note.length > cap || o.returned.trimEnd().length <= note.length) return;
   const echo = o.returned + "\n";
   if ((o.printed.length !== echo.length && o.lastPrintLength !== echo.length) || !o.printed.endsWith(echo)) return;
@@ -468,10 +468,16 @@ function foldedEcho(o: Outcome, cap: number, sessionId: string | null, concealed
   // ends with both complete copies, so the preview agrees with the saved log.
   const text = concealed ?? conceal(render(o), sessionId);
   const report = conceal(o.returned, sessionId);
-  const copies = report + "\n" + report.trimEnd();
+  // With command output the capture trims the printed channel, then puts the
+  // diagnostic between the two copies. Verify that entire span after redaction.
+  const commands = o.output ? conceal(commandBlock(o), sessionId) : "";
+  const first = commands ? report.trimEnd() + "\n\n" + commands : report;
+  const copies = first + "\n" + report.trimEnd();
   if (!text.endsWith(copies)) return;
-  const folded = text.slice(0, -copies.length) + note + report;
-  if (folded.length <= cap) return folded;
+  const prefix = text.slice(0, -copies.length);
+  if (prefix && !prefix.endsWith("\n")) return;
+  const folded = conceal(prefix + (commands ? commands + "\n\n" : "") + note + report, sessionId);
+  if (folded.length < text.length && folded.length <= cap) return folded;
 }
 
 // Keep a fitting return or diagnosis whole. If it exceeds the inline budget,

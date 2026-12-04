@@ -129,8 +129,9 @@ test("an inline report printed and returned is carried once only when the channe
   expect((await run("console.log('Reading 🧭');" + both)).content).toBe("Reading 🧭\n[Printed and returned]\n" + report);
   expect((await run("console.log('Reading 🧭\\n' + report); return report;")).content).toBe("Reading 🧭\n" + report + "\n" + report);
   expect((await run("console.log(report + ' '); return report;")).content).toBe(report + " \n" + report);
-  expect((await run("console.log(report); process.stdout.write('command note'); return report;")).content)
-    .toBe(report + "\n\n[output of commands]\ncommand note\n" + report);
+  const withCommand = "console.log(report); process.stdout.write('command note'); return report;";
+  const commands = "[output of commands]\ncommand note";
+  expect((await run(withCommand)).content).toBe(commands + "\n\n[Printed and returned]\n" + report);
   const c = ctx();
   c.inline = { cap: report.length + 100, head: 0.25 };
   const preview = String((await run(both, c)).content);
@@ -143,6 +144,10 @@ test("an inline report printed and returned is carried once only when the channe
     const concealed = String((await run(both, c)).content);
     expect(concealed).not.toContain("[Printed and returned]");
     expect(readFileSync(savedAt(concealed)!, "utf8")).toBe((report + "\n" + report).replace("Review complete.\nStation 🧭", "[hidden]"));
+    setConcealer({ text: s => s.replaceAll("command note\nStation 🧭", "[hidden]"), pairs: () => [] });
+    const acrossCommand = String((await run(withCommand, c)).content);
+    expect(acrossCommand).not.toContain("[Printed and returned]");
+    expect(readFileSync(savedAt(acrossCommand)!, "utf8")).toBe((report + "\n\n" + commands + "\n" + report).replace("command note\nStation 🧭", "[hidden]"));
   } finally { setConcealer(previous); }
 });
 
@@ -151,12 +156,16 @@ test("a background program carries one copy of its echoed answer and logs both c
   const report = "Station 37\n" + "Gauge accepted.\n".repeat(390) + "Review complete.";
   const gate = join(c.cwd, "continue");
   const { moved } = await runProgram(`while (!await Bun.file(${JSON.stringify(gate)}).exists()) await Bun.sleep(10);
-    console.log("Station ready"); const report = ${JSON.stringify(report)}; console.log(report); return report;`, c, rec, 50);
+    console.log("Station ready"); const report = ${JSON.stringify(report)}; console.log(report); process.stderr.write("Gauge connected"); return report;`, c, rec, 50);
   await Bun.write(gate, "ready");
   expect(moved).toBeDefined();
   await moved!.exited;
-  expect(moved!.result).toBe("Station ready\n[Printed and returned]\n" + report);
-  expect(readFileSync(moved!.log, "utf8")).toBe("Station ready\n" + report + "\n" + report + "\n");
+  const commands = "[output of commands]\nGauge connected";
+  expect(moved!.result).toBe("Station ready\n" + commands + "\n\n[Printed and returned]\n" + report);
+  // Prints streamed before exit already end in a newline. If they arrive with
+  // the final capture the formatter separates its command block by a blank line.
+  const log = readFileSync(moved!.log, "utf8");
+  expect(["\n", "\n\n"].map(gap => "Station ready\n" + report + gap + commands + "\n" + report + "\n")).toContain(log);
 });
 
 test("a background completion includes a fitting final print and keeps the earlier progress in its log", async () => {
