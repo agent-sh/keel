@@ -26,7 +26,7 @@ import { callAge, lastCall } from "./routes/calls-read.ts";
 import type { FindRow } from "./routes/find-read.ts";
 import { FindTurns } from "./routes/find-turns.ts";
 import index from "../../ui/index.html";
-import { ModelLookupError, speedOffer } from "../providers/registry.ts";
+import { defaultFrom, ModelLookupError, speedOffer } from "../providers/registry.ts";
 import { carrySettings, commitSwitch, resolveSwitchModel } from "./switch.ts";
 import { bundleRoutes, codingOf, compressJson } from "./compress.ts";
 import { daemonApi, embeddedBuilt, embeddedPage, stamp, UiBundles } from "./ui-bundle.ts";
@@ -340,19 +340,20 @@ export function serve(deps: Deps, opts: { hostname: string; port: number; develo
         GET: wrap(async (req) => {
           const q = new URL(req.url).searchParams;
           const force = q.has("refresh");
-          const models = providers.marked(await providers.models(force));
+          const listed = await providers.models(force);
+          const choices = providers.choices();
+          const models = providers.marked(listed, choices);
           // The providers by their names (a limit, a group of the picker): a page names one before it lists any model.
           const groups = providers.statuses().filter((p) => p.available).map((p) => ({ id: p.id, label: p.label }));
+          const def = defaultFrom(models, groups, choices.default);
           // `brief`: what a page shows before anybody opens a list of models:
           // the default and the models its sessions run on (a few entries of
           // a listing that can hold hundreds), with how many there are in all.
           if (q.has("brief")) {
-            const def = await providers.defaultModel();
-            const shown = new Set<string>([def, ...store.sessions().map((s) => s.model), ...q.getAll("id")]);
+            const shown = new Set<string>([def, ...store.sessionModels(), ...q.getAll("id")]);
             return json({ models: models.filter((m) => shown.has(m.id)), default: def, total: models.length, providers: groups });
           }
-          const c = providers.choices();
-          return json({ models, default: await providers.defaultModel(), pinned: (c.pinned ?? []).filter((id) => models.some((m) => m.id === id)), providers: groups });
+          return json({ models, default: def, pinned: (choices.pinned ?? []).filter((id) => models.some((m) => m.id === id)), providers: groups });
         }),
       },
 

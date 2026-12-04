@@ -49,6 +49,28 @@ export type Listing = { state: "ok" | "failed" | "saved" | "never"; fetched?: nu
 // The owner's picks: the default, models hidden per provider, whole providers
 // hidden from the picker, and favorites (full ids, in the owner's order).
 export type Choices = { default?: string; hidden: Record<string, string[]>; hidden_providers?: string[]; pinned?: string[] };
+type MarkedModel = ModelInfo & { hidden?: true; hidden_by?: "model" | "provider" | "both" };
+
+// Claude Code's variable may carry a context suffix such as [1m].
+function configuredModel(models: ModelInfo[], configured?: string): string | undefined {
+  const want = (configured ?? process.env.KEEL_DEFAULT_MODEL ?? process.env.ANTHROPIC_DEFAULT_MODEL)?.replace(/\[[^\]]*\]$/, "");
+  if (want) return models.find((m) => m.id === want || m.model === want || m.model.endsWith(`.${want}`))?.id;
+}
+
+export function defaultFrom(models: MarkedModel[], providers: { id: string }[], configured?: string): string {
+  const named = configuredModel(models, configured);
+  if (named) return named;
+  // Models are newest first. Prefer the first provider that can run a visible model.
+  for (const p of providers) {
+    const first = models.find((m) => m.provider === p.id && !m.hidden && !m.unavailable);
+    if (first) return first.id;
+  }
+  return "";
+}
+
+function accountListing(l: Listing | undefined, identity?: string): Listing {
+  return !l || (l.identity && identity && l.identity !== identity) ? { state: "never", models: [] } : l;
+}
 
 // An account state the owner has to act on: a refused credential, or turns
 // refused over billing. Kept (also across restarts) until a call succeeds, so
@@ -362,10 +384,7 @@ export class Providers {
   // not offered as this one's last known list.
   listing(id: string): Listing {
     const l = this.listings.get(id);
-    if (!l) return { state: "never", models: [] };
-    const now = this.get(id)?.identity?.();
-    if (l.identity && now && l.identity !== now) return { state: "never", models: [] };
-    return l;
+    return accountListing(l, l && this.get(id)?.identity?.());
   }
 
   listingFailure(id: string): string | undefined {
@@ -548,7 +567,7 @@ export class Providers {
     return provider.makeImages({ model: row.model, prompt, n, signal, via: row.via });
   }
 
-  private join(p: Provider, m: ListedModel): ModelInfo {
+  private join(p: Provider, m: ListedModel, identity?: string): ModelInfo {
     const ep = p instanceof EndpointProvider ? p : undefined;
     const section = this.sectionOf(p);
     const c = this.catalog.lookup(m.model, section);
@@ -556,7 +575,7 @@ export class Providers {
     const billing = m.billing?.kind ?? (ep?.cfg.billing === "subscription" ? "subscription" : "per_token");
     // What the owner states about the model, then what a probe found.
     const said = ep?.cfg.model?.[m.model] ?? {};
-    const probed = this.probes.get(`${p.id}:${m.model}`, p.identity?.())?.found ?? {};
+    const probed = this.probes.get(`${p.id}:${m.model}`, identity)?.found ?? {};
     const known_from: NonNullable<ModelInfo["known_from"]> = {};
     const cap = (k: "tools" | "images" | "reasoning" | "caching", listed: boolean | undefined, catalog: boolean | undefined) => {
       const v: [boolean | undefined, "owner" | "probe" | "listing" | "catalog"][] = [[said[k], "owner"], [probed[k]?.value, "probe"], [listed, "listing"], [catalog, "catalog"]];
@@ -620,7 +639,10 @@ export class Providers {
     for (const p of this.all()) {
       if (!p.available()) continue;
       rank.set(p.id, rank.size);
-      for (const m of this.listing(p.id).models) out.push(this.join(p, m));
+      const l = this.listings.get(p.id);
+      if (!l?.models.length) continue;
+      const identity = p.identity?.();
+      for (const m of accountListing(l, identity).models) out.push(this.join(p, m, identity));
     }
     // Newest first; among equals the provider listed first (the built-in routes).
     out.sort((a, b) => (b.release ?? "").localeCompare(a.release ?? "") || rank.get(a.provider)! - rank.get(b.provider)! || a.name.localeCompare(b.name));
@@ -642,8 +664,7 @@ export class Providers {
   // Every listed model, the ones the owner hid marked (the picker finds
   // them by search, so they can be shown again).
   // `hidden_by` says which rule hides it: the model, its provider, or both.
-  marked(models: ModelInfo[]): (ModelInfo & { hidden?: true; hidden_by?: "model" | "provider" | "both" })[] {
-    const c = this.choices();
+  marked(models: ModelInfo[], c = this.choices()): MarkedModel[] {
     const off = new Set(c.hidden_providers ?? []);
     return models.map((m) => {
       const p = off.has(m.provider), own = !!c.hidden[m.provider]?.includes(m.model);
@@ -653,10 +674,8 @@ export class Providers {
 
   // The default the owner or the configuration names; a fallback pick is not one.
   async namedDefault(c = this.choices()): Promise<string | undefined> {
-    const want = (c.default ?? process.env.KEEL_DEFAULT_MODEL ?? process.env.ANTHROPIC_DEFAULT_MODEL)?.replace(/\[[^\]]*\]$/, "");
-    if (!want) return undefined;
-    const models = await this.models();
-    return models.find((m) => m.id === want || m.model === want || m.model.endsWith(`.${want}`))?.id;
+    if (!(c.default ?? process.env.KEEL_DEFAULT_MODEL ?? process.env.ANTHROPIC_DEFAULT_MODEL)) return undefined;
+    return configuredModel(await this.models(), c.default);
   }
 
   setChoices(c: Choices) {
@@ -666,21 +685,8 @@ export class Providers {
   // The owner's choice, else the configured variable (the one Claude Code reads).
   async defaultModel(configured?: string): Promise<string> {
     const models = await this.models();
-    // Claude Code's variable may carry a context suffix (`[1m]`).
-    const want = (configured ?? this.choices().default ?? process.env.KEEL_DEFAULT_MODEL ?? process.env.ANTHROPIC_DEFAULT_MODEL)?.replace(/\[[^\]]*\]$/, "");
-    if (want) {
-      const hit = models.find((m) => m.id === want || m.model === want || m.model.endsWith(`.${want}`));
-      if (hit) return hit.id;
-    }
-    // Else the newest model the owner has not hidden of the first provider
-    // that is set up, in the order the providers are listed (the built-in
-    // routes first): a new session never starts on a model taken out of the picker.
-    const shown = this.marked(models).filter((m) => !m.hidden && !m.unavailable);
-    for (const p of this.all()) {
-      const own = shown.filter((m) => m.provider === p.id);
-      if (own.length) return own[0]!.id;
-    }
-    return "";
+    const c = this.choices();
+    return defaultFrom(this.marked(models, c), this.all(), configured ?? c.default);
   }
 
   statuses(): ProviderStatus[] {
@@ -706,8 +712,9 @@ export class Providers {
   cachedModel(id: string): ModelInfo | undefined {
     const provider = this.get(id.slice(0, id.indexOf(":")));
     if (!provider?.available()) return;
-    const listed = this.listing(provider.id).models.find((m) => m.model === id.slice(provider.id.length + 1));
-    return listed && this.join(provider, listed);
+    const identity = provider.identity?.();
+    const listed = accountListing(this.listings.get(provider.id), identity).models.find((m) => m.model === id.slice(provider.id.length + 1));
+    return listed && this.join(provider, listed, identity);
   }
 
   async resolve(id: string, { scoped = false } = {}): Promise<{ provider: Provider; info: ModelInfo }> {

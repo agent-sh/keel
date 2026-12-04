@@ -102,6 +102,11 @@ test("a saved listing is offered only to the account that made it", async () => 
   await a;
   f.who.v = "b";
   expect(ids(r, "p")).toEqual([]);
+  expect(r.current()).toEqual([]);
+  expect(r.cachedModel("p:a-only")).toBeUndefined();
+  f.who.v = "a";
+  expect(r.current().map((m) => m.id)).toEqual(["p:a-only"]);
+  expect(r.cachedModel("p:a-only")).toEqual(r.current()[0]);
   // A fresh daemon on the same file: B sees nothing of A's, A sees its own offline.
   const g = fake("p", { v: "b" });
   expect(ids(make(state, [g.p]), "p")).toEqual([]);

@@ -84,17 +84,24 @@ test("a page load asks each endpoint once", async ({ page, request }) => {
 // on) and the other machines alone; the whole listing is read when
 // something lists models, once.
 test("the whole model listing and this machine's own sessions are not read before they are used", async ({ page, request }) => {
-  const all = (await (await request.get("/api/models")).json()).models as { id: string; name: string }[];
+  const full = await (await request.get("/api/models")).json();
+  const all = full.models as { id: string; name: string }[];
   test.skip(!all.some((m) => m.id === STAND_IN), "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");
   const { session } = await (await request.post("/api/sessions", { data: { model: STAND_IN, title: "Reads of the large lists" } })).json();
   // What the brief read holds: the default and the models sessions run on (this session's among them), and the count of all.
   const brief = await (await request.get("/api/models?brief")).json();
   expect(brief.total).toBe(all.length);
+  expect(brief.default).toBe(full.default);
   const used = new Set<string>([brief.default, ...((await (await request.get("/api/sessions")).json()).sessions as { model: string }[]).map((x) => x.model)]);
   expect(brief.models.map((m: { id: string }) => m.id).filter((id: string) => !used.has(id))).toEqual([]);
   expect(brief.models.map((m: { id: string }) => m.id)).toContain(STAND_IN);
+  const extra = all.find((m) => !used.has(m.id));
+  if (extra) {
+    const picked = await (await request.get(`/api/models?brief&id=${encodeURIComponent(extra.id)}&id=missing`)).json();
+    expect(picked.models).toEqual(all.filter((m) => used.has(m.id) || m.id === extra.id));
+  }
   // The providers' names come with it: a page names a provider (a limit's, a failure's) before it lists any model.
-  expect(brief.providers).toEqual((await (await request.get("/api/models")).json()).providers);
+  expect(brief.providers).toEqual(full.providers);
   expect(brief.providers.map((p: { id: string }) => p.id)).toContain("scripted");
   // The fleet view for a page: no machine entry of this daemon's own sessions, no recents.
   const others = await (await request.get("/api/fleet?others")).json();

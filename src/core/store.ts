@@ -988,6 +988,12 @@ export class Store {
       .map(rowToSession);
     return this.phases.size ? all.map((s) => this.phased(s)) : all;
   }
+
+  // The models used by sessions shown on this machine's initial page.
+  sessionModels(): string[] {
+    return this.db.query<{ model: string }, []>("SELECT DISTINCT model FROM sessions WHERE archived = 0 AND outside IS NULL").all().map((r) => r.model);
+  }
+
   // (A phase whose write is owed is the one in memory: a turn that ended while the store took no writes is not working.)
   private phased(s: Session): Session {
     const p = this.phases.get(s.id);

@@ -104,7 +104,7 @@ function two() {
     CREATE TABLE telemetry_calls (id INTEGER PRIMARY KEY, session_id TEXT, ts INTEGER, cost REAL, unpriced INTEGER, turn_event TEXT, outcome TEXT, error_class TEXT);
     CREATE TABLE agents (id TEXT PRIMARY KEY, parent_id TEXT, session_id TEXT, status TEXT, created INTEGER, ended INTEGER);`);
   const mine = store.createSession({ title: "mine", model: "m", workspace: dir });
-  const out = store.updateSession(store.createSession({ title: "SECRET-OUTSIDE-TITLE", model: "m", workspace: dir }).id, { outside: MARK });
+  const out = store.updateSession(store.createSession({ title: "SECRET-OUTSIDE-TITLE", model: "outside-model", workspace: dir }).id, { outside: MARK });
   store.append(out.id, "user", { text: "SECRET-OUTSIDE-PROMPT" });
   return { dir, store, mine, out, done: () => { store.db.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
@@ -114,6 +114,7 @@ test("the store's sessions, the overview, the addressable sessions and the lesso
   try {
     expect(store.sessions().map((s) => s.id)).toEqual([mine.id]);
     expect(store.sessions({ outside: true }).map((s) => s.id).sort()).toEqual([mine.id, out.id].sort());
+    expect(store.sessionModels()).toEqual([mine.model]);
     const from = { store, counts: () => new Map<string, number>(), now: () => ({ state: "idle" as const, lines: [] }), state: () => ({ watch: "need" as const, agents: 0 }) };
     const o = overview(from as any, { since: Date.now() - 3_600_000 });
     expect(o.sessions.map((r) => r.id)).toEqual([mine.id]);
