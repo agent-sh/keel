@@ -169,7 +169,7 @@ test("the Enter that confirms a composed word is not the field's Enter", async (
     await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", shownPanel!);
     await page.keyboard.press("Escape");
     // The palette: nothing is picked, it stays open with its words.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     const palette = page.getByTestId("palette-input");
     await palette.fill("設定");
     await composed(palette);
