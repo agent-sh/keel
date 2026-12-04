@@ -183,8 +183,19 @@ export function FindBar({ sessionId, events, head, before, after, whole, content
     const land = () => {
       const r = markNow(p);
       if (r === undefined) return false;
-      const els = placeEls(c, p)!;
-      bring(r && !r.collapsed ? r.getBoundingClientRect() : els[0]!.getBoundingClientRect());
+      if (!r || r.collapsed) {
+        bring(placeEls(c, p)![0]!.getBoundingClientRect());
+        return true;
+      }
+      // A long output or code block scrolls inside the transcript. First put
+      // its matching line in view, then position the transcript around that line.
+      const pre = r.startContainer.parentElement?.closest("pre");
+      if (pre && pre.scrollHeight > pre.clientHeight) {
+        const hit = r.getBoundingClientRect(), box = pre.getBoundingClientRect();
+        if (hit.top < box.top || hit.bottom > box.bottom)
+          pre.scrollTop += hit.top - box.top - Math.max(0, (pre.clientHeight - hit.height) / 2);
+      }
+      bring(r.getBoundingClientRect());
       return true;
     };
     if (land()) return;

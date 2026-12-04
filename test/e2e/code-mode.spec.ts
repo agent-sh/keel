@@ -1104,7 +1104,7 @@ test("Find reveals and highlights a match in a folded Code Mode result", async (
       await page.goto(`/s/${session.id}`);
       const composer = page.getByTestId("composer");
       // Only the program's output contains the match, past the excerpt the scripted model quotes.
-      const code = 'return "Sample verified. ".repeat(22) + ["archive", "needle"].join("-");';
+      const code = 'const readings = "Sample verified.\\n".repeat(80); return readings + ["archive", "needle"].join("-") + "\\n" + readings;';
       await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
       await composer.press("Enter");
       await endsAre(page, 1);
@@ -1122,7 +1122,12 @@ test("Find reveals and highlights a match in a folded Code Mode result", async (
       await expect(output).toBeInViewport();
       await expect.poll(() => output.evaluate(el => {
         const ranges = CSS.highlights.get("keel-find-now");
-        return ranges && [...ranges].some(range => el.contains(range.startContainer) && range.toString() === "archive-needle");
+        const hit = ranges && [...ranges].find(range => el.contains(range.startContainer) && range.toString() === "archive-needle");
+        if (!(hit instanceof Range)) return false;
+        const text = hit.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        const pane = el.closest(".k-reading")!.getBoundingClientRect();
+        return text.top >= Math.max(box.top, pane.top) && text.bottom <= Math.min(box.bottom, pane.bottom);
       })).toBe(true);
       await expect(find).toBeFocused();
       await shoot(page, "find-code-mode-result");
