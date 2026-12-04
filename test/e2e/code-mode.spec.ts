@@ -132,8 +132,6 @@ test("two background programs finishing together show their own results in one t
     };
     await checkRows();
     expect(batch.data.part_lines).toHaveLength(2);
-    const latest = page.getByTestId("jump-latest");
-    if (await latest.isVisible()) await latest.click();
     await page.locator(`[data-event-id="${batch.id}"]`).scrollIntoViewIfNeeded();
     await shoot(page, "code-mode-two-completions");
     await page.reload();
