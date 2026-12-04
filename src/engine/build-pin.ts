@@ -382,12 +382,13 @@ export class BuildPins {
   // start, or gone) is a stand-in in the catalog: it is declared with the
   // definition it was loaded with, so the request is the same bytes while the
   // server comes back, and a call of it still gets the stand-in's reason.
-  loaded(id: string, tools: Tool[], names: Set<string>): Tool[] {
+  // Inspection shows the same definitions without recording a call, taking a new pin or forgetting an old one.
+  loaded(id: string, tools: Tool[], names: Set<string>, mode: "request" | "inspect" = "request"): Tool[] {
     const rows = this.store.db.query<{ name: string; def: string }, [string]>("SELECT name, def FROM session_loaded WHERE session_id = ?").all(id);
     if (!names.size && !rows.length) return tools;
     // `retake`: the session took a build since the tool was loaded, so the catalog's definition of now is taken.
     const kept = new Map(rows.map((r) => [r.name, JSON.parse(r.def) as PinnedTool & { retake?: boolean }]));
-    for (const n of kept.keys()) if (!names.has(n)) this.store.db.query("DELETE FROM session_loaded WHERE session_id = ? AND name = ?").run(id, n);
+    if (mode === "request") for (const n of kept.keys()) if (!names.has(n)) this.store.db.query("DELETE FROM session_loaded WHERE session_id = ? AND name = ?").run(id, n);
     return tools.map((t) => {
       // A built-in the list defers is pinned with the list.
       if (!t.defer || !names.has(t.name) || !t.catalog) return t;
@@ -395,13 +396,13 @@ export class BuildPins {
       // (Every field the request sends, the namespace too: the Responses wire nests an MCP tool in its server's.)
       // Sent as loaded while its server reconnects, it is the definition the cache holds from here.
       if ((t as { left?: boolean }).left) {
-        if (was?.retake) this.store.db.query("INSERT OR REPLACE INTO session_loaded (session_id, name, def) VALUES (?, ?, ?)").run(id, t.name, JSON.stringify(pinOf(was)));
-        if (was) this.called(id, t.name);
+        if (mode === "request" && was?.retake) this.store.db.query("INSERT OR REPLACE INTO session_loaded (session_id, name, def) VALUES (?, ?, ?)").run(id, t.name, JSON.stringify(pinOf(was)));
+        if (mode === "request" && was) this.called(id, t.name);
         return was ? { ...t, ...pinOf(was) } : t;
       }
-      this.called(id, t.name);
+      if (mode === "request") this.called(id, t.name);
       if (was && !was.retake && servable(was, t)) return { ...t, description: was.description, input_schema: was.input_schema, built: t.input_schema };
-      this.store.db.query("INSERT INTO session_loaded (session_id, name, def) VALUES (?, ?, ?) ON CONFLICT(session_id, name) DO UPDATE SET def = excluded.def").run(id, t.name, JSON.stringify(pinOf(t)));
+      if (mode === "request") this.store.db.query("INSERT INTO session_loaded (session_id, name, def) VALUES (?, ?, ?) ON CONFLICT(session_id, name) DO UPDATE SET def = excluded.def").run(id, t.name, JSON.stringify(pinOf(t)));
       return t;
     });
   }

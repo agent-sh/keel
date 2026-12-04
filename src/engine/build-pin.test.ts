@@ -248,11 +248,15 @@ test("a tool an adopted build took away is remembered, and a pin whose list is m
   expect(next.tools(s, at, [tool("Read", "Reads, in parts.")]).map((t) => t.description)).toEqual(["Reads, in parts."]);
 }));
 
-test("a deferred tool the conversation loaded keeps its definition until it takes another input", () => withPins((pins, _store, s) => {
+test("a deferred tool the conversation loaded keeps its definition until it takes another input", () => withPins((pins, store, s) => {
   const cat = (name: string, description: string, schema: Record<string, unknown> = { type: "object", properties: { text: { type: "string" } } }) =>
     ({ ...tool(name, description), input_schema: schema, defer: true, catalog: name }) as Tool;
   const names = new Set(["mcp__echo__echo"]);
   const v1 = [tool("Read", "Reads."), cat("mcp__echo__echo", "Echo."), cat("mcp__echo__add", "Add.")];
+  const changes = () => store.db.query("SELECT total_changes() AS n").get();
+  const before = changes();
+  expect(pins.loaded(s.id, v1, names, "inspect").map((t) => t.description)).toEqual(["Reads.", "Echo.", "Add."]);
+  expect(changes()).toEqual(before);
   expect(pins.loaded(s.id, v1, names).map((t) => t.description)).toEqual(["Reads.", "Echo.", "Add."]);
   // Reworded: the loaded one keeps its words, the one never loaded follows.
   const v2 = [tool("Read", "Reads."), cat("mcp__echo__echo", "Echo, reworded."), cat("mcp__echo__add", "Add, reworded.")];
@@ -260,6 +264,11 @@ test("a deferred tool the conversation loaded keeps its definition until it take
   expect(sent.map((t) => t.description)).toEqual(["Reads.", "Echo.", "Add, reworded."]);
   // Another input: the new definition, kept from here.
   const v3 = [cat("mcp__echo__echo", "Echo, again.", { type: "object", properties: { words: { type: "string" } }, required: ["words"] })];
+  const afterLoad = changes();
+  expect(pins.loaded(s.id, v3, names, "inspect")[0]!.description).toBe("Echo, again.");
+  pins.loaded(s.id, v2, new Set(), "inspect");
+  expect(changes()).toEqual(afterLoad);
+  expect(pins.loaded(s.id, v2, names, "inspect")[1]!.description).toBe("Echo.");
   expect(pins.loaded(s.id, v3, names)[0]!.description).toBe("Echo, again.");
   expect(pins.loaded(s.id, [cat("mcp__echo__echo", "Echo, once more.", v3[0]!.input_schema)], names)[0]!.description).toBe("Echo, again.");
   // The history no longer references it (a compaction): forgotten, so a later load takes the words of then.

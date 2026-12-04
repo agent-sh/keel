@@ -75,7 +75,7 @@ test("context popup: system prompt, tools by server and messages by origin", asy
     const bulk = c.parts.tools.groups.find((g: any) => g.key === "mcp:bulk");
     expect(bulk).toMatchObject({ kind: "mcp", tools: 40, carried: 3 });
     expect(bulk.tokens).toBeGreaterThan(0);
-    expect(bulk.save).toContain("Customize > MCP servers");
+    expect(bulk.save).toContain("earlier tool searches");
     // Every part is a share of what the provider counted: together they are exactly that count.
     expect(c.parts.measured).toBe(true);
     const sum = (list: { tokens: number }[]) => list.reduce((n, x) => n + x.tokens, 0);
@@ -92,7 +92,10 @@ test("context popup: system prompt, tools by server and messages by origin", asy
     const row = popup.locator('[data-testid="tools-group"][data-group="mcp:bulk"]');
     await expect(row).toContainText("bulk");
     await expect(row).toContainText("3 of 40");
-    await expect(popup.getByTestId("tools-save").filter({ hasText: "Customize > MCP servers" })).toHaveCount(1);
+    await expect(row.getByTestId("tools-save")).toContainText("earlier tool searches");
+    const builtin = c.parts.tools.groups.find((g: any) => g.key === "builtin");
+    expect(builtin.carried).toBeLessThan(builtin.tools);
+    await expect(popup.locator('[data-group="builtin"]')).toContainText(`${builtin.carried} of ${builtin.tools}`);
     // The sources with nothing in the request are one line, not a row each with the same sentence.
     await expect(popup.getByTestId("tools-deferred")).toHaveText(/^Deferred: \d+ groups?, none in the request$/);
     await expect(popup.getByTestId("tools-group").filter({ hasText: " 0 of " })).toHaveCount(0);
@@ -119,6 +122,20 @@ test("context popup: system prompt, tools by server and messages by origin", asy
     expect(box!.x + box!.width).toBeLessThanOrEqual(390);
     await expect(popup.locator('[data-testid="tools-group"][data-group="mcp:bulk"]')).toBeVisible();
     await shoot(page, "context-parts-390");
+
+    // Turning the server off stops new calls. The three definitions already loaded still travel with the conversation.
+    const sessionUrl = `/api/sessions/${session.id}`;
+    expect((await request.post(`${sessionUrl}/mcp/bulk/off`, { data: { off: true } })).ok()).toBe(true);
+    const afterOff = (await context()).parts.tools.groups;
+    expect(afterOff.find((g: any) => g.key === "mcp:bulk")).toBeUndefined();
+    expect(afterOff.find((g: any) => g.key === "retained")).toMatchObject({ carried: 3, tokens: bulk.tokens });
+    await page.setViewportSize({ width: 1920, height: 1040 });
+    await page.reload();
+    await (await boxTools(page)).getByTestId("context-meter").click();
+    await expect(popup.locator('[data-group="retained"]')).toContainText("Previously loaded tools");
+    await shoot(page, "context-retained-tools");
+    expect((await request.post(`${sessionUrl}/clear`)).ok()).toBe(true);
+    expect((await context()).parts.tools.groups.some((g: any) => g.key === "retained")).toBe(false);
   } finally {
     await request.delete(`/api/sessions/${session.id}`).catch(() => {});
   }

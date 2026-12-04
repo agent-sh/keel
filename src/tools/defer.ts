@@ -109,7 +109,7 @@ function namespaceOf(t: CatalogTool, name: string): string | undefined {
   return name.startsWith(`${ns}__`) && name.length > ns.length + 2 ? ns : undefined;
 }
 
-function wrap(t: CatalogTool): Deferred {
+export function deferredTool(t: CatalogTool): Deferred {
   const name = nativeName(t);
   // The stand-in build of the upgrade e2e rewords catalog tools too (src/core/build.ts).
   const as = testBuild?.tools?.[name];
@@ -139,7 +139,7 @@ function wrap(t: CatalogTool): Deferred {
 // A tool named by a tool_reference earlier in the conversation that the
 // catalog no longer has, or that the request leaves out (`why`: its schema
 // cannot be made to fit): still declared, so the request stays valid.
-const gone = (name: string, why?: string, off?: string): Deferred => ({
+export const missingTool = (name: string, why?: string, off?: string): Deferred => ({
   name, description: why === undefined ? "No longer available." : "Not offered.", input_schema: { type: "object", properties: {} }, defer: true, readOnly: true, catalog: name, left: true,
   run: async () => fail(off ? `${name} is no longer available: ${off}.` : why === undefined ? `${name} is no longer available (its server was removed or is not connected).` : notOffered(name, why)),
 });
@@ -152,7 +152,7 @@ export function keepReferenced(tools: Tool[], messages: Message[], session?: str
   const missing = [...referenced(messages)].filter((n) => !names.has(n));
   if (!missing.length) return tools;
   const off = leftOutOf(session);
-  return [...tools, ...missing.map((n) => gone(n, off?.get(n), turnedOff(n, session)))];
+  return [...tools, ...missing.map((n) => missingTool(n, off?.get(n), turnedOff(n, session)))];
 }
 
 export function referenced(messages: Message[]): Set<string> {
@@ -178,7 +178,7 @@ export async function withCatalog(tools: Tool[], family: string, messages: Messa
   const cat: Deferred[] = [];
   // A hidden tool (its server turned off) stays declared: a call by name gets the plain reason.
   for (const t of await catalogReady(family, session)) {
-    const w = wrap(t);
+    const w = deferredTool(t);
     if (names.has(w.name)) {
       const first = cat.find((c) => c.name === w.name);
       const key = `${w.name}\u0000${first?.catalog}\u0000${t.qualified}`;
@@ -191,7 +191,7 @@ export async function withCatalog(tools: Tool[], family: string, messages: Messa
     names.add(w.name);
     cat.push(w);
   }
-  for (const n of referenced(messages)) if (!names.has(n)) { names.add(n); cat.push(gone(n, undefined, turnedOff(n, session))); }
+  for (const n of referenced(messages)) if (!names.has(n)) { names.add(n); cat.push(missingTool(n, undefined, turnedOff(n, session))); }
   return [...own, ...cat];
 }
 

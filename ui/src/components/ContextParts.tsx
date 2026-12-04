@@ -31,7 +31,7 @@ const Row = ({ label, tokens, id }: { label: string; tokens: number; id: string 
 export function ContextPartsView({ parts, measured, estimated }: { parts: ContextParts; measured: number; estimated: number }) {
   const { system, tools, messages } = parts;
   const deferred = tools.groups.filter((g) => g.kind !== "builtin" && !g.carried);
-  const live = tools.groups.filter((g) => !deferred.includes(g));
+  const live = tools.groups.filter((g) => g.kind === "builtin" || g.carried > 0);
   return (
     <div className="mt-3 flex flex-col gap-1" data-testid="context-parts">
       <Section id="system" title="System prompt" tokens={system.tokens}>
@@ -41,7 +41,7 @@ export function ContextPartsView({ parts, measured, estimated }: { parts: Contex
         {live.map((g) => (
           <div key={g.key} className="contents" data-testid="tools-group" data-group={g.key}>
             <span className="truncate text-muted max-md:whitespace-normal max-md:break-words" title={g.label}>
-              {g.label} <span className="text-faint">{g.kind === "builtin" ? `${g.tools}` : `${g.carried} of ${g.tools}`}</span>
+              {g.label} <span className="text-muted">{g.carried === g.tools ? g.carried : `${g.carried} of ${g.tools}`}</span>
             </span>
             <span className="text-right">{tok(g.tokens)}</span>
             {g.save && <span className={cn("col-span-2 -mt-0.5 mb-0.5 text-faint")} data-testid="tools-save">{g.save}</span>}

@@ -721,7 +721,7 @@ export type ContextParts = {
   total_tokens: number;
   native_tools: boolean;
   system: { tokens: number; blocks: { key: string; label: string; tokens: number }[] };
-  tools: { tokens: number; groups: { key: string; label: string; kind: "builtin" | "mcp" | "catalog"; tools: number; carried: number; tokens: number; save: string }[] };
+  tools: { tokens: number; groups: { key: string; label: string; kind: "builtin" | "mcp" | "catalog" | "retained"; tools: number; carried: number; tokens: number; save: string }[] };
   messages: { tokens: number; rows: { key: string; label: string; tokens: number }[] };
 };
 type ContextCount = { context_used_tokens: number; measured_tokens: number; estimated_tokens: number };

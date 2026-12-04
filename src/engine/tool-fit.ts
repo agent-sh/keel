@@ -70,7 +70,7 @@ export class ToolFit {
 
   // The refused tools without their parameters, after every pin (a pin keeps
   // what the tool was declared with; this is what this session sends now).
-  overlay(sessionId: string, tools: Tool[]): Tool[] {
+  overlay<T extends Pick<Tool, "name" | "description" | "input_schema" | "freeform">>(sessionId: string, tools: T[]): T[] {
     const bare = this.of(sessionId).bare;
     if (!bare.size) return tools;
     return tools.map((t) => (bare.has(t.name) && t.input_schema !== BARE_SCHEMA && !t.freeform ? { ...t, description: bareNote(t.description), input_schema: BARE_SCHEMA } : t));

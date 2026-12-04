@@ -28,7 +28,8 @@ import { instructionChain, nativeContext, nativeMemory, nativeRoots, OnceSet, wi
 import type { LineSource } from "./sections.ts";
 import { testBuild } from "../core/build.ts";
 import { BuildPins, coldReason, pinAged } from "./build-pin.ts";
-import { SCHEMA_RESENDS, ToolFit, wireOf as fitWireOf } from "./tool-fit.ts";
+import { SCHEMA_RESENDS, ToolFit, targetOf, wireOf as fitWireOf } from "./tool-fit.ts";
+import { fitTools } from "../providers/wires/schema-fit.ts";
 import type { AssistantBlock, ErrorRecord, Message, QueueItem, Session, StoredEvent, ToolResultBlock, ToolUseBlock, TurnStatus, Usage, UserBlock } from "../core/types.ts";
 import { addUsage, emptyUsage } from "../core/types.ts";
 import type { Providers } from "../providers/registry.ts";
@@ -46,7 +47,7 @@ import { StepOrder } from "./step-order.ts";
 import { closestNote, pauseNote, resolvedNote, resolveToolName } from "../tools/resolve.ts";
 import { answers, callPaths, stoppedWaiting, unansweredText } from "../tools/fs-bound.ts";
 import { inputProblem, normalised } from "../tools/validate.ts";
-import { isDeferError, keepReferenced, loadsNatively, nativeName, referenced, refuseDefer, unknownToolHint, withCatalog } from "../tools/defer.ts";
+import { deferredTool, isDeferError, keepReferenced, loadsNatively, missingTool, nativeName, referenced, refuseDefer, unknownToolHint, withCatalog } from "../tools/defer.ts";
 import { catalogReady } from "../tools/catalog.ts";
 import type { ToolGroup } from "./context-parts.ts";
 import { allHooks, cacheBreaks, hookChanged, type TurnHooks, type CutState, type CutTurn, type ExternalTurn, type SystemBlock, type ToolAuthorization, type ToolCall } from "./hooks.ts";
@@ -2262,25 +2263,50 @@ export class Engine {
     if (!r || !info || info.tools === false) return { system, tools: [], native: false };
     const native = loadsNatively(r.provider.wire, info);
     const sent = this.pins.sentList(id, { model: info.id, native, own: sessionToolsKey(info.family, id) });
-    const list: Pick<Tool, "name" | "description" | "input_schema" | "defer">[] = sent ?? toolsFor(info.family, native, id);
-    const loaded = referenced(messages);
+    const target = targetOf(fitWireOf(r.provider, info));
+    const list = this.toolFit.overlay(id, sent ?? fitTools(toolsFor(info.family, native, id), target).tools);
+    const loaded = native ? referenced(messages) : new Set<string>();
     const groups = new Map<string, ToolGroup>();
-    const add = (key: string, label: string, kind: ToolGroup["kind"], carries: boolean, tool: Pick<Tool, "name" | "description" | "input_schema">) => {
+    const group = (key: string, label: string, kind: ToolGroup["kind"]) => {
       const g = groups.get(key) ?? { key, label, kind, tools: 0, carried: 0, bytes: 0 };
       g.tools++;
-      if (carries) {
-        g.carried++;
-        g.bytes += utf8Bytes(JSON.stringify([tool.name, tool.description, tool.input_schema]));
-      }
       groups.set(key, g);
+      return g;
+    };
+    const carry = (g: ToolGroup, tool: Pick<Tool, "name" | "description" | "input_schema">) => {
+      g.carried++;
+      g.bytes += utf8Bytes(JSON.stringify([tool.name, tool.description, tool.input_schema]));
     };
     const names = new Set<string>();
-    for (const t of list) { names.add(t.name); add("builtin", "Built-in tools", "builtin", !t.defer || loaded.has(t.name), t); }
+    for (const t of list) {
+      names.add(t.name);
+      const g = group("builtin", "Built-in tools", "builtin");
+      const referencedHere = loaded.delete(t.name);
+      if (!t.defer || referencedHere) carry(g, t);
+    }
+    const sources = new Map<string, ToolGroup>();
+    const definitions: Tool[] = [];
     for (const t of await catalogReady(info.family, id)) {
       const name = nativeName(t);
-      if (t.hidden || names.has(name)) continue;
+      if (names.has(name)) continue;
       names.add(name);
-      add(`${t.mcp ? "mcp" : "catalog"}:${t.server}`, t.server === "mcp" ? "MCP discovery, resources and prompts" : t.server === "web" ? "Web tools" : t.server, t.mcp ? "mcp" : "catalog", native && loaded.has(name), t);
+      if (!t.hidden) {
+        const kind = t.mcp ? "mcp" : "catalog";
+        const g = group(`${kind}:${t.server}`, t.server === "mcp" ? "MCP discovery, resources and prompts" : t.server === "web" ? "Web tools" : t.server, kind);
+        if (loaded.has(name)) sources.set(name, g);
+      }
+      if (loaded.has(name)) definitions.push(deferredTool(t));
+    }
+    if (loaded.size) {
+      // The turn keeps referenced definitions after a server goes away. Inspect the same pins
+      // without updating them. Unloaded catalog schemas need neither fitting nor serialization here.
+      for (const name of loaded) if (!names.has(name)) definitions.push(missingTool(name));
+      const fit = fitTools(definitions, target);
+      const pinned = this.pins.loaded(id, fit.tools, loaded, "inspect");
+      for (const { name, why } of fit.left) pinned.push(missingTool(name, why));
+      for (const t of this.toolFit.overlay(id, pinned)) {
+        carry(sources.get(t.name) ?? group("retained", "Previously loaded tools", "retained"), t);
+      }
     }
     return { system, tools: [...groups.values()], native };
   }

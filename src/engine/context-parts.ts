@@ -53,14 +53,13 @@ export function originClass(data: { origin?: unknown; kind?: unknown; agent_id?:
 // A source of tools: the built-ins, an MCP server, or a catalog of Keel's own.
 // `tools`: what it offers; `carried`: how many of them the request carries
 // (a deferred tool costs nothing until the model loads it).
-export type ToolGroup = { key: string; label: string; kind: "builtin" | "mcp" | "catalog"; tools: number; carried: number; bytes: number };
+export type ToolGroup = { key: string; label: string; kind: "builtin" | "mcp" | "catalog" | "retained"; tools: number; carried: number; bytes: number };
 
 // What a group's row says about saving its tokens, or nothing when there is nothing to save.
 export function saving(g: Pick<ToolGroup, "kind" | "tools" | "carried">, native: boolean, search = "search_tools"): string {
   if (g.kind === "builtin") return "";
+  if (g.kind === "retained") return "These definitions stay in context while earlier tool searches reference them.";
   if (!native) return `Reached through ${search} and ${search === "search_tool" ? "use_tool" : "mcp_call"}: none of it is in the request.`;
   if (!g.carried) return "";
-  return g.kind === "mcp"
-    ? `${g.carried} of ${g.tools} loaded by tool search and carried until the context is compacted or cleared. Turn the server off in Customize > MCP servers to drop them.`
-    : `${g.carried} of ${g.tools} loaded by tool search and carried until the context is compacted or cleared.`;
+  return "Loaded definitions stay in context while earlier tool searches reference them.";
 }
