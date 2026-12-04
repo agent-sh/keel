@@ -1,5 +1,6 @@
 import { expect, test } from "./isolate.ts";
-import { mkdirSync, unlinkSync } from "node:fs";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { openPanel, shoot, tabInto } from "./shots.ts";
 
 // Feature: the terminal pane. Every command the session ran, newest first,
@@ -120,14 +121,16 @@ test("terminal pane: commands, output, filters, stop, copy and re-run", async ({
     // Steady output several times what the pane keeps: what is shown stops
     // growing, its newest lines are whole and keep their color, and the pane
     // says the lines above are in the log, which still holds all of it.
-    const steady = "printf 'steady-start\\n'; for i in $(seq 1 24); do yes \"$(printf '\\033[32mgreen \\342\\234\\223 line of steady output, padded out a little\\033[0m')\" | head -n 1100; sleep 0.25; done; printf 'steady-end\\n'";
+    const steady = "printf 'steady-start\\n\\033[1;32m'; while [ ! -f stream-ready ]; do sleep 0.1; done; for i in $(seq 1 24); do yes \"$(printf '\\033[23mgreen \\342\\234\\223 line of steady output, padded out a little\\033[24m')\" | head -n 1100; sleep 0.25; done; printf '\\033[0msteady-end\\n'";
     await panel.getByTestId("term-input").fill(steady);
     await panel.getByTestId("term-run").click();
     await expect(mine).toHaveCount(4);
     const flow = mine.first().getByTestId("term-output");
+    await expect(flow).toContainText("steady-start");
+    writeFileSync(join(ws, "stream-ready"), "");
     await expect(flow).toContainText("steady-end", { timeout: 30_000 });
     const kept = (await flow.textContent())!;
-    const whole = (await (await request.get(`/api/sessions/${session.id}/jobs`)).json()).jobs.find((j: any) => j.command.startsWith("printf 'steady-start"));
+    const whole = (await (await request.get(`/api/sessions/${session.id}/jobs`)).json()).jobs.find((j: any) => j.command === steady);
     expect(whole.bytes).toBeGreaterThan(1_400_000);
     expect(kept.length).toBeGreaterThan(200_000);
     expect(kept.length).toBeLessThan(340_000);
@@ -140,10 +143,12 @@ test("terminal pane: commands, output, filters, stop, copy and re-run", async ({
       first: el.querySelector("span[style]")!.textContent!.split("\n")[0],
       color: getComputedStyle(el.querySelector("span[style]")!).color,
       base: getComputedStyle(el).color,
+      bold: el.querySelector("span[style]")!.classList.contains("font-semibold"),
     }));
     expect(lines.plain).toBe("steady-end");
     expect(lines.first).toBe("green \u2713 line of steady output, padded out a little");
     expect(lines.color).not.toBe(lines.base);
+    expect(lines.bold).toBe(true);
     const start = await (await request.get(`/api/sessions/${session.id}/terminal/${whole.id}/log?from=0`)).json();
     expect(start.text.startsWith("steady-start\n")).toBe(true);
     expect(start.size).toBe(whole.bytes);

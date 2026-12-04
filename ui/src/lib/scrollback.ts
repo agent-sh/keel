@@ -1,3 +1,5 @@
+import { terminalStylePrefix } from "../../../src/core/ansi.ts";
+
 // What the terminal pane keeps of a running command's output while it
 // follows it: the newest SHOWN characters. A command that prints for hours
 // would otherwise grow the page without end, and every new line would be
@@ -7,7 +9,6 @@ export const SHOWN = 256 * 1024;
 // Cut when the text passed the budget by a quarter, not at every line added.
 const SLACK = SHOWN / 4;
 
-const SGR = /\x1b\[([0-?]*)m/g;
 // An escape sequence that starts at the text's start (a color, a cursor move, a title).
 const SEQUENCE = /^\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-9A-Za-z]|[=>78DEHMNOc])/;
 
@@ -34,15 +35,6 @@ export function bounded(text: string, max = SHOWN, slack = max === SHOWN ? SLACK
     const c = text.charCodeAt(at);
     if (c >= 0xdc00 && c <= 0xdfff) at++; // the second half of a character
   }
-  // The color codes since the last reset in what goes.
-  let carry: string[] = [];
-  const gone = text.slice(0, at);
-  SGR.lastIndex = 0;
-  for (let m = SGR.exec(gone); m; m = SGR.exec(gone)) {
-    if (/^0*(?:;|$)/.test(m[1]!)) carry = [];
-    carry.push(m[0]);
-    if (carry.length > 16) carry.shift();
-  }
-  const lead = carry.length === 1 && /^\x1b\[0?m$/.test(carry[0]!) ? "" : carry.join("");
+  const lead = terminalStylePrefix(text.slice(0, at));
   return { text: lead + text.slice(at), cut: at };
 }

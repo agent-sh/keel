@@ -41,6 +41,23 @@ test("the colors in force at the cut lead what is kept", () => {
   expect(parseAnsi(bounded(grouped, 5000).text)[0]!.fg).toBe("rgb(220, 160, 4)");
 });
 
+test("successive trims remember independently set attributes in a bounded prefix", () => {
+  let text = "\x1b[1;2;3;4;33mwarn\n";
+  for (let i = 0; i < 4; i++) {
+    text += ("\x1b[48:2::10:20:30m" + "reading\n").repeat(400);
+    const result = bounded(text, 1000);
+    expect(result.cut).toBeGreaterThan(0);
+    const leadSize = result.text.length - (text.length - result.cut);
+    expect(leadSize).toBeLessThan(50);
+    expect(parseAnsi(result.text)[0]).toMatchObject({
+      bold: true, dim: true, italic: true, underline: true, fg: "var(--warn-ink)", bg: "rgb(10, 20, 30)",
+    });
+    text = result.text;
+  }
+  const reset = bounded(text + "\x1b[23;0;38:5:0m" + "new\n".repeat(2000), 500);
+  expect(parseAnsi(reset.text)).toEqual([{ text: "new\n".repeat(124), fg: "var(--muted)" }]);
+});
+
 test("one long line is cut between characters and outside escape sequences", () => {
   const smile = "\u{1F600}"; // two code units
   const long = smile.repeat(4000);

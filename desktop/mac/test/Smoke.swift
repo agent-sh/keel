@@ -574,6 +574,43 @@ import WebKit
           """) as? Bool == true
     }
 
+    let readings = """
+    printf 'Observer ready\\n\\033[1;33m'
+    while [ ! -f release-terminal ]; do sleep 0.1; done
+    awk 'BEGIN { for (i = 0; i < 12000; i++) printf "\\033[23mPressure warning from the feed\\n" }'
+    printf '\\033[0mObserver finished\\n'
+    """
+    try readings.write(to: workspace.appendingPathComponent("readings.sh"), atomically: true, encoding: .utf8)
+    try await openPlaces([path + "?panel=terminal"])
+    var terminal: WKWebView?
+    try await wait("the native Terminal command field") {
+        terminal = detached().first(where: { $0.window?.title.contains("Window check - Terminal") == true })
+        return try await terminal?.evaluateJavaScript("!!document.querySelector('[data-testid=term-input]')") as? Bool == true
+    }
+    guard let terminal else { throw failure("Missing Terminal window") }
+    _ = try await terminal.evaluateJavaScript("""
+      const command = document.querySelector('[data-testid=term-input]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(command, 'sh readings.sh');
+      command.dispatchEvent(new Event('input', {bubbles:true}));
+      document.querySelector('[data-testid=term-run]').click();
+      """)
+    try await wait("the terminal to follow the pressure feed") {
+        try await terminal.evaluateJavaScript("document.querySelector('[data-testid=term-output]')?.textContent.includes('Observer ready')") as? Bool == true
+    }
+    try Data().write(to: workspace.appendingPathComponent("release-terminal"))
+    try await wait("the trimmed native output to keep its warning color and weight") {
+        try await terminal.evaluateJavaScript("""
+          (() => {
+            const output = document.querySelector('[data-testid=term-output]');
+            const warning = output?.querySelector('.k-ansi');
+            return !!output?.querySelector('[data-testid=term-earlier]') && output.textContent.endsWith('Observer finished\\n') &&
+              warning?.textContent.startsWith('Pressure warning from the feed\\n') && warning.classList.contains('font-semibold') &&
+              warning.style.getPropertyValue('--ansi-fg') === 'var(--warn-ink)';
+          })()
+          """) as? Bool == true
+    }
+    terminal.window?.close()
+
     // The preview has an opaque origin. Have the fixture report what this WebKit frame actually drew.
     let script = workspace.appendingPathComponent("app.js")
     let report = """
