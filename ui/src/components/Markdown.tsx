@@ -1,6 +1,7 @@
 import { announce } from "../lib/announce.ts";
 import { COPY_FAILED, copyText } from "../lib/copy.ts";
 import { Marked, type Token } from "marked";
+import { stripSgr } from "../../../src/core/ansi.ts";
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { mathExtensions, mathHtml } from "../lib/mdmath.ts";
 import { finishedLength, mend } from "../lib/mdstream.ts";
@@ -23,6 +24,18 @@ const md = new Marked({ gfm: true, breaks: false });
 md.use({ extensions: mathExtensions });
 md.use({
   renderer: {
+    text(token) {
+      // A reply can quote a colored command result. Drop its styles from prose at
+      // render time. Marked still owns escaping, nested markup and literal code.
+      if (token.type === "text" && !token.tokens && token.text.includes("\x1b[")) {
+        const plain = stripSgr(token.text);
+        if (plain !== token.text) {
+          token.text = plain;
+          token.escaped = false;
+        }
+      }
+      return false;
+    },
     codespan({ text }) {
       // A file the reply names: resolved in the session's folder.
       const ref = pathRef(text.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'"));

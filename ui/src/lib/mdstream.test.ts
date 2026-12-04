@@ -19,3 +19,12 @@ test("only blocks before the last one with text are finished", () => {
   expect(finishedLength([t("paragraph", "a\n"), t("space", "\n\n")])).toEqual({ done: 0, count: 0 });
   expect(finishedLength([])).toEqual({ done: 0, count: 0 });
 });
+
+test("streamed terminal styles and their written notation keep their brackets", () => {
+  const reading = "\x1b[2;32mstable\x1b[0m";
+  expect(mend(reading)).toBe(reading);
+  for (const part of ["\x1b", "\x1b[", "\x1b[38;2;"]) expect(mend(`Reading ${part}`)).toBe("Reading ");
+  expect(mend(`Reading ${reading}. See [the spec`)).toBe(`Reading ${reading}. See the spec`);
+  expect(mend("Try `\\x1b[32m` or `\\u001b[0m`.")).toBe("Try `\\x1b[32m` or `\\u001b[0m`.");
+  expect(mend("```text\n\x1b[3")).toBe("```text\n\x1b[3");
+});

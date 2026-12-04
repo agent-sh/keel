@@ -209,6 +209,7 @@ test("Code Mode reports display and copy colored shell readings", async ({ page,
     const raw = "\x1b[2;38;2;153;153;153;48;2;153;153;153mPressure stable\x1b[0m\nLiteral notation: \\x1b[32m";
     expect(events.find((e: any) => e.kind === "tool_result").data.results[0].content).toBe(raw);
     expect(events.findLast((e: any) => e.kind === "assistant").data.blocks.find((b: any) => b.type === "text").text).toContain(raw);
+    expect(await page.getByTestId("assistant-text").last().innerText()).toContain(report.replace("\n", " "));
     const program = page.locator('[data-tool="run_code"]');
     const toggle = program.getByRole("button").first();
     if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();

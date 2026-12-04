@@ -10,6 +10,42 @@ import { shoot } from "./shots.ts";
 // what needs the owner.
 const STAND_IN = "scripted:stand-in";
 
+test("quoted terminal colors stay out of live and saved prose while reply and code copies keep their source", async ({ page, request, context }) => {
+  const { models } = await (await request.get("/api/models")).json();
+  test.skip(!models.some((m: { id: string }) => m.id === STAND_IN), "uses a paced reply from the scripted model");
+  const { session } = await (await request.post("/api/sessions", { data: { model: STAND_IN, title: "Station checks" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  const literal = "\x1b[32mready\x1b[0m";
+  const reply = [
+    "The pressure gauge reports \x1b[2;32m**stable**\x1b[0m.",
+    "The pump passed its \x1b[32m[calibration check](#calibration)\x1b[0m. \x1b[32mflow &amp; pressure < 8\x1b[0m.",
+    `Inline sample: \`${literal}\`. Written notation: \`\\x1b[32mready\\x1b[0m\`.`,
+    `\`\`\`text\n${literal}\n\`\`\``,
+    "The gauge was checked again after the pump restarted. Both readings were within the expected range.",
+  ].join("\n\n");
+  try {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.goto(`/s/${session.id}`);
+    await request.post(`${base}/messages`, { data: { text: `script:say ${reply.replaceAll("\n", "\\n")}\nscript:pace 140` } });
+    const paragraph = page.getByTestId("draft").locator(".prose-keel p").first();
+    await expect(paragraph).toHaveText("The pressure gauge reports stable.");
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
+    await page.reload();
+    const answer = page.getByTestId("assistant-text").last();
+    await expect(answer.locator("strong")).toHaveText("stable");
+    await expect(answer.locator("p").first()).toHaveText("The pressure gauge reports stable.");
+    await expect(answer.getByRole("link", { name: "calibration check" })).toHaveAttribute("href", "#calibration");
+    await expect(answer.locator("p").nth(1)).toHaveText("The pump passed its calibration check. flow & pressure < 8.");
+    const examples = answer.locator("p code");
+    expect(await examples.allTextContents()).toEqual([literal, "\\x1b[32mready\\x1b[0m"]);
+    await answer.getByRole("button", { name: "Copy code" }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(literal);
+    await page.getByTestId("copy-reply").click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(reply);
+    await shoot(page, "reply-quoted-terminal-output");
+  } finally { await request.delete(base); }
+});
+
 test("render: streaming blocks, math, file links, colored output", async ({ page, request }) => {
   const models = (await (await request.get("/api/models")).json()).models as { id: string }[];
   test.skip(!models.some((m) => m.id === STAND_IN), "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");

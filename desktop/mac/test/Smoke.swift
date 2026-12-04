@@ -332,8 +332,9 @@ import WebKit
       const permissions = await fetch('/api/sessions/' + id + '/permissions', {method:'PUT', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({mode:'full-auto', sandbox:'off'})});
       if (!permissions.ok) throw Error(await permissions.text());
+      const code = "const esc = String.fromCharCode(27); console.log(esc + '[32mGauge stable' + esc + '[0m'); console.log(Array(4000).fill('Station reading').join(String.fromCharCode(10))); return esc + '[32mend' + esc + '[0m';";
       const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code',input:{code:"console.log(Array(4000).fill('Station reading').join(String.fromCharCode(10))); const esc = String.fromCharCode(27); return esc + '[32mend' + esc + '[0m';"}}])})});
+        body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code',input:{code}}])})});
       if (!response.ok) throw Error(await response.text());
       """, arguments: ["id": id], in: nil, contentWorld: .page)
     try await wait("the program's saved output to appear") {
@@ -347,7 +348,12 @@ import WebKit
         try await session.evaluateJavaScript("""
           (() => { const pre = document.querySelector('[data-testid=code-output]');
             return !!pre && pre.clientHeight > 0 && pre.scrollTop > 0 && pre.scrollHeight - pre.scrollTop - pre.clientHeight <= 1 &&
-              pre.textContent.endsWith('end') && pre.querySelector('.k-ansi')?.textContent === 'end'; })()
+              pre.textContent.endsWith('end') && Array.from(pre.querySelectorAll('.k-ansi')).at(-1)?.textContent === 'end'; })()
+          """) as? Bool == true
+    }
+    try await wait("the assistant's quoted gauge reading as plain prose") {
+        try await session.evaluateJavaScript("""
+          Array.from(document.querySelectorAll('[data-testid=assistant-text]')).some(el => el.textContent.includes('Last result: Gauge stable'))
           """) as? Bool == true
     }
     func clickOutput() async throws {
@@ -361,7 +367,7 @@ import WebKit
     outputPanel.cancel(nil)
     try await wait("the output Save sheet to close") { sessionWindow.attachedSheet == nil }
     let resultURL = workspace.appendingPathComponent("Station readings.txt")
-    let expected = Data((String(repeating: "Station reading\n", count: 4000) + "\u{1b}[32mend\u{1b}[0m").utf8)
+    let expected = Data(("\u{1b}[32mGauge stable\u{1b}[0m\n" + String(repeating: "Station reading\n", count: 4000) + "\u{1b}[32mend\u{1b}[0m").utf8)
     delegate.nextDownloadDestination = resultURL
     try await clickOutput()
     try await wait("all the saved program output on disk") { (try? Data(contentsOf: resultURL)) == expected }
