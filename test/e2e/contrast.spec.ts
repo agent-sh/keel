@@ -89,6 +89,18 @@ test("higher text contrast follows the system or a saved choice across windows",
     await expect(enabled(second)).toHaveCount(1);
     const boosted = await measure(page, probes, surfaces);
     const boostedCode = await measure(page, syntax, ["bg-code"]);
+    const status = await measure(page, [
+      { name: "error", classes: "text-danger bg-danger-soft" },
+      { name: "success", classes: "text-ok" },
+      { name: "warning", classes: "text-warn bg-warn/15" },
+      { name: "brass label", classes: "text-brass bg-brass-soft" },
+      ...["need", "work", "wait", "fail"].map(name => ({ name, color: `--st-${name}-ink` })),
+    ], surfaces);
+    for (const theme of ["light", "dark"]) {
+      const lowest = Math.min(...status.filter(row => row.theme === theme).map(row => row.ratio));
+      console.log(`${theme} minimum higher-contrast status text: ${lowest}:1`);
+    }
+    expect(status.filter(row => row.ratio < 7)).toEqual([]);
     for (const theme of ["light", "dark"]) {
       const minimum = (rows: typeof normalCode) => Math.min(...rows.filter(row => row.theme === theme).map(row => row.ratio));
       console.log(`${theme} minimum highlighting contrast: ${minimum(normalCode)}:1 default, ${minimum(boostedCode)}:1 higher`);
@@ -200,6 +212,16 @@ test("a rejected plan keeps its explanation and proposed steps readable", async 
     }
     await shoot(page, "rejected-plan-text");
     expect(Math.min(...minima)).toBeGreaterThanOrEqual(7);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html[data-high-text-contrast]")).toHaveCount(1);
+    const reason = call.getByTestId("plan-rejected").getByText(/At most one step/);
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(theme => document.documentElement.classList.toggle("dark", theme === "dark"), theme);
+      const ratio = await reason.evaluate(contrast);
+      console.log(`${theme} higher-contrast plan rejection: ${ratio.toFixed(2)}:1`);
+      expect(ratio).toBeGreaterThanOrEqual(7);
+    }
+    await shoot(page, "rejected-plan-higher-contrast");
   } finally { await request.delete(`/api/sessions/${session.id}`); }
 });
 

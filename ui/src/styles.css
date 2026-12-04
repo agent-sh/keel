@@ -245,9 +245,17 @@
   --muted: var(--fg);
   --faint: color-mix(in oklab, var(--fg) 92%, var(--bg));
   --syn-comment: var(--faint);
-  --syntax-lightness: 0.36;
+  --high-contrast-lightness: 0.36;
+  /* Small colored labels keep their state's hue, at the lightness used for code
+     on the rail, in tool output and on tinted badges. */
+  --danger-ink: oklch(from var(--danger) var(--high-contrast-lightness) min(c, 0.13) h);
+  --ok-ink: oklch(from var(--ok) var(--high-contrast-lightness) min(c, 0.13) h);
+  --warn-ink: oklch(from var(--warn) var(--high-contrast-lightness) min(c, 0.13) h);
+  --brass-ink: var(--warn-ink);
+  --st-work-ink: oklch(from var(--st-work) var(--high-contrast-lightness) min(c, 0.13) h);
+  --st-need-ink: oklch(from var(--st-need) var(--high-contrast-lightness) min(c, 0.13) h);
 }
-:root.dark[data-high-text-contrast] { --syntax-lightness: 0.88; }
+:root.dark[data-high-text-contrast] { --high-contrast-lightness: 0.88; }
 
 @theme inline {
   /* One weight step: regular for everything, semibold for a name that leads. Medium is regular and
@@ -789,16 +797,16 @@ code, pre, .font-mono { font-variant-ligatures: none; font-feature-settings: "ca
 .code-block pre { margin: 0; padding: 0.75rem 0.875rem; overflow-x: auto; font-family: var(--font-mono); font-size: var(--text-ui); line-height: 1.6; tab-size: 2; }
 .code-block pre code { font-family: inherit; }
 
-.th-keyword, .th-command { color: oklch(from var(--syn-keyword) var(--syntax-lightness, l) c h); }
-.th-string, .th-selector, .th-code-inline { color: oklch(from var(--syn-string) var(--syntax-lightness, l) c h); }
-.th-number, .th-literal { color: oklch(from var(--syn-number) var(--syntax-lightness, l) c h); }
+.th-keyword, .th-command { color: oklch(from var(--syn-keyword) var(--high-contrast-lightness, l) c h); }
+.th-string, .th-selector, .th-code-inline { color: oklch(from var(--syn-string) var(--high-contrast-lightness, l) c h); }
+.th-number, .th-literal { color: oklch(from var(--syn-number) var(--high-contrast-lightness, l) c h); }
 .th-comment, .th-meta { color: var(--syn-comment); font-style: italic; }
-.th-function { color: oklch(from var(--syn-function) var(--syntax-lightness, l) c h); }
-.th-type, .th-variable { color: oklch(from var(--syn-type) var(--syntax-lightness, l) c h); }
-.th-property, .th-attr, .th-heading, .th-link { color: oklch(from var(--syn-property) var(--syntax-lightness, l) c h); }
-.th-tag { color: oklch(from var(--syn-tag) var(--syntax-lightness, l) c h); }
-.th-deleted { color: oklch(from var(--syn-deleted) var(--syntax-lightness, l) c h); }
-.th-inserted { color: oklch(from var(--syn-inserted) var(--syntax-lightness, l) c h); }
+.th-function { color: oklch(from var(--syn-function) var(--high-contrast-lightness, l) c h); }
+.th-type, .th-variable { color: oklch(from var(--syn-type) var(--high-contrast-lightness, l) c h); }
+.th-property, .th-attr, .th-heading, .th-link { color: oklch(from var(--syn-property) var(--high-contrast-lightness, l) c h); }
+.th-tag { color: oklch(from var(--syn-tag) var(--high-contrast-lightness, l) c h); }
+.th-deleted { color: oklch(from var(--syn-deleted) var(--high-contrast-lightness, l) c h); }
+.th-inserted { color: oklch(from var(--syn-inserted) var(--high-contrast-lightness, l) c h); }
 .th-operator { color: var(--muted); }
 
 .k-ansi { color: var(--ansi-fg, inherit); }
