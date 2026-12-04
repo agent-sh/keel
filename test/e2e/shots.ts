@@ -172,7 +172,7 @@ export async function showArchived(page: Page, on: boolean) {
 // Sets the theme as the owner does, from the palette's command ("Theme: light", "Theme: dark",
 // ui/src/lib/builtins.ts). The choice is kept (keel.theme), as a press in Settings keeps it.
 export async function setTheme(page: Page, theme: "light" | "dark") {
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill(`Theme: ${theme}`);
   await page.getByTestId("palette").getByRole("option").filter({ hasText: `Theme: ${theme}` }).first().click();
   await expect(page.getByTestId("palette")).toHaveCount(0);

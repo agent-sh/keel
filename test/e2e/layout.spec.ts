@@ -235,6 +235,7 @@ test("pane count and settings choices by keyboard", async ({ page, request }) =>
   await expect(count).toHaveAccessibleName("Panes");
   await expect(page.getByTestId("panes-2")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByTestId("panes-1")).toHaveAttribute("data-highlighted", "");
+  await expect(page.getByTestId("panes-1")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await expect(page.getByTestId("panes-3")).toHaveAttribute("data-highlighted", "");
@@ -245,12 +246,15 @@ test("pane count and settings choices by keyboard", async ({ page, request }) =>
   await expect(menu).toBeHidden();
   await expect(arrange).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page.getByTestId("panes-1")).toHaveAttribute("data-highlighted", "");
+  await expect(page.getByTestId("panes-1")).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(panes).toHaveCount(1);
+  await expect(menu).toBeHidden();
+  await expect(arrange).toBeFocused();
   expect((await stored("keel.panes")).count).toBe(1);
   // A pane command sets the number from outside the menu: the menu then marks the number shown.
   await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.getByTestId("palette-input")).toBeVisible();
   await page.getByTestId("palette-input").fill("3 panes");
   await page.getByRole("option", { name: /3 panes/ }).first().click();
   await expect(panes).toHaveCount(3);
@@ -812,12 +816,13 @@ test("a session placed in a chosen pane by keyboard", async ({ page, request }) 
     expect(await kept()).toEqual({ slots: [a, d, c], active: 1 });
 
     // From a pane's header: the first and the third pane trade places directly.
+    await expect(page.getByTestId("pane-menu")).toHaveCount(0);
     const place = bridge.locator(':scope > [data-slot="0"]').getByTestId("station-place");
-    await place.focus();
-    await page.keyboard.press("Enter");
+    await place.press("Enter");
     await expect(menu).toBeVisible();
     await expect(menu.getByTestId("pane-menu-item").first()).toBeDisabled();
     await expect(menu.getByTestId("pane-menu-item").nth(2)).toContainText("trade places");
+    await expect(menu.getByTestId("pane-menu-item").nth(1)).toBeFocused();
     await shoot(page, "layout-08-pane-menu-from-a-pane");
     await page.keyboard.press("End");
     await expect(menu.getByTestId("pane-menu-item").nth(2)).toBeFocused();
@@ -826,8 +831,8 @@ test("a session placed in a chosen pane by keyboard", async ({ page, request }) 
     expect(await helm()).toBe("2");
     expect(await kept()).toEqual({ slots: [c, d, a], active: 2 });
     // Escape from there too.
-    await bridge.locator(':scope > [data-slot="2"]').getByTestId("station-place").focus();
-    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("pane-menu")).toHaveCount(0);
+    await bridge.locator(':scope > [data-slot="2"]').getByTestId("station-place").press("Enter");
     await expect(menu).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
