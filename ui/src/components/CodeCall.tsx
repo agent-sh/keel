@@ -73,7 +73,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
   // Open while it runs, so its calls show as it makes them; closed once it has ended, with the calls
   // that must be seen under its line. What the owner opened or closed stays as they left it.
   // (It stays open as it stood until it has left the view: lib/held.ts.)
-  const [picked, pick] = useState<boolean | null>(null);
+  const [picked, pick] = useKept(live ? null : `call:${sessionId ?? ""}:${use.id}`);
   useHeld();
   const held = callHeld(use.id, !result && !live);
   const setOpen = (to: boolean) => { pick(to); if (!to) letGo(callKey(use.id)); };

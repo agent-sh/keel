@@ -1042,6 +1042,57 @@ test("a folded program loads its successful reads when opened", async ({ page, r
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
+test("returning to a session restores its opened Code Mode program and nested result", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses two scripted sessions with the same tool call id");
+  const workspace = mkdtempSync(info.outputPath() + "-inspection-");
+  const sessions: string[] = [];
+  try {
+    for (const title of ["North inspection", "South inspection"]) {
+      const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title } })).json();
+      sessions.push(session.id);
+      await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+      await page.goto(`/s/${session.id}`);
+      const composer = page.getByTestId("composer");
+      const code = 'await tools.Bash({command:"echo Sensor reading $((30 + 7))"}); return "Inspection complete.";';
+      await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+      await composer.press("Enter");
+      await endsAre(page, 1);
+    }
+    await page.reload();
+    const program = page.locator('[data-testid="tool-call"][data-tool="run_code"]');
+    const trigger = program.getByRole("button").first();
+    const command = program.locator('[data-tool="Bash"]');
+    const select = async (id: string) => {
+      await page.locator(`[data-testid="session-row"][data-session="${id}"]`).click();
+      await expect(page).toHaveURL(new RegExp(`/s/${id}$`));
+    };
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    const sameCall = await program.getAttribute("data-call");
+    expect(sameCall).toBeTruthy();
+    await select(sessions[0]!);
+    await expect(program).toHaveAttribute("data-call", sameCall!);
+    await trigger.click();
+    await command.getByRole("button").first().click();
+    await expect(command).toContainText("Sensor reading 37");
+    await select(sessions[1]!);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(program).toHaveAttribute("data-auto", "");
+    await select(sessions[0]!);
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect(command.getByRole("button").first()).toHaveAttribute("aria-expanded", "true");
+    await expect(command).toContainText("Sensor reading 37");
+    await shoot(page, "code-mode-return-to-result");
+    await trigger.click();
+    await select(sessions[1]!);
+    await select(sessions[0]!);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(program).not.toHaveAttribute("data-auto", "");
+  } finally {
+    for (const id of sessions) await request.delete(`/api/sessions/${id}`);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("Grok searches the session catalog inside Code Mode and calls its result", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses the scripted Grok profile and a local MCP server");
   const workspace = mkdtempSync(info.outputPath() + "-search-");
