@@ -303,13 +303,26 @@ test("a long summary of the earlier parts and the next part fit the request budg
   const probe = rig();
   await probe.engine.compactNow(imported(probe));
   const room = Math.floor(budget * 2.5) - probe.sent[0]!.system - Buffer.byteLength(partPrompt("", 0, 2, " ", 1));
-  // A summary that leaves 8 KB for the next part, where 2.5 KB was planned for it: the rest is cut again to fit beside it.
-  const r = rig((req) => (partOf(req) === 1 ? text(long(room - 8_000)) : undefined));
+  // A long first summary leaves 8 KB for the next part. Later short summaries restore the original room.
+  const plans: { requests: number; done: number; input_tokens: number }[] = [];
+  const r = rig((req) => {
+    const status = r.engine.statusOf(a);
+    if (status.kind === "compacting" && status.plan) plans.push(status.plan);
+    // The first request reports no input usage. Its estimate still contributes to the live total.
+    return partOf(req) === 1 ? { ...text(long(room - 8_000)), usage: { input: 0, cache_read: 0 } } : undefined;
+  });
   const a = imported(r);
   const cp = await r.engine.compactNow(a);
   expect(r.sent.filter((s) => s.refused)).toEqual([]);
   expect(Math.max(...r.sent.map((s) => s.tokens))).toBeLessThanOrEqual(budget);
-  expect(cp.data.parts).toBeGreaterThan(4);
+  expect(cp.data.parts).toBe(probe.sent.length + 1);
+  const read = (s: Sent) => lastText({ messages: s.messages }).match(/<transcript[^>]*>\n([\s\S]*?)<\/transcript>/)![1]!;
+  expect(r.sent.map(read).join("")).toBe(probe.sent.map(read).join(""));
+  expect(plans[0]?.requests).toBe(probe.sent.length);
+  expect(plans[1]?.requests).toBe(cp.data.parts);
+  expect(plans[1]!.input_tokens).toBeGreaterThan(plans[0]!.input_tokens);
+  const sentTokens = r.sent.reduce((n, s) => n + s.tokens, 0);
+  expect(Math.abs(plans.at(-1)!.input_tokens - sentTokens) / sentTokens).toBeLessThan(0.02);
   expect(cp.data.summary).toBe("SUMMARY");
   expect(lastText({ messages: r.sent[1]!.messages })).toContain("carried carried");
 
@@ -325,8 +338,11 @@ test("a long summary of the earlier parts and the next part fit the request budg
 
   // Each part has its own retries: a cut on three different parts is three second requests, and the summary is kept.
   const cutOnce = new Set<number>();
+  let finalPlan;
   const r4 = rig((req) => {
     const k = partOf(req);
+    const status = r4.engine.statusOf(d);
+    if (status.kind === "compacting") finalPlan = status.plan;
     if (req.purpose !== "summary" || k > 3 || cutOnce.has(k)) return undefined;
     cutOnce.add(k);
     return text("cut in the middle of a", "max_tokens");
@@ -334,6 +350,7 @@ test("a long summary of the earlier parts and the next part fit the request budg
   const d = imported(r4);
   const whole = await r4.engine.compactNow(d);
   expect(whole.data.summary).toBe("SUMMARY");
+  expect(finalPlan).toMatchObject({ requests: r4.sent.length, done: r4.sent.length - 1 });
   expect(r4.sent).toHaveLength(whole.data.parts + 3);
 
   // One that stays too long: a bounded number of requests, then the branch is left as it was.

@@ -65,7 +65,7 @@ import { STALE_BIND } from "../providers/wires/binding.ts";
 import { derived } from "../core/message-facts.ts";
 import { hasTerminalStyle, modelResults } from "./terminal-result.ts";
 import { clearedFile, clearedText, clearingOf, pickCleared, resultProjection } from "./cold-clear.ts";
-import { TRANSCRIPT_PARTS_MAX, transcriptPartsPaced, countPaced, bytesPerToken, capRatio, checkpointAt, OWNER_WORDS_BYTES, COMPACT_SHARE, contextBytes, contextTokens, openingBytes, messagesBytes, RATIO_MAX, headMoved, learnRatio, partPrompt, setRatio, transcriptParts, recut, condensePrompt, shorterPrompt, utf8Bytes, IDLE_MARGIN_MS, idleDue, idleMinTokens, type IdleFacts, checkpointData, settle, settleAsk, type Settled, lastWarm, preparedWarm, preparedFits, preparedHolds, PREPARE_SHARE, summarizable, summaryMessage, summaryPrompt, worthSummarizing, keptMessages, keptTexts, fixedContext } from "./compact.ts";
+import { TRANSCRIPT_PARTS_MAX, transcriptPartsPaced, countPaced, bytesPerToken, capRatio, checkpointAt, OWNER_WORDS_BYTES, COMPACT_SHARE, contextBytes, contextTokens, openingBytes, messagesBytes, RATIO_MAX, headMoved, learnRatio, partPrompt, setRatio, transcriptParts, splitTranscriptPart, condensePrompt, shorterPrompt, utf8Bytes, IDLE_MARGIN_MS, idleDue, idleMinTokens, type IdleFacts, checkpointData, settle, settleAsk, type Settled, lastWarm, preparedWarm, preparedFits, preparedHolds, PREPARE_SHARE, summarizable, summaryMessage, summaryPrompt, worthSummarizing, keptMessages, keptTexts, fixedContext } from "./compact.ts";
 import { effectiveEffort, LONGEST_KEEP_MS, longestSure, PAUSE_MARGIN_MS, retention, switchWarning } from "./cachewarn.ts";
 import { askedLife, cacheLives } from "../providers/wires/common.ts";
 import { CachePlans, cacheOf, marginOf } from "./cache-plans.ts";
@@ -5054,10 +5054,17 @@ export class Engine {
   private async summarize(id: string, st: Step, session: Session, events: readonly StoredEvent[], signal: AbortSignal, focus?: string, transcript = false, planned?: (plan: { requests: number; done: number; input_tokens: number; cost?: number; steps_left_out?: number }) => void): Promise<{ summary: string; usage: Usage; parts?: number; clipped?: number; steps_left_out?: number }> {
     focus ??= allHooks().map((h) => h.compactFocus?.(session)).find(Boolean);
     let usage = emptyUsage();
+    let unreportedInput = 0;
+    let completedRequests = 0;
     const one = async (ask: Message[], fit: Fit): Promise<string> => {
       for (let retries = SUMMARY_RETRIES; ; ) {
         const res = await this.call(id, st, ask, signal, new Map(), session, true, "summary", fit); // the summary is not a reply
+        completedRequests++;
         usage = addUsage(usage, res.usage);
+        if (planned && !res.usage.input && !res.usage.cache_read && !res.usage.cache_write) {
+          // Some providers return a summary without input usage. Keep its preflight estimate in the plan.
+          unreportedInput += fit.tokens + Math.ceil(gainedBytes(fit.base ?? ask, ask, st.info.id) / bytesPerToken(st.info.id));
+        }
         this.store.addUsage(id, res.usage);
         if (res.stop === "refusal") return "";
         // The request and its reply together passed the window: asking for a
@@ -5075,9 +5082,10 @@ export class Engine {
     };
     const messages = toMessages(events);
     let over: unknown;
-    if (!transcript && !(this.whole(events, st) >= st.info.context)) {
+    const whole = transcript ? undefined : this.whole(events, st);
+    if (whole !== undefined && whole < st.info.context) {
       try {
-        return { summary: await one([...messages, { role: "user", content: [{ type: "text", text: summaryPrompt(focus) }] }], { tokens: this.whole(events, st), base: messages }), usage };
+        return { summary: await one([...messages, { role: "user", content: [{ type: "text", text: summaryPrompt(focus) }] }], { tokens: whole, base: messages }), usage };
       } catch (e) {
         if (signal.aborted || (e as any)?.kind !== "context") throw e;
         over = e;
@@ -5087,15 +5095,15 @@ export class Engine {
     }
     // What one request can hold of the transcript: the compaction share of
     // the window less the request's own prefix, in this model's bytes a token.
-    const room = Math.floor(st.info.context * COMPACT_SHARE * bytesPerToken(st.info.id)) - this.prefixBytes(st);
+    const per = bytesPerToken(st.info.id);
+    const initialPrefix = this.prefixBytes(st);
+    const room = Math.floor(st.info.context * COMPACT_SHARE * per) - initialPrefix;
     // Each request is the prompt's own words, the summary of the parts before
     // it and one part. The parts are cut for a summary of SUMMARY_ROOM_BYTES;
-    // a summary that came back longer takes its room from the parts after it.
+    // a summary that came back longer takes its room from the next part.
     const words = utf8Bytes(partPrompt("", 0, 2, " ", 1, focus));
     const carry = SUMMARY_ROOM_BYTES(st);
     const text = (t: string): Message[] => [{ role: "user", content: [{ type: "text", text: t }] }];
-    // A request of one message and no history: the system prompt and tools, then what the message holds.
-    const alone: Fit = { tokens: Math.ceil(this.prefixBytes(st) / bytesPerToken(st.info.id)), base: [] };
     for (const share of SHRINK_STEPS) {
       // Never less than the prompt, a summary and one smallest part.
       const budget = Math.max(Math.floor(room * share), words + carry + MIN_PART_BYTES);
@@ -5103,15 +5111,22 @@ export class Engine {
       const cut = await transcriptPartsPaced(messages, budget - words - carry, TRANSCRIPT_PARTS_MAX);
       if (signal.aborted) throw new Error("the compaction was stopped");
       const clipped = cut.clipped, leftOut = cut.left_out.steps;
-      let parts = cut.parts;
-      // What the requests will send: each its prefix, the prompt, its part and the summary carried into it.
-      const per = bytesPerToken(st.info.id);
-      const tokens = Math.ceil(parts.reduce((n, p, k) => n + this.prefixBytes(st) + words + utf8Bytes(p) + (k ? carry : 0), 0) / per);
-      const plan = (done: number) => planned?.({ requests: parts.length, done, input_tokens: tokens, ...(st.info.price ? { cost: (tokens * st.info.price.input) / 1e6 } : {}), ...(leftOut ? { steps_left_out: leftOut } : {}) });
+      const parts = cut.parts;
+      let unreadBytes = planned ? parts.reduce((n, part) => n + utf8Bytes(part), 0) : 0;
       try {
         let summary = "";
         for (let k = 0; k < parts.length; k++) {
-          plan(k);
+          // Starting without history. A prior request may have changed which native tools are loaded.
+          const prefix = this.prefixBytes(st);
+          const alone: Fit = { tokens: Math.ceil(prefix / per), base: [] };
+          if (planned) {
+            // Count completed calls from provider usage. Only unread requests need a forecast.
+            const pending = parts.length - k;
+            const futureBytes = unreadBytes + pending * (prefix + words) + utf8Bytes(summary) + (pending - 1) * carry;
+            const tokens = usage.input + usage.cache_read + usage.cache_write + unreportedInput + Math.ceil(futureBytes / per);
+            planned({ requests: completedRequests + pending, done: completedRequests, input_tokens: tokens, ...(st.info.price ? { cost: (tokens * st.info.price.input) / 1e6 } : {}), ...(leftOut ? { steps_left_out: leftOut } : {}) });
+            unreadBytes -= utf8Bytes(parts[k]!);
+          }
           summary = await one(text(partPrompt(parts[k]!, k, parts.length, summary, clipped, focus, leftOut)), alone);
           if (!summary) return { summary, usage };
           if (k + 1 === parts.length) break;
@@ -5124,9 +5139,9 @@ export class Engine {
             if (!summary) return { summary, usage };
             left = budget - words - utf8Bytes(summary);
           }
-          if (left < MIN_PART_BYTES) throw Object.assign(new Error(`the summary of the transcript's earlier parts is too long to go with the next part (${utf8Bytes(summary)} bytes, ${most} fit), so nothing was kept: ${SUMMARY_REMEDIES}`), { status: 409, code: "summary_too_long" });;
-          // The rest of the transcript, cut again for the room this summary leaves.
-          if (utf8Bytes(parts[k + 1]!) > left) parts = [...parts.slice(0, k + 1), ...recut(parts.slice(k + 1).join(""), left)];
+          if (left < MIN_PART_BYTES) throw Object.assign(new Error(`the summary of the transcript's earlier parts is too long to go with the next part (${utf8Bytes(summary)} bytes, ${most} fit), so nothing was kept: ${SUMMARY_REMEDIES}`), { status: 409, code: "summary_too_long" });
+          // Only the next request carries this summary. Leave later parts at their planned size.
+          if (utf8Bytes(parts[k + 1]!) > left) parts.splice(k + 1, 1, ...splitTranscriptPart(parts[k + 1]!, left));
         }
         return { summary, usage, parts: parts.length, clipped, ...(leftOut ? { steps_left_out: leftOut } : {}) };
       } catch (e) {

@@ -183,10 +183,10 @@ function longHistory(title: string, steps: number): { file: string; events: numb
 // the context. A summary cut at the output limit is asked for again and never
 // kept as it is; a summary of a transcript's earlier parts that came back far
 // longer than planned still goes with the next part inside one request.
-test("a cut summary is never a checkpoint, and a long summary of earlier parts still fits the next request", async ({ request }) => {
+test("a cut summary is never a checkpoint, and a long summary of earlier parts still fits the next request", async ({ page, request }) => {
   const info = (await (await request.get("/api/models")).json()).models.find((m: any) => m.id === STRICT);
   test.skip(!info, "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");
-  const h = longHistory("Summaries that come back wrong", 60);
+  const h = longHistory("Summaries that come back wrong", 180);
   const id = (await (await request.post("/api/sessions/import", { data: h.file, headers: { "content-type": "application/x-ndjson" } })).json()).session.id;
   const head = (await (await request.get(`/api/sessions/${id}`)).json()).session.head;
 
@@ -199,11 +199,26 @@ test("a cut summary is never a checkpoint, and a long summary of earlier parts s
   const afterCut = await counted(request, id);
   expect(afterCut.requests).toBe(3); // asked, and twice more, shorter
 
-  // The first part's summary comes back at 60 KB: the parts after it are cut
-  // again for the room it leaves, and no request goes over the window.
-  const long = await request.post(`/api/sessions/${id}/compact`, { data: { focus: "script:summary-long" } });
+  // A 60 KB first summary changes the size of the next request. The progress line shows the revised plan.
+  await page.goto(`/s/${id}`);
+  const ws = join(process.env.HOME!, ".cache/keel-work/bun/e2e-ws");
+  mkdirSync(ws, { recursive: true });
+  const gate = join(ws, `revised-summary-${id}`);
+  const asked = request.post(`/api/sessions/${id}/compact`, { data: { focus: `script:summary-long script:summary-hold ${gate} part 2` }, timeout: 120_000 });
+  let plan;
+  try {
+    await expect(page.getByTestId("compacting")).toContainText(/1 of \d+ requests complete/, { timeout: 30_000 });
+    await expect(page.getByTestId("compacting")).toHaveCSS("animation-name", "none");
+    plan = (await (await request.get(`/api/sessions/${id}?events=0`)).json()).status.plan;
+    await shoot(page, "context-revised-summary-plan");
+  } finally {
+    writeFileSync(gate, "");
+    await asked.finally(() => rmSync(gate, { force: true }));
+  }
+  const long = await asked;
   expect(long.ok()).toBe(true);
   const cp = (await long.json()).event;
+  expect(plan).toMatchObject({ done: 1, requests: cp.data.parts });
   expect(cp.data.parts).toBeGreaterThan(1);
   expect(cp.data.summary).toContain(`read part ${cp.data.parts} of ${cp.data.parts} of the transcript, after the summary of the parts before it`);
   const c = await counted(request, id);
@@ -242,7 +257,7 @@ test("a history far over the window is summarized in at most eight requests and 
   let plan: any;
   try {
     // The scripted first part cannot finish until the browser and API both show its plan.
-    await expect(page.getByTestId("compacting")).toHaveText(/Compacting the context: too long for one request, read in \d requests of about [\d.]+k tokens \([\d.]+k in all, about \$[\d.]+\), the oldest [\d,]+ steps left out; 0 of \d done/);
+    await expect(page.getByTestId("compacting")).toHaveText(/Compacting the context · 0 of \d requests complete · About [\d.]+k input tokens \(\$[\d.]+\) · Oldest [\d,]+ steps left out of this summary/);
     plan = (await (await request.get(`/api/sessions/${id}?events=0`)).json()).status?.plan;
   } finally {
     writeFileSync(gate, "");

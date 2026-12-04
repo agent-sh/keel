@@ -563,8 +563,8 @@ function ForkNote({ e }: { e: StoredEvent }) {
 // A history too long for one request: what reading it in parts takes, said
 // before the first request and counted as they finish.
 function compactPlan(plan?: { requests: number; done: number; input_tokens: number; cost?: number; steps_left_out?: number }): string {
-  if (!plan || plan.requests < 2) return "";
-  return `: too long for one request, read in ${plan.requests} requests of about ${fmtTokens(Math.round(plan.input_tokens / plan.requests))} tokens (${fmtTokens(plan.input_tokens)} in all${plan.cost !== undefined ? `, about ${fmtCost(plan.cost)}` : ""})${plan.steps_left_out ? `, the oldest ${plan.steps_left_out.toLocaleString()} steps left out` : ""}; ${plan.done} of ${plan.requests} done`;
+  if (!plan) return "";
+  return ` · ${plan.done} of ${plan.requests} ${plan.requests === 1 ? "request" : "requests"} complete · About ${fmtTokens(plan.input_tokens)} input tokens${plan.cost !== undefined ? ` (${fmtCost(plan.cost)})` : ""}${plan.steps_left_out ? ` · Oldest ${plan.steps_left_out.toLocaleString()} steps left out of this summary` : ""}`;
 }
 
 function Status({ sessionId }: { sessionId: string }) {
@@ -576,7 +576,7 @@ function Status({ sessionId }: { sessionId: string }) {
   }, [st]);
   if (!st || st.kind === "idle" || st.kind === "model" || st.kind === "tool") return null;
   if (st.kind === "compacting") {
-    return <div className="flex items-center gap-2 text-ui text-muted animate-pulse-dot" data-testid="compacting"><Layers className="size-3.5 shrink-0" /> <span>Compacting the context{compactPlan(st.plan)}</span></div>;
+    return <div className="flex items-center gap-2 text-ui text-fg" data-testid="compacting"><Layers className="size-3.5 shrink-0 text-muted animate-pulse-dot" aria-hidden /> <span>Compacting the context{compactPlan(st.plan)}</span></div>;
   }
   // A provider that cannot be reached is waited for, with no count and no countdown: since when, and what the transport said.
   if (st.unreachable) {

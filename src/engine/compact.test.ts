@@ -6,7 +6,7 @@
 // its size, and bytes are UTF-8 bytes.
 import { expect, test } from "bun:test";
 import type { StoredEvent } from "../core/types.ts";
-import { FILE_STATEMENTS_BYTES, BYTES_PER_TOKEN, countPaced, contextBytes, openingBytes, bytesPerToken, capRatio, contextTokens, learnRatio, partPrompt, preparedHolds, replyBytes, transcriptParts, transcriptPartsPaced, TRANSCRIPT_PARTS_MAX, OWNER_MEDIA_BYTES, OWNER_WORDS_BYTES, keptMessages, checkpointData, settle, summarizable, summaryMessage, utf8Bytes } from "./compact.ts";
+import { FILE_STATEMENTS_BYTES, BYTES_PER_TOKEN, countPaced, contextBytes, openingBytes, bytesPerToken, capRatio, contextTokens, learnRatio, partPrompt, preparedHolds, replyBytes, splitTranscriptPart, transcriptParts, transcriptPartsPaced, TRANSCRIPT_PARTS_MAX, OWNER_MEDIA_BYTES, OWNER_WORDS_BYTES, keptMessages, checkpointData, settle, summarizable, summaryMessage, utf8Bytes } from "./compact.ts";
 
 let seq = 0;
 const ev = (kind: string, data: any) => ({ id: `e${++seq}`, session_id: "s", seq, ts: seq, kind, data }) as any;
@@ -181,6 +181,10 @@ test("a history too long for one request: outputs shortened oldest first, then p
   expect(giant.parts.length).toBeGreaterThan(10);
   for (const p of giant.parts) expect(utf8Bytes(p)).toBeLessThanOrEqual(5_000);
   expect(giant.parts.join("")).toStartWith(`[user]\n${text}\n[user]\nprompt 1`);
+  // An unexpectedly long summary can split the next part on a line or within a multibyte line.
+  expect(splitTranscriptPart("A\n🌲北🌲", 7)).toEqual(["A\n", "🌲北🌲"]);
+  expect(splitTranscriptPart("🌲北🌲", 8)).toEqual(["🌲北", "🌲"]);
+  expect(splitTranscriptPart("A\n北", 5)).toEqual(["A\n北", ""]);
   // A later part's request carries the summary so far and says more follows.
   const mid = partPrompt("PART", 1, 3, "SO FAR", 30);
   expect(mid).toContain("<summary>\nSO FAR\n</summary>");

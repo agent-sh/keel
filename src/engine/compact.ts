@@ -1488,25 +1488,18 @@ function chunks(text: string, budget: number): string[] {
   return out;
 }
 
-// Transcript text cut again into parts of at most `budget` UTF-8 bytes, on
-// line ends where a line fits: the parts still to read, when the summary so
-// far left less room for them than they were first cut for.
-export function recut(text: string, budget: number): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let n = 0;
-  const add = (t: string, b: number) => {
-    if (n + b > budget && cur) { out.push(cur); cur = ""; n = 0; }
-    cur += t;
-    n += b;
-  };
-  for (const line of text.split(/(?<=\n)/)) {
-    const b = utf8Bytes(line);
-    if (b > budget) for (const c of chunks(line, budget)) add(c, utf8Bytes(c));
-    else add(line, b);
+// Split an oversized part for the room beside the current summary. The remainder
+// may fit whole beside the next summary. Preserve line endings and Unicode characters.
+export function splitTranscriptPart(text: string, budget: number): [string, string] {
+  let bytes = 0, end = 0, lineEnd = 0;
+  for (const ch of text) {
+    bytes += utf8Bytes(ch);
+    if (bytes > budget) break;
+    end += ch.length;
+    if (ch === "\n") lineEnd = end;
   }
-  if (cur) out.push(cur);
-  return out;
+  const cut = bytes > budget && lineEnd ? lineEnd : end;
+  return [text.slice(0, cut), text.slice(cut)];
 }
 
 // Added to a summary request whose reply was cut at the output limit.
