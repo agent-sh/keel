@@ -312,6 +312,24 @@ import WebKit
     try await clickOutput()
     try await wait("all the saved program output on disk") { (try? Data(contentsOf: resultURL)) == expected }
     _ = try await session.callAsyncJavaScript("""
+      const code = "console.log('Progress only.'.repeat(4000)); return 'Survey header.' + '🌲北'.repeat(175000) + 'Station verdict.';";
+      const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code',input:{code}}])})});
+      if (!response.ok) throw Error(await response.text());
+      """, arguments: ["id": id], in: nil, contentWorld: .page)
+    try await wait("both ends of the oversized report in the native transcript") {
+        try await session.evaluateJavaScript("""
+          (() => {
+            document.querySelectorAll('[data-testid=work-fold][aria-expanded=false]').forEach(button => button.click());
+            document.querySelectorAll('[data-tool=run_code] > button[aria-expanded=false]').forEach(button => button.click());
+            return Array.from(document.querySelectorAll('[data-testid=code-output]')).some(pre =>
+              pre.clientHeight > 0 && pre.scrollTop === 0 && pre.textContent.includes('Survey header.') &&
+              pre.textContent.endsWith('Station verdict.') && pre.textContent.includes('omitted at the capture limit') &&
+              !pre.textContent.includes('Progress only.') && pre.closest('[data-tool=run_code]')?.querySelector('a[download]')?.textContent.trim() === 'Save program output');
+          })()
+          """) as? Bool == true
+    }
+    _ = try await session.callAsyncJavaScript("""
       const code = `try { return await tools.mcp_call({tool:"board__board",arguments:{team:"blue"}},{result:"structured",pointer:"/venue"}); }
         catch (error) { return error.message; }`;
       const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
