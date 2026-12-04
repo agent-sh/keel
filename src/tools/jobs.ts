@@ -1508,8 +1508,9 @@ export async function waitJob(j: Job, ms: number, signal?: AbortSignal): Promise
 
 // What the job printed since the last call. Past UNREAD_CAP bytes it is the
 // start and the end with a marker for what lies between (the whole of it is
-// in the log); `taken` says how many bytes this read covered.
-export function takeUnread(j: Job): string {
+// in the log); `taken` says how many bytes this read covered. For a status-only
+// result advance the same cursor, reading just enough to find an unfinished character.
+export function takeUnread(j: Job, statusOnly = false): string {
   const end = size(j.log);
   if (end <= j.readOff) { j.taken = 0; return ""; }
   let from = j.readOff;
@@ -1523,13 +1524,15 @@ export function takeUnread(j: Job): string {
       const back = Math.min(from, 3);
       from -= incompleteUTF8(read(from - back, back));
     }
-    const tailAt = end - from > UNREAD_CAP ? end - UNREAD_CAP / 2 : from;
+    const tailAt = statusOnly ? Math.max(from, end - 3) : end - from > UNREAD_CAP ? end - UNREAD_CAP / 2 : from;
     const tail = read(tailAt, end - tailAt);
     // Leave unfinished bytes in the file until the next poll, including across restarts.
     const tailEnd = tail.length - (j.ended === undefined ? incompleteUTF8(tail) : 0);
     const next = tailAt + tailEnd;
     let text: string;
-    if (next - from <= UNREAD_CAP) {
+    if (statusOnly) {
+      text = "";
+    } else if (next - from <= UNREAD_CAP) {
       // At the limit, those unfinished bytes can be the only ones that did not fit.
       const all = tailAt === from ? tail : Buffer.concat([read(from, tailAt - from), tail]);
       text = all.toString("utf8", 0, next - from);

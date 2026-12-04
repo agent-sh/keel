@@ -50,6 +50,55 @@ test("GPT shell output budgets preserve whole UTF-8 characters and count the ful
   } finally { await request.delete(base); }
 });
 
+test("GPT can request just the shell status and a small excerpt on the next poll", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "needs scripted GPT calls with explicit shell output budgets");
+  const workspace = info.outputPath("budgeted-readings");
+  mkdirSync(workspace, { recursive: true });
+  const reading = "HEAD" + "海".repeat(12_000) + "TAIL";
+  writeFileSync(join(workspace, "readings.log"), reading);
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:gpt-stand-in", workspace, title: "Station output checks" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  const release = join(workspace, "continue");
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`/s/${session.id}`);
+    const send = async (words: string, name: string, input: Record<string, unknown>) => {
+      const composer = page.getByTestId("composer");
+      await composer.fill(ask(words, `script:calls ${JSON.stringify([{ name, input }])}`));
+      await composer.press("Enter");
+    };
+    // The first poll ends halfway through an emoji. The next poll owns that character.
+    const cmd = "cat readings.log; printf '\\360\\237'; while [ ! -f continue ]; do sleep 0.1; done; printf '\\214\\212'; tail -c +5 readings.log; exit 7";
+    await send("Start the station check and report its status.", "exec_command", { cmd, login: false, yield_time_ms: 1000, max_output_tokens: 0 });
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
+    const { jobs } = await (await request.get(`${base}/jobs`)).json();
+    const job = jobs.find((j: { command: string }) => j.command === cmd);
+    writeFileSync(release, "");
+    await send("Report the first and last four bytes of the next reading.", "write_stdin", { session_id: job.num, max_output_tokens: 2 });
+    await expect(page.getByTestId("turn-end")).toHaveCount(2);
+    const { events } = await (await request.get(base)).json();
+    const results: string[] = events.filter((e: any) => e.kind === "tool_result").flatMap((e: any) => e.data.results.map((r: any) => r.content));
+    expect(results).toHaveLength(2);
+    // Count the fixture's output without including the process status, log path or hook notes.
+    const excerpts = results.map(r => (r.split("\nOutput:\n")[1]!.match(/HEAD|🌊|海+|TAIL/g) ?? []).join(""));
+    console.log(`Retained shell output in bytes for budgets 0 and 2: ${excerpts.map(s => Buffer.byteLength(s)).join(", ")}`);
+    expect(excerpts.map(s => Buffer.byteLength(s))).toEqual([0, 8]);
+    expect(results[0]).toContain(`Process running with session ID ${job.num}`);
+    expect(results[0]).toContain(`9002 tokens truncated (the whole output is in ${job.log})`);
+    expect(results[1]).toContain("Process exited with code 7");
+    expect(results[1]).toContain(`Output:\n🌊\n…9000 tokens truncated (the whole output is in ${job.log})…\nTAIL`);
+    expect(readFileSync(job.log, "utf8")).toBe(reading + "🌊" + reading.slice(4));
+    const poll = page.locator('[data-testid="tool-call"][data-tool="write_stdin"]');
+    const trigger = poll.getByRole("button").first();
+    if (await trigger.getAttribute("aria-expanded") === "false") await trigger.click();
+    await expect(poll).toContainText("TAIL");
+    await shoot(page, "gpt-small-shell-budget");
+  } finally {
+    writeFileSync(release, "");
+    await request.delete(base);
+  }
+});
+
 test("native shell excerpts keep color codes whole at both cuts", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "needs scripted models to request each family's exact output budget");
   const workspace = info.outputPath("transfer-audit");

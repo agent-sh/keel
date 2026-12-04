@@ -23,12 +23,18 @@ const obj = (properties: Record<string, unknown>, required: string[]) =>
 
 const clamp = (v: unknown, def: number, lo: number, hi: number) => Math.min(Math.max(Number(v) || def, lo), hi);
 
+const omittedText = (tokens: number, log: string) => `\n…${tokens} tokens truncated (the whole output is in ${log})…\n`;
+
 // About four bytes a token: keep the head and the tail of a long output.
 function truncate(text: string, maxTokens: number, job: Job): { text: string; original?: number } {
   const budget = maxTokens * 4;
-  const bytes = Buffer.byteLength(text);
   // takeUnread may already have omitted the middle of this read. Count it once.
   const captured = job.taken ?? 0;
+  if (maxTokens === 0 && captured > 0) {
+    const original = Math.ceil(captured / 4);
+    return { text: omittedText(original, job.log), original };
+  }
+  const bytes = Buffer.byteLength(text);
   const original = captured > UNREAD_CAP ? captured : bytes;
   if (bytes <= budget) return { text, original: captured > UNREAD_CAP ? Math.ceil(original / 4) : undefined };
   const half = Math.floor(budget / 2);
@@ -44,7 +50,7 @@ function truncate(text: string, maxTokens: number, job: Job): { text: string; or
   }
   const { beginning, end } = terminalExcerpt(text, head, tail);
   const omitted = original - Buffer.byteLength(beginning) - Buffer.byteLength(end);
-  return { text: `${beginning}\n…${Math.ceil(omitted / 4)} tokens truncated (the whole output is in ${job.log})…\n${end}`, original: Math.ceil(original / 4) };
+  return { text: beginning + omittedText(Math.ceil(omitted / 4), job.log) + end, original: Math.ceil(original / 4) };
 }
 
 // The model names its own output budget in tokens (max_output_tokens, 10,000
@@ -53,8 +59,13 @@ function truncate(text: string, maxTokens: number, job: Job): { text: string; or
 const MAX_TOKENS = 50_000;
 const EXEC_CAP = MAX_TOKENS * 4 + 1000;
 
+function outputBudget(value: unknown): number {
+  const requested = Number(value ?? 10_000);
+  return Number.isFinite(requested) ? Math.max(0, Math.min(MAX_TOKENS, Math.floor(requested))) : 10_000;
+}
+
 function execResult(job: Job, t0: number, maxTokens: number): string {
-  const raw = takeUnread(job);
+  const raw = takeUnread(job, maxTokens === 0);
   const { text, original } = truncate(job.pty ? cleanTerm(raw) : raw, maxTokens, job);
   const lines = [`Chunk ID: ${Math.random().toString(16).slice(2, 8)}`, `Wall time: ${((Date.now() - t0) / 1000).toFixed(4)} seconds`];
   if (!running(job)) lines.push(`Process exited with code ${job.exitCode ?? (job.signal ? 128 : -1)}`, ...(job.oom ? [memoryWords(job.oom, job.oomCap)] : []));
@@ -129,7 +140,7 @@ const exec_command: Tool = {
       argv: [shell, input.login === false ? "-c" : "-lc", cmd], wrap: ctx.wrapSpawn, vars: true, callId: ctx.callId, handle: "num",
     }, slot);
     await waitJob(job, clamp(input.yield_time_ms, 10_000, 250, 30_000), ctx.signal);
-    return ok(waitedLine(slot) + execResult(job, t0, clamp(input.max_output_tokens, 10_000, 100, MAX_TOKENS)));
+    return ok(waitedLine(slot) + execResult(job, t0, outputBudget(input.max_output_tokens)));
   },
 };
 
@@ -160,7 +171,7 @@ const write_stdin: Tool = {
     const t0 = Date.now();
     const wait = chars ? clamp(input.yield_time_ms, 250, 0, 30_000) : clamp(input.yield_time_ms, 5_000, 5_000, 300_000);
     await waitJob(job, wait, ctx.signal);
-    return ok(execResult(job, t0, clamp(input.max_output_tokens, 10_000, 100, MAX_TOKENS)));
+    return ok(execResult(job, t0, outputBudget(input.max_output_tokens)));
   },
 };
 
