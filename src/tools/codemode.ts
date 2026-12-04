@@ -38,6 +38,8 @@ const TAIL_BYTES = 4096;
 // How long after a program's exit its output streams are still read to their end.
 const STREAMS_GRACE_MS = 500;
 
+const overProgramBudget = (text: string) => text.length > KEPT || Buffer.byteLength(text) > KEPT;
+
 // The program's side. Runs as `bun -e`; the program's source is the first IPC
 // message. console output is collected (not written to a stream), so nothing the
 // program or its commands print reaches the channel.
@@ -296,7 +298,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         timed(() => `run_code: storing a call of the program (${c.tool})`, () => rec.start(ctx.sessionId, c));
         let r: RecordedToolResult;
         const format = m.format === "structured" ? "structured" : "text";
-        let saved: { visible: string; missing: boolean; value?: string; path?: string; jsonBytes?: number } | undefined;
+        let saved: { visible: string; missing: boolean; value?: string; stripped: boolean; path?: string; jsonBytes?: number } | undefined;
         if (c.tool === RUN_CODE) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "A program cannot start another program." };
         else if (!ctx.callTool) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "Tools cannot be called from here." };
         else {
@@ -304,8 +306,12 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
             r = await ctx.callTool(c.tool, c.input, c.id, signal, {
               format, pointer,
               capture(visible, value, path, savedJsonBytes) {
-                const oversized = value !== undefined && (value.length > KEPT || Buffer.byteLength(value) > KEPT);
-                saved = { visible, missing: value === undefined, path, value: oversized ? undefined : value,
+                // The IPC budget applies to the selected text. The saved file and
+                // the preview used to check the final hook result keep their colors.
+                const stripped = m.format === "plain" && value !== undefined && value.includes("\x1b[");
+                if (stripped) value = stripSgr(value!);
+                const oversized = value !== undefined && overProgramBudget(value);
+                saved = { visible, missing: value === undefined, path, stripped, value: oversized ? undefined : value,
                   jsonBytes: oversized ? savedJsonBytes?.() : undefined };
               },
             });
@@ -318,7 +324,14 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         // of its own, named by its size.)
         // Only publish a value from this call when its visible result survived the hooks intact.
         const matched = saved && !r.is_error && r.content === saved.visible ? saved : undefined;
-        let output = matched?.value ?? resultText(r);
+        let selected = matched?.value;
+        if (matched?.stripped && selected !== undefined) {
+          // Removing styles can join a concealed word. Apply the rules in force
+          // after the hooks, and count the replacement if it grew.
+          const hidden = conceal(selected, ctx.sessionId);
+          selected = hidden !== selected && overProgramBudget(hidden) ? undefined : hidden;
+        }
+        let output = selected ?? resultText(r);
         let ok = !r.is_error;
         let savedPath: string | undefined;
         let savedJsonBytes: number | undefined;
@@ -339,8 +352,9 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         c.result = r;
         c.ended = Date.now();
         timed(() => `run_code: storing a call's result (${c.tool})`, () => rec.end(ctx.sessionId, c));
-        // Project the final text after hooks and spill selection. The call's record keeps its styles.
-        if (m.format === "plain" && output.includes("\x1b[")) output = conceal(stripSgr(output), ctx.sessionId);
+        // An error, a changed result or an oversized selection uses the actual
+        // final preview, projected in the same way as a complete plain report.
+        if (m.format === "plain" && selected === undefined && output.includes("\x1b[")) output = conceal(stripSgr(output), ctx.sessionId);
         timed(() => `run_code: sending a call's result to the program (${c.tool}, ${Math.round(output.length / 1024)} KB)`, () => { try { proc.send({ id: m.call, ok, output, savedPath, savedJsonBytes }); } catch {} });
       })();
     },

@@ -53,7 +53,31 @@ test("plain text selects the final call result, including spills and errors, and
     `, c, rec);
     expect(JSON.parse(o.returned)).toEqual([source, "reading\nliteral \\x1b[32m\rnext\x1b[2K",
       "changed [hidden]", ["Failed", "changed [hidden]"]]);
+    c.callTool = async (_, _input, id, _signal, program) => {
+      program!.capture("preview", "station\x1b[32mcode");
+      setConcealer({ text: s => s.replaceAll("stationcode", "[hidden]"), pairs: () => [] });
+      return { type: "tool_result", tool_use_id: id, content: "preview" };
+    };
+    const late = await runProgram('return await tools.Station({}, {result:"plain"});', c, rec);
+    expect(late.returned).toBe("[hidden]");
   } finally { setConcealer(prior); }
+});
+
+test("plain report selections respect the UTF-8 budget at its boundary", async () => {
+  const c = ctx();
+  const body = "界".repeat(349_525) + "x"; // Exactly 1 MiB in UTF-8.
+  c.callTool = async (name, _, id, _signal, program) => {
+    const preview = "\x1b[31mSaved report\x1b[0m";
+    program!.capture(preview, `\x1b[32m${body}${name === "Over" ? "x" : ""}\x1b[0m`);
+    return { type: "tool_result", tool_use_id: id, content: preview };
+  };
+  const result = await runProgram(`
+    const exact = await tools.Exact({}, {result:"plain"});
+    const over = await tools.Over({}, {result:"plain"});
+    const raw = await tools.Exact({});
+    return JSON.stringify([Buffer.byteLength(exact), over, raw]);
+  `, c, rec);
+  expect(JSON.parse(result.returned)).toEqual([1 << 20, "Saved report", "\x1b[31mSaved report\x1b[0m"]);
 });
 
 test("structured calls distinguish empty, missing, changed, failed and oversized results", async () => {

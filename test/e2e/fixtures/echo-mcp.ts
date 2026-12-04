@@ -12,10 +12,11 @@ const tools: { name: string; description: string; annotations?: object; inputSch
 ];
 const observations = process.argv.includes("--observations");
 const textSurvey = process.argv.includes("--text-survey");
+const styledSurvey = process.argv.includes("--styled-survey");
 if (observations) tools.push({
   name: "observations", description: "Return the station readings for a survey.", annotations: { readOnlyHint: true },
   inputSchema: { type: "object", properties: { count: { type: "integer" } }, required: ["count"] },
-  ...(textSurvey || process.argv.includes("--survey-note") ? {} : { outputSchema: {
+  ...(textSurvey || styledSurvey || process.argv.includes("--survey-note") ? {} : { outputSchema: {
     type: "object", required: ["rows"], properties: { rows: {
       type: "array", items: { type: "object", required: ["station", "note"], properties: {
         station: { type: "integer", title: "Station number" }, note: { type: "string" },
@@ -77,6 +78,7 @@ function handle(m: any) {
         const rows = Array.from({ length: count }, (_, i) => ({
           station: i + 1, note: i === Math.floor(count / 2) ? "field-note-cedar-482" : "Routine station observation. ".repeat(3),
         }));
+        if (styledSurvey) return reply({ content: [{ type: "text", text: rows.map(r => `\x1b[38;2;30;160;100m${r.station} ${r.note}\x1b[0m`).join("\n") }] });
         if (process.argv.includes("--survey-note")) return reply({ structuredContent: { rows }, content: [{ type: "text", text: "Readings include provisional stations." }] });
         if (textSurvey) return reply({ content: [{ type: "text", text: JSON.stringify({ rows }, null, 2) }] });
         // The server's text formatter writes the same JSON with the row keys sorted.

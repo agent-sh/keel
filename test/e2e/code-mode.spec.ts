@@ -724,6 +724,48 @@ test("Code Mode filters complete MCP surveys while the transcript keeps a previe
   }
 });
 
+test("a plain Code Mode report can read a middle observation when colors put the saved file over budget", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses a scripted model and a local MCP server with a colored report");
+  const workspace = mkdtempSync(info.outputPath() + "-colors-");
+  const server = `colorsurvey${Date.now()}`, tool = `${server}__observations`;
+  try {
+    const added = await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--observations", "--styled-survey"] } });
+    expect(added.ok()).toBe(true);
+    const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Survey exceptions" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+      await page.goto(`/s/${session.id}`);
+      const code = [
+        `const report = await tools[${JSON.stringify(tool)}]({count:10000}, {result:"plain"});`,
+        'const rows = report.split("\\n");',
+        'return `${rows.length} rows; ${rows.find(row => row.includes("field-note")) ?? "no exception"}`;',
+      ].join("\n");
+      await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+      await page.getByTestId("composer").press("Enter");
+      await endsAre(page, 1);
+      const { calls } = await (await request.get(`${base}/code-calls`)).json();
+      expect(calls).toHaveLength(1);
+      const full = readFileSync(savedAt(calls[0].result.content)!, "utf8");
+      const rawBytes = Buffer.byteLength(full), plainBytes = Buffer.byteLength(full.replaceAll(/\x1b\[[\d;]*m/g, ""));
+      expect(rawBytes).toBeGreaterThan(1 << 20);
+      expect(plainBytes).toBeLessThan(1 << 20);
+      expect(full).toContain("\x1b[38;2;30;160;100m5001 field-note-cedar-482\x1b[0m");
+      const { events } = await (await request.get(base)).json();
+      const result = events.find((e: any) => e.kind === "tool_result").data.results[0].content;
+      console.log(`${rawBytes} bytes saved, ${plainBytes} plain bytes, model received: ${result}`);
+      expect(result).toBe("10000 rows; 5001 field-note-cedar-482");
+      await expect(page.getByTestId("assistant-text").last()).toContainText(result);
+      await openProgram(page);
+      await expect(page.getByTestId("code-output")).toHaveText(result);
+      await shoot(page, "code-mode-complete-plain-report");
+    } finally { await request.delete(base); }
+  } finally {
+    await request.delete(`/api/mcp/servers/${server}`);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("Code Mode selects one field from a text-only JSON survey", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses scripted model profiles and a local MCP server");
   // The scalar also occurs in the workspace path. The follow-up must identify the tool result.
