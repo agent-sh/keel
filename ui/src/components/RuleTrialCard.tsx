@@ -179,13 +179,13 @@ export function RuleTrialCard() {
       </Group>
 
       {r && (
-        <Group testid="trial-result" title="What the replay shows" bare hint={!report!.tried ? undefined : (
+        <Group testid="trial-result" title={fresh ? "What the replay shows" : "Previous replay"} bare hint={!report!.tried ? undefined : (
           <span data-testid="trial-summary">
             {r.changed.n === 0
               ? <>The change treats none of the {r.calls.toLocaleString()} calls otherwise.</>
               : <>The change treats <span className="font-medium">{r.changed.n.toLocaleString()}</span> of {r.calls.toLocaleString()} calls otherwise: <span className="text-fg">{r.changed.allow} allowed</span>, <span className="text-warn">{r.changed.ask} asked about</span>, <span className="text-danger">{r.changed.refuse} refused</span>. {r.changed.succeeded} of them had run and succeeded ({pct(r.changed.share)}).</>}
           </span>
-        )} className={cn(!fresh && "opacity-60")}>
+        )}>
           {r.partial && (
             <Notice tone="warn" testid="trial-partial">
               The replay stopped at its {Math.round(r.partial.budgetMs / 1000)} s budget after {r.partial.sessions.toLocaleString()} of {r.partial.of.toLocaleString()} sessions, the newest first. The counts below are of those; try fewer days for all of them.

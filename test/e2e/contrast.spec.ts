@@ -1,5 +1,6 @@
 import { expect, test } from "./isolate.ts";
 import type { Page } from "./isolate.ts";
+import { contrast } from "./text-contrast.ts";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -58,25 +59,6 @@ async function measure(page: Page, probes: { name: string; classes?: string; col
     return out;
   }, { probes, surfaces });
 }
-
-// The contrast of an element's text against what is painted behind it, its ancestors' opacity counted.
-const contrast = (el: Element) => {
-  const cv = document.createElement("canvas");
-  cv.width = cv.height = 1;
-  const ctx = cv.getContext("2d", { willReadFrequently: true })!;
-  const rgba = (css: string) => { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = css; ctx.fillRect(0, 0, 1, 1); const d = ctx.getImageData(0, 0, 1, 1).data; return [d[0]!, d[1]!, d[2]!, d[3]! / 255]; };
-  const over = (f: number[], b: number[]) => [0, 1, 2].map((i) => f[i]! * f[3]! + b[i]! * (1 - f[3]!)).concat(1);
-  const lum = (c: number[]) => { const v = c.slice(0, 3).map((u) => { u /= 255; return u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4; }); return 0.2126 * v[0]! + 0.7152 * v[1]! + 0.0722 * v[2]!; };
-  const stack: number[][] = [];
-  let op = 1;
-  for (let p: Element | null = el; p; p = p.parentElement) { const s = getComputedStyle(p); op *= Number(s.opacity); const c = rgba(s.backgroundColor); if (c[3]! > 0) stack.push(c); }
-  let bg = [255, 255, 255, 1];
-  for (const c of stack.reverse()) bg = over(c, bg);
-  const fg = rgba(getComputedStyle(el).color);
-  fg[3] = fg[3]! * op;
-  const [x, y] = [lum(over(fg, bg)), lum(bg)].sort((a, b) => b - a);
-  return (x! + 0.05) / (y! + 0.05);
-};
 
 test("higher text contrast follows the system or a saved choice across windows", async ({ page }) => {
   await page.emulateMedia({ contrast: "no-preference" });

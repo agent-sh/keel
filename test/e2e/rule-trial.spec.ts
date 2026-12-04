@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { shoot } from "./shots.ts";
+import { contrast } from "./text-contrast.ts";
 
 const STAND_IN = "scripted:stand-in";
 const calls = (list: { name: string; input: unknown }[]) => `script:calls ${JSON.stringify(list)}`;
@@ -88,9 +89,25 @@ test("an edit of the owner's rules shows its replay over the stored calls before
   await trial.getByTestId("trial-namespace-add").click();
   await expect(trial.getByTestId("trial-stale")).toBeVisible();
   await expect(trial.getByTestId("trial-save")).toBeDisabled();
+  await result.getByTestId("trial-summary").scrollIntoViewIfNeeded();
+  const summary = result.getByTestId("trial-summary");
+  const labels = [summary, summary.getByText("1 allowed"), summary.getByText("0 asked about"), summary.getByText("0 refused"), row.getByRole("link", { name: "Open" })];
+  const minima: number[] = [];
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(theme => {
+      document.documentElement.classList.add("theme-switch");
+      document.documentElement.classList.toggle("dark", theme === "dark");
+    }, theme);
+    const ratios = await Promise.all(labels.map(label => label.evaluate(contrast)));
+    console.log(`${theme} previous replay summary, decisions and link: ${ratios.map(r => r.toFixed(2)).join(", ")}`);
+    minima.push(Math.min(...ratios));
+  }
   await shoot(page, "rule-trial-02-stale");
+  expect(Math.min(...minima)).toBeGreaterThanOrEqual(4.5);
+  await expect(result.getByRole("heading", { name: "Previous replay" })).toBeVisible();
   await trial.locator('[data-testid="trial-namespace"][data-state="new"]', { hasText: "npm:@trial" }).click();
   await expect(trial.getByTestId("trial-stale")).toHaveCount(0);
+  await expect(result.getByRole("heading", { name: "What the replay shows" })).toBeVisible();
 
   // The link opens the call where it is in its session.
   await row.getByTestId("trial-call-open").click();
