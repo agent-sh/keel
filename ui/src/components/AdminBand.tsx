@@ -6,7 +6,7 @@ import { HardDrive, RotateCw, Unplug } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { drainWords, setDrain, setRestartWait, useDrain, useRestartWait, waitWords } from "../lib/drain.ts";
 import { shell, shellReconnect } from "../lib/shell.ts";
-import { api, downSince, onFeature, readAtOpen, reportError, useStore } from "../lib/store.ts";
+import { api, downSince, onFeature, readAtOpen, reportError, setLocalHome, useStore } from "../lib/store.ts";
 import { usePhoneWidth } from "../lib/list-hold.ts";
 import { setUI, useUI, type Route } from "../lib/ui.ts";
 import { clock } from "../lib/utils.ts";
@@ -64,11 +64,12 @@ export function AdminBand() {
   const narrow = usePhoneWidth();
   const page = pageOf(useUI((s) => s.route));
   useEffect(() => {
-    const check = () => api<{ build_id: string; draining: any; restart_waiting?: any; running?: number; store?: { full?: { since_ms: number; free_mb?: number }; silent_since_ms?: number; refusing?: boolean; slow?: { since_ms: number; sync_ms: number; held_ms: number; refusing?: boolean; building?: string } } | null }>("/api/bootstrap").then((b) => {
+    const check = () => api<{ home?: string; build_id: string; draining: any; restart_waiting?: any; running?: number; store?: { full?: { since_ms: number; free_mb?: number }; silent_since_ms?: number; refusing?: boolean; slow?: { since_ms: number; sync_ms: number; held_ms: number; refusing?: boolean; building?: string } } | null }>("/api/bootstrap").then((b) => {
       if (build.current && build.current !== b.build_id) setUpdated(true);
       build.current ??= b.build_id;
       setDrain(b.draining, b.running);
       setRestartWait(b.restart_waiting);
+      setLocalHome(b.home);
       setDisk(b.store ?? null);
     });
     return onFeature({ frame: (f) => { if (f.name === "daemon") { setDrain(f.data.draining, f.data.running); setRestartWait(f.data.restart_waiting); setDisk(f.data.store ?? null); } else if (f.name === "store") setDisk(f.data ?? null); }, reconnect: readAtOpen(check, "daemon status") });

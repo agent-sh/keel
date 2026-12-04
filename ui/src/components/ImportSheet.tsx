@@ -8,8 +8,9 @@ import { ArrowDownToLine, ChevronLeft, FileUp, FolderOpen, History, RefreshCw, S
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { KEEL_FILE_MAX, sizeText } from "../../../src/core/keel-file.ts";
 import type { Found, Harness } from "../../../src/integrations/import/types.ts";
-import { useFleet } from "../lib/fleet.ts";
-import { api, reportError, failed } from "../lib/store.ts";
+import { machineHome, useFleet } from "../lib/fleet.ts";
+import { abbreviateHome } from "../lib/paths.ts";
+import { api, reportError, failed, useStore } from "../lib/store.ts";
 import { usePhoneWidth } from "../lib/list-hold.ts";
 import { getUI, navigate } from "../lib/ui.ts";
 import { takeOver, TOOL } from "./TakeOver.tsx";
@@ -51,7 +52,6 @@ export function ImportOverlay() {
 }
 
 
-const home = (p?: string) => (p ?? "").replace(/^\/home\/[^/]+/, "~");
 
 function Stat({ n, label }: { n: number; label: string }) {
   return (
@@ -68,7 +68,7 @@ const paths = (from: string) => from
   ? { list: `/api/fleet/machines/${from}/transcripts`, preview: `/api/fleet/machines/${from}/transcripts/preview`, import: `/api/fleet/machines/${from}/transcripts/import` }
   : { list: "/api/import/sessions", preview: "/api/import/preview", import: "/api/import" };
 
-function PreviewPane({ row, from, resume, intent, onIntent, onDone, trackImport }: { row: Row; from: string; resume?: { machineName: string }; intent: Intent; onIntent: (i: Intent) => void; onDone: () => void; trackImport: TrackImport }) {
+function PreviewPane({ row, from, home, resume, intent, onIntent, onDone, trackImport }: { row: Row; from: string; home?: string; resume?: { machineName: string }; intent: Intent; onIntent: (i: Intent) => void; onDone: () => void; trackImport: TrackImport }) {
   const [p, setP] = useState<Preview | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -120,7 +120,10 @@ function PreviewPane({ row, from, resume, intent, onIntent, onDone, trackImport 
       <div className="border-b border-line px-5 py-4">
         <h3 ref={heading} tabIndex={-1} className="text-base font-semibold leading-snug">{row.title || shown?.session.title || row.id}</h3>
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-faint">
-          <span className="inline-flex items-center gap-1"><FolderOpen className="size-3.5" />{home(row.cwd) || "no folder"}{shown && !shown.session.cwd_exists && row.cwd ? " (gone: the copy keeps it until you move the session)" : ""}</span>
+          <span className="inline-flex min-w-0 max-w-full items-baseline gap-1 text-muted">
+            <FolderOpen aria-hidden="true" className="size-3.5 shrink-0 self-start" />
+            <span className="min-w-0 [overflow-wrap:anywhere]" title={row.cwd}>{abbreviateHome(row.cwd ?? "", home) || "no folder"}{shown && !shown.session.cwd_exists && row.cwd ? " (gone: the copy keeps it until you move the session)" : ""}</span>
+          </span>
           {row.model && <span className="font-mono">{row.model}</span>}
           <span>{ago(row.updated_ms)}</span>
         </div>
@@ -361,6 +364,8 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
   const [shownFor, setShownFor] = useState<{ filter: string; inside: boolean } | null>(null);
   const [intent, setIntent] = useState<Intent>(null);
   const machines = useFleet((s) => s.machines);
+  const localHome = useStore((s) => s.localHome);
+  const listHome = machineHome(from, localHome, machines);
   // Machines whose transcripts can be read: a linked daemon, or one reached over ssh (its helper reads them).
   const linked = useMemo(() => readable(machines), [machines]);
   // With no one machine chosen, every readable machine has its part of the list under its separator.
@@ -689,7 +694,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
               <div role="tabpanel" id={panel} aria-labelledby={tabId(panel, harness)} className="min-h-0 flex-1 overflow-y-auto" data-testid="import-list">
                 {!from && linked.length > 0 && <MachineSep count={total} testid="import-machine-sep" className="k-machine-sep-band" />}
                 {rows?.map((r) => (
-                  <SessionRow key={r.path + r.id} r={r} picked={!confirm && !sel?.machine && sel?.id === r.id && (Boolean(from) || r.harness === "keel" || sel.path === r.path)} onPick={() => { setConfirm(null); setSel(r); setIntent(null); }}
+                  <SessionRow key={r.path + r.id} r={r} home={listHome} picked={!confirm && !sel?.machine && sel?.id === r.id && (Boolean(from) || r.harness === "keel" || sel.path === r.path)} onPick={() => { setConfirm(null); setSel(r); setIntent(null); }}
                     strip={fromSsh ? <OriginalStrip target={{ machine: from, harness: r.harness, id: r.id }} tool={TOOL[r.harness] ?? r.harness} onPick={(i) => { setSel(r); setIntent(i); }} onOpen={(id) => { onOpenChange(false); navigate({ name: "session", id }); }} /> : undefined} />
                 ))}
                 {rows?.length === 0 && <p className="k-empty px-3 py-4" data-testid="import-empty">{noStore(harnesses, harness, q) ?? "No sessions match."}</p>}
@@ -706,7 +711,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 {/* A phone shows the list or the session picked, one at a time: Back is the way to the list. */}
                 {narrow && <button type="button" data-testid="import-back" onClick={() => { setSel(null); setIntent(null); }} className="k-import-back"><ChevronLeft className="size-4" />Sessions</button>}
-                <PreviewPane key={JSON.stringify([at, sel.harness, sel.id, sel.path])} row={sel} from={at} resume={ssh ? { machineName: ssh.name } : undefined} intent={intent} onIntent={setIntent} onDone={() => onOpenChange(false)} trackImport={trackImport} />
+                <PreviewPane key={JSON.stringify([at, sel.harness, sel.id, sel.path])} row={sel} from={at} home={machineHome(at, localHome, machines)} resume={ssh ? { machineName: ssh.name } : undefined} intent={intent} onIntent={setIntent} onDone={() => onOpenChange(false)} trackImport={trackImport} />
               </div>
             ) : (
               <div className="flex-1 p-6 max-md:hidden">

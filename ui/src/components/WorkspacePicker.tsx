@@ -3,13 +3,12 @@ import { ChevronDown, ChevronLeft, CircleAlert, Folder, FolderGit2, History, Sea
 import { useEffect, useRef, useState } from "react";
 import { type FolderHit, rankFolders, typedPath } from "../../../src/core/folder-match.ts";
 import { api, reportError, failed, workspaces } from "../lib/store.ts";
+import { abbreviateHome } from "../lib/paths.ts";
 import { cn } from "../lib/utils.ts";
 import { popupClass } from "./ui.tsx";
 
 type Dir = { name: string; path: string; is_git: boolean };
 type Recent = Dir & { last: number };
-
-const tilde = (p: string, home: string) => (home && p.startsWith(home) ? "~" + p.slice(home.length) : p);
 
 // The folder a new session works in: recent folders first, then browsing.
 export function WorkspacePicker({ value, onChange }: { value: string; onChange: (path: string) => void }) {
@@ -97,7 +96,7 @@ export function WorkspacePicker({ value, onChange }: { value: string; onChange: 
                       {r.is_git ? <FolderGit2 className="size-4 shrink-0 text-accent" /> : <Folder className="size-4 shrink-0 text-faint" />}
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-ui font-medium">{r.name}</span>
-                        <span className="block truncate text-micro text-faint">{tilde(r.path, home)}</span>
+                        <span className="block truncate text-micro text-faint">{abbreviateHome(r.path, home)}</span>
                       </span>
                       {r.used ? <span className="shrink-0 text-micro text-faint">used</span> : r.linked_worktree ? <span className="shrink-0 text-micro text-faint">worktree</span> : null}
                     </button>
@@ -113,7 +112,7 @@ export function WorkspacePicker({ value, onChange }: { value: string; onChange: 
                     {r.is_git ? <FolderGit2 className="size-4 shrink-0 text-accent" /> : <Folder className="size-4 shrink-0 text-faint" />}
                     <span className="min-w-0">
                       <span className="block truncate text-ui font-medium">{r.name}</span>
-                      <span className="block truncate text-micro text-faint">{tilde(r.path, home)}</span>
+                      <span className="block truncate text-micro text-faint">{abbreviateHome(r.path, home)}</span>
                     </span>
                   </button>
                 ))}
@@ -125,7 +124,7 @@ export function WorkspacePicker({ value, onChange }: { value: string; onChange: 
                         <button key={r.path} type="button" onClick={() => pick(r.path)} className={cn("flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left hover:bg-hover", r.path === shown && "bg-hover")}>
                           <FolderGit2 className="size-4 shrink-0 text-faint" />
                           <span className="truncate text-ui">{r.name}</span>
-                          <span className="ml-auto truncate text-micro text-faint">{r.linked_worktree ? "worktree " : ""}{tilde(r.path.slice(0, r.path.lastIndexOf("/")), home)}</span>
+                          <span className="ml-auto truncate text-micro text-faint">{r.linked_worktree ? "worktree " : ""}{abbreviateHome(r.path.slice(0, r.path.lastIndexOf("/")), home)}</span>
                         </button>
                       ))}
                     </div>
@@ -142,7 +141,7 @@ export function WorkspacePicker({ value, onChange }: { value: string; onChange: 
                   <button type="button" aria-label="Up one folder" disabled={!browse.parent} onClick={() => browse.parent && go(browse.parent)} className="grid size-7 place-items-center rounded-sm text-faint hover:bg-hover hover:text-fg disabled:opacity-30">
                     <ChevronLeft className="size-4" />
                   </button>
-                  <span className="min-w-0 flex-1 truncate font-mono text-caption text-muted" title={browse.path}>{tilde(browse.path, home)}</span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-caption text-muted" title={browse.path}>{abbreviateHome(browse.path, home)}</span>
                   <button type="button" data-testid="use-folder" onClick={() => pick(browse.path)} className="h-7 shrink-0 rounded-sm bg-accent px-2.5 text-caption font-medium text-accent-fg hover:bg-accent-hover">
                     Use this folder
                   </button>

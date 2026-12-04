@@ -22,7 +22,6 @@ import { ArtifactBrowser, useArtifacts } from "./ArtifactsPanel.tsx";
 
 const field = "h-8 min-w-0 rounded-md border border-line bg-sunken px-2.5 text-ui outline-none focus:ring-2 focus:ring-ring";
 const button = "k-btn k-btn-lg shrink-0";
-const home = (p: string) => p.replace(/^\/(home|Users)\/[^/]+/, "~");
 
 function Block({ title, hint, children, testid, aside, className }: { title: string; hint?: ReactNode; children: ReactNode; testid?: string; aside?: ReactNode; className?: string }) {
   return (
@@ -57,6 +56,7 @@ function Body({ p }: { p: Project }) {
   const modes = useSafety((s) => s.modes);
   useEffect(() => { if (!modes.length) safety.loadSettings().catch(reportError); }, []);
   const members = useProjects((s) => s.members);
+  const home = useStore(s => s.localHome);
   const all = useStore((s) => s.sessions);
   const list = Object.values(all).filter((s) => members[s.id] === p.id && !s.parent_id).sort((a, b) => Number(a.archived) - Number(b.archived) || b.updated - a.updated);
   const watches = useWatches(list);
@@ -120,7 +120,7 @@ function Body({ p }: { p: Project }) {
                 {p.folders.map((f, i) => (
                   <li key={f} className="flex h-9 items-center gap-2 border-b border-line text-ui last:border-0" data-testid="project-folder">
                     <Folder className="size-4 shrink-0 text-faint" />
-                    <PathText path={home(f)} className="font-mono text-caption" />
+                    <PathText path={f} home={home} className="font-mono text-caption" />
                     {i === 0 ? <span className="rounded-xs bg-accent-soft px-1.5 text-micro text-accent-ink">primary</span> : (
                       <button type="button" title="Start new sessions here" aria-label="Make primary" className="grid size-7 place-items-center rounded-md text-faint hover:bg-hover hover:text-fg" onClick={() => save({ folders: [f, ...p.folders.filter((x) => x !== f)] })}><Star className="size-3.5" /></button>
                     )}
@@ -139,7 +139,7 @@ function Body({ p }: { p: Project }) {
                 {p.files.map((f) => (
                   <li key={f} className="flex h-9 items-center gap-2 border-b border-line text-ui last:border-0" data-testid="project-file">
                     <FileText className="size-4 shrink-0 text-faint" />
-                    <PathText path={home(f)} className="font-mono text-caption" />
+                    <PathText path={f} home={home} className="font-mono text-caption" />
                     <button type="button" aria-label={`Remove ${f}`} className="grid size-7 place-items-center rounded-md text-faint hover:bg-hover hover:text-fg" onClick={() => save({ files: p.files.filter((x) => x !== f) })}><X className="size-3.5" /></button>
                   </li>
                 ))}

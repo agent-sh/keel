@@ -41,9 +41,26 @@ import WebKit
       document.querySelector('button[aria-label="Remove first-native.png"]').click();
       document.querySelector('button[aria-label="Remove first-note.txt"]').click();
       """)
+    let env = ProcessInfo.processInfo.environment
+    guard let store = env["KEEL_IMPORT_CLAUDE_DIR"], let home = env["HOME"] else { throw failure("Missing scratch import folders") }
+    let source = URL(fileURLWithPath: store).appendingPathComponent("river-survey")
+    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+    let id = UUID().uuidString.lowercased()
+    let cwd = home + "/Projects/coastal-survey/field-reports/seasonal-monitoring/water-quality-and-seasonal-changes/river-notes"
+    let entry: [String: Any] = ["sessionId": id, "uuid": UUID().uuidString, "cwd": cwd, "timestamp": ISO8601DateFormatter().string(from: Date()), "type": "user", "message": ["role": "user", "content": "Review the river survey"]]
+    try JSONSerialization.data(withJSONObject: entry).write(to: source.appendingPathComponent("\(id).jsonl"))
     menu.performActionForItem(at: menu.index(of: item))
     try await wait("the import picker from the File menu") {
         try await view.evaluateJavaScript("!!document.querySelector('[data-testid=import-sheet]')") as? Bool == true
+    }
+    try await wait("the full project name in the import list") {
+        try await view.callAsyncJavaScript("""
+          const row = document.querySelector(`[data-testid="import-row"][data-id="${id}"]`);
+          const folder = row?.querySelector('span[title]');
+          const parent = folder?.firstElementChild, leaf = folder?.lastElementChild;
+          return folder?.title === cwd && folder.textContent.startsWith('~/Projects/') && leaf?.textContent === '/river-notes'
+              && parent.scrollWidth > parent.clientWidth && leaf.scrollWidth <= leaf.clientWidth;
+          """, arguments: ["id": id, "cwd": cwd], in: nil, contentWorld: .page) as? Bool == true
     }
     let manual = try await view.callAsyncJavaScript("""
       const s = await (await fetch('/api/outside')).json();

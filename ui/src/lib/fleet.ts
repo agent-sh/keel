@@ -42,6 +42,10 @@ const set = (p: Partial<State>) => { state = { ...state, ...p }; subs.forEach((f
 export const useFleet = <T,>(sel: (s: State) => T): T => useSyncExternalStore((f) => (subs.add(f), () => subs.delete(f)), () => sel(state));
 export const getFleet = () => state;
 
+export function machineHome(machine: string | null | undefined, localHome: string | undefined, machines: Machine[]): string | undefined {
+  return !machine || machine === "local" ? localHome : machines.find(m => m.id === machine)?.facts?.home;
+}
+
 export const machineName = (id?: string | null) => (id ? state.machines.find((m) => m.id === id)?.name ?? state.view.find((m) => m.id === id)?.name ?? id : undefined);
 export const machineColour = (id?: string | null) => (id ? state.machines.find((m) => m.id === id)?.colour ?? state.view.find((m) => m.id === id)?.colour : undefined);
 

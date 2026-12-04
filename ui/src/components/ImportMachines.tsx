@@ -7,6 +7,7 @@
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Found } from "../../../src/integrations/import/types.ts";
+import { abbreviateHome } from "../lib/paths.ts";
 import { every } from "../lib/clock.ts";
 import type { Machine } from "../lib/fleet.ts";
 import { api, failed } from "../lib/store.ts";
@@ -27,10 +28,10 @@ export const noStore = (stores: Store[] | undefined, harness: string, q: string)
   return h && h.installed === false && !q.trim() ? `No ${h.label ?? h.harness} store on this machine.` : undefined;
 };
 
-const home = (p?: string) => (p ?? "").replace(/^\/home\/[^/]+/, "~");
-
 // One session of a list: its title, folder, size and age; where it was copied before.
-export function SessionRow({ r, picked, onPick, testid = "import-row", strip }: { r: RowData; picked: boolean; onPick: () => void; testid?: string; strip?: React.ReactNode }) {
+export function SessionRow({ r, home, picked, onPick, testid = "import-row", strip }: { r: RowData; home?: string; picked: boolean; onPick: () => void; testid?: string; strip?: React.ReactNode }) {
+  const folder = abbreviateHome(r.cwd ?? "", home);
+  const leaf = Math.max(0, folder.replace(/\/+$/, "").lastIndexOf("/"));
   return (
     <div className={cn("border-b border-line/60 transition-colors", picked ? "k-picked" : "hover:bg-hover")}>
       <button type="button" data-testid={testid} data-id={r.id} data-machine={r.machine} onClick={onPick} className="block w-full px-3 py-2 text-left">
@@ -41,7 +42,9 @@ export function SessionRow({ r, picked, onPick, testid = "import-row", strip }: 
           {r.kind !== "interactive" && <span className="shrink-0 rounded-xs bg-sunken px-1.5 text-micro text-muted">{r.kind}</span>}
         </div>
         <div className="mt-0.5 flex gap-2 text-micro text-faint">
-          <span className="min-w-0 flex-1 truncate max-md:whitespace-normal max-md:break-all">{home(r.cwd)}</span>
+          <span title={r.cwd} className="flex min-w-0 flex-1 items-baseline text-caption text-muted max-md:block max-md:[overflow-wrap:anywhere]">
+            <span className="md:truncate max-md:contents">{folder.slice(0, leaf)}</span><span className="max-w-full shrink-0 font-medium text-fg md:truncate max-md:contents">{folder.slice(leaf)}</span>
+          </span>
           <span className="shrink-0 tabular-nums">{fmtSize(r.size_bytes)}</span>
           <span className="shrink-0">{ago(r.updated_ms)}</span>
         </div>
@@ -170,7 +173,7 @@ export function MachineSections({ machines, far, harness, q, pickedKey, onPick, 
             {f.running.length > 0 && (
               <div data-testid="import-machine-running">
                 <div className="px-3 pt-2 pb-1 k-label">Running now</div>
-                {f.running.map((r) => <SessionRow key={key(r)} r={r} testid="import-machine-running-row" picked={pickedKey === key(r)} onPick={() => onPick(r, null)} strip={strip(r)} />)}
+                {f.running.map((r) => <SessionRow key={key(r)} r={r} home={m.facts?.home} testid="import-machine-running-row" picked={pickedKey === key(r)} onPick={() => onPick(r, null)} strip={strip(r)} />)}
               </div>
             )}
             {f.error && !f.rows && (
@@ -181,7 +184,7 @@ export function MachineSections({ machines, far, harness, q, pickedKey, onPick, 
               </div>
             )}
             {/* A session shown under Running now is not shown again below it. */}
-            {f.rows?.filter((r) => !f.running.some((x) => key(x) === key(r))).map((r) => <SessionRow key={key(r) + r.path} r={r} testid="import-machine-row" picked={pickedKey === key(r)} onPick={() => onPick(r, null)} strip={strip(r)} />)}
+            {f.rows?.filter((r) => !f.running.some((x) => key(x) === key(r))).map((r) => <SessionRow key={key(r) + r.path} r={r} home={m.facts?.home} testid="import-machine-row" picked={pickedKey === key(r)} onPick={() => onPick(r, null)} strip={strip(r)} />)}
             {f.rows?.length === 0 && <p className="k-empty px-3 py-3" data-testid="import-machine-empty">{noStore(f.harnesses, harness, q) ?? "No sessions match."}</p>}
             {f.next !== undefined && !kept && <button type="button" onClick={() => more(m.id)} className="w-full py-2 text-caption text-accent hover:bg-hover">More</button>}
           </section>

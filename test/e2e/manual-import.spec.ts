@@ -228,3 +228,50 @@ test("a confirmed import finishes in the background when the owner moves on", as
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("import folders keep the project name visible and distinguish another account", async ({ page, request }) => {
+  const listing = await (await request.get("/api/import/sessions?limit=1")).json();
+  const store = listing.harnesses.find((h: any) => h.harness === "claude")?.store;
+  test.skip(!store?.includes("keel-work"), "uses a scratch Claude Code store");
+  const { home } = await (await request.get("/api/bootstrap")).json();
+  const tag = `survey-${randomUUID().slice(0, 8)}`;
+  const dir = join(store, tag);
+  const folders = [
+    { name: "Review the river survey", cwd: join(home, "Projects", "coastal-survey", "field-reports", "seasonal-monitoring", "water-quality-and-seasonal-changes", "river-notes") },
+    { name: "Read the archived survey", cwd: `${home}-archive/river-notes` },
+    { name: "Compare field notes", cwd: "/Users/Shared/field-notes" },
+  ] as const;
+  mkdirSync(dir, { recursive: true });
+  try {
+    for (const { name, cwd } of folders) {
+      const id = randomUUID();
+      const line = { sessionId: id, uuid: randomUUID(), parentUuid: null, isSidechain: false, cwd, timestamp: new Date().toISOString(), type: "user", message: { role: "user", content: `${name} ${tag}` } };
+      writeFileSync(join(dir, `${id}.jsonl`), JSON.stringify(line) + "\n");
+    }
+    await page.goto("/settings/elsewhere");
+    await page.getByRole("button", { name: "Import sessions…" }).click();
+    await page.getByTestId("import-search").fill(tag);
+    const rows = page.getByTestId("import-row");
+    await expect(rows).toHaveCount(3);
+    const [local, neighbor, shared] = folders;
+    const path = rows.getByTitle(local.cwd, { exact: true });
+    await expect(path).toHaveText(`~${local.cwd.slice(home.length)}`);
+    await expect(rows.getByTitle(neighbor.cwd)).toHaveText(neighbor.cwd);
+    await expect(rows.getByTitle(shared.cwd)).toHaveText(shared.cwd);
+    const parent = path.locator("span").first(), leaf = path.locator("span").last();
+    expect(await parent.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+    await expect(leaf).toHaveText("/river-notes");
+    expect(await leaf.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await rows.filter({ hasText: `${local.name} ${tag}` }).click();
+    const preview = page.getByTestId("import-preview");
+    await expect(preview.getByTitle(local.cwd)).toContainText("~/Projects/");
+    await expect(preview.getByTestId("import-preview-owner").first()).toBeVisible();
+    await shoot(page, "manual-import-folder-paths");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByTestId("import-back")).toBeVisible();
+    expect(await preview.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.getByTestId("import-back").click();
+    await expect(path).toBeVisible();
+    expect(await path.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

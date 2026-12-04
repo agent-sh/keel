@@ -16,7 +16,8 @@ import { Archive, ArchiveRestore, ArrowDown, Blocks, Bug, ChevronRight, Columns2
 import { createContext, Fragment, lazy, memo, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Session } from "../../../src/core/types.ts";
 import { commandBinding, composing, runCommand, withCommandKeys } from "../lib/keys.ts";
-import { machineName, useFleet } from "../lib/fleet.ts";
+import { abbreviateHome } from "../lib/paths.ts";
+import { machineHome, machineName, useFleet } from "../lib/fleet.ts";
 import { splitId } from "../lib/fleet-ids.ts";
 import { getStations, stations, useStations } from "../lib/stations.ts";
 import { actions, api, reportError, scope, useStore } from "../lib/store.ts";
@@ -988,7 +989,6 @@ function Marks({ current }: { current: string | null }) {
 }
 
 // The card beside an entry: what the session is, where, and what it last did.
-const home = (p: string) => p.replace(/^\/(home|Users)\/[^/]+/, "~");
 // The card's Work line: an agent's branch, what it changes, its checks and whether it is ready to land, from the work
 // board of its tree, read when the card shows. A session that is no agent's, or has no branch, has none.
 function CardWork({ s }: { s: Session }) {
@@ -999,6 +999,8 @@ function CardWork({ s }: { s: Session }) {
 }
 function RailCard({ s: given, y, left, row, cut }: { s: Session; y: number; left: number; row?: boolean; cut?: boolean }) {
   const s = useStore((x) => x.sessions[given.id]) ?? given;
+  const localHome = useStore(x => x.localHome);
+  const home = useFleet(x => machineHome(s.machine, localHome, x.machines));
   const st = useSessionState(s);
   const w = st.watch;
   // A machine that does not answer says nothing new: the card reads Offline with when it last told, as the row and the pane's head do, and no clock runs.
@@ -1025,7 +1027,7 @@ function RailCard({ s: given, y, left, row, cut }: { s: Session; y: number; left
         <dl className="k-rail-card-meta">
           {s.outside && <><dt>Runs in</dt><dd>{OUTSIDE_LABEL[s.outside.harness] ?? s.outside.harness}</dd></>}
           <dt>Model</dt><dd>{modelOf(s.model)}</dd>
-          <dt>Path</dt><dd title={s.workspace}>{home(s.workspace)}{s.machine ? ` on ${machineName(s.machine)}` : ""}</dd>
+          <dt>Path</dt><dd title={s.workspace}>{abbreviateHome(s.workspace, home)}{s.machine ? ` on ${machineName(s.machine)}` : ""}</dd>
           <dt>Active</dt><dd>{when(s.updated)}</dd>
         </dl>
       </div>
@@ -1051,7 +1053,7 @@ function RailCard({ s: given, y, left, row, cut }: { s: Session; y: number; left
       <CardWork s={s} />
       <dl className="k-rail-card-meta">
         {s.outside && <><dt>Runs in</dt><dd>{OUTSIDE_LABEL[s.outside.harness] ?? s.outside.harness}</dd></>}
-        <dt>Folder</dt><dd title={s.workspace}><b>{folderOf(s)}</b>{s.machine ? ` on ${machineName(s.machine)}` : ""} in {home(s.workspace.replace(/\/[^/]*\/?$/, "")) || "/"}</dd>
+        <dt>Folder</dt><dd title={s.workspace}><b>{folderOf(s)}</b>{s.machine ? ` on ${machineName(s.machine)}` : ""} in {abbreviateHome(s.workspace.replace(/\/[^/]*\/?$/, ""), home) || "/"}</dd>
         <dt>Model</dt><dd>{modelOf(s.model)}</dd>
         <dt>Active</dt><dd>{when(s.updated)}</dd>
       </dl>

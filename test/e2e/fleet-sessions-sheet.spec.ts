@@ -73,6 +73,7 @@ test("import sheet: a machine's sessions under its separator, running ones first
     const far = sheet.locator(`[data-testid="import-machine"][data-machine="${m.id}"]`);
     await expect(far.getByTestId("import-machine-sep")).toContainText(m.name);
     await expect(far.getByTestId("import-machine-row").filter({ hasText: `Name the fruit ${tag}` })).toHaveCount(1, { timeout: 30_000 });
+    await expect(far.getByTestId("import-machine-row").getByTitle(proj, { exact: true })).toHaveText(`~/work/proj-${tag}`);
     // What runs there now is named first, with what it does.
     const running = far.getByTestId("import-machine-running");
     await expect(running.getByTestId("import-machine-running-row")).toHaveCount(1, { timeout: 30_000 });
@@ -85,6 +86,7 @@ test("import sheet: a machine's sessions under its separator, running ones first
     // Importing one: the session is placed on that machine, in its folder there, and the source is its mark.
     await far.locator(`[data-testid="import-machine-row"][data-id="${sid(1)}"]`).click();
     await expect(sheet.getByTestId("import-counts")).toContainText(/1\s*prompts/);
+    await expect(sheet.getByTestId("import-preview").getByTitle(proj, { exact: true })).toContainText(`~/work/proj-${tag}`);
     await sheet.getByTestId("import-go").click();
     await expect(page.getByTestId("machine-chip")).toContainText(m.name, { timeout: 15_000 });
     const id = page.url().split("/s/")[1]!;

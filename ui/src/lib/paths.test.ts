@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { inlineMath } from "./mdmath.ts";
-import { pathRef } from "./paths.ts";
+import { abbreviateHome, pathRef } from "./paths.ts";
 
 test("inline code that names a file, with its line", () => {
   expect(pathRef("src/core/store.ts")).toEqual({ path: "src/core/store.ts" });
@@ -27,4 +27,14 @@ test("inline math follows the dollar rules that keep prices and variables text",
   expect(inlineMath("$ x$")).toBeUndefined();
   expect(inlineMath("$HOME and $PATH")).toBeUndefined();
   expect(inlineMath("$a$5")).toBeUndefined();
+});
+
+// A remote machine can report a nonstandard home or no home at all.
+test("only the reported home and its descendants take a tilde", () => {
+  expect(abbreviateHome("/Users/reader", "/Users/reader/")).toBe("~");
+  expect(abbreviateHome("/home/reader/project", "/home/reader")).toBe("~/project");
+  expect(abbreviateHome("/Users/readers/project", "/Users/reader")).toBe("/Users/readers/project");
+  expect(abbreviateHome("/Users/reader/project")).toBe("/Users/reader/project");
+  expect(abbreviateHome("/work/project", "/")).toBe("~/work/project");
+  expect(abbreviateHome("relative/project", "/")).toBe("relative/project");
 });

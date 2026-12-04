@@ -1,3 +1,12 @@
+// A tilde names the home of the machine that owns the path, at a directory boundary.
+export function abbreviateHome(path: string, home?: string): string {
+  if (!home || !home.startsWith("/")) return path;
+  const root = home.replace(/\/+$/, "") || "/";
+  if (path === root) return "~";
+  const prefix = root.endsWith("/") ? root : `${root}/`;
+  return path.startsWith(prefix) ? `~/${path.slice(prefix.length)}` : path;
+}
+
 // A file a reply names in inline code (`src/core/store.ts:42`), with its line.
 // Only a candidate: the page asks the daemon which ones exist before it links.
 // Line forms: :N, :N:C, :N-M and #LN, #LN-LM (as editors and GitHub write them).

@@ -52,6 +52,7 @@ export type JobView = {
 export type DraftBlock = DraftBlocks[number] & { first?: DraftBlocks[number] };
 
 type State = {
+  localHome?: string;
   sessions: Record<string, Session>;
   // The list leaves out the sessions of agents at rest and counts them
   // (src/server/session-list.ts): how many are left out under each session
@@ -150,6 +151,9 @@ export function useStore<T>(sel: (s: State) => T): T {
 }
 export const storeGate = (): Gate => makeGate(subscribe, () => state);
 export const getState = () => state;
+export function setLocalHome(localHome: string | undefined) {
+  if (localHome !== state.localHome) set({ localHome });
+}
 // The whole model listing is in the store: asked for once, by the first thing that lists models.
 let allModelsOut: Promise<void> | null = null;
 export function ensureModels(): Promise<void> {

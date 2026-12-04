@@ -6,6 +6,7 @@ import { ArrowRight, Check, ChevronDown, ChevronLeft, CloudOff, Cpu, Folder, Fol
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { Session } from "../../../src/core/types.ts";
+import { abbreviateHome } from "../lib/paths.ts";
 import { splitId } from "../lib/fleet-ids.ts";
 import { fleet, machineName, setNewMachine, useFleet, type RemoteDirs } from "../lib/fleet.ts";
 import { useStore } from "../lib/store.ts";
@@ -339,7 +340,7 @@ export function RemoteFolderPicker({ machine, value, onChange }: { machine: stri
   const shown = value || root;
   const recent = [...new Set(Object.values(sessions).filter((s) => s.machine === machine && !s.archived).sort((a, b) => b.updated - a.updated).map((s) => s.workspace))].slice(0, 5);
   const home = m?.facts?.home;
-  const rel = (p: string) => (home && p.startsWith(home) ? `~${p.slice(home.length)}` : p);
+  const rel = (p: string) => abbreviateHome(p, home);
   // Answers come back in any order: only the one to the newest question is
   // shown, and closing the popup (or picking) leaves no question open.
   const asked = useRef(0);
