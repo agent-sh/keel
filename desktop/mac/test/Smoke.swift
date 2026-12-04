@@ -434,8 +434,10 @@ import WebKit
     }
     _ = try await session.callAsyncJavaScript("""
       const code = `const nl = String.fromCharCode(10), esc = String.fromCharCode(27);
+        const sample = await tools.Bash({command: "printf '%s' '" + esc + "[33mPressure warning" + esc + "[0m'"}, {result:"plain"});
+        if (sample !== "Pressure warning") throw Error("Could not match the pressure reading");
         console.log(Array(80).fill("Collecting readings.").join(nl));
-        return esc + "[1mSensor report" + esc + "[0m" + nl + esc + "[2;33mPressure warning" + esc + "[0m" + nl +
+        return esc + "[1mSensor report" + esc + "[0m" + nl + esc + "[2;33m" + sample + esc + "[0m" + nl +
           esc + "[1;38:2::220:160:4;48:2:0:10:20:0mTemperature rising" + esc + "[0m" + nl + Array(32).fill("Sensor ready.").join(nl);`;
       const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code', input:{code}}])})});

@@ -34,6 +34,28 @@ test("a program respects a changed result, a failure, and the spill limit in UTF
   expect(o.returned).toBe("hook replacement\nToolError: visible preview\nvisible preview");
 });
 
+test("plain text selects the final call result, including spills and errors, and conceals newly joined words", async () => {
+  const source = "\x1b[32mreading\x1b[0m\nliteral \\x1b[32m\rnext\x1b[2K";
+  const c = ctx();
+  c.callTool = async (name, _, id, _signal, program) => {
+    program!.capture("preview", source);
+    const content = name === "Spill" ? "preview" : "\x1b[31mchanged\x1b[0m some\x1b[2mthing";
+    return { type: "tool_result", tool_use_id: id, content, is_error: name === "Failed" };
+  };
+  const prior = getConcealer();
+  try {
+    setConcealer({ text: s => s.replaceAll("something", "[hidden]"), pairs: () => [] });
+    const o = await runProgram(`
+      const options = {result:"plain"};
+      const calls = await Promise.allSettled([tools.Spill({}), tools.Spill({}, options),
+        tools.call("Changed", {}, options), tools.Failed({}, options)]);
+      return JSON.stringify(calls.map(c => c.status === "fulfilled" ? c.value : [c.reason.tool,c.reason.message]));
+    `, c, rec);
+    expect(JSON.parse(o.returned)).toEqual([source, "reading\nliteral \\x1b[32m\rnext\x1b[2K",
+      "changed [hidden]", ["Failed", "changed [hidden]"]]);
+  } finally { setConcealer(prior); }
+});
+
 test("structured calls distinguish empty, missing, changed, failed and oversized results", async () => {
   const c = ctx();
   const names: string[] = [];
@@ -73,7 +95,7 @@ test("caught ToolErrors identify the call and preserve its original message", as
     return JSON.stringify(results.map(({ reason }) => [reason instanceof ToolError, reason.tool, reason.message]));
   `, c, rec);
   expect(JSON.parse(result.returned)).toEqual([
-    [true, "Read", "unavailable"], [true, "Probe", "result must be 'text' or 'structured'."],
+    [true, "Read", "unavailable"], [true, "Probe", "result must be 'text', 'plain', or 'structured'."],
     [true, "Rows", "The structured result could not be read as JSON."], [true, "Lookup", expect.stringContaining("pointer requires")],
     [true, "Station", "Tool failed: station offline"], [true, "Report", "Tool failed: null"],
   ]);

@@ -361,6 +361,49 @@ test("Code Mode redacts nested call inputs and results in the transcript", async
   }
 });
 
+test("Code Mode filters plain lines from colored native shell results", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "the scripted profiles run the same station check with their native shells");
+  const workspace = info.outputPath("station-colors");
+  mkdirSync(workspace, { recursive: true });
+  const omitted = "north pump is ready";
+  const warning = "Warning: east pump offline";
+  writeFileSync(join(workspace, "pumps.sh"), [
+    `for i in 1 2 3 4 5 6 7 8 9 10; do printf '\\033[32m${omitted}\\033[0m\\n'; done`,
+    `printf '\\033[38:2::220:160:4m${warning}\\033[0m\\n'`,
+  ].join("\n"));
+  for (const [family, shell] of [["claude", "Bash"], ["gpt", "exec_command"], ["gemini", "run_shell_command"], ["grok", "run_terminal_command"]] as const) {
+    const { session } = await (await request.post("/api/sessions", { data: { model: `scripted:${family}-stand-in`, workspace, title: "Pump warnings" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+      const input = family === "gpt" ? { cmd: "sh pumps.sh" } : { command: "sh pumps.sh", description: "Check pump warnings" };
+      const code = `const lines = await tools.${shell}(${JSON.stringify(input)}, {result:"plain"});\nreturn lines.split("\\n").filter(line => line.startsWith("Warning:")).join("\\n");`;
+      await page.goto(`/s/${session.id}`);
+      await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+      await page.keyboard.press("Enter");
+      await endsAre(page, 1);
+      const { events } = await (await request.get(base)).json();
+      const result = events.find((e: any) => e.kind === "tool_result").data.results[0];
+      expect(result.content, family).toBe(warning);
+      await expect(page.getByTestId("assistant-text").last()).toContainText(warning);
+      const { calls } = await (await request.get(`${base}/code-calls`)).json();
+      expect(calls).toHaveLength(1);
+      expect(calls[0].result.content).toContain(`\x1b[38:2::220:160:4m${warning}\x1b[0m`);
+      expect(calls[0].result.content).toContain(omitted);
+      console.log(`${family}: ${Buffer.byteLength(calls[0].result.content)} bytes in the nested call, ${Buffer.byteLength(result.content)} bytes in the program result`);
+      if (family === "claude") {
+        await openProgram(page);
+        await expect(page.getByTestId("code-output").last()).toHaveText(warning);
+        await shoot(page, "code-mode-plain-shell-result");
+      }
+      await page.getByTestId("composer").fill("script:find offline north");
+      await page.keyboard.press("Enter");
+      await endsAre(page, 2);
+      await expect(page.getByTestId("assistant-text").last()).toContainText(/east pump offline\s+Not in the request\./);
+    } finally { await request.delete(base); }
+  }
+});
+
 test("Code Mode filters complete MCP surveys while the transcript keeps a preview", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses scripted native and compatibility profiles and a local survey MCP server");
   const workspace = mkdtempSync(info.outputPath() + "-survey-");

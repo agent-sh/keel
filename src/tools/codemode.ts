@@ -16,6 +16,7 @@
 // result text; not on Bedrock) and Cloudflare's Code Mode (tools as a typed
 // API, results by console.log).
 import type { ToolResultBlock } from "../core/types.ts";
+import { stripSgr } from "../core/ansi.ts";
 import { logDir, shq } from "./shell.ts";
 import { codeJob, endCodeJob, sessionScope, sessionVars, toolEnv, UNREAD_CAP, type Job } from "./jobs.ts";
 import { OUTPUT_CAP, saveSpill, spill, spillEdges, spillPreview } from "./spill.ts";
@@ -120,7 +121,7 @@ let seq = 0;
 const call = (tool, input, options) => new Promise((resolve, reject) => {
   const name = String(tool);
   const format = options?.result ?? "text";
-  if (format !== "text" && format !== "structured") return reject(new ToolError("result must be 'text' or 'structured'.", name));
+  if (format !== "text" && format !== "plain" && format !== "structured") return reject(new ToolError("result must be 'text', 'plain', or 'structured'.", name));
   const id = ++seq;
   pending.set(id, { resolve, reject, format, name });
   process.send({ call: id, tool: name, input: input ?? {}, format, pointer: options?.pointer });
@@ -338,6 +339,8 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         c.result = r;
         c.ended = Date.now();
         timed(() => `run_code: storing a call's result (${c.tool})`, () => rec.end(ctx.sessionId, c));
+        // Project the final text after hooks and spill selection. The call's record keeps its styles.
+        if (m.format === "plain" && output.includes("\x1b[")) output = conceal(stripSgr(output), ctx.sessionId);
         timed(() => `run_code: sending a call's result to the program (${c.tool}, ${Math.round(output.length / 1024)} KB)`, () => { try { proc.send({ id: m.call, ok, output, savedPath }); } catch {} });
       })();
     },
@@ -596,7 +599,7 @@ export function runCodeTool(rec: CodeRecorder): Tool {
     urgent: "named-program-tool-errors",
     description:
       "Batch workspace tool calls or filter large results in Bun JavaScript. Make simple single calls directly. " +
-      "Use `await tools[name](input)` or `await tools.call(name, input)` with the listed name (e.g. `mcp__server__tool`) and its normal input. Calls return text. Handle expected failures in the program with `try/catch`. A failed or refused call throws `ToolError` with `.tool` and `.message`. Use `Promise.all` for independent calls. " +
+      "Call `await tools[name](input)` or `tools.call(name, input)`. Results are text. Pass `{result:\"plain\"}` as the options argument to remove ANSI styling before matching lines. Catch `ToolError` for failed or refused calls (`.tool`, `.message`). Use `Promise.all` for independent calls. " +
       "The program uses the session's shell sandbox. Each nested call is permission-checked and recorded. Only console logs, command output and your return enter context. Above 1 MiB each output stream, return or error keeps both ends. Write to a workspace file to keep every byte. " +
       "Text-only MCP responses over 1 MiB carry a preview and saved path. For the server's JSON, use `await tools[name](input, {result:\"structured\"})`. Add `pointer:\"/rows/0\"` to select a field. Missing or oversized selections throw ToolError (1 MiB limit). When `error.savedPath` is set, its first line holds the complete JSON. Discover fields with `await tools.mcp__get_output_schema({tool:name}, {result:\"structured\"})`. " +
       "At timeout you get a background job ID and output so far. Completion delivers subsequent output and the return value automatically. Do not wait or rerun.",
