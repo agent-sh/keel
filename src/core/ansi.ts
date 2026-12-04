@@ -7,10 +7,11 @@ export type Seg = { text: string; fg?: string; bg?: string; bold?: boolean; dim?
 
 // Black, red, green, yellow, blue, magenta, cyan, white; bright ones share them.
 const NAMED = ["var(--muted)", "var(--danger)", "var(--ok)", "var(--warn)", "var(--syn-function)", "var(--syn-keyword)", "var(--syn-type)", "var(--fg)"];
+const NAMED_INK = [NAMED[0], "var(--danger-ink)", "var(--ok-ink)", "var(--warn-ink)", ...NAMED.slice(4)];
 
-function xterm(n: number): string | undefined {
+function xterm(n: number, foreground: boolean): string | undefined {
   if (!Number.isInteger(n) || n < 0 || n > 255) return undefined;
-  if (n < 16) return NAMED[n % 8];
+  if (n < 16) return (foreground ? NAMED_INK : NAMED)[n % 8];
   if (n >= 232) {
     const v = 8 + (n - 232) * 10;
     return `rgb(${v}, ${v}, ${v})`;
@@ -34,13 +35,13 @@ function apply(st: Style, params: number[]): Style {
     else if (p === 22) { s.bold = false; s.dim = false; }
     else if (p === 23) s.italic = false;
     else if (p === 24) s.underline = false;
-    else if ((p >= 30 && p <= 37) || (p >= 90 && p <= 97)) s.fg = NAMED[p % 10];
+    else if ((p >= 30 && p <= 37) || (p >= 90 && p <= 97)) s.fg = NAMED_INK[p % 10];
     else if ((p >= 40 && p <= 47) || (p >= 100 && p <= 107)) s.bg = NAMED[p % 10];
     else if (p === 39) delete s.fg;
     else if (p === 49) delete s.bg;
     else if (p === 38 || p === 48) {
       const key = p === 38 ? "fg" : "bg";
-      if (params[i + 1] === 5) { const c = xterm(params[i + 2] ?? -1); if (c) s[key] = c; i += 2; }
+      if (params[i + 1] === 5) { const c = xterm(params[i + 2] ?? -1, key === "fg"); if (c) s[key] = c; i += 2; }
       else if (params[i + 1] === 2) {
         const [r, g, b] = [params[i + 2], params[i + 3], params[i + 4]];
         if ([r, g, b].every((v) => v !== undefined && v >= 0 && v <= 255)) s[key] = `rgb(${r}, ${g}, ${b})`;

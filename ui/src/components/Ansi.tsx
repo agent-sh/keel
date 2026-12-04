@@ -10,7 +10,7 @@ export function Ansi({ text, mode = "terminal" }: { text: string; mode?: "termin
       {segs.map((s, i) =>
         s.fg || s.bg || s.bold || s.dim || s.italic || s.underline ? (
           <span key={i} style={{ "--ansi-fg": s.fg, "--ansi-bg": s.bg } as CSSProperties}
-            className={cn("k-ansi", s.bg && "k-ansi-bg", s.bold && "font-semibold", s.dim && "opacity-70", s.italic && "italic", s.underline && "underline")}>{s.text}</span>
+            className={cn("k-ansi", s.bg && "k-ansi-bg", s.bold && "font-semibold", s.dim && "k-ansi-dim", s.italic && "italic", s.underline && "underline")}>{s.text}</span>
         ) : (
           s.text
         ),

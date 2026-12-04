@@ -4,12 +4,15 @@ import { parseAnsi, stripAnsiText, stripSgr } from "./ansi.ts";
 test("colors, weight and reset become runs", () => {
   expect(parseAnsi("a\x1b[1;31mred\x1b[0m b")).toEqual([
     { text: "a" },
-    { text: "red", bold: true, fg: "var(--danger)" },
+    { text: "red", bold: true, fg: "var(--danger-ink)" },
     { text: " b" },
   ]);
   expect(parseAnsi("\x1b[38;5;196mx\x1b[39m\x1b[48;2;1;2;3my")).toEqual([
     { text: "x", fg: "rgb(255, 0, 0)" },
     { text: "y", bg: "rgb(1, 2, 3)" },
+  ]);
+  expect(parseAnsi("\x1b[91;43mx\x1b[38;5;9;48;5;3my")).toEqual([
+    { text: "xy", fg: "var(--danger-ink)", bg: "var(--warn)" },
   ]);
 });
 

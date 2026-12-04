@@ -802,10 +802,12 @@ code, pre, .font-mono { font-variant-ligatures: none; font-feature-settings: "ca
 
 .k-ansi { color: var(--ansi-fg, inherit); }
 .k-ansi-bg { background-color: var(--ansi-bg); }
+/* Terminal faint intensity affects the letters. Keep the background opaque
+   and bring the foreground slightly toward the surface underneath it. */
+.k-ansi-dim { color: color-mix(in oklab, var(--ansi-fg, currentColor) 94%, var(--ansi-bg, var(--code-bg))); }
 /* Command output can specify both colors, even the same RGB for both. Keep
    the hue in Higher contrast and give the words and their ground room apart. */
 :root[data-high-text-contrast] .k-ansi {
-  opacity: 1;
   color: var(--fg);
   color: oklch(from var(--ansi-fg, currentColor) min(l, 0.36) min(c, 0.12) h);
 }

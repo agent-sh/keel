@@ -31,7 +31,7 @@ test("the colors in force at the cut lead what is kept", () => {
   const r = bounded(t, 5000);
   expect(r.cut).toBeGreaterThan(0);
   const segs = parseAnsi(r.text);
-  expect(segs[0]!.fg).toBe("var(--danger)");
+  expect(segs[0]!.fg).toBe("var(--danger-ink)");
   expect(segs[0]!.bold).toBeUndefined(); // the reset before the red still holds
   expect(segs[0]!.text.startsWith("still red\n")).toBe(true);
   expect(segs.at(-1)).toEqual({ text: "plain\n" });

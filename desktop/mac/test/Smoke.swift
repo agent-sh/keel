@@ -435,7 +435,7 @@ import WebKit
     _ = try await session.callAsyncJavaScript("""
       const code = `const nl = String.fromCharCode(10), esc = String.fromCharCode(27);
         console.log(Array(80).fill("Collecting readings.").join(nl));
-        return esc + "[1mSensor report" + esc + "[0m" + nl + Array(32).fill("Sensor ready.").join(nl);`;
+        return esc + "[1mSensor report" + esc + "[0m" + nl + esc + "[2;33mPressure warning" + esc + "[0m" + nl + Array(32).fill("Sensor ready.").join(nl);`;
       const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code', input:{code}}])})});
       if (!response.ok) throw Error(await response.text());
@@ -454,6 +454,34 @@ import WebKit
           })()
           """) as? Bool == true
     }
+    let ratios = try await session.evaluateJavaScript("""
+      (() => {
+        const root = document.documentElement;
+        const warning = Array.from(document.querySelectorAll('[data-testid=code-output] .k-ansi')).find(el => el.textContent === 'Pressure warning');
+        const canvas = document.createElement('canvas').getContext('2d', {willReadFrequently:true});
+        const luminance = color => {
+          canvas.fillStyle = color; canvas.fillRect(0,0,1,1);
+          const [r,g,b] = Array.from(canvas.getImageData(0,0,1,1).data, n => n/255)
+            .map(x => x <= 0.04045 ? x/12.92 : ((x+0.055)/1.055)**2.4);
+          return 0.2126*r + 0.7152*g + 0.0722*b;
+        };
+        const previous = root.className;
+        try {
+          root.classList.add('theme-switch');
+          return [false,true].map(dark => {
+            root.classList.toggle('dark', dark);
+            const text = getComputedStyle(warning);
+            if (text.opacity !== '1') return 0;
+            const a = luminance(text.color), b = luminance(getComputedStyle(warning.closest('pre')).backgroundColor);
+            return (Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
+          });
+        } finally { root.className = previous; }
+      })()
+      """) as? [Double]
+    guard let ratios, ratios.count == 2, ratios.allSatisfy({ $0 >= 4.5 }) else {
+        throw failure("The dim warning in the native report is hard to read: \(ratios ?? [])")
+    }
+    print("Native report warning contrast (light, dark): \(ratios)")
     _ = try await session.callAsyncJavaScript("""
       const code = `try { return await tools.mcp_call({tool:"board__board",arguments:{team:"blue"}},{result:"structured",pointer:"/venue"}); }
         catch (error) { return error.message; }`;

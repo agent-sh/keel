@@ -238,7 +238,52 @@ test("higher text contrast keeps terminal output readable with dim and custom AN
     await shoot(page, "higher-contrast-terminal-output");
     await page.emulateMedia({ contrast: "no-preference" });
     await expect(words(4)).toHaveCSS("color", "rgb(255, 255, 255)");
-    await expect(words(0)).toHaveCSS("opacity", "0.7");
+    expect(await words(0).evaluate(contrast)).toBeGreaterThanOrEqual(4.5);
+  } finally { await request.delete(base); }
+});
+
+test("named ANSI readings and navigation stay readable on the default report surface", async ({ page, request }) => {
+  test.skip(!(process.env.KEEL_TEST_MODEL ?? "scripted:stand-in").startsWith("scripted:"), "the stand-in returns known report colors");
+  const workspace = test.info().outputPath("color-survey");
+  mkdirSync(workspace, { recursive: true });
+  const rows = ["Instrument notes", "Probe offline", "Relay ready", "Pressure warning", "Flow readings", "Valve setting", "Sensor status", "Last observation"];
+  const report = (dim: boolean) => rows.map((label, i) => `\x1b[${dim ? "2;" : ""}${30 + i}m${label}${dim ? " (previous)" : ""}\x1b[0m`).join("\n");
+  writeFileSync(join(workspace, "station.txt"), report(false) + "\n\n" + report(true) + "\nSurvey complete.");
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Station readings" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.emulateMedia({ contrast: "no-preference" });
+    await page.addInitScript(() => localStorage.setItem("keel.workbench", "false"));
+    await page.goto(`/s/${session.id}`);
+    const code = 'console.log("Checking stations.\\n".repeat(65)); return await Bun.file("station.txt").text();';
+    await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+    await page.getByTestId("composer").press("Enter");
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
+    const folded = page.getByTestId("work-fold");
+    if (await folded.isVisible()) await folded.click();
+    const program = page.locator('[data-tool="run_code"]');
+    const toggle = program.getByRole("button").first();
+    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+    const output = program.getByTestId("code-output");
+    const controls = program.getByRole("group", { name: "Navigate output" }).getByRole("button");
+    await expect(controls.first()).toBeVisible();
+    const minima = [];
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(theme => {
+        document.documentElement.classList.add("theme-switch");
+        document.documentElement.classList.toggle("dark", theme === "dark");
+      }, theme);
+      const readings = await Promise.all((await output.locator(".k-ansi").all()).map(el => el.evaluate(contrast)));
+      expect(readings).toHaveLength(2 * rows.length);
+      const buttons = await Promise.all((await controls.all()).map(el => el.evaluate(contrast)));
+      const groups = [readings.slice(0, rows.length), readings.slice(rows.length), buttons];
+      const values = groups.map(group => Math.min(...group));
+      console.log(`${theme} report contrast: named ${values[0]!.toFixed(2)}, dim ${values[1]!.toFixed(2)}, navigation ${values[2]!.toFixed(2)}`);
+      minima.push(...values);
+    }
+    await shoot(page, "station-report-colors");
+    expect(Math.min(...minima)).toBeGreaterThanOrEqual(4.5);
   } finally { await request.delete(base); }
 });
 
