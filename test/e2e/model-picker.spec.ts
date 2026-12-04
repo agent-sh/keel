@@ -385,6 +385,70 @@ async function openPicker(page: import("@playwright/test").Page, id: string) {
   await pane.getByTestId("model-picker").tap();
 }
 
+test("model picker: resizing keeps the search, highlighted model and keyboard", async ({ page, request }) => {
+  const narrow = { width: 700, height: 700 }, wide = { width: 1920, height: 1040 };
+  const { session } = await (await request.post("/api/sessions", { data: { title: "Resize the chooser" } })).json();
+  const pane = page.locator(`[data-station="${session.id}"]`);
+  const search = page.getByPlaceholder("Search models");
+  const highlighted = page.getByTestId("model-popup").locator('[role="option"][data-highlighted]');
+  const query = "preview-quantized";
+  const prepare = async () => {
+    await search.fill(query);
+    await expect(highlighted).toBeVisible();
+    const initial = await highlighted.getAttribute("data-model");
+    await search.press("ArrowDown");
+    await expect(highlighted).not.toHaveAttribute("data-model", initial!);
+    return (await highlighted.getAttribute("data-model"))!;
+  };
+  const stillChoosing = async (model: string) => {
+    await expect(search).toBeFocused({ timeout: 5000 });
+    await expect(search).toHaveValue(query);
+    await expect(highlighted).toHaveAttribute("data-model", model);
+    await expect(search).toHaveAttribute("aria-activedescendant", (await highlighted.getAttribute("id"))!);
+    await expect(search).toBeInViewport({ ratio: 1 });
+  };
+  try {
+    await withLab(request, async () => {
+      await page.setViewportSize(narrow);
+      await page.goto(`/s/${session.id}`);
+      await pane.getByTestId("composer-open").click();
+      await pane.getByTestId("model-picker").click();
+      const first = await prepare();
+      await page.setViewportSize(wide);
+      await stillChoosing(first);
+      await shoot(page, "picker-resized-wide");
+      await search.press("Escape");
+      const more = pane.getByTestId("box-more");
+      await expect(more).toBeFocused();
+      await expect(more).toHaveAttribute("aria-expanded", "false");
+
+      await more.click();
+      await page.getByTestId("box-more-popup").getByTestId("model-picker").click();
+      const second = await prepare();
+      await page.setViewportSize(narrow);
+      await stillChoosing(second);
+      await shoot(page, "picker-resized-narrow");
+      await search.press("Enter");
+      await expect.poll(async () => (await (await request.get(`/api/sessions/${session.id}`)).json()).session.model).toBe(second);
+      await expect(pane.getByTestId("model-picker")).toBeFocused();
+      await page.setViewportSize(wide);
+      await expect(more).toBeVisible();
+      await expect(search).toBeHidden();
+
+      await page.goto("/");
+      await page.getByTestId("new-composer").getByTestId("model-picker").click();
+      const start = await prepare();
+      await page.setViewportSize(narrow);
+      await stillChoosing(start);
+      await page.setViewportSize(wide);
+      await stillChoosing(start);
+      await search.press("Escape");
+    });
+  } finally {
+    await request.delete(`/api/sessions/${session.id}`);
+  }
+});
+
 // One picker sets the model and the effort: each row shows the effort a pick
 // of it runs at (the session's, carried to the nearest level the model lists),
 // Left and Right change it on the highlighted row, Enter applies both. Alt+E

@@ -524,7 +524,7 @@ function NewStation({ slot, grow, beside }: { slot?: number; grow?: number; besi
   // the first session's page was read as the helm and its alerts as seen.)
   const ref = useRef<HTMLElement>(null);
   const aimed = !!useAim(slot);
-  useEffect(() => { if (slot === undefined) ref.current?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" }); }, []);
+  useLayoutEffect(() => { if (slot === undefined) ref.current?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" }); }, [slot]);
   return (
     <section ref={ref} className="k-station k-station-new" data-slot={slot} data-helm data-aimed={aimed || undefined} style={grow === undefined ? undefined : { flexGrow: grow }} aria-label="New session" {...drop}>
       <div className="k-band" aria-hidden="true" />
@@ -971,7 +971,10 @@ export function Bridge() {
         {phone && helm && !sessions[helm] && missing(helm, helm)}
         {/* One keyed list for both layouts: a session keeps its pane (and what its panel shows) when the window crosses phone width. */}
         {/* Of several empty panes, one lists what needs the owner (the one the next session opens in, else the first); the others point to it. */}
-        {[...(phone ? pages.map((s, n) => <Station key={pageKey(s.id)} s={s} helm={s.id === helm} late={helm && s.id !== helm ? { rank: n, behind: helm } : undefined} />) : []), ...slots.flatMap(({ id, i }, n) => {
+        {phone ? [
+          ...pages.map((s, n) => <Station key={pageKey(s.id)} s={s} helm={s.id === helm} late={helm && s.id !== helm ? { rank: n, behind: helm } : undefined} />),
+          (fresh || (!helm && pages.length === 0)) && <NewStation key={`new-${st.keys[target(st)]}`} />,
+        ] : slots.flatMap(({ id, i }, n) => {
           const grow = focus ? 1 : weights[i]!;
           const key = st.keys[i]!;
           const own = id && sessions[id] && !gone(id) ? sessions[id]! : null;
@@ -988,8 +991,7 @@ export function Bridge() {
             : <EmptyPane key={`empty-${key}`} slot={i} grow={grow} next={!fresh && target(st) === i} listsIn={empties[0] ?? i} />;
           const before = slots[n - 1];
           return before ? [<Grip key={`grip-${i}`} className="k-split" testid="pane-grip" label={`Width of panes ${before.i + 1} and ${i + 1}`} now={(100 * weights[before.i]!) / (weights[before.i]! + weights[i]!)} {...grip(before.i)} />, pane] : [pane];
-        })]}
-        {phone && (fresh || (!helm && pages.length === 0)) && <NewStation />}
+        })}
       </main>
       {!phone && !calm && <PaneMap track={track} />}
       {/* (Not on a phone, in a window of one session, or with the helm alone: no empty pane stands beside the one worked in.) */}

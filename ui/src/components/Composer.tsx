@@ -668,7 +668,24 @@ const SessionComposer = memo(function SessionComposer({
   // On a desk a session's box is one line in every view: the field and the few tools used while typing. What the
   // next turn runs with (mode, model, effort, context) is behind its +. The start page's box keeps them in sight.
   const desk = useDesk();
-  const oneLine = !!session && (desk || phoneLine);
+  const layoutOneLine = !!session && (desk || phoneLine);
+  // Moving the picker between the row and the + menu unmounts its combobox.
+  // Finish the open choice before moving it, including its closing animation.
+  const [pickerLayout, setPickerLayout] = useState<boolean | null>(null);
+  const oneLine = pickerLayout ?? layoutOneLine;
+  const returnToPicker = useRef(false);
+  const modelMenuActive = useCallback((active: boolean) => {
+    if (active) { setPickerLayout((prior) => prior ?? layoutOneLine); return; }
+    returnToPicker.current = pickerLayout !== null && pickerLayout !== layoutOneLine;
+    setPickerLayout(null);
+  }, [layoutOneLine, pickerLayout]);
+  useLayoutEffect(() => {
+    if (!returnToPicker.current || pickerLayout !== null) return;
+    returnToPicker.current = false;
+    if (document.activeElement === document.body) {
+      boxEl.current?.querySelector<HTMLElement>(oneLine ? ".k-box-more" : ".k-model-pick")?.focus({ preventScroll: true });
+    }
+  }, [oneLine, pickerLayout]);
   const rest = narrow && (!!session || !!resting) && !tapped && !text && !images.length && !points.length && !working && !notice && synced;
   // Untouched and holding nothing, whatever runs: while a card waits above it on a phone, the box rests as its
   // one line then, Stop included, until a tap brings its tools (bridge.css).
@@ -1556,14 +1573,14 @@ const SessionComposer = memo(function SessionComposer({
             {/* The mode, the model, the effort and the context stand in one row: what the next turn may do is read where it is asked for. */}
             {/* (In a session on a desk they are behind the box's +: the box is one line.) */}
             {!oneLine && sid && <Pickers.Mode sessionId={sid} openSignal={modeOpen} />}
-            {!oneLine && <Pickers.Model value={model} onChange={pickModel} openSignal={pickerSignal} machine={sid ? splitId(sid)?.machine : undefined} session={sid && !splitId(sid)?.machine ? sid : undefined} />}
+            {!oneLine && <Pickers.Model value={model} onChange={pickModel} openSignal={pickerSignal} onMenuActive={session ? modelMenuActive : undefined} machine={sid ? splitId(sid)?.machine : undefined} session={sid && !splitId(sid)?.machine ? sid : undefined} />}
             {oneLine && (
               <BoxMore asks={{ mode: modeOpen, model: pickerSignal, effort: effortOpen }}>
                 {(asks) => (
                   <>
                     {phoneLine && <span className="flex items-center gap-x-0.5">{attach}<SpeechButtons sid={sid} /></span>}
                     {sid && <Pickers.Mode sessionId={sid} openSignal={asks.mode} />}
-                    <Pickers.Model value={model} onChange={pickModel} openSignal={asks.model} machine={sid ? splitId(sid)?.machine : undefined} session={sid && !splitId(sid)?.machine ? sid : undefined} />
+                    <Pickers.Model value={model} onChange={pickModel} openSignal={asks.model} onMenuActive={modelMenuActive} machine={sid ? splitId(sid)?.machine : undefined} session={sid && !splitId(sid)?.machine ? sid : undefined} />
                     {sid && <Pickers.Effort sessionId={sid} openSignal={asks.effort} />}
                     {sid && <Pickers.Speed sessionId={sid} />}
                     {sid && <Pickers.Fallback sessionId={sid} />}

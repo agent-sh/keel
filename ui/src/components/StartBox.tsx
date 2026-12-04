@@ -15,7 +15,7 @@ import { WorkspacePicker } from "./WorkspacePicker.tsx";
 import { usePhoneWidth } from "../lib/list-hold.ts";
 import { HelperAsk } from "./HelperAsk.tsx";
 import { NewModelNews } from "./NewModels.tsx";
-import { WatchHeadline, WatchLists, openWaiting, useAttended, useHome } from "./HomeWatch.tsx";
+import { WatchHeadline, WatchLists, openWaiting, useAttended } from "./HomeWatch.tsx";
 import { ProjectPicker, startProject } from "./ProjectPicker.tsx";
 import { MachineBlocked, MachinePicker, RemoteFolderPicker, useNewMachine } from "./Fleet.tsx";
 import { fleet, useFleet } from "../lib/fleet.ts";
@@ -74,7 +74,7 @@ export function StartBox({ onBack, beside }: { onBack?: () => void; beside?: boo
   const listed = !phone && rail.list;
   // On a phone, while something waits on the owner, the start box rests as one line (its pickers come with the
   // tap): at a large text size the box took the screen and the first answer was a screen and more below.
-  const folded = phone && useHome().attention.length > 0;
+  const folded = phone && attended.size > 0;
   const live = useMemo(() => Object.values(sessions).filter((s) => !s.archived && !s.parent_id && !attended.has(s.id)).sort((a, b) => b.updated - a.updated), [sessions, attended]);
   const watches = useWatches(live);
   // The six newest, and any failed session older than those: a red mark in the list has its row here, whatever its age.

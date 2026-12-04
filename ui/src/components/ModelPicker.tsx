@@ -39,7 +39,8 @@ export function TriggerLabel({ label, any, value, placeholder }: { label?: strin
 // opens the menu once it is there. `openSignal` opens it when it changes.
 // `machine`: the session is that daemon's, and its listing is the one offered.
 // `session`: the menu sets that session's effort with its model (ModelMenu).
-export const ModelPicker = memo(function ModelPicker(props: { value: string; onChange: (id: string, pick?: ModelPick) => void; compact?: boolean; openSignal?: number; machine?: string; placeholder?: string; session?: string }) {
+export type ModelPickerProps = { value: string; onChange: (id: string, pick?: ModelPick) => void; compact?: boolean; openSignal?: number; machine?: string; placeholder?: string; session?: string; onMenuActive?: (active: boolean) => void };
+export const ModelPicker = memo(function ModelPicker(props: ModelPickerProps) {
   const atMount = useRef(props.openSignal ?? 0);
   const [clicked, setClicked] = useState(0);
   const peer = usePeerModels(props.machine);

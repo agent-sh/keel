@@ -1,6 +1,6 @@
 import { Combobox } from "@base-ui/react/combobox";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, EyeOff, Image, ImageOff, RefreshCw, Star } from "lucide-react";
-import { TriggerLabel, triggerClass } from "./ModelPicker.tsx";
+import { TriggerLabel, triggerClass, type ModelPickerProps } from "./ModelPicker.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { composing } from "../lib/keys.ts";
 import { actions, api, ensureModels, reportError, useStore } from "../lib/store.ts";
@@ -43,8 +43,9 @@ function startedOn(sessions: Record<string, Session>): string {
 // (with the search field empty, or with Alt), a press on it steps it, and
 // Enter applies both. Each row also says what a switch to it re-reads without
 // the prompt cache and what that adds, and offers Compact first (Shift+Enter).
-export function ModelMenu({ value, onChange, compact, openSignal, machine, placeholder, session }: { value: string; onChange: (id: string, pick?: ModelPick) => void; compact?: boolean; openSignal?: number; machine?: string; placeholder?: string; session?: string }) {
+export function ModelMenu({ value, onChange, compact, openSignal, machine, placeholder, session, onMenuActive }: ModelPickerProps) {
   const [open, setOpen] = useState(!!openSignal);
+  useLayoutEffect(() => { if (open) onMenuActive?.(true); }, [open, onMenuActive]);
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // The highlighted row by id: after a refresh reorders or drops rows, a
@@ -172,6 +173,7 @@ export function ModelMenu({ value, onChange, compact, openSignal, machine, place
   return (
     <Combobox.Root
       open={open}
+      onOpenChangeComplete={(shown) => { if (!shown) onMenuActive?.(false); }}
       onOpenChange={(o) => { if (o) setOpen(true); else shut(); setHint(null); setHeld(null); setEfforts({}); }}
       items={groups}
       filteredItems={groups}
