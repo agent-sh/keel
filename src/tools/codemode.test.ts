@@ -78,6 +78,31 @@ test("caught ToolErrors identify the call and preserve its original message", as
   ]);
 });
 
+test("an inline report printed and returned is carried once only when the channels match exactly", async () => {
+  const report = "Station 🧭\n" + "Reading accepted.\n".repeat(48) + "Review complete.";
+  const code = `const report = ${JSON.stringify(report)};`;
+  const run = (body: string, c = ctx()) => runCodeTool(rec).run({ code: code + body }, c);
+  const both = "console.log(report); return report;";
+  expect((await run(both)).content).toBe("[Printed and returned]\n" + report);
+  expect((await run("console.log(report + ' '); return report;")).content).toBe(report + " \n" + report);
+  expect((await run("console.log(report); process.stdout.write('command note'); return report;")).content)
+    .toBe(report + "\n\n[output of commands]\ncommand note\n" + report);
+  const c = ctx();
+  c.inline = { cap: report.length + 100, head: 0.25 };
+  const preview = String((await run(both, c)).content);
+  expect(preview).toEndWith(report);
+  expect(readFileSync(savedAt(preview)!, "utf8")).toBe(report + "\n" + report);
+});
+
+test("a background program carries one copy of its echoed answer and logs both channels", async () => {
+  const report = "Station 37\n" + "Gauge accepted.\n".repeat(40) + "Review complete.";
+  const { moved } = await runProgram(`await Bun.sleep(350); const report = ${JSON.stringify(report)}; console.log(report); return report;`, ctx(), rec, 50);
+  expect(moved).toBeDefined();
+  await moved!.exited;
+  expect(moved!.result).toBe("[Printed and returned]\n" + report);
+  expect(readFileSync(moved!.log, "utf8")).toContain(report + "\n" + report);
+});
+
 test("a noisy failure keeps a fitting diagnostic whole and shows both ends of an oversized diagnostic", async () => {
   for (const size of [16_000, 40_000]) {
     const c = ctx();

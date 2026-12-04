@@ -1228,7 +1228,8 @@ test("code mode reads through each native workspace tool profile", async ({ page
             'if (!matches.includes("elm")) throw Error("Edit and search did not agree");',
           ] : []),
           `const text = await tools.${tool}(${JSON.stringify(input)});`,
-          'return text.match(/release marker: (\\w+)/)?.[1];',
+          'const report = "Validated release marker: " + text.match(/release marker: (\\w+)/)?.[1];',
+          'console.log(report); return report;',
         ].join("\n");
         await page.goto(`/s/${session.id}`);
         await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
@@ -1241,7 +1242,7 @@ test("code mode reads through each native workspace tool profile", async ({ page
         const events = (await (await request.get(`/api/sessions/${session.id}`)).json()).events;
         const results = events.filter((e: any) => e.kind === "tool_result").flatMap((e: any) => e.data.results);
         expect(results).toHaveLength(1);
-        expect(results[0].content).toContain("cedar");
+        expect(results[0].content).toBe("[Printed and returned]\nValidated release marker: cedar");
         expect(results[0].content).not.toContain("detail kept in the program");
         if (family === "grok") {
           await expect((await openProgram(page)).locator('[data-tool="read_file"]')).toContainText("notes.txt");

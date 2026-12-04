@@ -349,6 +349,19 @@ export function render(o: Outcome): string {
   return parts.join("\n\n");
 }
 
+// A program can print its answer and then return it. When both copies fit
+// inline, identify the two channels and carry the exact answer once. Larger
+// captures still use the ordinary spill so its downloadable log stays whole.
+function contextOutput(o: Outcome, cap: number): string {
+  const note = "[Printed and returned]\n";
+  if (o.finished && o.error === null && !o.dropped && !o.output && !o.outputDropped && !o.endingGap
+    && o.printed.length + o.returned.length <= cap && o.returned.trimEnd().length > note.length
+    && o.printed === o.returned + "\n") {
+    return note + o.returned;
+  }
+  return render(o);
+}
+
 // Keep a fitting return or diagnosis whole. If it exceeds the inline budget,
 // spend both excerpts on it. The log holds the entire capture, including progress.
 function programEdges(text: string, ending: string, failed: boolean, cap: number, sessionId: string | null = null) {
@@ -373,7 +386,7 @@ function withCaptureGap(o: Outcome, preview: string) {
 // The session learns a background program's outcome in its next input. Its job log holds the full capture.
 const CODE_CARRY = 8_000;
 function backgroundOutput(o: Outcome, sessionId: string) {
-  const text = conceal(render(o).trim(), sessionId);
+  const text = conceal(contextOutput(o, CODE_CARRY).trim(), sessionId);
   if (text.length <= CODE_CARRY) return text;
   const error = programError(o);
   const edges = programEdges(text, error?.trimEnd() ?? o.returned, !!error, CODE_CARRY, sessionId);
@@ -383,9 +396,9 @@ function backgroundOutput(o: Outcome, sessionId: string) {
 
 async function completedOutput(o: Outcome, ctx: ToolContext): Promise<ToolOutput> {
   const error = programError(o);
-  const text = render(o);
   // Failed tools can carry a larger diagnosis than the session's ordinary log allowance.
   const cap = Math.max(ctx.inline?.cap ?? OUTPUT_CAP, Math.min(error?.length ?? 0, OUTPUT_CAP));
+  const text = contextOutput(o, cap);
   const result = error ? fail : ok;
   if (text.length <= cap) return error ? { ...fail(text), shown: { error_at_end: true } } : ok(text);
   const saved = await saveSpill(text, ctx.spillDir, RUN_CODE);
