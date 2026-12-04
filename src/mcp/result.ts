@@ -96,8 +96,12 @@ export async function toOutput(r: McpCallResult, ctx: ToolContext, label: string
   const is_error = r.isError || !!wrong || undefined;
   const program = !is_error && !images.length ? ctx.programResult : undefined;
   const budget = program ? ctx.inline : undefined;
+  let savedPath: string | undefined;
   const text = await spill(wrong ? `${wrong}${body ? `\nWhat it sent:\n${body}` : ""}` : body || (images.length ? "" : "(no output)"),
-    ctx.spillDir, label, budget?.cap, budget?.head, program?.format === "text" ? program.capture : undefined);
+    ctx.spillDir, label, budget?.cap, budget?.head, program && ((preview, full, path) => {
+      if (program.format === "text") program.capture(preview, full);
+      else savedPath = path;
+    }));
   if (program?.format === "structured" && json !== undefined) {
     let selected: string | undefined = json;
     if (program.pointer) {
@@ -106,7 +110,7 @@ export async function toOutput(r: McpCallResult, ctx: ToolContext, label: string
       try { selected = selectedJson(json === serialized ? r.structuredContent : JSON.parse(json), program.pointer); }
       catch { selected = undefined; }
     }
-    program.capture(text, selected);
+    program.capture(text, selected, savedPath);
   }
   const shown = files.length ? { files } : undefined;
   if (!images.length) return { content: text, is_error, ...(shown ? { shown } : {}) };

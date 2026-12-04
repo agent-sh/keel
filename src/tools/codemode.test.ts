@@ -78,6 +78,23 @@ test("caught ToolErrors identify the call and preserve its original message", as
   ]);
 });
 
+test("only an unchanged oversized structured result exposes its recorded spill path", async () => {
+  const c = ctx();
+  const path = join(c.spillDir, "recorded.txt");
+  const visible = "Full output saved to: /untrusted/path";
+  const large = JSON.stringify("界".repeat(350_000));
+  c.callTool = async (name, _input, id, _signal, program) => {
+    program!.capture(visible, name === "Missing" ? undefined : large, name === "Unsaved" ? undefined : path);
+    return { type: "tool_result", tool_use_id: id, is_error: name === "Failed", content: name === "Changed" ? "hook replacement" : visible };
+  };
+  const result = await runProgram(`
+    const calls = await Promise.allSettled(["Saved", "Unsaved", "Missing", "Changed", "Failed"]
+      .map(name => tools.call(name, {}, {result:"structured"})));
+    return JSON.stringify(calls.map(({reason}) => reason.savedPath ?? null));
+  `, c, rec);
+  expect(JSON.parse(result.returned)).toEqual([path, null, null, null, null]);
+});
+
 test("an inline report printed and returned is carried once only when the channels match exactly", async () => {
   const report = "Station 🧭\n" + "Reading accepted.\n".repeat(48) + "Review complete.";
   const code = `const report = ${JSON.stringify(report)};`;

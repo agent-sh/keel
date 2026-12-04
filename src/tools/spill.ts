@@ -15,12 +15,12 @@ export const OUTPUT_CAP = 30_000;
 // by what carrying it costs, src/tools/carry.ts); `head`: the share of them
 // taken from the start, the rest from the end (a cap at OUTPUT_CAP keeps the
 // tenth between the two as room, as it always did).
-export async function spill(text: string, dir: string, label: string, cap = OUTPUT_CAP, head = 0.6, onSpill?: (preview: string, full: string) => void): Promise<string> {
+export async function spill(text: string, dir: string, label: string, cap = OUTPUT_CAP, head = 0.6, onSpill?: (preview: string, full: string, path: string) => void): Promise<string> {
   if (text.length <= cap) return text;
   const saved = await saveSpill(text, dir, label);
   const [a, b] = spillEdges(cap, head);
   const preview = spillPreview(saved, a, b);
-  onSpill?.(preview, saved.text);
+  onSpill?.(preview, saved.text, saved.path);
   return preview;
 }
 
