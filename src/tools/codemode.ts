@@ -415,19 +415,16 @@ export function runCodeTool(rec: CodeRecorder): Tool {
     name: RUN_CODE,
     urgent: "named-program-tool-errors",
     description:
-      "Run JavaScript (Bun) in the workspace with your other tools callable from it: `await tools.<name>(input)` (or `await tools.call(\"<name>\", input)`) takes the same input as a direct call of that tool, returns its text output, and throws `ToolError` with `.tool` and `.message` when the call fails or is refused; a tool your tool search found is called by its listed name, `await tools[\"mcp__server__tool\"](arguments)`. " +
-      "Each call goes through the same permissions as a direct call and is shown to the owner as its own call; the program itself is checked like a shell command of this session and runs in its sandbox. " +
-      "The code is the body of an async function: `await` and `return` work at the top level; run independent calls together with `Promise.all`. " +
-      "Only logs (`console.log`), command output and your return enter context. Filter intermediate results in code, then return the answer. A return or error over 1 MiB keeps both ends. Write larger results to a workspace file when you need every byte. " +
-      "Text-only MCP responses up to 1 MiB arrive whole; larger ones carry a preview and saved path. `await tools[name](input, {result:\"structured\"})` returns the server's JSON separately from its notes. Add `pointer:\"/rows/0\"` to select a field by JSON Pointer. Look up its declared fields with `await tools.mcp__get_output_schema({tool:name}, {result:\"structured\"})`. The 1 MiB limit applies to the selected value; unavailable values throw ToolError. " +
-      "Use it to batch several calls into one step or to cut large results down; make single calls directly. " +
-      "A program still running at its timeout (default 120000 ms, max 600000) goes on in the background instead of being killed: you get its ID and what it printed so far, " +
-      "and its end wakes you with subsequent output and its return value. Do not wait for it or run it again.",
+      "Batch workspace tool calls or filter large results in Bun JavaScript. Make simple single calls directly. " +
+      "Use `await tools[name](input)` or `await tools.call(name, input)` with the listed name (e.g. `mcp__server__tool`) and its normal input. Calls return text. Handle expected failures in the program with `try/catch`. A failed or refused call throws `ToolError` with `.tool` and `.message`. Use `Promise.all` for independent calls. " +
+      "The program uses the session's shell sandbox. Each nested call is permission-checked and recorded. Only console logs, command output and your return enter context. A return or error over 1 MiB keeps both ends. Write to a workspace file to keep every byte. " +
+      "Text-only MCP responses over 1 MiB carry a preview and saved path. For the server's JSON, use `await tools[name](input, {result:\"structured\"})`. Add `pointer:\"/rows/0\"` to select a field. Missing or oversized selections throw ToolError (1 MiB limit). Discover fields with `await tools.mcp__get_output_schema({tool:name}, {result:\"structured\"})`. " +
+      "At timeout you get a background job ID and output so far. Completion delivers subsequent output and the return value automatically. Do not wait or rerun.",
     input_schema: {
       type: "object",
       properties: {
-        code: { type: "string", description: "JavaScript source: the body of an async function." },
-        timeout: { type: "number", description: "Optional wait in milliseconds (default 120000, max 600000): a program still running then goes on in the background" },
+        code: { type: "string", description: "Async function body. Top-level await and return work." },
+        timeout: { type: "number", description: "Foreground wait in milliseconds (default 120000, range 1000–600000)." },
       },
       required: ["code"],
       additionalProperties: false,
