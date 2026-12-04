@@ -94,6 +94,9 @@ test("higher text contrast follows the system or a saved choice across windows",
   ];
   const surfaces = [...SURFACES, "bg-code"];
   const normal = await measure(page, probes, surfaces);
+  const syntax = ["keyword", "string", "number", "function", "type", "property", "tag", "deleted", "inserted"]
+    .map(name => ({ name, classes: `th-${name}` }));
+  const normalCode = await measure(page, syntax, ["bg-code"]);
   const second = await page.context().newPage();
   try {
     await second.emulateMedia({ contrast: "no-preference" });
@@ -103,6 +106,15 @@ test("higher text contrast follows the system or a saved choice across windows",
     await expect(enabled(page)).toHaveCount(1);
     await expect(enabled(second)).toHaveCount(1);
     const boosted = await measure(page, probes, surfaces);
+    const boostedCode = await measure(page, syntax, ["bg-code"]);
+    for (const theme of ["light", "dark"]) {
+      const minimum = (rows: typeof normalCode) => Math.min(...rows.filter(row => row.theme === theme).map(row => row.ratio));
+      console.log(`${theme} minimum highlighting contrast: ${minimum(normalCode)}:1 default, ${minimum(boostedCode)}:1 higher`);
+    }
+    for (const [i, row] of boostedCode.entries()) {
+      expect(row.ratio, `${row.theme} ${row.probe}`).toBeGreaterThan(normalCode[i]!.ratio);
+      expect(row.ratio, `${row.theme} ${row.probe}`).toBeGreaterThanOrEqual(7);
+    }
     for (const [i, row] of boosted.entries()) {
       expect(row.ratio).toBeGreaterThan(normal[i]!.ratio);
       expect(row.ratio).toBeGreaterThanOrEqual(10);
@@ -124,6 +136,50 @@ test("higher text contrast follows the system or a saved choice across windows",
     await page.emulateMedia({ contrast: "no-preference" });
     await expect(enabled(page)).toHaveCount(0);
   } finally { await second.close(); }
+});
+
+test("earlier side questions keep their readable text and identify the follow-up thread", async ({ page, request }) => {
+  const models = (await (await request.get("/api/models")).json()).models;
+  test.skip(!models.some((m: { id: string }) => m.id === "scripted:stand-in"), "needs the stand-in for two side answers");
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:stand-in", title: "Build checks" } })).json();
+  try {
+    await page.goto(`/s/${session.id}`);
+    await openPanel(page, "side");
+    const panel = page.getByTestId("side-questions");
+    const threads = panel.getByTestId("side-thread");
+    const input = panel.getByTestId("side-input");
+    await input.fill("Which checks cover the desktop build?");
+    await input.press("Enter");
+    await expect(threads).toHaveCount(1);
+    await panel.getByRole("button", { name: "New thread" }).click();
+    await expect(input).toHaveAttribute("placeholder", "Ask a side question");
+    await input.fill("How can I check the installed revision?");
+    await input.press("Enter");
+    await expect(threads).toHaveCount(2);
+    const minima: number[] = [];
+    for (const preference of ["no-preference", "more"] as const) {
+      await page.emulateMedia({ contrast: preference });
+      await expect(page.locator("html[data-high-text-contrast]")).toHaveCount(preference === "more" ? 1 : 0);
+      for (const theme of ["light", "dark"]) {
+        await page.evaluate(theme => {
+          document.documentElement.classList.add("theme-switch");
+          document.documentElement.classList.toggle("dark", theme === "dark");
+        }, theme);
+        const earlier = threads.first();
+        const ratios = await Promise.all([
+          earlier.getByTestId("side-answer").locator("p").first(),
+          earlier.getByTestId("side-put"), earlier.locator("p.tabular-nums"),
+        ].map(el => el.evaluate(contrast)));
+        console.log(`${theme} ${preference} earlier answer, action and usage: ${ratios.map(r => r.toFixed(2)).join(", ")}`);
+        minima.push(Math.min(...ratios));
+      }
+    }
+    expect(Math.min(...minima)).toBeGreaterThanOrEqual(7);
+    await expect(threads.first().getByText("Earlier thread", { exact: true })).toBeVisible();
+    await expect(threads.last().getByText("Current thread", { exact: true })).toBeVisible();
+    await expect(input).toHaveAttribute("placeholder", "Ask a follow-up");
+    await shoot(page, "side-thread-text-contrast");
+  } finally { await request.delete(`/api/sessions/${session.id}`); }
 });
 
 test("higher text contrast keeps terminal output readable with dim and custom ANSI colors", async ({ page, request }) => {

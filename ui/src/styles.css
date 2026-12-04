@@ -245,7 +245,9 @@
   --muted: var(--fg);
   --faint: color-mix(in oklab, var(--fg) 92%, var(--bg));
   --syn-comment: var(--faint);
+  --syntax-lightness: 0.36;
 }
+:root.dark[data-high-text-contrast] { --syntax-lightness: 0.88; }
 
 @theme inline {
   /* One weight step: regular for everything, semibold for a name that leads. Medium is regular and
@@ -786,16 +788,16 @@ code, pre, .font-mono { font-variant-ligatures: none; font-feature-settings: "ca
 .code-block pre { margin: 0; padding: 0.75rem 0.875rem; overflow-x: auto; font-family: var(--font-mono); font-size: var(--text-ui); line-height: 1.6; tab-size: 2; }
 .code-block pre code { font-family: inherit; }
 
-.th-keyword, .th-command { color: var(--syn-keyword); }
-.th-string, .th-selector, .th-code-inline { color: var(--syn-string); }
-.th-number, .th-literal { color: var(--syn-number); }
+.th-keyword, .th-command { color: oklch(from var(--syn-keyword) var(--syntax-lightness, l) c h); }
+.th-string, .th-selector, .th-code-inline { color: oklch(from var(--syn-string) var(--syntax-lightness, l) c h); }
+.th-number, .th-literal { color: oklch(from var(--syn-number) var(--syntax-lightness, l) c h); }
 .th-comment, .th-meta { color: var(--syn-comment); font-style: italic; }
-.th-function { color: var(--syn-function); }
-.th-type, .th-variable { color: var(--syn-type); }
-.th-property, .th-attr, .th-heading, .th-link { color: var(--syn-property); }
-.th-tag { color: var(--syn-tag); }
-.th-deleted { color: var(--syn-deleted); }
-.th-inserted { color: var(--syn-inserted); }
+.th-function { color: oklch(from var(--syn-function) var(--syntax-lightness, l) c h); }
+.th-type, .th-variable { color: oklch(from var(--syn-type) var(--syntax-lightness, l) c h); }
+.th-property, .th-attr, .th-heading, .th-link { color: oklch(from var(--syn-property) var(--syntax-lightness, l) c h); }
+.th-tag { color: oklch(from var(--syn-tag) var(--syntax-lightness, l) c h); }
+.th-deleted { color: oklch(from var(--syn-deleted) var(--syntax-lightness, l) c h); }
+.th-inserted { color: oklch(from var(--syn-inserted) var(--syntax-lightness, l) c h); }
 .th-operator { color: var(--muted); }
 
 .k-ansi { color: var(--ansi-fg, inherit); }

@@ -68,7 +68,7 @@ function General() {
       <SettingRow label="Theme" hint="Follow the system, or keep one.">
         <Segmented<ThemePref> label="Theme" value={theme} onChange={setTheme} options={[{ value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
       </SettingRow>
-      <SettingRow label="Text contrast" hint="Higher makes small labels, timestamps and code comments easier to read.">
+      <SettingRow label="Text contrast" hint="Higher increases contrast for small labels, timestamps and highlighted code.">
         <Segmented<TextContrast> label="Text contrast" value={textContrast} onChange={setTextContrast} options={[{ value: "system", label: "System" }, { value: "higher", label: "Higher" }]} />
       </SettingRow>
       <SettingRow label="Text size" hint={`${SCALE_NAMES[SCALES.indexOf(scale as (typeof SCALES)[number])] ?? "Default"}, ${Math.round(scale * 100)}%.${matchMedia("(pointer: coarse)").matches ? "" : ` ${modifier} + and ${modifier} − adjust text size. ${modifier} 0 restores the default.`}`}>

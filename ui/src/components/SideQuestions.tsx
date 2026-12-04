@@ -61,8 +61,13 @@ export function SideQuestions({ session }: { session: Session }) {
           </div>
         )}
         {shown.map((t) => (
-          <section key={t.id} className={cn("flex flex-col gap-4 pb-5", t.id !== current && "opacity-60")} data-testid="side-thread">
-            {t.id !== shown[0]!.id && <div className="h-px bg-line" />}
+          <section key={t.id} className="flex flex-col gap-4 pb-5" data-testid="side-thread">
+            {(shown.length > 1 || t.id !== current) && (
+              <h3 className="k-label flex items-center gap-2">
+                {t.id === current ? "Current thread" : "Earlier thread"}
+                <span className="h-px flex-1 bg-line" />
+              </h3>
+            )}
             {t.exchanges.map((x) => (
               <div key={x.id} className="flex flex-col gap-2" data-testid="side-exchange">
                 <div className="self-end max-w-[85%] rounded-xl rounded-br-sm bg-accent-soft px-3.5 py-2 text-ui whitespace-pre-wrap">{x.question}</div>
