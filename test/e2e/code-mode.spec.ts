@@ -1826,7 +1826,8 @@ test("Find visits each occurrence in the program source and return value", async
       "];",
       'const mark = String.fromCharCode(35);',
       'const grid = Array.from({ length: 80 }, (_, row) => `Lane ${row + 1}  ${mark.repeat(40)}`).join("\\n");',
-      'return archiveGauge.join("\\n") + "\\n" + ["archive", "Gauge"].join("") + "\\n" + grid;',
+      'const station = ["ΚΌΣ", "ΜΟΣ"].join("") + " · Archive " + String.fromCodePoint(0xfb01) + "le";',
+      'return archiveGauge.join("\\n") + "\\n" + ["archive", "Gauge"].join("") + "\\n" + grid + "\\n" + station;',
     ].join("\n");
     // JSON escapes the identifier in the scripted prompt. The executed source
     // has it literally, and the report returns it past the assistant's excerpt.
@@ -1878,6 +1879,13 @@ test("Find visits each occurrence in the program source and return value", async
     await find.press("Enter");
     await expect(count).toHaveText("1 of 3200");
     await expect.poll(location).toMatchObject({ block: "code-output", offset: gridText!.indexOf("#"), visible: true });
+    await find.fill("κοσμος");
+    await expect(count).toHaveText("1 of 1");
+    await expect.poll(location).toMatchObject({ block: "code-output", text: "ΚΌΣΜΟΣ", visible: true });
+    await shoot(page, "find-station-name");
+    await find.fill("archive f");
+    await expect(count).toHaveText("1 of 1");
+    await expect.poll(location).toMatchObject({ block: "code-output", text: "Archive ﬁ", visible: true });
     await expect(find).toBeFocused();
     await find.press("Escape");
     await expect(find).toHaveCount(0);

@@ -1,6 +1,6 @@
 // The page's Find: the places a conversation holds a text, in its order, and the key that opens it.
 import { expect, test } from "bun:test";
-import { findKey, placeAgain, placeAt, placesOf, rangesOf, selectedRange, tally, unitsOf } from "./find.ts";
+import { count, findKey, fold, placeAgain, placeAt, placesOf, rangesOf, selectedRange, tally, unitsOf } from "./find.ts";
 
 const expand = (list: ReturnType<typeof placesOf>) => Array.from({ length: list.total }, (_, i) => placeAt(list, i)!);
 
@@ -52,6 +52,24 @@ test("a match is a range of the text as written, accents and case folded", () =>
   expect(selectedRange("abc", "d", 0)).toBeNull();
   expect(tally(0, 0, false)).toBe("No matches");
   expect(tally(2, 12, true)).toBe("3 of 12+");
+});
+
+test("every folded occurrence highlights its original characters", () => {
+  const cases = [
+    { source: "ΚΌΣΜΟΣ / ΚΟΣΜΟΣΑ", query: "κοσμος", expected: ["ΚΌΣΜΟΣ"] },
+    { source: "ΚΌΣΜΟΣ / ΚΟΣΜΟΣΑ", query: "κοσμοσα", expected: ["ΚΟΣΜΟΣΑ"] },
+    { source: "ﬁ ﬃ", query: "f", expected: ["ﬁ", "ﬃ", "ﬃ"] },
+    { source: "😀Ａﬁ\u0301", query: "af", expected: ["Ａﬁ\u0301"] },
+    { source: "📍🅊", query: "h", expected: ["🅊"] }, // squared HV occupies two UTF-16 units
+    { source: "שָׁלוֹם", query: "שלום", expected: ["שָׁלוֹם"] },
+  ];
+  for (const { source, query, expected } of cases) {
+    const needle = fold(query);
+    const ranges = rangesOf(source, needle);
+    expect(count(fold(source), needle)).toBe(expected.length);
+    expect(ranges.map(([a, b]) => source.slice(a, b))).toEqual(expected);
+    for (const [i, offsets] of ranges.entries()) expect(selectedRange(source, needle, i)).toEqual(offsets);
+  }
 });
 
 test("the find key is the platform's: Cmd+F on a Mac, where Ctrl+F moves the caret; Ctrl+F elsewhere", () => {

@@ -372,7 +372,7 @@ import WebKit
     try await clickOutput()
     try await wait("all the saved program output on disk") { (try? Data(contentsOf: resultURL)) == expected }
     _ = try await session.callAsyncJavaScript("""
-      const code = "console.log('Progress only.'.repeat(4000)); return 'Survey header.' + '🌲北'.repeat(175000) + 'Station ' + 'verdict.';";
+      const code = "console.log('Progress only.'.repeat(4000)); return 'Survey header.' + '🌲北'.repeat(175000) + ' ΚΌΣ' + 'ΜΟΣ. Archive ' + String.fromCodePoint(0xfb01) + 'le. Station ' + 'verdict.';";
       const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code',input:{code}}])})});
       if (!response.ok) throw Error(await response.text());
@@ -415,7 +415,7 @@ import WebKit
         try await wait("the Mac conversation Find field") {
             try await session.evaluateJavaScript("document.activeElement?.dataset.testid === 'find-input'") as? Bool == true
         }
-        func findVisible(_ words: String, in block: String) async throws {
+        func findVisible(_ words: String, in block: String, shown: String? = nil) async throws {
             _ = try await session.callAsyncJavaScript("""
               const field = document.activeElement;
               Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, words);
@@ -425,14 +425,16 @@ import WebKit
                 try await session.callAsyncJavaScript("""
                   return Array.from(CSS.highlights.get('keel-find-now') ?? []).some(range => {
                     const pre = range.startContainer.parentElement?.closest('pre');
-                    if (pre?.dataset.testid !== block || range.toString() !== words) return false;
+                    if (pre?.dataset.testid !== block || range.toString() !== shown) return false;
                     const hit = range.getBoundingClientRect(), box = pre.getBoundingClientRect(), pane = pre.closest('.k-reading').getBoundingClientRect();
                     return hit.height > 0 && hit.top >= Math.max(box.top, pane.top) && hit.bottom <= Math.min(box.bottom, pane.bottom);
                   });
-                  """, arguments: ["block": block, "words": words], in: nil, contentWorld: .page) as? Bool == true
+                  """, arguments: ["block": block, "shown": shown ?? words], in: nil, contentWorld: .page) as? Bool == true
             }
         }
         try await findVisible("Station verdict.", in: "code-output")
+        try await findVisible("κοσμος", in: "code-output", shown: "ΚΌΣΜΟΣ")
+        try await findVisible("archive f", in: "code-output", shown: "Archive ﬁ")
         try await findVisible("Progress only.", in: "code-source")
         _ = try await session.evaluateJavaScript("document.querySelector('[data-testid=find-close]').click()")
     }

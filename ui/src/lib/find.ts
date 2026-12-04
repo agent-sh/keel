@@ -13,37 +13,42 @@
 import type { StoredEvent } from "../../../src/core/types.ts";
 
 // Case and accents fold the way the daemon's index folds them (é = e = É).
-export const fold = (s: string) => s.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase();
+const unaccented = (s: string) => s.normalize("NFKD").replace(/\p{M}+/gu, "");
+export const fold = (s: string) => unaccented(s).toLowerCase();
 
-// A text folded, with where each folded character came from in the text, so a
-// match in the folded text is a range of the text (a ligature or a letter with
-// its accent folds to more or fewer characters).
-export function foldMap(s: string): { text: string; at: number[] } {
-  let text = "";
-  const at: number[] = [];
-  let i = 0;
+function searchable(s: string, needle: string): { text: string; first: number; at: Uint32Array | null } {
+  const plain = /^[\x00-\x7f]*$/.test(s) ? s : unaccented(s);
+  // Final sigma depends on the surrounding word. Fold the whole string exactly as the counter does.
+  const text = plain.toLowerCase();
+  const first = text.indexOf(needle);
+  if (first < 0 || (plain === s && text.length === s.length)) return { text, first, at: null };
+
+  // Each folded UTF-16 offset points to the start of its original character.
+  const at = new Uint32Array(text.length + 1);
+  let original = 0, folded = 0;
   for (const ch of s) {
-    const f = fold(ch);
-    text += f;
-    for (let k = 0; k < f.length; k++) at.push(i);
-    i += ch.length;
+    const width = ch.charCodeAt(0) < 128 ? 1 : fold(ch).length;
+    for (let j = 0; j < width; j++) at[folded++] = original;
+    original += ch.length;
   }
-  at.push(i);
-  return { text, at };
+  at[folded] = original;
+  return { text, first, at };
 }
 
-// ASCII folds letter for letter. Only other text needs a map back to its original offsets.
-function searchable(s: string) {
-  return /^[\x00-\x7f]*$/.test(s) ? { text: s.toLowerCase(), at: null } : foldMap(s);
+function originalRange(at: Uint32Array | null, start: number, end: number): [number, number] {
+  if (!at) return [start, end];
+  // A match can end inside a ligature's expansion. Include the entire printed character.
+  while (at[end] === at[end - 1]) end++;
+  return [at[start]!, at[end]!];
 }
 
 export function rangesOf(s: string, needle: string, limit = Infinity): [number, number][] {
   if (!needle || limit <= 0) return [];
   const out: [number, number][] = [];
-  const { text, at } = searchable(s);
-  for (let start = text.indexOf(needle); start >= 0; start = text.indexOf(needle, start + needle.length)) {
+  const { text, first, at } = searchable(s, needle);
+  for (let start = first; start >= 0; start = text.indexOf(needle, start + needle.length)) {
     const end = start + needle.length;
-    out.push(at ? [at[start]!, at[end]!] : [start, end]);
+    out.push(originalRange(at, start, end));
     if (out.length >= limit) break;
   }
   return out;
@@ -52,8 +57,8 @@ export function rangesOf(s: string, needle: string, limit = Infinity): [number, 
 // The selected occurrence only. A card may draw a clipped result, so land on its last match if needed.
 export function selectedRange(s: string, needle: string, k: number): [number, number] | null {
   if (!needle || k < 0) return null;
-  const { text, at } = searchable(s);
-  let start = text.indexOf(needle);
+  const { text, first, at } = searchable(s, needle);
+  let start = first;
   if (start < 0) return null;
   for (let i = 0; i < k; i++) {
     const next = text.indexOf(needle, start + needle.length);
@@ -61,7 +66,7 @@ export function selectedRange(s: string, needle: string, k: number): [number, nu
     start = next;
   }
   const end = start + needle.length;
-  return at ? [at[start]!, at[end]!] : [start, end];
+  return originalRange(at, start, end);
 }
 
 export function count(hay: string, needle: string): number {
