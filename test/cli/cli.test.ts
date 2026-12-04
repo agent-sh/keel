@@ -2207,11 +2207,12 @@ describe("a run_code program that outlives its wait", () => {
       const wake = await until("the wake", async () => { const h = await harness(sid); return h.length ? h : undefined; });
       await until("the woken turn ends", async () => (await turns(sid)) >= 2);
       expect(wake.length).toBe(1);
-      expect(wake[0].data.text).toContain("RETURNED-42");
-      expect(wake[0].data.text).toContain("bash done");
-      expect(wake[0].data.text).toContain("live-line");
       expect(wake[0].data.text).toContain("exited with code 0");
-      expect(wake[0].data.text.split("What it printed since")[1]).not.toContain("started");
+      const output = wake[0].data.text.split("\nOutput since the call returned:\n")[1];
+      expect(output).toContain("RETURNED-42");
+      expect(output).toContain("bash done");
+      expect(output).toContain("live-line");
+      expect(output).not.toContain("started");
       expect(existsSync(join(WS, "code-bg.txt"))).toBe(true);
       expect((await harness(sid)).length).toBe(1);
       // Each line is in the log once.
