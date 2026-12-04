@@ -77,9 +77,23 @@ test("a UI bundle installs while a turn runs, and open pages reload into it", as
     expect(refused.stderr).toContain("daemon restart");
     expect((await call("/api/ui")).active.version).toBe(String(b.version));
 
-    // Rollback: the one before, then the embedded page.
+    // A reader at the end has Find open. An update waits until they finish with their match.
+    await page.getByTestId("composer").focus();
+    await page.keyboard.press("ControlOrMeta+f");
+    const find = page.getByTestId("find-input");
+    await find.fill("Finished after the tool.");
+    await expect(page.getByTestId("find-count")).toHaveText("1 of 1");
+    // Past the quiet period after the last key, so only the open search holds the update.
+    await page.clock.setFixedTime(new Date(Date.now() + 10_000));
     await call("/api/ui/rollback", {});
     expect((await call("/api/ui")).active.version).toBe(String(a.version));
+    await expect(page.getByTestId("ui-update")).toBeVisible();
+    await expect(find).toHaveValue("Finished after the tool.");
+    expect(await served()).toBe(String(b.version));
+    await shoot(page, "hot-ui-04-finding");
+    await page.getByTestId("find-close").click();
+    await expect.poll(served, { timeout: 15_000 }).toBe(String(a.version));
+    // Back to the embedded page.
     await call("/api/ui/rollback", {});
     expect((await call("/api/ui")).active.source).toBe("embedded");
   } finally {

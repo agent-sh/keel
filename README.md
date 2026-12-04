@@ -1518,7 +1518,8 @@ keel ui install dist/keel-ui.tar.gz --url http://127.0.0.1:47960
 The daemon validates the bundle's API stamp. If the server sources differ,
 rebuild against the running revision or update the binary in a planned restart.
 Keel never restarts the daemon for a UI install. Idle pages reload, and a page
-with a draft offers a reload and keeps the draft. `keel ui rollback` switches
+with a draft offers a reload and keeps the draft. An open Find bar defers the
+automatic reload until you close it. `keel ui rollback` switches
 back to the previous bundle, or to the embedded page.
 
 A binary restart is different. The daemon stops taking new work and gives
