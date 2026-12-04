@@ -28,15 +28,16 @@ export function preferredFailureLine(output: string, framed: boolean): string {
   return body[errorLine(body)] ?? body[0] ?? (framed ? "" : lines[0]) ?? "";
 }
 
-// A folded shell card reads the original status and its diagnostic line. Its
+// A folded shell card reads the original status and, on failure, its diagnostic. Its
 // terminal always opens the recorded result. Keep annotated results whole so
 // that the marks and instruction counts on their closed cards still show.
 const PREVIEW_LIMIT = 2048;
-export function foldedShellOutput(text: string): string | undefined {
+export function foldedShellOutput(text: string, exit: number): string | undefined {
   if (text.length <= PREVIEW_LIMIT || /<(?:memory|nested-instructions|diagnostics)\b/.test(text)) return;
   const body = gptShellBody(text);
   if (body === text) return;
-  const preview = text.slice(0, text.length - body.length) + preferredFailureLine(body, true);
+  const header = text.slice(0, text.length - body.length);
+  const preview = exit === 0 ? header : header + preferredFailureLine(body, true);
   // Keep short results and single long lines in place when a second read would save little.
   return preview.length <= PREVIEW_LIMIT && text.length - preview.length >= PREVIEW_LIMIT ? preview : undefined;
 }

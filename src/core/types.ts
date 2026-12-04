@@ -324,7 +324,7 @@ export type SocketFrame =
 // src/server/scope.ts. Without `only` the socket hears every session's
 // stream, as every client did before: a page of an earlier build, a script.
 // A scoped client can ask for `code_output: "preview"` to read long recorded
-// shell failures on demand from the session's code-calls result endpoint.
+// shell output on demand from the session's code-calls result endpoint.
 // `sub` adds to what the socket hears, `unsub` takes away. `ping` asks for a pong.
 // `look` says how the page is drawn (src/server/routes/looks.ts).
 export type ClientFrame =

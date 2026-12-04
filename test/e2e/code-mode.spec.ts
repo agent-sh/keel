@@ -427,11 +427,12 @@ test("Code Mode filters plain lines from colored native shell results", async ({
   }
 });
 
-test("a folded GPT program shows a failed shell check live and after reload", async ({ page, request }, info) => {
+test("a GPT program reads successful shell output on demand and shows a failed check live and after reload", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "needs the scripted GPT profile to run native shell tools inside Code Mode");
   const workspace = info.outputPath("station-check");
   mkdirSync(workspace, { recursive: true });
   writeFileSync(join(workspace, "readings.log"), "Process exited with code 19\n" + "station ready\n".repeat(2000));
+  writeFileSync(join(workspace, "sample.sh"), "until test -f sample; do sleep 0.05; done\ncat readings.log\n");
   const diagnostic = "Error: station report is missing";
   const marker = "station sample received";
   writeFileSync(join(workspace, "verify.sh"), "until test -f ready; do sleep 0.05; done\ncat diagnostics.log\nexit 23\n");
@@ -442,46 +443,69 @@ test("a folded GPT program shows a failed shell check live and after reload", as
   try {
     await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
     const code = [
-      'await tools.exec_command({cmd: "cat readings.log", login: false});',
+      'const sample = await tools.exec_command({cmd: "sh sample.sh", login: false, yield_time_ms: 30000, max_output_tokens: 10000});',
       'const check = await tools.exec_command({cmd: "sh verify.sh", login: false, yield_time_ms: 30000, max_output_tokens: 10000});',
-      'return check.includes("Process exited with code 23") ? "Report needs attention." : "Report ready.";',
+      'return sample.includes("station ready") && check.includes("Process exited with code 23") ? "Report needs attention." : "Report ready.";',
     ].join("\n");
-    const frames: string[] = [];
-    page.on("websocket", ws => {
-      if (new URL(ws.url()).pathname !== "/ws") return;
+    const collect = (frames: string[]) => page.once("websocket", ws => {
       ws.on("framereceived", ({ payload }) => {
         const frame = JSON.parse(String(payload));
-        if (frame.name === "code_call" && frame.session_id === session.id && frame.data.process_exit === 23) frames.push(String(payload));
+        if (frame.name === "code_call" && frame.session_id === session.id && typeof frame.data.process_exit === "number") frames.push(String(payload));
       });
     });
-    await page.goto(`/s/${session.id}`);
-    await page.getByTestId("composer").fill(ask("Check whether the station report is ready.", `script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`));
-    await page.keyboard.press("Enter");
-    const program = page.locator('[data-testid="tool-call"][data-tool="run_code"]');
-    const trigger = program.getByRole("button").first();
-    await expect(program.locator('[data-tool="exec_command"]')).toHaveCount(2);
-    await expect(program.locator('[data-tool="exec_command"]').last()).toHaveAttribute("data-state", "running");
-    // A second reader opens the terminal while the process is running. Also
-    // subscribe one ordinary API client to the same session without previews.
-    await observer.goto(page.url());
-    const terminal = (await openProgram(observer)).locator('[data-tool="exec_command"]').last();
-    await terminal.getByRole("button").first().press("Enter");
-    await expect(terminal.getByTestId("terminal")).toBeVisible();
+    const frames: string[] = [];
     const legacy: string[] = [];
-    observer.once("websocket", ws => ws.on("framereceived", ({ payload }) => {
-      const f = JSON.parse(String(payload));
-      if (f.name === "code_call" && f.session_id === session.id && f.data.process_exit === 23) legacy.push(String(payload));
-    }));
-    await observer.evaluate(id => new Promise<void>((resolve, reject) => {
+    collect(frames);
+    const uiSocket = page.waitForEvent("websocket", ws => new URL(ws.url()).pathname === "/ws");
+    await page.goto(`/s/${session.id}`);
+    await uiSocket;
+    collect(legacy);
+    await page.evaluate(id => new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(new URL("/ws", location.href).href.replace(/^http/, "ws"));
       ws.onopen = () => ws.send(JSON.stringify({ op: "resume", only: true, cursors: {}, watch: [id] }));
       ws.onerror = () => reject(new Error("Could not open the command log subscription"));
       ws.onmessage = e => { if (JSON.parse(e.data).t === "replayed") resolve(); };
     }), session.id);
+    const selectedReads: string[] = [];
+    page.on("request", r => { if (new URL(r.url()).pathname.endsWith("/result")) selectedReads.push(new URL(r.url()).pathname); });
+    const initialHistory = page.waitForResponse(r => new URL(r.url()).pathname === `${base}/code-calls` && !new URL(r.url()).searchParams.has("view"));
+    await page.getByTestId("composer").fill(ask("Check whether the station report is ready.", `script:calls ${JSON.stringify([{ name: "run_code", input: { code, timeout: 60000 } }])}`));
+    await page.keyboard.press("Enter");
+    const program = page.locator('[data-testid="tool-call"][data-tool="run_code"]');
+    const trigger = program.getByRole("button").first();
+    const sample = program.locator('[data-tool="exec_command"]').first();
+    await expect(sample).toHaveAttribute("data-state", "running");
+    expect((await initialHistory).ok()).toBe(true);
+    writeFileSync(join(workspace, "sample"), "");
+    await expect(program.locator('[data-tool="exec_command"]')).toHaveCount(2);
+    await expect(program.locator('[data-tool="exec_command"]').last()).toHaveAttribute("data-state", "running");
+    await expect(sample).toHaveAttribute("data-state", "ok");
+    await expect.poll(() => frames.length).toBe(1);
+    await expect.poll(() => legacy.length).toBe(1);
+    const success = JSON.parse(frames[0]!).data;
+    expect(success).toMatchObject({ process_exit: 0, output_deferred: true });
+    expect(success.result.content).toContain("Process exited with code 0");
+    expect(frames[0]).not.toContain("station ready");
+    expect(Buffer.byteLength(frames[0]!)).toBeLessThan(Buffer.byteLength(legacy[0]!) / 5);
+    expect(selectedReads).toEqual([]);
+    const openSample = sample.getByRole("button").first();
+    await openSample.press("Enter");
+    await expect(sample.getByTestId("terminal")).toContainText("station ready");
+    await expect(sample.getByTestId("terminal")).toContainText("Process exited with code 19");
+    await shoot(page, "code-mode-shell-success");
+    await openSample.click();
+    await openSample.press("Enter");
+    await expect(sample.getByTestId("terminal")).toContainText("station ready");
+    await openSample.click();
+    const samplePath = `${base}/code-calls/${success.id}/result`;
+    expect(selectedReads).toEqual([samplePath]);
+    // A second reader opens the failing terminal before it completes.
+    await observer.goto(page.url());
+    const terminal = (await openProgram(observer)).locator('[data-tool="exec_command"]').last();
+    await terminal.getByRole("button").first().press("Enter");
+    await expect(terminal.getByTestId("terminal")).toBeVisible();
     const observerReads: string[] = [];
     observer.on("request", r => { if (new URL(r.url()).pathname.endsWith("/result")) observerReads.push(new URL(r.url()).pathname); });
-    const foldedReads: string[] = [];
-    page.on("request", r => { if (new URL(r.url()).pathname.endsWith("/result")) foldedReads.push(new URL(r.url()).pathname); });
     await trigger.click();
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
     writeFileSync(join(workspace, "ready"), "");
@@ -490,16 +514,16 @@ test("a folded GPT program shows a failed shell check live and after reload", as
     const folded = await (await request.get(`${base}/code-calls?view=summary`)).text();
     const records = JSON.parse(full).calls;
     const calls = JSON.parse(folded).calls;
-    await expect.poll(() => frames.length).toBe(1);
-    await expect.poll(() => legacy.length).toBe(1);
-    const frame = JSON.parse(frames[0]!);
+    await expect.poll(() => frames.length).toBe(2);
+    await expect.poll(() => legacy.length).toBe(2);
+    const frame = JSON.parse(frames[1]!);
     expect(frame.data).toEqual(calls[1]);
-    expect(JSON.parse(legacy[0]!).data).toEqual(records[1]);
-    expect(frames[0]).not.toContain(marker);
-    expect(Buffer.byteLength(frames[0]!)).toBeLessThan(Buffer.byteLength(legacy[0]!) / 5);
+    expect(legacy.map(payload => JSON.parse(payload).data)).toEqual(records);
+    expect(frames[1]).not.toContain(marker);
+    expect(Buffer.byteLength(frames[1]!)).toBeLessThan(Buffer.byteLength(legacy[1]!) / 5);
     await expect(terminal.getByTestId("terminal")).toContainText(marker);
     expect(observerReads).toEqual([`${base}/code-calls/${records[1].id}/result`]);
-    expect(foldedReads).toEqual([]);
+    expect(selectedReads).toEqual([samplePath]);
     expect(calls).toHaveLength(2);
     expect(calls[0]).toEqual({ id: records[0].id, seq: records[0].seq });
     expect(records[1].result.content).toContain(marker);
@@ -540,8 +564,9 @@ test("a folded GPT program shows a failed shell check live and after reload", as
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
     const returned = (await (await request.get(base)).json()).events.find((e: any) => e.kind === "tool_result").data.results[0];
     expect(returned.content).toBe("Report needs attention.");
-    console.log(`GPT shell check: ${Buffer.byteLength(frames[0]!)} preview frame bytes, ${Buffer.byteLength(legacy[0]!)} full frame bytes, ${Buffer.byteLength(folded)} folded history bytes, ${Buffer.byteLength(full)} detailed history bytes, ${Buffer.byteLength(records[1].result.content)} failed output bytes, ${Buffer.byteLength(returned.content)} program result bytes.`);
+    console.log(`GPT shell completion frames (preview/full bytes): success ${Buffer.byteLength(frames[0]!)}/${Buffer.byteLength(legacy[0]!)}, failure ${Buffer.byteLength(frames[1]!)}/${Buffer.byteLength(legacy[1]!)}. Program result: ${Buffer.byteLength(returned.content)} bytes.`);
   } finally {
+    writeFileSync(join(workspace, "sample"), "");
     writeFileSync(join(workspace, "ready"), "");
     await observer.close();
     await request.delete(base);

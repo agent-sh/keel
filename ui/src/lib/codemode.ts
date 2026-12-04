@@ -112,10 +112,10 @@ export function useCodeCalls(sessionId: string | undefined, parent: string, open
         if (call.parent !== parent) return;
         const { id, seq, tool, structured_error } = call;
         let row: Row = call;
-        if (!open && call.process_preview) {
-          row = shellPreview(call) ?? call;
-        } else if (!open && call.result && !call.result.is_error && (!call.process_exit || structured_error)) {
+        if (!open && call.result && !call.result.is_error && (!call.process_exit || structured_error)) {
           row = structured_error ? { id, seq, tool, structured_error } : { id, seq, task_check: taskNoticeOf(call) };
+        } else if (!open && call.process_preview) {
+          row = shellPreview(call) ?? call;
         }
         duringRead?.set(row.id, row);
         save(old => ({ key, rows: merge(old?.key === key ? old.rows : EMPTY, [row], open), failed: old?.key === key && old.failed }));
