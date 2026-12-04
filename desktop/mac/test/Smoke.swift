@@ -415,21 +415,25 @@ import WebKit
         try await wait("the Mac conversation Find field") {
             try await session.evaluateJavaScript("document.activeElement?.dataset.testid === 'find-input'") as? Bool == true
         }
-        _ = try await session.evaluateJavaScript("""
-          const field = document.activeElement;
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'Station verdict.');
-          field.dispatchEvent(new Event('input', {bubbles:true}));
-          """)
-        try await wait("the highlighted verdict within the native output's visible lines") {
-            try await session.evaluateJavaScript("""
-              Array.from(CSS.highlights.get('keel-find-now') ?? []).some(range => {
-                const output = range.startContainer.parentElement?.closest('[data-testid=code-output]');
-                if (!output || range.toString() !== 'Station verdict.') return false;
-                const hit = range.getBoundingClientRect(), box = output.getBoundingClientRect(), pane = output.closest('.k-reading').getBoundingClientRect();
-                return hit.height > 0 && hit.top >= Math.max(box.top, pane.top) && hit.bottom <= Math.min(box.bottom, pane.bottom);
-              })
-              """) as? Bool == true
+        func findVisible(_ words: String, in block: String) async throws {
+            _ = try await session.callAsyncJavaScript("""
+              const field = document.activeElement;
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, words);
+              field.dispatchEvent(new Event('input', {bubbles:true}));
+              """, arguments: ["words": words], in: nil, contentWorld: .page)
+            try await wait("the highlighted \(words) within the native \(block)'s visible lines") {
+                try await session.callAsyncJavaScript("""
+                  return Array.from(CSS.highlights.get('keel-find-now') ?? []).some(range => {
+                    const pre = range.startContainer.parentElement?.closest('pre');
+                    if (pre?.dataset.testid !== block || range.toString() !== words) return false;
+                    const hit = range.getBoundingClientRect(), box = pre.getBoundingClientRect(), pane = pre.closest('.k-reading').getBoundingClientRect();
+                    return hit.height > 0 && hit.top >= Math.max(box.top, pane.top) && hit.bottom <= Math.min(box.bottom, pane.bottom);
+                  });
+                  """, arguments: ["block": block, "words": words], in: nil, contentWorld: .page) as? Bool == true
+            }
         }
+        try await findVisible("Station verdict.", in: "code-output")
+        try await findVisible("Progress only.", in: "code-source")
         _ = try await session.evaluateJavaScript("document.querySelector('[data-testid=find-close]').click()")
     }
     _ = try await session.callAsyncJavaScript("""

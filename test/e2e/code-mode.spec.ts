@@ -1814,6 +1814,61 @@ test("Find reveals and highlights a match in a folded Code Mode result", async (
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
+test("Find visits each occurrence in the program source and return value", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "uses a known repeated identifier in a program and its report");
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", title: "Archive survey" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    const code = [
+      "const archiveGauge = [",
+      ...Array.from({ length: 52 }, (_, i) => `  "Station ${i + 1} checked.",`),
+      "];",
+      'return archiveGauge.join("\\n") + "\\n" + ["archive", "Gauge"].join("");',
+    ].join("\n");
+    // JSON escapes the identifier in the scripted prompt. The executed source
+    // has it literally, and the report returns it past the assistant's excerpt.
+    const calls = JSON.stringify([{ name: "run_code", input: { code } }]).replaceAll("archiveGauge", "\\u0061rchiveGauge");
+    await request.post(`${base}/messages`, { data: { text: ask("Report the archived station readings.", `script:calls ${calls}`) } });
+    await page.goto(`/s/${session.id}`);
+    await endsAre(page, 1);
+    await page.reload();
+    const program = page.locator('[data-tool="run_code"]');
+    await expect(program.getByRole("button").first()).toHaveAttribute("aria-expanded", "false");
+    await page.getByTestId("composer").focus();
+    await page.keyboard.press("ControlOrMeta+f");
+    const find = page.getByTestId("find-input"), count = page.getByTestId("find-count");
+    const location = () => program.evaluate(el => {
+      const range = [...(CSS.highlights.get("keel-find-now") ?? [])].find(r => el.contains(r.startContainer));
+      if (!(range instanceof Range)) return null;
+      const box = range.startContainer.parentElement?.closest("pre"), pane = el.closest(".k-reading");
+      if (!box || !pane) return { block: "card", text: range.toString() };
+      const hit = range.getBoundingClientRect(), inner = box.getBoundingClientRect(), outer = pane.getBoundingClientRect();
+      return { block: box.dataset.testid, text: range.toString(), offset: range.startOffset,
+        visible: hit.top >= Math.max(inner.top, outer.top) - 1 && hit.bottom <= Math.min(inner.bottom, outer.bottom) + 1 };
+    });
+    await find.fill("archiveGauge");
+    await expect(count).toHaveText("1 of 3");
+    await expect.poll(location).toMatchObject({ block: "code-source", offset: code.indexOf("archiveGauge"), visible: true });
+    await find.press("ControlOrMeta+g");
+    await expect(count).toHaveText("2 of 3");
+    await expect.poll(location).toMatchObject({ block: "code-source", offset: code.lastIndexOf("archiveGauge"), visible: true });
+    await find.press("Enter");
+    await expect(count).toHaveText("3 of 3");
+    await expect.poll(location).toMatchObject({ block: "code-output", text: "archiveGauge", visible: true });
+    await find.press("Shift+Enter");
+    await expect(count).toHaveText("2 of 3");
+    await expect.poll(location).toMatchObject({ block: "code-source", offset: code.lastIndexOf("archiveGauge"), visible: true });
+    await shoot(page, "find-program-identifier");
+    await find.fill("const archiveGauge");
+    await expect(count).toHaveText("1 of 1");
+    await expect.poll(location).toMatchObject({ block: "code-source", text: "const archiveGauge", visible: true });
+    await expect(find).toBeFocused();
+    await find.press("Escape");
+    await expect(find).toHaveCount(0);
+  } finally { await request.delete(base); }
+});
+
 test("Find opens the matching Code Mode result only in the session being searched", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses two scripted sessions with the same tool call id");
   const workspace = mkdtempSync(info.outputPath() + "-beside-");

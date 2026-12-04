@@ -82,8 +82,7 @@ function rangeAt(t: ReturnType<typeof textOf>, from: number, to: number): Range 
 function ranges(els: Element[], needle: string, most = Infinity): Range[] {
   const t = textOf(els);
   const out: Range[] = [];
-  for (const [a, b] of rangesOf(t.text, needle)) {
-    if (out.length >= most) break;
+  for (const [a, b] of rangesOf(t.text, needle, most)) {
     const r = rangeAt(t, a, b);
     if (r) out.push(r);
   }
@@ -99,7 +98,14 @@ function placeEls(c: HTMLElement, p: Place): HTMLElement[] | null {
   if (p.call) {
     const card = [...c.querySelectorAll<HTMLElement>(`[data-call="${CSS.escape(p.call)}"]`)].find((x) => drawn(x) && !x.closest('[data-testid="step-peek"]'));
     // (A card that does not fold, a question's, is open as it is.)
-    return card && !card.hasAttribute("data-closed") ? [card] : null;
+    if (!card || card.hasAttribute("data-closed")) return null;
+    // Find counts a program's source and its return. The title repeats a source
+    // line, and nested calls and navigation labels are not part of either text.
+    if (card.dataset.kind === "code") {
+      const text = [...card.querySelectorAll<HTMLElement>('[data-testid="code-source"], [data-testid="code-output"]')];
+      return text.length ? text : null;
+    }
+    return [card];
   }
   const els = [...c.querySelectorAll<HTMLElement>(`[data-event-id="${q}"], [data-events~="${q}"] [data-testid="assistant-text"]`)].filter(drawn);
   return els.length ? els : null;
@@ -184,8 +190,11 @@ export function FindBar({ sessionId, events, head, before, after, whole, content
     const c = content.current;
     const els = c && getUI().focusEvent === null && getUI().focusCall?.session !== sessionId ? placeEls(c, p) : null;
     if (!els) return undefined;
-    const found = ranges(els, needle);
-    const r = found[Math.min(p.k, found.length - 1)] ?? null;
+    const t = textOf(els);
+    // Build a DOM Range only for the selected occurrence. If the rendered
+    // text contains fewer matches than the stored text, keep the last one.
+    const offsets = rangesOf(t.text, needle, p.k + 1).at(-1);
+    const r = offsets ? rangeAt(t, ...offsets) : null;
     mark(NOW, r ? [r] : []);
     return r ?? els[0]!.ownerDocument.createRange();
   };
@@ -244,8 +253,14 @@ export function FindBar({ sessionId, events, head, before, after, whole, content
 
   // A new text: the first place at or under the top of the view that the page holds, else the last one above it.
   useEffect(() => {
-    if (!needle || !list.length) { setCur(null); return; }
-    if (cur && placeAgain(list, cur) >= 0 && list[placeAgain(list, cur)]!.key === cur.key) return;
+    if (!needle || !list.length) { reach.current++; setCur(null); return; }
+    const same = cur ? list[placeAgain(list, cur)] : undefined;
+    if (same && same.key === cur?.key) {
+      // A changed query can still match this call, on a different line of it.
+      setCur(same);
+      go(same);
+      return;
+    }
     const c = content.current;
     const top = c?.closest(".k-reading")?.getBoundingClientRect().top ?? 0;
     // (Where a place stands: its row, drawn or held as a light box; a row not on the page yet is above the view.)

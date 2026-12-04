@@ -33,17 +33,17 @@ export function foldMap(s: string): { text: string; at: number[] } {
 }
 
 // Where the needle (folded) stands in a text: ranges of the text, one after the other.
-export function rangesOf(s: string, needle: string): [number, number][] {
-  if (!needle) return [];
+export function rangesOf(s: string, needle: string, limit = Infinity): [number, number][] {
+  if (!needle || limit <= 0) return [];
   const out: [number, number][] = [];
   // (Plain ASCII folds to itself, letter for letter: no map to make.)
-  if (/^[\x00-\x7f]*$/.test(s)) {
-    const t = s.toLowerCase();
-    for (let k = t.indexOf(needle); k >= 0; k = t.indexOf(needle, k + needle.length)) out.push([k, k + needle.length]);
-    return out;
+  const map = /^[\x00-\x7f]*$/.test(s) ? null : foldMap(s);
+  const text = map?.text ?? s.toLowerCase();
+  for (let start = text.indexOf(needle); start >= 0; start = text.indexOf(needle, start + needle.length)) {
+    const end = start + needle.length;
+    out.push(map ? [map.at[start]!, map.at[end]!] : [start, end]);
+    if (out.length >= limit) break;
   }
-  const m = foldMap(s);
-  for (let k = m.text.indexOf(needle); k >= 0; k = m.text.indexOf(needle, k + needle.length)) out.push([m.at[k]!, m.at[k + needle.length]!]);
   return out;
 }
 
