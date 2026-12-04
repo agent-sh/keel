@@ -62,7 +62,7 @@ async function syncDir(dir: string) {
   try { const file = await open(dir, "r"); try { await file.sync(); } finally { await file.close(); } } catch {}
 }
 
-type Held = { manifest: UiManifest; dir: string; page: (req: Request) => Response; files: Map<string, (req: Request) => Response> };
+type Held = { manifest: UiManifest; dir: string; page: ReturnType<typeof fileRoute>; files: Map<string, ReturnType<typeof fileRoute>> };
 type Pointer = { current?: number; previous?: number };
 const keptPaths = (p: Pointer) => new Set(["current.json", ...[p.current, p.previous].filter(Boolean).map(String)]);
 
@@ -114,7 +114,7 @@ export class UiBundles {
 
   private hold(manifest: UiManifest, v: number, read: (name: string) => Buffer): Held {
     const dir = join(this.root, String(v));
-    const files = new Map<string, (req: Request) => Response>();
+    const files = new Map<string, ReturnType<typeof fileRoute>>();
     for (const f of manifest.files) if (f !== "index.html") files.set(f, fileRoute(read(f), Bun.file(join(dir, f)).type, `${v}-${f}`, undefined, this.onError));
     const html = stamp(read("index.html").toString("utf8"), String(v));
     const page = fileRoute(new TextEncoder().encode(html), "text/html;charset=utf-8", `${v}`, "no-cache", this.onError);

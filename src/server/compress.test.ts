@@ -72,7 +72,7 @@ test("a request that accepts no coding the daemon has gets the answer unread", a
   }
 });
 
-test("a built bundle is served precompressed, with per-coding ETags and 304s", async () => {
+test("a built bundle encodes on demand, with per-coding ETags and 304s", async () => {
   const dir = mkdtempSync(join(tmpdir(), "keel-compress-"));
   const js = "export const a = 1;\n".repeat(MIN_BYTES);
   writeFileSync(join(dir, "index.html"), "<!doctype html><script src=/chunk-a.js></script>");
@@ -81,17 +81,25 @@ test("a built bundle is served precompressed, with per-coding ETags and 304s", a
   const routes = bundleRoutes({ index: join(dir, "index.html"), files: [file("index.html", "text/html"), file("chunk-a.js", "text/javascript")] }, ["/", "/s/:id"], (e) => { throw e; })!;
   expect(Object.keys(routes).sort()).toEqual(["/", "/chunk-a.js", "/s/:id"]);
 
-  const r = routes["/chunk-a.js"]!(req("gzip, deflate"));
+  const r = await routes["/chunk-a.js"]!(req("gzip, deflate"));
   expect(r.headers.get("content-encoding")).toBe("gzip");
   expect(r.headers.get("vary")).toBe("Accept-Encoding");
   expect(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await r.arrayBuffer())))).toBe(js);
-  expect(routes["/chunk-a.js"]!(req("gzip", { "if-none-match": r.headers.get("etag")! })).status).toBe(304);
-  expect(routes["/chunk-a.js"]!(req(null)).headers.get("content-encoding")).toBeNull();
+  expect((await routes["/chunk-a.js"]!(req("gzip", { "if-none-match": r.headers.get("etag")! }))).status).toBe(304);
+  expect((await routes["/chunk-a.js"]!(req(null))).headers.get("content-encoding")).toBeNull();
+  const brotli = await Promise.all(Array.from({ length: 8 }, () => routes["/chunk-a.js"]!(req("br, identity;q=0"))));
+  for (const res of brotli) {
+    expect(res.headers.get("content-encoding")).toBe("br");
+    expect(brotliDecompressSync(await res.bytes()).toString()).toBe(js);
+  }
+  const brTag = brotli[0]!.headers.get("etag")!;
+  expect(brTag).not.toBe(r.headers.get("etag"));
+  expect((await routes["/chunk-a.js"]!(req("br", { "if-none-match": `W/${brTag}` }))).status).toBe(304);
   // The hashed file is cached for good, the page is asked again each load.
   expect(r.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
-  expect(routes["/"]!(req("gzip")).headers.get("cache-control")).toBe("no-cache");
+  expect((await routes["/"]!(req("gzip"))).headers.get("cache-control")).toBe("no-cache");
   // The tiny page is served as it is.
-  expect(await routes["/s/:id"]!(req("gzip")).text()).toContain("<!doctype html>");
+  expect(await (await routes["/s/:id"]!(req("gzip"))).text()).toContain("<!doctype html>");
 
   // The binary's page names where each file is served (scripts/build.ts embeds them under other names).
   const named = bundleRoutes({ index: join(dir, "index.html"), files: [file("index.html", "text/html"), { ...file("chunk-a.js", "text/javascript"), route: "/_ui/chunk-a.js" }] } as any, ["/"], (e) => { throw e; })!;

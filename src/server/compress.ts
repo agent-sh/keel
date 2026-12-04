@@ -1,12 +1,10 @@
-// HTTP compression for the built daemon: the UI's bundles are compressed once
-// and kept, JSON answers above a size threshold are compressed per request.
+// UI asset encodings are made on first request and kept with the bundle.
+// JSON answers above a size threshold are compressed per request.
 // Streams (SSE), WebSocket frames and already encoded bodies pass untouched.
 //
 // Measured on a 1.37 MB session GET (200 rounds of tool reads): zstd 3 gives
 // 24% of the bytes in 3 ms, brotli 4 24% in 9 ms, gzip 4 26% in 15 ms, so a
-// request gets the cheapest codec it accepts. Bundles take brotli 11 (29% of
-// the main chunk, about 1 s of background work for all of them, once) and
-// gzip 9 for the clients that send only gzip (browsers over plain http).
+// request gets the cheapest codec it accepts.
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { brotliCompress, brotliCompressSync, constants, gzip, zstdCompress } from "node:zlib";
@@ -19,7 +17,7 @@ export const MIN_BYTES = 1024;
 
 // The first of `offered` (in server preference) that the Accept-Encoding header
 // allows. `q=0` refuses a coding; `*` stands for every coding not named.
-export function pick(accept: string | null, offered: readonly Enc[]): Enc | null {
+export function pick<T extends Enc>(accept: string | null, offered: readonly T[]): T | null {
   if (!accept) return null;
   const q = new Map<string, number>();
   for (const part of accept.toLowerCase().split(",")) {
@@ -86,56 +84,59 @@ export async function compressJson(req: Request, res: Response): Promise<Respons
 // Types worth compressing; images and fonts come compressed already.
 const TEXT = /^(text\/|application\/(javascript|json|manifest\+json|wasm)|image\/svg\+xml)/;
 
-type Asset = { type: string; etag: string; cache: string; raw: Uint8Array<ArrayBuffer>; gzip?: Uint8Array<ArrayBuffer>; br?: Uint8Array<ArrayBuffer> };
-
 // Every output file but the page is named by its content hash (/_ui/index-<hash>.js,
 // /_ui/index-<hash>.css, at the address scripts/build.ts gives each file of the binary's
 // page): it never changes under its name. The page is asked again each load (its etag
 // makes that a 304), so a new build is picked up at once.
 const IMMUTABLE = "public, max-age=31536000, immutable";
 const PAGE = "no-cache";
+const STATIC_LEVEL = { br: 5, gzip: 6 } as const;
 
-function assetHandler(a: Asset) {
-  return (req: Request) => {
-    const e = a.gzip ? pick(req.headers.get("accept-encoding"), a.br ? ["br", "gzip"] : ["gzip"]) : null;
-    const etag = `"${a.etag}${e ? `-${e}` : ""}"`;
-    const headers: Record<string, string> = { "content-type": a.type, etag, "cache-control": a.cache };
-    if (a.gzip) headers.vary = "Accept-Encoding";
-    const inm = req.headers.get("if-none-match");
-    if (inm && inm.split(",").some((t) => t.trim().replace(/^W\//, "") === etag)) return new Response(null, { status: 304, headers });
-    if (e) headers["content-encoding"] = e;
-    return new Response(e === "br" ? a.br! : e === "gzip" ? a.gzip! : a.raw, { headers });
-  };
-}
-
-// Routes serving a bundle built ahead of time (the compiled binary): the HTML at
-// each of `pages`, every output file at its path under the bundle's root. Gzip
-// is made at once (tens of ms for all files); brotli runs in the background and
-// is served once ready (a failure is reported and gzip stays). `undefined` when the bundle was not built ahead (the dev
-// server bundles on request, with HMR, and serves the files itself).
-// One file served from memory: gzip made at once, brotli in the background (a
-// failure is reported and gzip stays). `src` is a path or the bytes themselves.
-export function fileRoute(src: string | Uint8Array, type: string, etag: string, cache = IMMUTABLE, onError: (e: Error) => void = () => {}) {
+// Concurrent requests share the encoder's result. Unopened pages and old bundles
+// consume no encoder time or workspace when the daemon starts.
+export function fileRoute(src: string | Uint8Array, type: string, tag: string, cache = IMMUTABLE, onError: (e: Error) => void = () => {}) {
   const raw = typeof src === "string" ? new Uint8Array(readFileSync(src)) : new Uint8Array(src);
-  const a: Asset = { type, etag, cache, raw };
-  if (TEXT.test(type) && raw.length >= MIN_BYTES) {
-    a.gzip = Bun.gzipSync(raw, { level: 9 });
-    brotliCompress(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }, (err, out) => {
-      if (err) onError(err);
-      else a.br = new Uint8Array(out);
+  const compressible = TEXT.test(type) && raw.length >= MIN_BYTES;
+  const encodings: Partial<Record<"br" | "gzip", Promise<Buffer<ArrayBuffer> | null>>> = {};
+  function encoded(e: "br" | "gzip") {
+    return encodings[e] ??= new Promise((resolve) => {
+      const done = (error: Error | null, bytes: Buffer<ArrayBuffer>) => {
+        if (error) onError(error);
+        resolve(error ? null : bytes);
+      };
+      if (e === "br") brotliCompress(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: STATIC_LEVEL.br, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }, done);
+      else gzip(raw, { level: STATIC_LEVEL.gzip }, done);
     });
   }
-  return assetHandler(a);
+  return async (req: Request) => {
+    const accept = req.headers.get("accept-encoding");
+    const matches = req.headers.get("if-none-match")?.split(",").map((t) => t.trim().replace(/^W\//, ""));
+    const headers = new Headers({ "content-type": type, "cache-control": cache });
+    if (compressible) headers.set("vary", "Accept-Encoding");
+    let coding = compressible ? pick(accept, ["br", "gzip"]) : null;
+    for (;;) {
+      const etag = `"${tag}${coding ? `-${coding}${STATIC_LEVEL[coding]}` : ""}"`;
+      headers.set("etag", etag);
+      if (matches?.includes(etag)) return new Response(null, { status: 304, headers });
+      if (!coding) return new Response(raw, { headers });
+      const bytes = await encoded(coding);
+      if (bytes) {
+        headers.set("content-encoding", coding);
+        return new Response(bytes, { headers });
+      }
+      coding = coding === "br" ? pick(accept, ["gzip"]) : null;
+    }
+  };
 }
 
 // Routes serving a bundle built ahead of time (the compiled binary): the HTML at
 // each of `pages` (with `stampPage` applied), every output file at its path under the bundle's root.
 // `undefined` when the bundle was not built ahead (the dev
 // server bundles on request, with HMR, and serves the files itself).
-export function bundleRoutes(bundle: Bun.HTMLBundle, pages: string[], onError: (e: Error) => void, stampPage: (html: string) => string = (h) => h): Record<string, (req: Request) => Response> | undefined {
+export function bundleRoutes(bundle: Bun.HTMLBundle, pages: string[], onError: (e: Error) => void, stampPage: (html: string) => string = (h) => h): Record<string, ReturnType<typeof fileRoute>> | undefined {
   if (!bundle.files?.length) return undefined;
   const root = dirname(bundle.index);
-  const routes: Record<string, (req: Request) => Response> = {};
+  const routes: Record<string, ReturnType<typeof fileRoute>> = {};
   for (const f of bundle.files) {
     if (f.path === bundle.index) continue;
     // The binary's page names the address of each file (scripts/build.ts); Bun's own bundle serves it at its path.

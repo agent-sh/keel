@@ -21,8 +21,8 @@ const bundle = (version: number, title: string, extra: Record<string, string> = 
 // What a browser gets: the page, and the chunk of the bundle served (named by its build, as real chunks are).
 const served = async (ui: UiBundles) => {
   const routes = ui.routes(["/"], { "/": () => new Response("<title>embedded</title>") });
-  const page = await (routes["/"](new Request("http://x/")) as Response).text();
-  const chunk = routes[`${UI_PREFIX}*`](new Request(`http://x${UI_PREFIX}chunk-${ui.active.version}.js`)) as Response;
+  const page = await (await routes["/"](new Request("http://x/")) as Response).text();
+  const chunk = await routes[`${UI_PREFIX}*`](new Request(`http://x${UI_PREFIX}chunk-${ui.active.version}.js`)) as Response;
   return { title: /<title>(.*?)<\/title>/.exec(page)?.[1], chunk: chunk.status === 200 ? await chunk.text() : chunk.status };
 };
 const kept = (ui: UiBundles) => { const s = ui.status(); return [s.active.version, s.current?.version, s.previous?.version]; };
