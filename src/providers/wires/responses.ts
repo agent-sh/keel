@@ -82,9 +82,9 @@ export const FUNCTION_NAME = /^[a-zA-Z0-9_-]{1,128}$/;
 // Freeform tools (a grammar, raw text in and out: apply_patch, exec) go as
 // OpenAI custom tools, as Codex sends them; xAI gets the JSON form.
 type ResponseTool = ProviderRequest["tools"][number];
-const grammarOf = (t: ResponseTool, dialect: ResponsesDialect) => dialect === "xai" ? undefined : t.freeform;
+const takesGrammar = (dialect: ResponsesDialect) => dialect !== "xai";
 const customOf = (req: ProviderRequest, dialect: ResponsesDialect) =>
-  new Set(req.tools.filter((t) => grammarOf(t, dialect)).map((t) => t.name));
+  new Set(takesGrammar(dialect) ? req.tools.filter((t) => t.freeform).map((t) => t.name) : []);
 const rawInput = (input: unknown) => (typeof input === "string" ? input : typeof (input as any)?.input === "string" ? (input as any).input : undefined);
 
 // Deferred tools (src/tools/defer.ts): the request declares the client
@@ -120,16 +120,34 @@ export function responsesLoadedFunction(t: ResponseTool) {
 // The definition carried in the request's top-level tools array. The context estimate sizes this same object.
 export function responsesToolDefinition(t: ResponseTool, dialect: ResponsesDialect) {
   if (t.search) return { type: "tool_search", execution: "client", description: t.description, parameters: t.input_schema };
-  const grammar = grammarOf(t, dialect);
+  const grammar = takesGrammar(dialect) && t.freeform;
   if (grammar) return { type: "custom", name: t.name, description: t.description, format: { type: "grammar", syntax: grammar.syntax, definition: grammar.definition } };
   return { type: "function", name: wireName(dialect, t.name), description: t.description, parameters: dialect === "xai" ? xaiSchema(t.input_schema) : t.input_schema, strict: false };
 }
 
-function loaded(req: ProviderRequest, names: string[]): any[] {
+// A first lookup scans the catalog. Replaying more calls builds the index once, keeping the
+// first declaration of each name, as find() does. Fresh requests need no index.
+function toolLookup(tools: ResponseTool[], deferredOnly = false) {
+  let searched = false;
+  let index: Map<string, ResponseTool> | undefined;
+  return (name: string) => {
+    if (!searched) {
+      searched = true;
+      return tools.find((t) => t.name === name && (!deferredOnly || t.defer));
+    }
+    if (!index) {
+      index = new Map();
+      for (const t of tools) if ((!deferredOnly || t.defer) && !index.has(t.name)) index.set(t.name, t);
+    }
+    return index.get(name);
+  };
+}
+
+function loaded(findDeferred: (name: string) => ResponseTool | undefined, names: string[]): any[] {
   const out: any[] = [];
   const spaces = new Map<string, any>();
   for (const n of names) {
-    const t = req.tools.find((x) => x.name === n && x.defer);
+    const t = findDeferred(n);
     if (!t) continue;
     const namespace = namespaceOf(t);
     const fn = responsesLoadedFunction(t);
@@ -146,6 +164,8 @@ export function responsesBody(req: ProviderRequest, ctx: WireCtx, dialect: Respo
   const custom = customOf(req, dialect);
   const customCalls = new Set<string>();
   const search = searchOf(req);
+  const findTool = toolLookup(req.tools);
+  const findDeferred = toolLookup(req.tools, true);
   const searches = new Set<string>();
   for (const m of project(req.messages, { ...ctx, rules: ctx.rules ?? RESPONSES_RULES, toolRefs: !!search })) {
     let texts: any[] = [];
@@ -169,16 +189,17 @@ export function responsesBody(req: ProviderRequest, ctx: WireCtx, dialect: Respo
       } else if (b.type === "tool_use") {
         flush();
         const raw = custom.has(b.name) ? rawInput(b.input) : undefined;
-        const t = req.tools.find((x) => x.name === b.name);
-        const namespace = t && namespaceOf(t);
         if (search && b.name === search.name) { searches.add(b.id); input.push({ type: "tool_search_call", call_id: b.id, execution: "client", status: "completed", arguments: b.input ?? {} }); }
         else if (raw !== undefined) { customCalls.add(b.id); input.push({ type: "custom_tool_call", call_id: b.id, name: b.name, input: raw }); }
-        else if (search && namespace) input.push({ type: "function_call", call_id: b.id, namespace, name: memberOf(b.name, namespace), arguments: JSON.stringify(b.input ?? {}) });
-        else input.push({ type: "function_call", call_id: b.id, name: wireName(dialect, b.name), arguments: JSON.stringify(b.input ?? {}) });
+        else {
+          const t = search && findTool(b.name);
+          const namespace = t && namespaceOf(t);
+          input.push({ type: "function_call", call_id: b.id, ...(namespace && { namespace }), name: namespace ? memberOf(b.name, namespace) : wireName(dialect, b.name), arguments: JSON.stringify(b.input ?? {}) });
+        }
       } else if (b.type === "tool_result" && searches.has(b.tool_use_id)) {
         flush();
         const names = typeof b.content === "string" ? [] : b.content.flatMap((c) => (c.type === "tool_reference" ? [c.tool_name] : []));
-        input.push({ type: "tool_search_output", call_id: b.tool_use_id, execution: "client", status: "completed", tools: loaded(req, names) });
+        input.push({ type: "tool_search_output", call_id: b.tool_use_id, execution: "client", status: "completed", tools: loaded(findDeferred, names) });
       } else if (b.type === "tool_result") {
         flush();
         const output = typeof b.content === "string"
