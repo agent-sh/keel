@@ -1,4 +1,5 @@
 import { gptShellBody } from "./tool-line.ts";
+import type { CodeCall } from "../tools/codemode.ts";
 
 // The line of a failed command's output a reader looks for first: where the
 // error is said. A line that says it outright comes first, wherever it is
@@ -38,4 +39,11 @@ export function foldedShellOutput(text: string): string | undefined {
   const preview = text.slice(0, text.length - body.length) + preferredFailureLine(body, true);
   // Keep short results and single long lines in place when a second read would save little.
   return preview.length <= PREVIEW_LIMIT && text.length - preview.length >= PREVIEW_LIMIT ? preview : undefined;
+}
+
+// Keep the command, exit status and reason on the live card. The disclosure
+// reads the recorded result with this call's session, parent and id.
+export function shellPreview(call: CodeCall) {
+  const { process_preview, ...recorded } = call;
+  if (process_preview && call.result) return { ...recorded, result: { ...call.result, content: process_preview }, output_deferred: true };
 }

@@ -80,6 +80,8 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
       store.db.query("INSERT INTO code_calls (id, session_id, parent, seq, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data")
         .run(c.id, sessionId, c.parent, c.seq, JSON.stringify(row));
     } catch (e) {
+      // A page cannot fetch a result that failed to save. Keep its live copy whole.
+      delete row.process_preview;
       deps.errors.capture("server", e, { at: "code_calls", session: sessionId });
     }
     bus.emit({ t: "feature", name: "code_call", session_id: sessionId, data: row });

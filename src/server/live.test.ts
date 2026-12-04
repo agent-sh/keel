@@ -78,7 +78,7 @@ test("a resume names what a socket hears, a sub adds to it and an unsub takes aw
   // Before it says anything: what every socket hears, and every row.
   expect(on()).toEqual(["all", "rows"]);
   say({ op: "resume", cursors: { [a.id]: 0 }, only: true, watch: ["m1--far"], feeds: ["activity", "no-such-feed"] });
-  expect(on()).toEqual(["all", "f:activity", "rows:list", `s:${a.id}`, "s:m1--far"].sort());
+  expect(on()).toEqual(["all", "f:activity", "rows:list", `s:${a.id}`, "s:m1--far", `code:full:${a.id}`, "code:full:m1--far"].sort());
   expect(sent.at(-1)).toEqual({ t: "replayed", cursors: { [a.id]: 0 } });
   // A session opened later: its events after the snapshot's seq, its row, and no `replayed`.
   say({ op: "sub", cursors: { [b.id]: 1 } });
@@ -87,10 +87,10 @@ test("a resume names what a socket hears, a sub adds to it and an unsub takes aw
   expect(sent.some((f) => f.t === "replayed")).toBe(false);
   expect(topics.has(`s:${b.id}`)).toBe(true);
   say({ op: "unsub", watch: [a.id, "m1--far"], feeds: ["activity"] });
-  expect(on()).toEqual(["all", "rows:list", `s:${b.id}`].sort());
+  expect(on()).toEqual(["all", "rows:list", `s:${b.id}`, `code:full:${b.id}`].sort());
   // A second resume says the whole again: what it leaves out is no longer heard.
-  say({ op: "resume", cursors: { [a.id]: 0 }, only: true });
-  expect(on()).toEqual(["all", "rows:list", `s:${a.id}`].sort());
+  say({ op: "resume", cursors: { [a.id]: 0 }, only: true, code_output: "preview" });
+  expect(on()).toEqual(["all", "rows:list", `s:${a.id}`, `code:preview:${a.id}`].sort());
 });
 
 // A client that does not say `only`: the form the API's page documents, and what a tab of an

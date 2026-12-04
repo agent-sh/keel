@@ -14,9 +14,10 @@
 import type { Bus } from "../core/bus.ts";
 import type { Store } from "../core/store.ts";
 import type { ClientFrame, DraftBlocks, Frame, SocketFrame } from "../core/types.ts";
+import { shellPreview } from "../core/error-line.ts";
 import { allPendingQuestions } from "../tools/interact.ts";
 import { keepLook } from "./routes/looks.ts";
-import { ALL, EVERY, feedNames, feedTopic, isScoped, LIST_ROWS, named, route, ROWS, RowGate, sessionTopic } from "./scope.ts";
+import { ALL, codeLogTopic, EVERY, feedNames, feedTopic, isScoped, LIST_ROWS, named, route, ROWS, RowGate, sessionTopic } from "./scope.ts";
 
 export class Live {
   // The reply each running turn has streamed since its last stored step.
@@ -27,9 +28,23 @@ export class Live {
   // The page version served now (a page that loaded another reloads).
   ui?: () => string;
 
-  constructor(private store: Store, private bus: Bus, private publish: (topic: string, data: string) => void) {
+  private previewSockets = new WeakSet<Bun.ServerWebSocket<unknown>>();
+
+  constructor(private store: Store, private bus: Bus, private publish: (topic: string, data: string) => void, private subscribed: (topic: string) => boolean = () => true) {
     bus.on((f) => {
       this.track(f);
+      if (f.t === "feature" && f.name === "code_call" && f.session_id && f.data?.process_preview && f.data.result) {
+        const preview = codeLogTopic(f.session_id, true);
+        if (this.subscribed(preview)) this.publish(preview, JSON.stringify({ ...f, data: shellPreview(f.data) }));
+        // Serialize the full log only if a client requested it.
+        const full = codeLogTopic(f.session_id, false);
+        if (this.subscribed(full) || this.subscribed(EVERY)) {
+          const data = JSON.stringify(f);
+          this.publish(full, data);
+          this.publish(EVERY, data);
+        }
+        return;
+      }
       const to = route(f);
       const data = JSON.stringify(f);
       for (const topic of to.topics) this.publish(topic, data);
@@ -78,7 +93,10 @@ export class Live {
     if (m.op === "ping") return void send(ws, { t: "pong", nonce: m.nonce });
     if (m.op === "look") return void keepLook(m.look);
     if (m.op === "unsub") {
-      for (const id of named(m.watch)) ws.unsubscribe(sessionTopic(id));
+      for (const id of named(m.watch)) {
+        ws.unsubscribe(sessionTopic(id));
+        ws.unsubscribe(codeLogTopic(id, this.previewSockets.has(ws)));
+      }
       for (const name of feedNames(m.feeds)) ws.unsubscribe(feedTopic(name));
       return;
     }
@@ -91,17 +109,23 @@ export class Live {
     const every = m.op === "resume" ? !m.only : (ws.subscriptions ?? []).includes(EVERY);
     if (m.op === "resume") {
       for (const topic of [...(ws.subscriptions ?? [])]) if (isScoped(topic)) ws.unsubscribe(topic);
+      if (!every && m.code_output === "preview") this.previewSockets.add(ws);
+      else this.previewSockets.delete(ws);
       ws.subscribe(every ? EVERY : LIST_ROWS);
       if (every) ws.subscribe(ROWS);
     }
+    const subscribeSession = (id: string) => {
+      ws.subscribe(sessionTopic(id));
+      ws.subscribe(codeLogTopic(id, this.previewSockets.has(ws)));
+    };
     const cursors: Record<string, number> = {};
     for (const [id, seq] of Object.entries(m.cursors ?? {})) {
       if (!this.store.session(id)) continue;
       cursors[id] = this.replay(ws, id, Number(seq) || 0);
-      if (!every) ws.subscribe(sessionTopic(id));
+      if (!every) subscribeSession(id);
     }
     if (!every) {
-      for (const id of named(m.watch)) ws.subscribe(sessionTopic(id));
+      for (const id of named(m.watch)) subscribeSession(id);
       for (const name of feedNames(m.feeds)) ws.subscribe(feedTopic(name));
     }
     if (m.op === "resume") send(ws, { t: "replayed", cursors });

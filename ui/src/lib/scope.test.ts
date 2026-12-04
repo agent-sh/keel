@@ -73,7 +73,7 @@ test("a new socket is told what the page showed before, and a session whose snap
   expect(p.sent).toEqual([]);
   p.socket.open = true;
   // The store names the sessions it holds; the far one this daemon cannot catch up is heard from now on.
-  expect(p.scope.resume({ a: 12 }, p.send)).toEqual({ op: "resume", cursors: { a: 12 }, only: true, watch: ["m1--far"] });
+  expect(p.scope.resume({ a: 12 }, p.send)).toEqual({ op: "resume", cursors: { a: 12 }, only: true, code_output: "preview", watch: ["m1--far"] });
   expect(p.scope.hears()).toEqual(["a", "m1--far"]);
   p.held.set("b", 3);
   p.scope.loaded("b");
@@ -81,7 +81,7 @@ test("a new socket is told what the page showed before, and a session whose snap
   // The socket drops and a new one opens: the same again, with the feeds.
   p.scope.feed("activity");
   p.sent.length = 0;
-  expect(p.scope.resume({ a: 20, b: 9 }, p.send)).toEqual({ op: "resume", cursors: { a: 20, b: 9 }, only: true, watch: ["m1--far"], feeds: ["activity"] });
+  expect(p.scope.resume({ a: 20, b: 9 }, p.send)).toEqual({ op: "resume", cursors: { a: 20, b: 9 }, only: true, code_output: "preview", watch: ["m1--far"], feeds: ["activity"] });
   p.scope.loaded("a");
   p.scope.loaded("b");
   expect(p.sent).toEqual([]);

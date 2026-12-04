@@ -49,10 +49,13 @@ function LoadShellResponse({ sessionId, call, receive }: { sessionId: string; ca
   return pending;
 }
 
-function FoldedShell({ call, sessionId, cwd }: { call: CodeCall; sessionId: string; cwd?: string }) {
-  const [result, receive] = useState<ToolResultBlock>();
-  return <ToolCall use={{ type: "tool_use", id: call.id, name: call.tool, input: call.input }} result={result ?? call.result}
-    pendingOutput={result ? undefined : <LoadShellResponse sessionId={sessionId} call={call} receive={receive} />} sessionId={sessionId} cwd={cwd} peek auto />;
+function NestedCall({ call, result, deferred, sessionId, cwd, peek, backgroundRunning }: {
+  call: CodeCall; result?: ToolResultBlock; deferred?: boolean; sessionId?: string; cwd?: string; peek: boolean; backgroundRunning: boolean;
+}) {
+  const [loaded, receive] = useState<ToolResultBlock>();
+  return <ToolCall use={{ type: "tool_use", id: call.id, name: call.tool, input: call.input }} result={deferred && loaded ? loaded : result}
+    pendingOutput={deferred && !loaded && sessionId ? <LoadShellResponse sessionId={sessionId} call={call} receive={receive} /> : undefined}
+    sessionId={sessionId} cwd={cwd} peek={peek} auto={peek} backgroundRunning={backgroundRunning} />;
 }
 
 function SavedResponse({ row, sessionId, parent, label }: { row: Row; sessionId: string; parent: string; label: string }) {
@@ -140,9 +143,8 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
       if (label) return <SavedResponse key={`${sessionId}:${use.id}:${c.id}`} row={c} sessionId={sessionId} parent={use.id} label={label} />;
     }
     if (!detailed(c)) return null;
-    if (c.output_deferred && sessionId) return <FoldedShell key={`${sessionId}:${use.id}:${c.id}`} call={c} sessionId={sessionId} cwd={cwd} />;
     return <Fragment key={c.id}>
-      <ToolCall use={{ type: "tool_use", id: c.id, name: c.tool, input: c.input }} result={ended(c)} backgroundRunning={jobState === "running"} sessionId={sessionId} cwd={cwd} peek={peek || undefined} auto={peek || undefined} />
+      <NestedCall call={c} result={ended(c)} deferred={c.output_deferred} backgroundRunning={jobState === "running"} sessionId={sessionId} cwd={cwd} peek={peek} />
       {c.structured_error && <p className="px-1.5 text-caption break-words text-muted">{c.structured_error}</p>}
     </Fragment>;
   };

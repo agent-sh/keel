@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import type { CodeCall } from "../../../src/tools/codemode.ts";
 import type { CodeJobState } from "../../../src/tools/jobs.ts";
 import { taskCheckNotice, toolKind } from "../../../src/core/tool-line.ts";
+import { shellPreview } from "../../../src/core/error-line.ts";
 import { api, onFeature, readAtOpen, reportUnlessGone } from "./store.ts";
 
 export type { CodeCall };
@@ -62,10 +63,13 @@ export const taskNoticeOf = (row: Row) => {
 const finished = (row: Row) => !detailed(row) || !!row.result;
 const EMPTY: Row[] = [];
 
-function merge(stored: Row[], frames: Iterable<Row>) {
+function merge(stored: Row[], frames: Iterable<Row>, open: boolean) {
   const rows = new Map(stored.map(row => [row.id, row]));
   for (const row of frames) {
     const previous = rows.get(row.id);
+    // An open program's history read can already include the same completed
+    // call in full when the live notification arrives.
+    if (open && previous && detailed(previous) && previous.result && !previous.output_deferred && detailed(row) && row.output_deferred) continue;
     if (!previous || !finished(previous) || finished(row)) rows.set(row.id, row);
   }
   return [...rows.values()].sort((a, b) => a.seq - b.seq);
@@ -91,7 +95,7 @@ export function useCodeCalls(sessionId: string | undefined, parent: string, open
         const query = new URLSearchParams({ parent });
         if (!open) query.set("view", "summary");
         const r = await api<{ calls: Row[] }>(`/api/sessions/${sessionId}/code-calls?${query}`, { signal: next.signal });
-        if (!next.signal.aborted) save({ key, rows: merge(r.calls, frames.values()) });
+        if (!next.signal.aborted) save({ key, rows: merge(r.calls, frames.values(), open) });
       } catch (e) {
         if (next.signal.aborted) return;
         reportUnlessGone(e);
@@ -104,18 +108,17 @@ export function useCodeCalls(sessionId: string | undefined, parent: string, open
       reconnect: readAtOpen(load),
       frame(f) {
         if (f.name !== "code_call" || f.session_id !== sessionId) return;
-        const call = f.data as CodeCall;
+        const call = f.data as DetailedRow;
         if (call.parent !== parent) return;
         const { id, seq, tool, structured_error } = call;
         let row: Row = call;
-        if (!open && call.process_preview && call.result) {
-          const { process_preview, ...recorded } = call;
-          row = { ...recorded, result: { ...call.result, content: process_preview }, output_deferred: true };
+        if (!open && call.process_preview) {
+          row = shellPreview(call) ?? call;
         } else if (!open && call.result && !call.result.is_error && (!call.process_exit || structured_error)) {
           row = structured_error ? { id, seq, tool, structured_error } : { id, seq, task_check: taskNoticeOf(call) };
         }
         duringRead?.set(row.id, row);
-        save(old => ({ key, rows: merge(old?.key === key ? old.rows : EMPTY, [row]), failed: old?.key === key && old.failed }));
+        save(old => ({ key, rows: merge(old?.key === key ? old.rows : EMPTY, [row], open), failed: old?.key === key && old.failed }));
       },
     });
     return () => { mounted = false; off(); request?.abort(); };

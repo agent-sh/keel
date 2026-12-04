@@ -199,7 +199,7 @@ export function serve(deps: Deps, opts: { hostname: string; port: number; develo
   const { store, bus, engine, providers, errors } = deps;
   initAccess(store.stateDir);
   // Bun's publish writes a frame to every subscribed tab natively, serialized once.
-  const live = new Live(store, bus, (topic, data) => server.publish(topic, data));
+  const live = new Live(store, bus, (topic, data) => server.publish(topic, data), topic => server.subscriberCount(topic) > 0);
   live.state = (id) => ({ queue: engine.queued(id), held: engine.isHeld(id), status: engine.statusOf(id) });
 
   const session = (id: string) => store.session(id);

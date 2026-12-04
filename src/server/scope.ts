@@ -18,6 +18,8 @@ export const EVERY = "live";
 export const ROWS = "rows";
 export const LIST_ROWS = "rows:list";
 export const sessionTopic = (id: string) => `s:${id}`;
+// Only long, durably recorded command logs need separate live representations.
+export const codeLogTopic = (id: string, preview: boolean) => `code:${preview ? "preview" : "full"}:${id}`;
 // Frames one view reads, across sessions: the Activity list, a project's files, the daemon panel, the lessons.
 export const FEEDS = ["activity", "artifacts", "awake", "caps", "fleet_outside", "landings", "lessons"] as const;
 export const feedTopic = (name: string) => `f:${name}`;
@@ -31,7 +33,7 @@ export const reviewFeed = (root: string) => `review:${root}`;
 const REVIEW_FEED = /^review:[\w-]{1,200}$/;
 export const isFeed = (name: string) => (FEEDS as readonly string[]).includes(name) || TREE_FEED.test(name) || REVIEW_FEED.test(name);
 export const feedNames = (list: unknown, max = 512): string[] => (Array.isArray(list) ? list.filter((x): x is string => typeof x === "string" && isFeed(x)).slice(0, max) : []);
-export const isScoped = (topic: string) => topic === EVERY || topic === ROWS || topic === LIST_ROWS || topic.startsWith("s:") || topic.startsWith("f:");
+export const isScoped = (topic: string) => topic === EVERY || topic === ROWS || topic === LIST_ROWS || topic.startsWith("s:") || topic.startsWith("code:") || topic.startsWith("f:");
 // A session of another daemon, as this daemon's pages name it (ui/src/lib/fleet-ids.ts).
 export const farId = (machine: string, id: string) => `${machine}--${id}`;
 const NAME = /^[\w-]{1,200}$/;
