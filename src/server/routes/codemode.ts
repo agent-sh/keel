@@ -4,7 +4,7 @@
 import { registerHooks } from "../../engine/hooks.ts";
 import { registerShared } from "../../tools/registry.ts";
 import { RUN_CODE, resultText, runCodeTool, type CodeCall } from "../../tools/codemode.ts";
-import { foldedShellOutput } from "../../core/error-line.ts";
+import { foldedShellOutput, SHELL_PREVIEW_LIMIT } from "../../core/error-line.ts";
 import { gptShellStatus, isGptShell, taskCheckNotice } from "../../core/tool-line.ts";
 import type { Deps, RouteModule } from "../app.ts";
 import { readsOf } from "../reads.ts";
@@ -13,15 +13,17 @@ import { codeJobState } from "../../tools/jobs.ts";
 
 // A folded program needs only an ordinary successful call's identity and position.
 // Recorded diagnostics can fetch the selected log on demand.
-const olderShell = `(data ->> '$.tool' IN ('exec_command', 'write_stdin')
-  AND (json_type(data, '$.process_exit') IS NULL OR (COALESCE(data ->> '$.process_exit', 0) != 0 AND json_type(data, '$.process_preview') IS NULL))
+const recordedShell = `(data ->> '$.tool' IN ('exec_command', 'write_stdin')
   AND data ->> '$.result.type' = 'tool_result' AND COALESCE(data ->> '$.result.is_error', 0) = 0 AND data ->> '$.structured_error' IS NULL)`;
+const olderShell = `(${recordedShell} AND (json_type(data, '$.process_exit') IS NULL
+  OR (COALESCE(data ->> '$.process_exit', 0) != 0 AND json_type(data, '$.process_preview') IS NULL)))`;
+const hasPreview = `json_type(data, '$.process_preview') = 'text'`;
+const previewRow = `json_remove(json_set(data, '$.result.content', data ->> '$.process_preview', '$.output_deferred', json('true')), '$.process_preview')`;
 const taskCheck = `(data ->> '$.tool' = 'get_command_or_subagent_output' AND json_type(data, '$.result.shown.task_ends') = 'object'
   AND data ->> '$.result.type' = 'tool_result' AND COALESCE(data ->> '$.result.is_error', 0) = 0 AND data ->> '$.structured_error' IS NULL)`;
 const foldedRow = `CASE WHEN data ->> '$.structured_error' IS NOT NULL
   THEN json_object('id', id, 'seq', seq, 'tool', data ->> '$.tool', 'structured_error', data ->> '$.structured_error')
-  WHEN data ->> '$.process_exit' != 0 AND json_type(data, '$.process_preview') = 'text' THEN
-    json_remove(json_set(data, '$.result.content', data ->> '$.process_preview', '$.output_deferred', json('true')), '$.process_preview')
+  WHEN data ->> '$.process_exit' != 0 AND ${hasPreview} THEN ${previewRow}
   WHEN ${taskCheck} THEN json_object('id', id, 'seq', seq, 'task_ids',
     CASE WHEN json_type(data, '$.result.shown.hook.input') IS NOT NULL THEN data -> '$.result.shown.hook.input.task_ids' ELSE data -> '$.input.task_ids' END,
     'shown', json_object('task_ends', data -> '$.result.shown.task_ends', 'task_running', data ->> '$.result.shown.task_running', 'task_missing', data ->> '$.result.shown.task_missing'))
@@ -29,19 +31,25 @@ const foldedRow = `CASE WHEN data ->> '$.structured_error' IS NOT NULL
     AND COALESCE(data ->> '$.process_exit', 0) = 0 AND NOT ${olderShell}
   THEN json_object('id', id, 'seq', seq) ELSE data END`;
 
-// Older recordings lack the saved status or diagnostic. Apply the same folding rules on read.
-function historyJson(row: { data: string; older?: number; task?: number }) {
+// An expanded program needs the command and outcome while each terminal is closed.
+const expandedColumns = `CASE WHEN ${hasPreview} THEN ${previewRow} ELSE data END AS data,
+  (length(CAST(data AS BLOB)) > ${SHELL_PREVIEW_LIMIT} AND json_type(data, '$.process_preview') IS NULL
+    AND json_type(data, '$.process_exit') IS NOT 'null' AND ${recordedShell} AND json_type(data, '$.result.content') = 'text') AS expanded`;
+
+// Older recordings lack the saved status or preview. Apply the same rules on read.
+type HistoryRecord = { data: string; older?: number; task?: number; expanded?: number };
+function historyJson(row: HistoryRecord) {
   if (row.task) {
     const { id, seq, task_ids, shown } = JSON.parse(row.data);
     return JSON.stringify({ id, seq, task_check: taskCheckNotice(task_ids, shown) });
   }
-  if (!row.older) return row.data;
+  if (!row.older && !row.expanded) return row.data;
   const c: CodeCall = JSON.parse(row.data);
   const result = c.result!;
   const exit = c.process_exit ?? gptShellStatus(resultText(result))?.exit;
-  if (!exit) return JSON.stringify({ id: c.id, seq: c.seq });
-  const preview = typeof result.content === "string" ? foldedShellOutput(result.content, exit) : undefined;
-  return preview === undefined ? row.data : JSON.stringify({ ...c, result: { ...result, content: preview }, output_deferred: true });
+  if (row.older && !exit) return JSON.stringify({ id: c.id, seq: c.seq });
+  const preview = exit !== undefined && typeof result.content === "string" ? foldedShellOutput(result.content, exit) : undefined;
+  return preview === undefined ? row.data : JSON.stringify({ ...c, process_exit: exit, result: { ...result, content: preview }, output_deferred: true });
 }
 
 // What the page keeps of one call's input and result: the model never reads
@@ -119,9 +127,11 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
       GET: async (req: any) => {
         const query = new URL(req.url).searchParams;
         const parent = query.get("parent");
-        const columns = query.get("view") === "summary" ? `${foldedRow} AS data, ${olderShell} AS older, ${taskCheck} AS task` : "data";
+        const view = query.get("view");
+        const columns = view === "summary" ? `${foldedRow} AS data, ${olderShell} AS older, ${taskCheck} AS task`
+          : view === "preview" ? expandedColumns : "data";
         const match = parent ? "session_id = ? AND parent = ?" : "session_id = ?";
-        const rows = await readsOf(store).sql<{ data: string; older?: number; task?: number }>(`SELECT ${columns} FROM code_calls WHERE ${match} ORDER BY parent, seq`,
+        const rows = await readsOf(store).sql<HistoryRecord>(`SELECT ${columns} FROM code_calls WHERE ${match} ORDER BY parent, seq`,
           parent ? [req.params.id, parent] : [req.params.id]);
         return new Response(`{"calls":[${rows.map(historyJson).join(",")}]}`, { headers: { "content-type": "application/json" } });
       },

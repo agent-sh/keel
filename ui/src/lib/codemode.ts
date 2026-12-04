@@ -1,6 +1,7 @@
 // A folded program keeps the outcomes it needs to explain. Opening it loads
-// every recorded row. Each mounted program follows its own live calls and drops
-// its results and reconnect listener when it leaves the transcript.
+// the calls and opening a terminal loads its deferred output. Each mounted
+// program follows its own live calls and drops its results and reconnect
+// listener when it leaves the transcript.
 import { useEffect, useState } from "react";
 import type { CodeCall } from "../../../src/tools/codemode.ts";
 import type { CodeJobState } from "../../../src/tools/jobs.ts";
@@ -92,8 +93,7 @@ export function useCodeCalls(sessionId: string | undefined, parent: string, open
       const frames = new Map<string, Row>();
       duringRead = frames;
       try {
-        const query = new URLSearchParams({ parent });
-        if (!open) query.set("view", "summary");
+        const query = new URLSearchParams({ parent, view: open ? "preview" : "summary" });
         const r = await api<{ calls: Row[] }>(`/api/sessions/${sessionId}/code-calls?${query}`, { signal: next.signal });
         if (!next.signal.aborted) save({ key, rows: merge(r.calls, frames.values(), open) });
       } catch (e) {

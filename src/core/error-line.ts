@@ -31,15 +31,15 @@ export function preferredFailureLine(output: string, framed: boolean): string {
 // A folded shell card reads the original status and, on failure, its diagnostic. Its
 // terminal always opens the recorded result. Keep annotated results whole so
 // that the marks and instruction counts on their closed cards still show.
-const PREVIEW_LIMIT = 2048;
+export const SHELL_PREVIEW_LIMIT = 2048;
 export function foldedShellOutput(text: string, exit: number): string | undefined {
-  if (text.length <= PREVIEW_LIMIT || /<(?:memory|nested-instructions|diagnostics)\b/.test(text)) return;
+  if (text.length <= SHELL_PREVIEW_LIMIT || /<(?:memory|nested-instructions|diagnostics)\b/.test(text)) return;
   const body = gptShellBody(text);
   if (body === text) return;
   const header = text.slice(0, text.length - body.length);
   const preview = exit === 0 ? header : header + preferredFailureLine(body, true);
   // Keep short results and single long lines in place when a second read would save little.
-  return preview.length <= PREVIEW_LIMIT && text.length - preview.length >= PREVIEW_LIMIT ? preview : undefined;
+  return preview.length <= SHELL_PREVIEW_LIMIT && text.length - preview.length >= SHELL_PREVIEW_LIMIT ? preview : undefined;
 }
 
 // Keep the command, exit status and reason on the live card. The disclosure

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./isolate.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { daemon, exited, ROOT, sessionsFolder } from "./own-daemon.ts";
 import { savedAt } from "../../src/tools/spill-note.ts";
 import { ask, endsAre, HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
@@ -468,7 +469,8 @@ test("a GPT program reads successful shell output on demand and shows a failed c
     }), session.id);
     const selectedReads: string[] = [];
     page.on("request", r => { if (new URL(r.url()).pathname.endsWith("/result")) selectedReads.push(new URL(r.url()).pathname); });
-    const initialHistory = page.waitForResponse(r => new URL(r.url()).pathname === `${base}/code-calls` && !new URL(r.url()).searchParams.has("view"));
+    const expandedHistory = () => page.waitForResponse(r => new URL(r.url()).pathname === `${base}/code-calls` && new URL(r.url()).searchParams.get("view") === "preview");
+    const initialHistory = expandedHistory();
     await page.getByTestId("composer").fill(ask("Check whether the station report is ready.", `script:calls ${JSON.stringify([{ name: "run_code", input: { code, timeout: 60000 } }])}`));
     await page.keyboard.press("Enter");
     const program = page.locator('[data-testid="tool-call"][data-tool="run_code"]');
@@ -532,12 +534,33 @@ test("a GPT program reads successful shell output on demand and shows a failed c
     expect(Buffer.byteLength(folded)).toBeLessThan(Buffer.byteLength(records[1].result.content) / 5);
     await expect(program.getByTestId("code-call-count")).toHaveText("2 calls, 1 failed");
     await expect(program.getByTestId("code-peek").getByTestId("tool-why")).toHaveText(diagnostic);
+    const saved = await (await request.get(`${base}/code-calls?view=preview`)).text();
+    expect(JSON.parse(saved).calls).toEqual(frames.map(payload => JSON.parse(payload).data));
+    expect(Buffer.byteLength(saved)).toBeLessThan(Buffer.byteLength(full) / 10);
+    // Reopen a recording from before the daemon indexed shell exits and previews.
+    const { state_dir } = await (await request.get("/api/daemon")).json();
+    const db = new DatabaseSync(join(state_dir, "keel.db"));
+    try {
+      expect(db.prepare("UPDATE code_calls SET data = json_remove(data, '$.process_exit', '$.process_preview') WHERE session_id = ? AND parent = ?")
+        .run(session.id, success.parent).changes).toBe(2);
+    } finally { db.close(); }
     await page.reload();
     await expect(program).toHaveAttribute("data-state", "ok");
     if (await trigger.getAttribute("aria-expanded") === "true") await trigger.click();
     await expect(program.getByTestId("code-call-count")).toHaveText("2 calls, 1 failed");
     await expect(program.getByTestId("code-peek").getByTestId("call-state")).toHaveText("exit 23");
     await expect(page.getByTestId("assistant-text").last()).toContainText("Report needs attention.");
+    const reopened = expandedHistory();
+    await trigger.press("Enter");
+    const archived = await (await reopened).json();
+    expect(archived.calls).toEqual(JSON.parse(saved).calls);
+    await expect(sample).toHaveAttribute("data-state", "ok");
+    expect(selectedReads).toEqual([samplePath]);
+    await openSample.press("Enter");
+    await expect(sample.getByTestId("terminal")).toContainText("station ready");
+    expect(selectedReads).toEqual([samplePath, samplePath]);
+    await openSample.click();
+    await trigger.click();
     const failed = program.getByTestId("code-peek").locator('[data-tool="exec_command"]');
     await expect(failed.getByTestId("tool-why")).toHaveText(diagnostic);
     await expect(failed).toContainText("sh verify.sh");
@@ -564,7 +587,7 @@ test("a GPT program reads successful shell output on demand and shows a failed c
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
     const returned = (await (await request.get(base)).json()).events.find((e: any) => e.kind === "tool_result").data.results[0];
     expect(returned.content).toBe("Report needs attention.");
-    console.log(`GPT shell completion frames (preview/full bytes): success ${Buffer.byteLength(frames[0]!)}/${Buffer.byteLength(legacy[0]!)}, failure ${Buffer.byteLength(frames[1]!)}/${Buffer.byteLength(legacy[1]!)}. Program result: ${Buffer.byteLength(returned.content)} bytes.`);
+    console.log(`GPT shell completion frames (preview/full bytes): success ${Buffer.byteLength(frames[0]!)}/${Buffer.byteLength(legacy[0]!)}, failure ${Buffer.byteLength(frames[1]!)}/${Buffer.byteLength(legacy[1]!)}. Expanded history: ${Buffer.byteLength(saved)}/${Buffer.byteLength(full)} bytes. Program result: ${Buffer.byteLength(returned.content)} bytes.`);
   } finally {
     writeFileSync(join(workspace, "sample"), "");
     writeFileSync(join(workspace, "ready"), "");
