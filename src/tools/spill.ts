@@ -30,7 +30,8 @@ export function spillPreview({ text, path }: { text: string; path: string }, hea
 }
 
 function formatPreview(text: string, path: string, { beginning, end, omitted }: ReturnType<typeof outputExcerpt>): string {
-  const lines = text.split("\n").length;
+  let lines = 1;
+  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines++;
   return `${beginning}\n\n[... ${omitted} chars cut; full output (${lines} lines) saved to ${path} ...]\n\n${end}`;
 }
 

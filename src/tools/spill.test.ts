@@ -12,6 +12,7 @@ test("spill excerpts keep whole characters and never overlap when concealment sh
   expect(preview("a🧭mid🧭b", 2, 2)).toBe("a\n\n[... 7 chars cut; full output (1 lines) saved to result.txt ...]\n\nb");
   expect(preview("a🧭b", 2, 2)).toBe("\n\n[... 0 chars cut; full output (1 lines) saved to result.txt ...]\n\na🧭b");
   expect(preview("answer", 4, 6)).toBe("\n\n[... 0 chars cut; full output (1 lines) saved to result.txt ...]\n\nanswer");
+  expect(preview("a\r\n\nb\n", 1, 1)).toContain("full output (4 lines)");
 });
 
 test("two long outputs of one millisecond and label are saved to two files, each whole", async () => {
