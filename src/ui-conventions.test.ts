@@ -793,9 +793,9 @@ function ownTimers(list: Src[]): string[] {
   return [...kept, ...gone];
 }
 
-test("the type scale has eight sizes, written once, and a desk's step down for the five that are read", () => {
+test("the type scale has eight sizes and desktop overrides for body text and reading headings", () => {
   const theme = rules(sheets.find((s) => s.file === "styles.css")!.text).flatMap((r) => r.decls).filter((d) => /^--text-[a-z]+$/.test(d.prop));
-  expect(theme.map((d) => d.prop.slice(7))).toEqual(["micro", "caption", "ui", "base", "read", "head", "title", "display", "micro", "caption", "ui", "base", "read"]);
+  expect(theme.map((d) => d.prop.slice(7))).toEqual(["micro", "caption", "ui", "base", "read", "head", "title", "display", "base", "read"]);
   expect(theme.every((d) => /^[\d.]+rem$/.test(d.value))).toBe(true);
 });
 

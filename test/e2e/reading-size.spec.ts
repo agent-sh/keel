@@ -4,10 +4,10 @@ import { shoot, setPanes } from "./shots.ts";
 
 // Feature: the conversation is read at the body's size. On a desk, at the
 // default text size, a reply and the owner's words are 15 px and the chrome
-// 13 px (14.875 and 12.75 on the 17 px root), in every pane. A pane among four at 1920 px gives up
+// 14 px (14.875 and 13.8125 on the 17 px root), in every pane. A pane among four at 1920 px gives up
 // margin, so a line holds 55 characters or more; a pane alone holds no more
 // than 95. A phone keeps its platform's body size.
-test("a reply is the body's size on a desk: 15 px beside 13 px chrome, 55 to 95 characters a line", async ({ page, request }) => {
+test("a reply is the body's size on a desk: 15 px beside 14 px chrome, 55 to 95 characters a line", async ({ page, request }) => {
   const model = process.env.KEEL_TEST_MODEL ?? "scripted:stand-in";
   test.skip(!model.startsWith("scripted:"), "the long reply is scripted");
   const mk = async (title: string) => (await (await request.post("/api/sessions", { data: { model, title } })).json()).session.id as string;
@@ -46,7 +46,7 @@ test("a reply is the body's size on a desk: 15 px beside 13 px chrome, 55 to 95 
   expect([four.root, four.px]).toEqual([17, 14.875]);
   await shoot(page, "reading-size-four-panes");
 
-  // One pane: the same size, a readable measure, and the list's rows at the chrome's 13 px.
+  // One pane: the same size, a readable measure, and the list's rows at the chrome's 14 px.
   await setPanes(page, 1);
   await expect(page.locator("section.k-station")).toHaveCount(1);
   const one = await measure(page);
@@ -54,7 +54,7 @@ test("a reply is the body's size on a desk: 15 px beside 13 px chrome, 55 to 95 
   expect(one.px).toBe(four.px);
   expect(one.chars).toBeLessThanOrEqual(95);
   expect(one.owner).toBe(one.px);
-  expect(await page.getByTestId("session-row").first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBe(12.75);
+  expect(await page.getByTestId("session-row").first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBe(13.8125);
   await shoot(page, "reading-size-one-pane");
 
   // A phone is a narrow pane too, at its platform's own body size (16 px on the same root): the reply and the

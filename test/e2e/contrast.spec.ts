@@ -15,7 +15,7 @@ const SURFACES = ["bg-bg", "bg-panel", "bg-raised", "bg-sunken"] as const;
 // The contrast of each probe on each surface, both themes. A probe is the
 // classes of the element whose color is read (its own background, if any, is
 // painted first), or a CSS color to paint over the surface.
-async function measure(page: Page, probes: { name: string; classes?: string; color?: string }[]) {
+async function measure(page: Page, probes: { name: string; classes?: string; color?: string }[], surfaces: readonly string[] = SURFACES) {
   return page.evaluate(({ probes, surfaces }) => {
     const cv = document.createElement("canvas");
     cv.width = cv.height = 1;
@@ -56,7 +56,7 @@ async function measure(page: Page, probes: { name: string; classes?: string; col
     }
     root.classList.toggle("dark", was);
     return out;
-  }, { probes, surfaces: SURFACES });
+  }, { probes, surfaces });
 }
 
 test("warn text reads on every surface in both themes", async ({ page }) => {
@@ -186,6 +186,17 @@ test("every text reads in both themes, an earlier turn's stats and a diff's line
   const tokens = await measure(page, ["faint", "muted", "danger", "ok", "st-fail", "st-done", "st-need", "st-work", "st-wait", "accent-ink"].map((t) => ({ name: t, classes: `text-caption text-${t}` })));
   expect(tokens).toHaveLength(80);
   expect(tokens.filter((g) => g.ratio < 4.5)).toEqual([]);
+  const small = await measure(page, [
+    { name: "timestamp", classes: "k-row-time" },
+    { name: "label", classes: "k-label" },
+    { name: "tool output", classes: "text-caption text-muted" },
+    { name: "code comment", classes: "th-comment" },
+  ], [...SURFACES, "bg-code"]);
+  for (const theme of ["light", "dark"]) {
+    const values = small.filter(row => row.theme === theme);
+    console.log(`${theme} minimum small text contrast: ${Math.min(...values.map(row => row.ratio))}:1`);
+  }
+  expect(small.filter(row => row.ratio < 7)).toEqual([]);
 
   const model = process.env.KEEL_TEST_MODEL ?? "scripted:stand-in";
   test.skip(!model.startsWith("scripted:"), "the turns are scripted");
