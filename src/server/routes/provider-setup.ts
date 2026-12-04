@@ -3,7 +3,7 @@
 // the keyring, never to a file), and probing what a model can do.
 import { catalogTemplates, LOCAL_SERVERS, scanLocal, testEndpoint } from "../../providers/connect.ts";
 import { checkEndpoint, endpoints, endpointsDir, moveEndpoint, providersFile, removeEndpoint, writeEndpoint, type EndpointConfig } from "../../providers/config.ts";
-import { deleteKey, keyringRead, keyringService, saveKey } from "../../providers/creds.ts";
+import { deleteKey, keyringRead, keyringService, lastKeyStore, saveKey, systemKeyringOff } from "../../providers/creds.ts";
 import { EndpointProvider } from "../../providers/endpoint.ts";
 import { probe, type Cap } from "../../providers/probe.ts";
 import type { RouteModule } from "../app.ts";
@@ -27,6 +27,11 @@ const keyringReady = async () => {
   try { await keyringRead.get(keyringService(), "keel-keyring-check"); return true; } catch { return false; }
 };
 
+function endpointDetails(config: EndpointConfig) {
+  const variable_set = !!(config.key_env && process.env[config.key_env]);
+  return { config, variable_set, key_store: !variable_set && config.key_cred ? lastKeyStore(config.key_cred) : undefined };
+}
+
 export const providerSetupRoutes: RouteModule = ({ providers, errors }) => {
   const capture = (e: unknown, ctx: unknown) => errors.capture("provider", e, ctx);
   // Where an id is configured now (a preset, providers.toml, its own file).
@@ -44,7 +49,7 @@ export const providerSetupRoutes: RouteModule = ({ providers, errors }) => {
           hosted: catalogTemplates(providers.catalog.providers(), new Set(["anthropic", "openai", "google", "xai", "amazon-bedrock"])),
           taken: [...taken],
           plans: statuses.filter((s) => s.id === "chatgpt" || s.id === "grok"),
-          keyring: { service: keyringService(), ready: await keyringReady() },
+          keyring: { service: keyringService(), enabled: !systemKeyringOff(), ready: await keyringReady() },
           dir: endpointsDir(),
         });
       },
@@ -87,7 +92,7 @@ export const providerSetupRoutes: RouteModule = ({ providers, errors }) => {
     "/api/providers/endpoints/:id": {
       GET: (req: Request & { params: { id: string } }) => {
         const e = endpoints().find((x) => x.id === req.params.id) ?? (providersFile().endpoint ?? []).find((x: EndpointConfig) => x.id === req.params.id);
-        return e ? json({ config: e, variable_set: !!(e.key_env && process.env[e.key_env]) }) : bad(`no endpoint ${req.params.id}`, 404);
+        return e ? json(endpointDetails(e)) : bad(`no endpoint ${req.params.id}`, 404);
       },
       // { config, key? }: writes endpoints/<id>.toml. A typed key goes to the
       // keyring under key_cred (named <id>-api-key when none is given).
@@ -102,6 +107,7 @@ export const providerSetupRoutes: RouteModule = ({ providers, errors }) => {
         const problems = checkEndpoint(cfg);
         if (problems.length) return bad(problems);
         if (key) {
+          if (systemKeyringOff()) return bad("System keyring access is disabled. Save a credential helper entry name or an environment variable name.", 409);
           try { await saveKey(cfg.key_cred!, key); } catch (e) {
             capture(e, { at: "saving a key to the keyring", provider: id });
             return bad(`the keyring did not take the key (${(e as Error).message}): export it in a variable and name that instead`, 500);
@@ -112,7 +118,7 @@ export const providerSetupRoutes: RouteModule = ({ providers, errors }) => {
         // Another address or account: what was probed there says nothing here.
         if (before && (before.base_url !== cfg.base_url || before.wire !== cfg.wire)) providers.probes.forget(id);
         await providers.refresh(id);
-        return json({ config: endpoints().find((e) => e.id === id), listing: providers.listing(id) });
+        return json({ ...endpointDetails(endpoints().find((e) => e.id === id) ?? cfg), listing: providers.listing(id) });
       },
       // ?forget_key=1 also removes the key Keel saved for it from the keyring.
       DELETE: async (req: Request & { params: { id: string } }) => {

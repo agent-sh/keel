@@ -182,6 +182,8 @@ export async function testEndpoint(cfg: EndpointConfig, o: { pastedKey?: string;
 
   // The key.
   const p = new EndpointProvider({ ...cfg, id: cfg.id || "draft" }, o.pastedKey);
+  // A connection check should see a key just rotated in its named store.
+  if (o.only !== "model") p.forgetCredentials();
   if (p.keyless) steps.push({ id: "key", ok: true, detail: "no key is sent" });
   else if (o.pastedKey) steps.push({ id: "key", ok: true, detail: "using the key entered for this check" });
   else {

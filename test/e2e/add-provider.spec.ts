@@ -126,13 +126,19 @@ test("add an OpenAI-compatible endpoint, test it, probe it, price it, use it", a
     expect(fake.requests).toEqual([{ model: FAKE_MODEL, tools: 0 }]);
     expect(fake.listings.n).toBe(listed + 1);
     await shoot(page, "add-provider-03-model-asked");
+    if (need.keyring.enabled === false) {
+      await expect(dlg.getByTestId("provider-save")).toBeDisabled();
+      await expect(dlg.getByRole("button", { name: "Clear test key" })).toBeVisible();
+      expect((await request.get(`/api/providers/endpoints/${id}`)).status()).toBe(404);
+      test.skip(true, "needs system keyring access to persist the pasted key and run a turn");
+    }
     const saving = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/providers/endpoints/${id}` && r.request().method() === "PUT");
     await dlg.getByTestId("provider-save").click();
     const savedKey = await saving;
     // Keychain can allow the setup read and still ask permission for the write.
     const keychainCancelled = process.platform === "darwin" && savedKey.status() === 500
       && /the keyring did not take the key .*code: -60006\)/.test((await savedKey.json()).error);
-    if (keychainCancelled || !need.keyring.ready) {
+    if (keychainCancelled || (!need.keyring.ready && savedKey.status() === 500)) {
       await expect(dlg).toContainText("the keyring did not take the key");
       await expect(dlg).toContainText("export it in a variable and name that instead");
       if (!need.keyring.ready) await expect(dlg).toContainText("Keel can read a named entry through the credential helper.");

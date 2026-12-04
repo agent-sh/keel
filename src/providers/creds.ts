@@ -27,7 +27,7 @@ function credGet(): string {
 // Service, macOS Keychain, Windows Credential Manager) under this service.
 export const keyringService = () => process.env.KEEL_KEYRING_SERVICE || "keel-bun";
 // A separate HOME or service name still reaches the user's macOS Keychain.
-const systemKeyringOff = () => process.env.KEEL_SYSTEM_KEYRING === "off";
+export const systemKeyringOff = () => process.env.KEEL_SYSTEM_KEYRING === "off";
 
 // A headless Linux box (no display) has no one to answer a keyring's unlock
 // prompt: Bun.secrets.get on a locked collection then waits on that prompt and
@@ -165,11 +165,16 @@ export function forget(src: KeySource) {
   if (src.cred) cache.delete(src.cred);
 }
 
+// Which store supplied the last successful read. This never opens the keyring.
+export function lastKeyStore(name: string) {
+  return missing.has(name) ? undefined : cache.get(name)?.source;
+}
+
 export function shown(src: KeySource): string {
   if (src.env && process.env[src.env]) return `$${src.env}`;
   if (!src.cred) return "no key";
-  const last = cache.get(src.cred);
-  if (last && !missing.has(src.cred)) return `${last.source} ${src.cred}`;
+  const store = lastKeyStore(src.cred);
+  if (store) return `${store} ${src.cred}`;
   return locked.has(src.cred) ? `keyring ${src.cred} is locked` : `keyring ${src.cred}`;
 }
 

@@ -221,10 +221,12 @@ for (const source of ["Variable", "Keyring"] as const) {
     const root = info.outputPath("credential-repair");
     mkdirSync(root, { recursive: true });
     const helper = join(root, "read-test-key");
-    writeFileSync(helper, '#!/bin/sh\ncase "$1" in lab-repair-old) echo "$KEEL_TEST_REFUSED_KEY";; lab-repair-new) echo "$KEEL_TEST_VALID_KEY";; esac\n', { mode: 0o755 });
+    const stored = join(root, "helper-value");
+    writeFileSync(stored, "refused-test-key", { mode: 0o600 });
+    writeFileSync(helper, '#!/bin/sh\ncase "$1" in lab-repair-old) cat "$KEEL_TEST_HELPER_VALUE";; lab-repair-new) echo "$KEEL_TEST_VALID_KEY";; esac\n', { mode: 0o755 });
     const daemon = await ownDaemon(root, 0, {
       KEEL_TEST_REFUSED_KEY: "refused-test-key", KEEL_TEST_VALID_KEY: FAKE_KEY,
-      KEEL_CRED_GET: helper,
+      KEEL_CRED_GET: helper, KEEL_TEST_HELPER_VALUE: stored,
     });
     const endpoint = `${daemon.url}/api/providers/endpoints/lab-repair`;
     const fake = await startFake();
@@ -249,7 +251,27 @@ for (const source of ["Variable", "Keyring"] as const) {
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       const row = page.locator('[data-testid="provider-row"][data-provider="lab-repair"]');
       await row.getByRole("button", { name: "Update Lab repair credential" }).click();
-      await expect(source === "Variable" ? credential : dialog.getByTestId("provider-key-secret")).toBeFocused();
+      await expect(credential).toBeFocused();
+      if (source === "Keyring") {
+        const secret = dialog.getByLabel("Temporary test key");
+        await secret.fill(FAKE_KEY);
+        await dialog.getByTestId("provider-test-run").click();
+        await expect(dialog.locator('[data-step="listing"]')).toContainText("2 chat models");
+        await expect(dialog.getByTestId("provider-save")).toBeDisabled();
+        const existing = await (await request.get(endpoint)).json();
+        expect(existing.key_store).toBe("credential helper");
+        expect((await request.put(endpoint, { data: { config: existing.config, key: FAKE_KEY } })).status()).toBe(409);
+        expect((await (await request.get(endpoint)).json()).config.key_cred).toBe("lab-repair-old");
+        await shoot(page, "providers-temporary-test-key");
+        await dialog.getByRole("button", { name: "Clear test key" }).click();
+        await expect(credential).toBeFocused();
+        await expect(secret).toHaveValue("");
+        await expect(dialog.locator('[data-step="listing"]')).toHaveCount(0);
+        writeFileSync(stored, FAKE_KEY);
+        await dialog.getByTestId("provider-test-run").click();
+        await expect(dialog.locator('[data-step="key"]')).toContainText("credential helper lab-repair-old");
+        await expect(dialog.locator('[data-step="listing"]')).toContainText("2 chat models");
+      }
       await credential.fill(source === "Variable" ? "KEEL_TEST_VALID_KEY" : "lab-repair-new");
       await dialog.getByTestId("provider-save").click();
       await expect(dialog).toHaveCount(0);

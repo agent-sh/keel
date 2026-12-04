@@ -14,7 +14,7 @@ import { Select } from "./Select.tsx";
 
 type Wire = "chat_completions" | "openai_responses" | "anthropic_messages" | "gemini_generate_content";
 type Template = { id: string; label: string; group: "local" | "hosted"; wire: Wire; base_url: string; key_env?: string; billing?: string; catalog?: string; note?: string; doc?: string; models?: number };
-type Setup = { local: Template[]; hosted: Template[]; taken: string[]; plans: { id: string; label: string; available: boolean; detail?: string; sign_in?: { command?: string; route?: string } }[]; keyring: { service: string; ready: boolean }; dir: string };
+type Setup = { local: Template[]; hosted: Template[]; taken: string[]; plans: { id: string; label: string; available: boolean; detail?: string; sign_in?: { command?: string; route?: string } }[]; keyring: { service: string; enabled?: boolean; ready: boolean }; dir: string };
 type Step = { id: string; ok: boolean; detail: string; problem?: string; fix?: string };
 type TestResult = { ok: boolean; steps: Step[]; models: { model: string; name?: string }[]; server?: string; suggest?: { base_url: string } };
 type KeyMode = "none" | "env" | "keyring";
@@ -199,6 +199,9 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
   const [edit, setEdit] = useState(initialId);
   const [listingError, setListingError] = useState("");
   const credential = useRef<HTMLInputElement>(null);
+  const entryName = useRef<HTMLInputElement>(null);
+  const focusedRepair = useRef(false);
+  const [helperEntry, setHelperEntry] = useState<string>();
   const keySection = useRef<HTMLDivElement>(null);
   const [setup, setSetup] = useState<Setup | null>(null);
   const [form, setForm] = useState<Form | null>(null);
@@ -215,6 +218,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
     api<Setup>("/api/providers/setup").then(setSetup).catch((e) => setError(failed(e, { at: "providers setup" })));
     if (initialId) api<any>(`/api/providers/endpoints/${encodeURIComponent(initialId)}`).then((r) => {
       const { source: _s, ...c } = r.config;
+      setHelperEntry(r.key_store === "credential helper" ? c.key_cred : undefined);
       setForm(fromConfig(c, r.variable_set));
       setKept({ model: c.model, extra_body: c.extra_body, effort_field: c.effort_field, replay_reasoning: c.replay_reasoning, system_prompt: c.system_prompt, session_header: c.session_header, listing: c.listing, price: c.price, stream_idle_timeout_ms: c.stream_idle_timeout_ms });
     }).catch((e) => setError(failed(e, { at: "reading an endpoint" })));
@@ -222,10 +226,12 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
 
   const formReady = !!form;
   useEffect(() => {
-    if (focusCredential && formReady) {
-      (credential.current ?? keySection.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]'))?.focus();
+    if (focusCredential && formReady && !focusedRepair.current) {
+      const input = helperEntry ? entryName.current : credential.current;
+      (input ?? keySection.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]'))?.focus();
+      focusedRepair.current = true;
     }
-  }, [focusCredential, formReady]);
+  }, [focusCredential, formReady, helperEntry]);
 
   const cancelCheck = () => {
     if (!checking.current) return;
@@ -277,15 +283,19 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
     }
   };
 
+  const keyringOff = setup?.keyring.enabled === false;
+  const temporaryKey = keyringOff && form?.key === "keyring" && !!form.secret.trim();
+  const needsEntry = form?.key === "keyring" && !form.secret.trim() && !form.key_cred.trim();
   const save = async () => {
-    if (!form) return;
+    if (!form || temporaryKey || needsEntry) return;
     setBusy("save"); setError(""); setListingError("");
     const opened = openState;
     try {
-      const saved = await api<{ config: { id: string; key_cred?: string }; listing: { state: string; error?: string } }>(
+      const saved = await api<{ config: { id: string; key_cred?: string }; key_store?: string; listing: { state: string; error?: string } }>(
         `/api/providers/endpoints/${encodeURIComponent(form.id)}`, { method: "PUT", body: JSON.stringify({ config: toConfig(form, kept), key: form.key === "keyring" ? form.secret || undefined : undefined }) },
       );
       setEdit(saved.config.id);
+      setHelperEntry(saved.key_store === "credential helper" ? saved.config.key_cred : undefined);
       setForm((f) => f && { ...f, key_cred: saved.config.key_cred ?? f.key_cred, secret: f.secret === form.secret ? "" : f.secret });
       if (saved.listing.state === "failed") setListingError(saved.listing.error || "The provider did not return a model list.");
       await Promise.all([actions.loadProviders(), actions.loadModels()]);
@@ -305,8 +315,10 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
 
   const keyHint = form?.key === "none" ? "Nothing is sent: a local server, or a gateway that signs requests itself."
     : form?.key === "env" ? "The daemon reads this variable from its environment."
-    : setup?.keyring.ready === false ? "Keel can read a named entry through the credential helper. To supply a new key, use a variable or enable the system keyring."
-    : `Saved in the system keyring (service ${setup?.keyring.service ?? "keel-bun"}); the file holds only the name.`;
+    : keyringOff ? "System keyring access is off. Enter a credential helper entry name to save this connection. A pasted key lasts for this dialog."
+    : helperEntry && form?.key_cred === helperEntry ? "Update this entry in your credential helper, then test the connection. You can also paste a replacement to save in the system keyring."
+    : setup?.keyring.ready === false ? "Keel can read a named entry through the credential helper. Saving a pasted key requires access to the system keyring."
+    : `Pasted keys are saved in the system keyring under ${setup?.keyring.service ?? "keel-bun"}. The provider file holds the entry name.`;
 
   return (
     <>
@@ -358,11 +370,15 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
                   {form.key === "env" && <input ref={credential} aria-label="Key environment variable" className={cn(field, "font-mono")} data-testid="provider-key-env" value={form.key_env} onChange={(e) => set({ key_env: e.target.value.trim() })} placeholder="MY_SERVER_API_KEY" />}
                   {form.key === "keyring" && (
                     <>
-                      <input aria-label="Keyring entry name" className={cn(field, "font-mono")} data-testid="provider-key-cred" value={form.key_cred} onChange={(e) => set({ key_cred: e.target.value.trim() })} placeholder={`${form.id || "id"}-api-key`} />
-                      <div className="relative">
-                        <KeyRound className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-faint" />
-                        <input ref={credential} aria-label="API key" type="password" autoComplete="off" className={cn(field, "pl-8")} data-testid="provider-key-secret" value={form.secret} onChange={(e) => set({ secret: e.target.value })} placeholder={edit ? "Paste a new key to replace it" : "Paste the key to save it"} />
-                      </div>
+                      <Label text="Credential entry name">
+                        <input ref={entryName} className={cn(field, "font-mono")} data-testid="provider-key-cred" value={form.key_cred} onChange={(e) => set({ key_cred: e.target.value.trim() })} placeholder={`${form.id || "id"}-api-key`} />
+                      </Label>
+                      <Label text={keyringOff ? "Temporary test key" : "API key"}>
+                        <span className="relative block">
+                          <KeyRound aria-hidden="true" className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-faint" />
+                          <input ref={credential} type="password" autoComplete="off" aria-describedby="provider-key-hint" className={cn(field, "pl-8")} data-testid="provider-key-secret" value={form.secret} onChange={(e) => set({ secret: e.target.value })} placeholder={keyringOff ? "Paste a key to test" : edit ? "Paste a new key to replace it" : "Paste the key to save it"} />
+                        </span>
+                      </Label>
                     </>
                   )}
                   {form.key !== "none" && (
@@ -374,7 +390,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
                     </Select>
                   )}
                 </div>
-                <div className="mt-1 text-micro text-faint">{keyHint}</div>
+                <div id="provider-key-hint" className="mt-1 text-caption text-muted">{keyHint}</div>
               </div>
               <div>
                 <span className={label}>Billing</span>
@@ -417,7 +433,8 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
                   </div>
                 ) : null}
                 {edit && <button type="button" data-testid="provider-remove" onClick={remove} disabled={!!busy} className="h-8 rounded-md px-3 text-ui text-danger hover:bg-hover disabled:opacity-50">Remove</button>}
-                <button type="button" data-testid="provider-save" onClick={save} disabled={!!busy || !form.id || !form.base_url} data-ink="" className="k-btn k-btn-lg ml-auto">
+                {temporaryKey && <button type="button" onClick={() => { set({ secret: "" }); entryName.current?.focus(); }} className="k-btn k-btn-lg ml-auto">Clear test key</button>}
+                <button type="button" data-testid="provider-save" onClick={save} disabled={!!busy || temporaryKey || needsEntry || !form.id || !form.base_url} data-ink="" className={cn("k-btn k-btn-lg", !temporaryKey && "ml-auto")}>
                   {busy === "save" && <Loader2 className="size-3.5 animate-spin" />} {!test || test.ok ? "Save" : "Save anyway"}
                 </button>
               </div>
