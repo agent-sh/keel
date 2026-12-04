@@ -12,7 +12,7 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type KeyboardEven
 import type { Row } from "../lib/rows.ts";
 import { useBlocked } from "../lib/blocked.ts";
 import { useCallsLive } from "../lib/call-live.ts";
-import { callHeld, callKey, drop, letGo, thoughtHeld, thoughtKey, thoughtLive, useHeld, useLetGoUnseen } from "../lib/held.ts";
+import { callHeld, callKey, drop, letGo, thoughtHeld, thoughtKey, useHeld, useLetGoUnseen, useThoughtReader } from "../lib/held.ts";
 import { resultText, splitDiagnostics, toolKind } from "../lib/tools.ts";
 import { agentStands, agentWords, besideOf, callsOf, carriedOut, edgeOf, isTable, lookOf, sentence, stateWords, summarize, type Live, type Step, type StepSummary, type WorkItem } from "../lib/work.ts";
 import { useUI } from "../lib/ui.ts";
@@ -27,22 +27,22 @@ import { countWord } from "../../../src/core/state-words.ts";
 import { useCalm } from "../lib/focus.ts";
 import { failedIn, folds, foldWords } from "../lib/work-fold.ts";
 
-export function Thinking({ sid, text, live }: { sid: string; text: string; live?: boolean }) {
+export function Thinking({ sid, text, id, live }: { sid: string; text: string } & ({ id: string; live?: never } | { id?: never; live: object })) {
   // What was thought stays open when the thinking ends, as the reader had it, until it has left the
   // view (lib/held.ts): folding it then would drop every line under it.
   useHeld();
-  const key = thoughtKey(sid, text);
-  if (live) thoughtLive(key);
-  const held = !live && thoughtHeld(key);
+  const key = id === undefined ? "" : thoughtKey(sid, id);
+  const held = thoughtHeld(key);
   const box = useRef<HTMLDetailsElement>(null);
+  useThoughtReader(live, box);
   useLetGoUnseen(box, key, held);
   if (!text.trim() && !live) return null;
   return (
-    <details ref={box} className="group/think text-ui text-muted" open={live || held} data-testid="thinking" data-held={held ? "" : undefined} onToggle={(e) => { if (held && !e.currentTarget.open) letGo(key); }}>
+    <details ref={box} className="group/think text-ui text-muted" open={!!live || held} data-testid="thinking" data-held={held ? "" : undefined} onToggle={(e) => { if (held && !e.currentTarget.open) letGo(key); }}>
       <summary className="inline-flex cursor-default list-none items-center gap-1.5 rounded-sm py-0.5 pr-1 select-none hover:text-fg">
-        <Brain className="size-3.5" />
-        <span className={live ? "animate-pulse-dot" : ""}>{live ? "Thinking" : "Thought"}</span>
-        {!live && <ChevronDown className="size-3 -rotate-90 transition-transform group-open/think:rotate-0" />}
+        <Brain aria-hidden className={`size-3.5${live ? " animate-pulse-dot" : ""}`} />
+        <span>{live ? "Thinking" : "Thought"}</span>
+        <ChevronDown aria-hidden className="size-3 -rotate-90 transition-transform group-open/think:rotate-0" />
       </summary>
       {text.trim() && <div className="k-quote mt-1.5 max-h-96 overflow-y-auto text-base leading-relaxed whitespace-pre-wrap">{text}</div>}
     </details>
@@ -103,7 +103,7 @@ function StepLine({ s, words }: { s: StepSummary; words: ReturnType<typeof state
   );
 }
 
-const Thoughts = ({ sid, items }: { sid: string; items: WorkItem[] }) => <>{items.map((i) => (i.t === "thought" ? <Thinking sid={sid} key={i.id} text={i.text} /> : null))}</>;
+const Thoughts = ({ sid, items }: { sid: string; items: WorkItem[] }) => <>{items.map((i) => (i.t === "thought" ? <Thinking sid={sid} key={i.id} id={i.id} text={i.text} /> : null))}</>;
 
 // What shows of a closed step's calls, each on a line of its own: every one that waits, was turned away, was
 // cut or that a hook changed or let through, every change a language server found something in, and the
@@ -179,7 +179,7 @@ const StepView = memo(function StepView({ step, sid, cwd, remote, all, table, en
   ));
   const thoughts = step.items.filter((i) => i.t === "thought");
   // What the model thought, open as it streamed, stays on the page above the step until it has left the view.
-  const stillOpen = thoughts.filter((i) => thoughtHeld(thoughtKey(sid, i.text)));
+  const stillOpen = thoughts.filter((i) => thoughtHeld(thoughtKey(sid, i.id)));
   const leadHeld = stillOpen.length > 0 && <div className="k-step-lead"><Thoughts sid={sid} items={stillOpen} /></div>;
   if (!calls.length) return <div className="k-step" data-events={events}>{said}{thoughts.length > 0 && <div className="k-step-lead"><Thoughts sid={sid} items={thoughts} /></div>}</div>;
   if (step.family === "agents" && calls.length > 1) return <AgentsStep step={step} sid={sid} cwd={cwd} remote={remote} events={events} live={live} all={all} />;
@@ -240,7 +240,7 @@ const StepView = memo(function StepView({ step, sid, cwd, remote, all, table, en
           )}
           <Collapsible.Panel className="k-tool-panel overflow-hidden">
             <div className="k-step-calls">
-              {step.items.map((i) => (i.t === "call" ? <ToolCall named={many} key={i.id} use={i.use} result={i.result} sessionId={sid} cwd={cwd} /> : i.t === "thought" ? <Thinking sid={sid} key={i.id} text={i.text} /> : null))}
+              {step.items.map((i) => (i.t === "call" ? <ToolCall named={many} key={i.id} use={i.use} result={i.result} sessionId={sid} cwd={cwd} /> : i.t === "thought" ? <Thinking sid={sid} key={i.id} id={i.id} text={i.text} /> : null))}
             </div>
           </Collapsible.Panel>
         </Collapsible.Root>
@@ -301,7 +301,7 @@ function AgentsStep({ step, sid, cwd, remote, events, live, all }: { step: Step;
           )}
           <Collapsible.Panel className="k-tool-panel overflow-hidden">
             <div className="k-step-calls">
-              {step.items.map((i) => (i.t === "call" ? <ToolCall named={many} key={i.id} use={i.use} result={i.result} sessionId={sid} cwd={cwd} /> : i.t === "thought" ? <Thinking sid={sid} key={i.id} text={i.text} /> : <div key={i.id} className="k-aside" data-testid="assistant-text"><Markdown text={i.text} sessionId={remote ? undefined : sid} /></div>))}
+              {step.items.map((i) => (i.t === "call" ? <ToolCall named={many} key={i.id} use={i.use} result={i.result} sessionId={sid} cwd={cwd} /> : i.t === "thought" ? <Thinking sid={sid} key={i.id} id={i.id} text={i.text} /> : <div key={i.id} className="k-aside" data-testid="assistant-text"><Markdown text={i.text} sessionId={remote ? undefined : sid} /></div>))}
             </div>
           </Collapsible.Panel>
         </Collapsible.Root>

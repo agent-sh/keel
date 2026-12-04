@@ -5,6 +5,7 @@ import { expect, test, type Page } from "./isolate.ts";
 import { daemon, exited, ROOT } from "./own-daemon.ts";
 import { calls, create, drop, folder, open, pane, scripted } from "./answering.ts";
 import { ask, HAIKU, openFolds, shoot } from "./shots.ts";
+import { contrast } from "./text-contrast.ts";
 
 // Feature: the transcript reads in three voices. The owner's words stand
 // behind their rule with what they attached; the model's reply is plain text;
@@ -1148,12 +1149,13 @@ test("folding finished work in one pane preserves the other pane's program and t
     const thoughts = work.map((p) => p.getByTestId("thinking"));
     for (const [i, station] of stations.entries()) {
       const code = `// ${station} station\nwhile (!(await Bun.file("release").exists())) await Bun.sleep(25);\nreturn "${station} reading ready";`;
-      const script = calls([{ name: "run_code", input: { code }, think: "Check the station reading.\n", say: "", after_ms: 1200 }]);
+      const script = calls([{ name: "run_code", input: { code }, think: i === 0 ? "Check the station reading.\n" : "Check the station reading.", say: "", after_ms: 1200 }]);
       const text = ask(`Check the reading at the ${station} station.`, `${script}\nscript:pace 100`);
       await request.post(`/api/sessions/${ids[i]}/messages`, { data: { text } });
-      await expect(work[i]!.getByTestId("draft").getByTestId("thinking")).toContainText("Check the station reading.");
+      await expect(work[i]!.getByTestId("draft").getByTestId("thinking")).toContainText("Check the station");
       await expect(programs[i]!).toHaveAttribute("data-state", "running");
       await expect(thoughts[i]!).toHaveAttribute("data-held", "");
+      await expect(thoughts[i]!.locator(".k-quote")).toHaveText("Check the station reading.");
     }
     const id = await programs[0]!.getAttribute("data-call");
     expect(id).toBeTruthy();
@@ -1175,6 +1177,59 @@ test("folding finished work in one pane preserves the other pane's program and t
   } finally {
     writeFileSync(join(ws, "release"), "ready");
     await drop(request, ...ids);
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("folding a live thought keeps that reply folded when the next reply repeats its words", async ({ page, request }) => {
+  await scripted(request);
+  const ws = folder("repeated-thought");
+  const sid = await create(request, "Station readings", ws);
+  const release = (n: number) => writeFileSync(join(ws, `ready-${n}`), "ready");
+  try {
+    await request.put(`/api/sessions/${sid}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`/s/${sid}`);
+    const thought = "Check the station reading.";
+    const steps = [1, 2].map((n) => ({
+      name: "run_code", input: { code: `while (!(await Bun.file("ready-${n}").exists())) await Bun.sleep(25);\nreturn ${n};` },
+      think: thought, say: "", after_ms: 1500,
+    }));
+    await request.post(`/api/sessions/${sid}/messages`, { data: { text: ask("Compare two station readings.", calls(steps)) } });
+    const draft = page.getByTestId("draft").getByTestId("thinking");
+    const saved = page.locator(".k-step").getByTestId("thinking");
+    const running = page.locator('[data-testid="tool-call"][data-state="running"]');
+    await expect(draft.locator(".k-quote")).toBeVisible();
+    const label = draft.getByText("Thinking", { exact: true });
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((theme) => document.documentElement.classList.toggle("dark", theme === "dark"), theme);
+      const ratio = await label.evaluate(contrast);
+      console.log(`Live Thinking label, ${theme}: ${ratio.toFixed(2)}:1`);
+      expect(ratio).toBeGreaterThanOrEqual(7);
+    }
+    await expect(label).toHaveCSS("opacity", "1");
+    await draft.locator("summary").click();
+    await expect(draft).not.toHaveAttribute("open", "");
+    await expect(running).toHaveCount(1);
+    await expect(saved).toHaveCount(1);
+    await expect(saved).not.toHaveAttribute("open", "");
+    release(1);
+    await expect(draft.locator(".k-quote")).toBeVisible();
+    await expect(saved).not.toHaveAttribute("open", "");
+    await expect(saved).toHaveCount(2);
+    await expect(saved.first()).not.toHaveAttribute("open", "");
+    await expect(saved.last().locator(".k-quote")).toHaveText(thought);
+    await expect(saved.last()).toHaveAttribute("open", "");
+    release(2);
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
+    await shoot(page, "work-repeated-thought");
+    await page.reload();
+    await expect(saved).toHaveCount(2);
+    await expect(saved.first()).not.toHaveAttribute("open", "");
+    await expect(saved.last()).not.toHaveAttribute("open", "");
+  } finally {
+    release(1);
+    release(2);
+    await drop(request, sid);
     rmSync(ws, { recursive: true, force: true });
   }
 });

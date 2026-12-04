@@ -4,14 +4,13 @@
 // conversation shorter above the lines being read, and every one of them would
 // drop. It folds once it is off the screen, where nothing that is seen moves;
 // after a reload everything is folded as stored.
-//
-// The streamed reply and its stored row share a key. Sessions in the same
-// window can receive the same call ID or thought, so each key includes the session.
-import { useEffect, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useSyncExternalStore, type RefObject } from "react";
+import type { AssistantBlock } from "../../../src/core/types.ts";
+import type { DraftBlock } from "./store.ts";
 
 const ran = new Set<string>(); // calls seen running on this page
 const held = new Set<string>();
-const thought = new Map<string, number>(); // what was thought as it streamed, by its words: when it was last seen
+const readers = new WeakMap<object, Set<HTMLDetailsElement>>();
 let version = 0;
 const subs = new Set<() => void>();
 const changed = () => { version++; subs.forEach((f) => f()); };
@@ -30,20 +29,39 @@ export function callHeld(key: string, runs: boolean): boolean {
 }
 
 export const callKey = (sessionId: string | undefined, id: string) => `${sessionId ?? ""}\0c:${id}`;
-export function thoughtKey(sessionId: string, text: string): string {
-  const words = text.trim();
-  return `${sessionId}\0t:${words.length}:${words.slice(0, 48)}:${words.slice(-48)}`;
+export const thoughtKey = (sessionId: string, blockId: string) => `${sessionId}\0t:${blockId}`;
+export const thoughtHeld = (key: string) => held.has(key);
+
+// The same draft can be on screen in more than one view. Read the disclosure's
+// actual state at handoff, including a click that folded it while it streamed.
+export function useThoughtReader(draft: object | undefined, ref: RefObject<HTMLDetailsElement | null>) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!draft || !el) return;
+    const views = readers.get(draft) ?? new Set<HTMLDetailsElement>();
+    readers.set(draft, views);
+    views.add(el);
+    return () => { views.delete(el); };
+  }, [draft, ref]);
 }
-// A thought is streaming, open: its words are remembered for the row that takes its place.
-export function thoughtLive(key: string) {
-  if (thought.size > 16) thought.clear();
-  thought.set(key, Date.now());
-}
-// Whether a stored thought is held open: it was open, streaming, a moment ago.
-export function thoughtHeld(key: string): boolean {
-  const at = thought.get(key);
-  if (at !== undefined) { thought.delete(key); if (Date.now() - at < 5000) held.add(key); }
-  return held.has(key);
+
+export function holdThoughts(sid: string, eventId: string, drafts: Record<number, DraftBlock>, blocks: AssistantBlock[]) {
+  for (const [slot, draft] of Object.entries(drafts)) {
+    if (draft.kind !== "thinking") continue;
+    const views = readers.get(draft.first ?? draft);
+    if (!views || !Array.from(views).some((el) => el.open)) continue;
+    const prefix = draft.text.trim();
+    if (!prefix) continue;
+    const matches = (b: AssistantBlock | undefined) => b?.type === "thinking" && b.thinking.trimStart().startsWith(prefix);
+    let index = Number(slot);
+    if (!matches(blocks[index])) {
+      // Some providers omit output items when building the stored reply. Only
+      // transfer to another slot when exactly one of this reply's thoughts fits.
+      index = blocks.findIndex(matches);
+      if (index < 0 || blocks.findLastIndex(matches) !== index) continue;
+    }
+    held.add(thoughtKey(sid, `${eventId}:${index}`));
+  }
 }
 
 // It is let go: by leaving the view, or by the owner folding it themselves.

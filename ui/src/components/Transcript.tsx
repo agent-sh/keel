@@ -612,7 +612,7 @@ function HelperVoice({ sid }: { sid: string }) {
   return <div className="flex items-center gap-2 text-caption text-muted" data-testid="helper-voice"><HelperFace size="voice" testid="helper-voice-face" /><span data-testid="helper-voice-name">{name}</span></div>;
 }
 
-function AssistantBlocks({ blocks, prose, sid }: { blocks: AssistantBlock[]; prose: number[]; sid: string }) {
+function AssistantBlocks({ blocks, prose, sid, eventId }: { eventId: string; blocks: AssistantBlock[]; prose: number[]; sid: string }) {
   const remote = useTail((t) => !!t.session.machine);
   return (
     <>
@@ -620,7 +620,7 @@ function AssistantBlocks({ blocks, prose, sid }: { blocks: AssistantBlock[]; pro
         const b = blocks[i]!;
         if (b.type === "text") return <div key={i} data-testid="assistant-text" data-quote-from="the reply"><Markdown text={b.text} sessionId={remote ? undefined : sid} /></div>;
         // A thought may carry only opaque state for replay (an encrypted item): nothing to show.
-        if (b.type === "thinking") return b.thinking.trim() ? <Thinking sid={sid} key={i} text={b.thinking} /> : null;
+        if (b.type === "thinking") return b.thinking.trim() ? <Thinking sid={sid} key={i} id={`${eventId}:${i}`} text={b.thinking} /> : null;
         return null;
       })}
     </>
@@ -643,7 +643,7 @@ function Draft({ sid, draft }: { sid: string; draft: Record<number, DraftBlock> 
     <>
       {blocks.map(([i, b]) => {
         if (b.kind === "text") return WORDS.test(b.text) ? <div key={i}><Markdown text={b.text} live /></div> : null;
-        if (b.kind === "thinking") return <Thinking sid={sid} key={i} text={b.text} live />;
+        if (b.kind === "thinking") return <Thinking sid={sid} key={i} text={b.text} live={b.first ?? b} />;
         let input: any = {};
         try { input = JSON.parse(b.text); } catch {}
         const use: ToolUseBlock = { type: "tool_use", id: `draft-${i}`, name: b.name ?? "tool", input };
@@ -885,7 +885,7 @@ const TranscriptRow = memo(function TranscriptRow({ row, sid }: { row: Row; sid:
       return <Refusal e={e} sid={sid} handled={row.handled} end={row.after} />;
     case "assistant":
       // The first row of a reply carries its event's id; a later stretch of its prose is found by the event all the same.
-      return <div id={row.id === e.id ? `e-${e.id}` : undefined} className="row-cv flex flex-col gap-3 rounded-lg" data-event-id={e.id}>{row.id === e.id && <HelperVoice sid={sid} />}<AssistantBlocks blocks={e.data.blocks} prose={row.prose!} sid={sid} /></div>;
+      return <div id={row.id === e.id ? `e-${e.id}` : undefined} className="row-cv flex flex-col gap-3 rounded-lg" data-event-id={e.id}>{row.id === e.id && <HelperVoice sid={sid} />}<AssistantBlocks eventId={e.id} blocks={e.data.blocks} prose={row.prose!} sid={sid} /></div>;
     case "work":
       return <WorkRow row={row} sid={sid} />;
     case "error":

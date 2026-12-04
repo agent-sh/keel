@@ -3,7 +3,7 @@
 // with useStore(selector).
 import { useContext, useEffect, useSyncExternalStore } from "react";
 import { lineage, type Page } from "../../../src/core/tree.ts";
-import type { Asked, ErrorRecord, Frame, PromptBlock, QueueItem, Session, SocketFrame, StoredEvent, TurnStatus } from "../../../src/core/types.ts";
+import type { Asked, DraftBlocks, ErrorRecord, Frame, PromptBlock, QueueItem, Session, SocketFrame, StoredEvent, TurnStatus } from "../../../src/core/types.ts";
 import type { ModelInfo, ProviderStatus } from "../../../src/providers/types.ts";
 import { apiPath, localize, splitId } from "./fleet-ids.ts";
 import { seedComposer } from "./ui.ts";
@@ -13,6 +13,7 @@ import { setRatio } from "../../../src/engine/compact.ts";
 import { answerMakesTry, askGap, askLife, ASKS, BEAT_MS, GRACE_MS, HIDDEN_RESYNC_MS, look, PING, rttOf, SLEPT_MS, SLOW_BEAT_MS, socketBound, step, tripped, type Beat, type Trips } from "./heartbeat.ts";
 import { Scope } from "./scope.ts";
 import { dropPlace } from "./place.ts";
+import { holdThoughts } from "./held.ts";
 import { every as onBeat } from "./clock.ts";
 import { CoverCtx, makeGate, type Gate } from "./cover.ts";
 
@@ -47,7 +48,8 @@ export type JobView = {
   external?: string; can_stop?: boolean;
 };
 
-export type DraftBlock = { kind: "text" | "thinking" | "tool_input"; text: string; name?: string };
+// A thought keeps its first block as its page-local identity through subsequent deltas.
+export type DraftBlock = DraftBlocks[number] & { first?: DraftBlocks[number] };
 
 type State = {
   sessions: Record<string, Session>;
@@ -767,8 +769,10 @@ const draftLog = new Map<string, { n: number; frames: Frame[] }>();
 // How a frame changes a session's streamed draft (undefined: it does not).
 function draftStep(cur: Record<number, DraftBlock>, f: Frame): Record<number, DraftBlock> | undefined {
   if (f.t === "delta") {
-    const b = cur[f.index] ?? { kind: f.kind, text: "", name: f.name };
-    return { ...cur, [f.index]: { ...b, text: b.text + f.text, name: b.name ?? f.name } };
+    const b = cur[f.index];
+    const next: DraftBlock = { kind: b?.kind ?? f.kind, text: (b?.text ?? "") + f.text, name: b?.name ?? f.name };
+    if (b?.kind === "thinking") next.first = b.first ?? b;
+    return { ...cur, [f.index]: next };
   }
   // What streamed before a stored step is that step's; a retried attempt starts the reply again.
   if ((f.t === "event" && (f.event.kind === "assistant" || f.event.kind === "turn_end")) || (f.t === "status" && f.status.kind === "retry")) return {};
@@ -878,7 +882,8 @@ export function apply(f: Frame) {
     if (e.kind === "turn_end") limitsSoon();
     // The socket is in order: what streamed before a stored step is that step's,
     // also when the step is a replay of what a snapshot already brought.
-    const cleared = !!draftStep({}, f) && !!state.drafts[e.session_id];
+    const draft = state.drafts[e.session_id];
+    const cleared = !!draftStep({}, f) && !!draft;
     if (cleared) state = { ...state, drafts: { ...state.drafts, [e.session_id]: {} } };
     const list = state.events[e.session_id];
     if (!list) { loading.get(e.session_id)?.push(e); if (cleared) set({}); return; } // not loaded; loading it later reads it from the store
@@ -894,6 +899,10 @@ export function apply(f: Frame) {
     if (moved) state = { ...state, sessions: { ...state.sessions, [s!.id]: { ...s!, head: e.id } } };
     // Held already: a replay of what is here, or an event a part read brought before its frame.
     if (known || holdsSeq(list, e.seq)) { if (cleared || moved) set({}); return; }
+    if (draft && e.kind === "assistant" && e.data.stop !== "refusal" && !replaying?.has(e.session_id)) {
+      // A whole draft from a later snapshot already belongs to another reply.
+      if (f.rev === undefined || f.rev > (revs.get(`${e.session_id}:draft`) ?? 0)) holdThoughts(e.session_id, e.id, draft, e.data.blocks);
+    }
     const next = [...list, e];
     const head = state.sessions[e.session_id]?.head ?? null;
     set({ events: { ...state.events, [e.session_id]: next.length > HELD && paged.has(e.session_id) && !keepers.get(e.session_id) ? trimmed(next, head) : next } });
