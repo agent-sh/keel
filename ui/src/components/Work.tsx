@@ -27,17 +27,18 @@ import { countWord } from "../../../src/core/state-words.ts";
 import { useCalm } from "../lib/focus.ts";
 import { failedIn, folds, foldWords } from "../lib/work-fold.ts";
 
-export function Thinking({ text, live }: { text: string; live?: boolean }) {
+export function Thinking({ sid, text, live }: { sid: string; text: string; live?: boolean }) {
   // What was thought stays open when the thinking ends, as the reader had it, until it has left the
   // view (lib/held.ts): folding it then would drop every line under it.
   useHeld();
-  if (live) thoughtLive(text);
-  const held = !live && thoughtHeld(text);
+  const key = thoughtKey(sid, text);
+  if (live) thoughtLive(key);
+  const held = !live && thoughtHeld(key);
   const box = useRef<HTMLDetailsElement>(null);
-  useLetGoUnseen(box, thoughtKey(text), held);
+  useLetGoUnseen(box, key, held);
   if (!text.trim() && !live) return null;
   return (
-    <details ref={box} className="group/think text-ui text-muted" open={live || held} data-testid="thinking" data-held={held ? "" : undefined} onToggle={(e) => { if (held && !e.currentTarget.open) letGo(thoughtKey(text)); }}>
+    <details ref={box} className="group/think text-ui text-muted" open={live || held} data-testid="thinking" data-held={held ? "" : undefined} onToggle={(e) => { if (held && !e.currentTarget.open) letGo(key); }}>
       <summary className="inline-flex cursor-default list-none items-center gap-1.5 rounded-sm py-0.5 pr-1 select-none hover:text-fg">
         <Brain className="size-3.5" />
         <span className={live ? "animate-pulse-dot" : ""}>{live ? "Thinking" : "Thought"}</span>
@@ -102,7 +103,7 @@ function StepLine({ s, words }: { s: StepSummary; words: ReturnType<typeof state
   );
 }
 
-const Thoughts = ({ items }: { items: WorkItem[] }) => <>{items.map((i) => (i.t === "thought" ? <Thinking key={i.id} text={i.text} /> : null))}</>;
+const Thoughts = ({ sid, items }: { sid: string; items: WorkItem[] }) => <>{items.map((i) => (i.t === "thought" ? <Thinking sid={sid} key={i.id} text={i.text} /> : null))}</>;
 
 // What shows of a closed step's calls, each on a line of its own: every one that waits, was turned away, was
 // cut or that a hook changed or let through, every change a language server found something in, and the
@@ -114,7 +115,7 @@ type Call = ReturnType<typeof callsOf>[number];
 // command's open card stays; of the others, the last one keeps its line until another line takes
 // its place, a call that runs or the step after this one (`end`: there is none), so the run never
 // gets shorter while it is read.
-function peekOf(calls: Call[], live: Live, marks: (id: string) => string, held: ReadonlySet<string>, end: boolean) {
+function peekOf(sid: string, calls: Call[], live: Live, marks: (id: string) => string, held: ReadonlySet<string>, end: boolean) {
   const alone: Call[] = [];
   const groups = new Map<string, Call[]>();
   let running = 0, failed = 0;
@@ -126,9 +127,9 @@ function peekOf(calls: Call[], live: Live, marks: (id: string) => string, held: 
     else if (why || look === "waiting" || look === "cut" || look === "denied" || look === "refused" || found(c)) alone.push(c);
     else if (look === "running") { if (running++ < PEEK) alone.push(c); }
     else if (look === "error") { if (failed++ < PEEK) alone.push(c); }
-    else if (held.has(c.id)) { if (toolKind(c.use.name) === "shell") alone.push(c); else { if (last) drop(callKey(last.id)); last = c; } }
+    else if (held.has(c.id)) { if (toolKind(c.use.name) === "shell") alone.push(c); else { if (last) drop(callKey(sid, last.id)); last = c; } }
   }
-  if (last) { if (running || !end) drop(callKey(last.id)); else alone.push(last); }
+  if (last) { if (running || !end) drop(callKey(sid, last.id)); else alone.push(last); }
   // A reason only one call has is said on that call's own line.
   const same: { why: string; calls: Call[] }[] = [];
   for (const [why, list] of groups) { if (list.length > 1) same.push({ why, calls: list }); else alone.push(list[0]!); }
@@ -166,7 +167,7 @@ const StepView = memo(function StepView({ step, sid, cwd, remote, all, table, en
   useEffect(() => { if (all.n) setOpen(all.open); }, [all]);
   // What ran on this page and is held as it stood (lib/held.ts).
   useHeld();
-  const held = new Set(calls.filter((c) => callHeld(c.id, !c.result && live.working && !live.waiting?.has(c.id))).map((c) => c.id));
+  const held = new Set(calls.filter((c) => callHeld(callKey(sid, c.id), !c.result && live.working && !live.waiting?.has(c.id))).map((c) => c.id));
   // A search hit inside a folded step opens it; the call's own line takes it from there.
   const hit = useUI(({ focusCall }) => focusCall?.session === sid && calls.some((c) => c.id === focusCall.id) ? focusCall : null);
   useEffect(() => { if (hit) setOpen(true, hit.byFind); }, [hit]);
@@ -178,9 +179,9 @@ const StepView = memo(function StepView({ step, sid, cwd, remote, all, table, en
   ));
   const thoughts = step.items.filter((i) => i.t === "thought");
   // What the model thought, open as it streamed, stays on the page above the step until it has left the view.
-  const stillOpen = thoughts.filter((i) => thoughtHeld((i as { text: string }).text));
-  const leadHeld = stillOpen.length > 0 && <div className="k-step-lead"><Thoughts items={stillOpen} /></div>;
-  if (!calls.length) return <div className="k-step" data-events={events}>{said}{thoughts.length > 0 && <div className="k-step-lead"><Thoughts items={thoughts} /></div>}</div>;
+  const stillOpen = thoughts.filter((i) => thoughtHeld(thoughtKey(sid, i.text)));
+  const leadHeld = stillOpen.length > 0 && <div className="k-step-lead"><Thoughts sid={sid} items={stillOpen} /></div>;
+  if (!calls.length) return <div className="k-step" data-events={events}>{said}{thoughts.length > 0 && <div className="k-step-lead"><Thoughts sid={sid} items={thoughts} /></div>}</div>;
   if (step.family === "agents" && calls.length > 1) return <AgentsStep step={step} sid={sid} cwd={cwd} remote={remote} events={events} live={live} all={all} />;
   if (calls.length === 1) {
     const c = calls[0]!;
@@ -193,8 +194,8 @@ const StepView = memo(function StepView({ step, sid, cwd, remote, all, table, en
       <div className="k-step" data-events={events} data-state={edge}>
         {said}
         <div className="k-did">
-          {card ? thoughts.length > 0 && <div className="k-step-lead"><Thoughts items={thoughts} /></div> : leadHeld}
-          <ToolCall use={c.use} result={c.result} sessionId={sid} cwd={cwd} event={c.event} auto lead={!card && thoughts.length ? <Thoughts items={thoughts} /> : undefined} />
+          {card ? thoughts.length > 0 && <div className="k-step-lead"><Thoughts sid={sid} items={thoughts} /></div> : leadHeld}
+          <ToolCall use={c.use} result={c.result} sessionId={sid} cwd={cwd} event={c.event} auto lead={!card && thoughts.length ? <Thoughts sid={sid} items={thoughts} /> : undefined} />
           {step.family === "agents" && <BelowOne callId={c.id} sid={sid} />}
         </div>
       </div>
@@ -202,7 +203,7 @@ const StepView = memo(function StepView({ step, sid, cwd, remote, all, table, en
   }
   // More than one call of the step waits on a card: each line names its call, so it matches its card.
   const many = (live.waiting?.size ?? 0) > 1;
-  const peek = open ? null : peekOf(calls, live, markOf, held, end);
+  const peek = open ? null : peekOf(sid, calls, live, markOf, held, end);
   // Closed, the line names what has no line of its own under it; opened, every call is under it.
   const s = summarize(step, peek ? { ...live, own: new Set([...peek.alone, ...peek.same.flatMap((g) => g.calls)].map((c) => c.id)) } : live);
   const edge = edgeOf(s.looks, s.soft);
@@ -239,7 +240,7 @@ const StepView = memo(function StepView({ step, sid, cwd, remote, all, table, en
           )}
           <Collapsible.Panel className="k-tool-panel overflow-hidden">
             <div className="k-step-calls">
-              {step.items.map((i) => (i.t === "call" ? <ToolCall named={many} key={i.id} use={i.use} result={i.result} sessionId={sid} cwd={cwd} /> : i.t === "thought" ? <Thinking key={i.id} text={i.text} /> : null))}
+              {step.items.map((i) => (i.t === "call" ? <ToolCall named={many} key={i.id} use={i.use} result={i.result} sessionId={sid} cwd={cwd} /> : i.t === "thought" ? <Thinking sid={sid} key={i.id} text={i.text} /> : null))}
             </div>
           </Collapsible.Panel>
         </Collapsible.Root>
@@ -300,7 +301,7 @@ function AgentsStep({ step, sid, cwd, remote, events, live, all }: { step: Step;
           )}
           <Collapsible.Panel className="k-tool-panel overflow-hidden">
             <div className="k-step-calls">
-              {step.items.map((i) => (i.t === "call" ? <ToolCall named={many} key={i.id} use={i.use} result={i.result} sessionId={sid} cwd={cwd} /> : i.t === "thought" ? <Thinking key={i.id} text={i.text} /> : <div key={i.id} className="k-aside" data-testid="assistant-text"><Markdown text={i.text} sessionId={remote ? undefined : sid} /></div>))}
+              {step.items.map((i) => (i.t === "call" ? <ToolCall named={many} key={i.id} use={i.use} result={i.result} sessionId={sid} cwd={cwd} /> : i.t === "thought" ? <Thinking sid={sid} key={i.id} text={i.text} /> : <div key={i.id} className="k-aside" data-testid="assistant-text"><Markdown text={i.text} sessionId={remote ? undefined : sid} /></div>))}
             </div>
           </Collapsible.Panel>
         </Collapsible.Root>

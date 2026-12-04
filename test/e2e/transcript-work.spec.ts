@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "./isolate.ts";
 import { daemon, exited, ROOT } from "./own-daemon.ts";
-import { HAIKU, openFolds, shoot } from "./shots.ts";
+import { calls, create, drop, folder, open, pane, scripted } from "./answering.ts";
+import { ask, HAIKU, openFolds, shoot } from "./shots.ts";
 
 // Feature: the transcript reads in three voices. The owner's words stand
 // behind their rule with what they attached; the model's reply is plain text;
@@ -1129,6 +1130,54 @@ for (const view of [{ name: "1920x1040", width: 1920, height: 1040 }, { name: "3
     console.log(`REPLIES\n${table.join("\n")}`);
   });
 }
+
+test("folding finished work in one pane preserves the other pane's program and thought", async ({ page, request }) => {
+  await scripted(request);
+  const ws = folder("pane-folds");
+  const ids: string[] = [];
+  const stations = ["North", "South"];
+  try {
+    for (const station of stations) {
+      ids.push(await create(request, `${station} station`, ws));
+      await request.put(`/api/sessions/${ids.at(-1)}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    }
+    await open(page, ids);
+    const work = ids.map((id) => pane(page, id));
+    const programs = work.map((p) => p.locator('[data-testid="tool-call"][data-tool="run_code"]'));
+    const lines = programs.map((program) => program.locator("> .k-line"));
+    const thoughts = work.map((p) => p.getByTestId("thinking"));
+    for (const [i, station] of stations.entries()) {
+      const code = `// ${station} station\nwhile (!(await Bun.file("release").exists())) await Bun.sleep(25);\nreturn "${station} reading ready";`;
+      const script = calls([{ name: "run_code", input: { code }, think: "Check the station reading.\n", say: "", after_ms: 1200 }]);
+      const text = ask(`Check the reading at the ${station} station.`, `${script}\nscript:pace 100`);
+      await request.post(`/api/sessions/${ids[i]}/messages`, { data: { text } });
+      await expect(work[i]!.getByTestId("draft").getByTestId("thinking")).toContainText("Check the station reading.");
+      await expect(programs[i]!).toHaveAttribute("data-state", "running");
+      await expect(thoughts[i]!).toHaveAttribute("data-held", "");
+    }
+    const id = await programs[0]!.getAttribute("data-call");
+    expect(id).toBeTruthy();
+    await expect(programs[1]!).toHaveAttribute("data-call", id!);
+    writeFileSync(join(ws, "release"), "ready");
+    for (const [i, station] of stations.entries()) {
+      await expect(work[i]!.getByTestId("turn-end")).toHaveCount(1);
+      await expect(lines[i]!).toHaveAttribute("aria-expanded", "true");
+      await expect(programs[i]!.getByTestId("code-output")).toContainText(`${station} reading ready`);
+    }
+    await lines[0]!.click();
+    await expect(lines[0]!).toHaveAttribute("aria-expanded", "false");
+    await expect(lines[1]!).toHaveAttribute("aria-expanded", "true");
+    await thoughts[0]!.locator("summary").click();
+    await expect(thoughts[0]!).not.toHaveAttribute("data-held", "");
+    await expect(thoughts[1]!).toHaveAttribute("open", "");
+    await expect(programs[1]!.getByTestId("code-output")).toBeVisible();
+    await shoot(page, "work-session-pane-folds");
+  } finally {
+    writeFileSync(join(ws, "release"), "ready");
+    await drop(request, ...ids);
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
 
 test("a program's calls stand under its line and mark it, after a reload too", async ({ page, request }) => {
   test.setTimeout(180_000);

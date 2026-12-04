@@ -239,13 +239,14 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
   // (lib/held.ts): dropping it then would move every line under it. The owner's own fold lets it go.
   const [picked, pick] = useKept(sessionId, live ? null : `call:${use.id}`);
   useHeld();
-  const held = !!auto && callHeld(use.id, state === "running" && !!sessionId);
-  const setPicked = (to: boolean) => { pick(to); if (!to) letGo(callKey(use.id)); };
+  const key = callKey(sessionId, use.id);
+  const held = !!auto && callHeld(key, state === "running" && !!sessionId);
+  const setPicked = (to: boolean) => { pick(to); if (!to) letGo(key); };
   const open = picked ?? false;
   const files = useMemo(() => (open ? callFiles(kind, use, cwd, (result as { shown?: { line?: number } } | undefined)?.shown?.line) : null), [open, kind, use, cwd, result]);
   const change = useMemo(() => (kind === "edit" || kind === "write" || kind === "patch" ? changeOf(use) : null), [kind, use]);
   const root = useRef<HTMLDivElement>(null);
-  useLetGoUnseen(root, callKey(use.id), held);
+  useLetGoUnseen(root, key, held);
   useCallSearchHit(peek ? undefined : sessionId, use.id, root, pick);
   const rejected = plan && result?.is_error && !ended ? resultText(result) : undefined;
   // Why it failed, in a line of its own output, while the call is closed. A call that was turned away says

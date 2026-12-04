@@ -5,9 +5,8 @@
 // drop. It folds once it is off the screen, where nothing that is seen moves;
 // after a reload everything is folded as stored.
 //
-// Kept here, by the call's id or the thought's words, and not in a component:
-// the same call is drawn by more than one (a streamed reply, then its stored
-// row; a step of one call, then of several).
+// The streamed reply and its stored row share a key. Sessions in the same
+// window can receive the same call ID or thought, so each key includes the session.
 import { useEffect, useSyncExternalStore, type RefObject } from "react";
 
 const ran = new Set<string>(); // calls seen running on this page
@@ -24,27 +23,28 @@ export const useHeld = (): number => useSyncExternalStore(subscribe, () => versi
 // Whether a call is held open. `runs`: it is open now because it runs. Called
 // while rendering, by whoever draws the call: the first render after it ended
 // finds it held, so there is no frame in which it is folded.
-export function callHeld(id: string, runs: boolean): boolean {
-  if (runs) { ran.add(id); return false; }
-  if (ran.delete(id)) held.add(`c:${id}`);
-  return held.has(`c:${id}`);
+export function callHeld(key: string, runs: boolean): boolean {
+  if (runs) { ran.add(key); return false; }
+  if (ran.delete(key)) held.add(key);
+  return held.has(key);
 }
 
-const wordsOf = (text: string) => { const t = text.trim(); return `t:${t.length}:${t.slice(0, 48)}:${t.slice(-48)}`; };
+export const callKey = (sessionId: string | undefined, id: string) => `${sessionId ?? ""}\0c:${id}`;
+export function thoughtKey(sessionId: string, text: string): string {
+  const words = text.trim();
+  return `${sessionId}\0t:${words.length}:${words.slice(0, 48)}:${words.slice(-48)}`;
+}
 // A thought is streaming, open: its words are remembered for the row that takes its place.
-export function thoughtLive(text: string) {
+export function thoughtLive(key: string) {
   if (thought.size > 16) thought.clear();
-  thought.set(wordsOf(text), Date.now());
+  thought.set(key, Date.now());
 }
 // Whether a stored thought is held open: it was open, streaming, a moment ago.
-export function thoughtHeld(text: string): boolean {
-  const k = wordsOf(text);
-  const at = thought.get(k);
-  if (at !== undefined) { thought.delete(k); if (Date.now() - at < 5000) held.add(k); }
-  return held.has(k);
+export function thoughtHeld(key: string): boolean {
+  const at = thought.get(key);
+  if (at !== undefined) { thought.delete(key); if (Date.now() - at < 5000) held.add(key); }
+  return held.has(key);
 }
-export const thoughtKey = wordsOf;
-export const callKey = (id: string) => `c:${id}`;
 
 // It is let go: by leaving the view, or by the owner folding it themselves.
 export function letGo(key: string) {

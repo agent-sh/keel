@@ -620,7 +620,7 @@ function AssistantBlocks({ blocks, prose, sid }: { blocks: AssistantBlock[]; pro
         const b = blocks[i]!;
         if (b.type === "text") return <div key={i} data-testid="assistant-text" data-quote-from="the reply"><Markdown text={b.text} sessionId={remote ? undefined : sid} /></div>;
         // A thought may carry only opaque state for replay (an encrypted item): nothing to show.
-        if (b.type === "thinking") return b.thinking.trim() ? <Thinking key={i} text={b.thinking} /> : null;
+        if (b.type === "thinking") return b.thinking.trim() ? <Thinking sid={sid} key={i} text={b.thinking} /> : null;
         return null;
       })}
     </>
@@ -637,13 +637,13 @@ function WorkRow({ row, sid }: { row: Row; sid: string }) {
 
 // Whether a text holds anything but white space.
 const WORDS = /\S/;
-function Draft({ draft }: { draft: Record<number, DraftBlock> }) {
+function Draft({ sid, draft }: { sid: string; draft: Record<number, DraftBlock> }) {
   const blocks = Object.entries(draft).sort(([a], [b]) => Number(a) - Number(b));
   return (
     <>
       {blocks.map(([i, b]) => {
         if (b.kind === "text") return WORDS.test(b.text) ? <div key={i}><Markdown text={b.text} live /></div> : null;
-        if (b.kind === "thinking") return <Thinking key={i} text={b.text} live />;
+        if (b.kind === "thinking") return <Thinking sid={sid} key={i} text={b.text} live />;
         let input: any = {};
         try { input = JSON.parse(b.text); } catch {}
         const use: ToolUseBlock = { type: "tool_use", id: `draft-${i}`, name: b.name ?? "tool", input };
@@ -841,7 +841,7 @@ function Live({ sessionId, working, asking, since, elsewhere, onTail, onDraft }:
     <>
       {/* Only a reply that replaces a working line needs to keep that line's height. A short draft
           over the dock can become a single tool step; imposing a taller minimum makes it shrink. */}
-      {hasDraft && <div className={`flex flex-col gap-3${docked ? "" : " min-h-[1.875rem]"}`} data-testid="draft"><Draft draft={draft} /></div>}
+      {hasDraft && <div className={`flex flex-col gap-3${docked ? "" : " min-h-[1.875rem]"}`} data-testid="draft"><Draft sid={sessionId} draft={draft} /></div>}
       <Status sessionId={sessionId} />
       {working && !hasDraft && !asking && !docked && <Working since={since} sessionId={sessionId} />}
       <Announcer sessionId={sessionId} working={working} asking={asking} />

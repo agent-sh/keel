@@ -99,13 +99,14 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
   // (It stays open as it stood until it has left the view: lib/held.ts.)
   const [picked, pick] = useKept(sessionId, live ? null : `call:${use.id}`);
   useHeld();
-  const held = callHeld(use.id, !result && !live);
-  const setOpen = (to: boolean) => { pick(to); if (!to) letGo(callKey(use.id)); };
+  const key = callKey(sessionId, use.id);
+  const held = callHeld(key, !result && !live);
+  const setOpen = (to: boolean) => { pick(to); if (!to) letGo(key); };
   const open = picked ?? ((!result && !live) || held);
   const { rows, failed: historyFailed, retry } = useCodeCalls(live ? undefined : sessionId, use.id, open);
   const calls = useMemo(() => rows.filter(detailed), [rows]);
   const root = useRef<HTMLDivElement>(null);
-  useLetGoUnseen(root, callKey(use.id), held);
+  useLetGoUnseen(root, key, held);
   useCallSearchHit(peek ? undefined : sessionId, use.id, root, pick);
   const firstLine = code.split("\n").find((l) => l.trim() && !l.trim().startsWith("//"))?.trim() ?? "";
   // What the policy says of the calls it made is asked for as they come.
