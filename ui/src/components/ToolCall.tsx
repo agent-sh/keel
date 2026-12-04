@@ -1,7 +1,7 @@
 import { mcpInvocation } from "../../../src/core/mcp-call.ts";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Ansi } from "./Ansi.tsx";
-import { ToolOutputText } from "./ToolOutputText.tsx";
+import { ToolText } from "./ToolText.tsx";
 import { SavedOutput } from "./SavedOutput.tsx";
 import { ArrowDownToLine, Brain, Check, Circle, CircleDot, FileText, Link2, RotateCcw, SquareTerminal, X } from "lucide-react";
 import { BACKGROUND_COMMAND_KEYS, MOVABLE, moveToBackground } from "../lib/background.ts";
@@ -405,7 +405,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
             </Copyable>
           )}
           {!isShell && !plan && out && (!files || state === "error") && (
-            <ToolOutputText text={out} failed={result?.is_error && !ended} />
+            <ToolText text={out} failed={result?.is_error && !ended} />
           )}
           {!pendingOutput && out && <SavedOutput sessionId={sessionId} tool={use.name} text={out} />}
           {nested.map((n) => (

@@ -529,8 +529,26 @@ import WebKit
         body:JSON.stringify({name:'station', command:'bun', args:[fixture, '--observations', '--survey-note']})});
       if (!fixtureResponse.ok) throw Error(await fixtureResponse.text());
       performance.clearResourceTimings();
-      const code = `const stations = await Promise.all([0, 1].map(i => tools.call("station__observations", {count:200}, {result:"structured", pointer:"/rows/" + i + "/station"})));
-        return "☁北 " + stations.join("/");`;
+      const code = `const stations = await Promise.all(
+        [0, 1].map(row =>
+          tools.call(
+            "station__observations",
+            { count: 200 },
+            {
+              result: "structured",
+              pointer: "/rows/" + row + "/station",
+            }
+          )
+        )
+      );
+
+      for (const station of stations) {
+        if (!Number.isInteger(station)) {
+          throw Error("Missing station number");
+        }
+      }
+
+      return "☁北 " + stations.join("/");`;
       const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code',input:{code}}])})});
       if (!response.ok) throw Error(await response.text());
@@ -559,6 +577,32 @@ import WebKit
               reads.length === 1 && reads[0].pathname.endsWith('/' + calls[0].dataset.call + '/result');
           })()
           """) as? Bool == true
+    }
+    sessionWindow.makeFirstResponder(session)
+    let sourceNavigation = try await session.evaluateJavaScript("""
+      (() => {
+        const program = Array.from(document.querySelectorAll('[data-tool=run_code]')).find(el => el.querySelector('[data-testid=code-output]')?.textContent === '☁北 1/2');
+        const source = program.querySelector('[data-testid=code-source]');
+        source.focus();
+        const focused = source === document.activeElement;
+        const extent = source.scrollHeight - source.clientHeight;
+        program.querySelector('[aria-label="End of program source"]')?.click();
+        const end = source.scrollTop;
+        program.querySelector('[aria-label="Beginning of program source"]')?.click();
+        if (focused && source.getAttribute('aria-label') === 'Program source' && extent > 1 && Math.abs(extent - end) <= 1 && source.scrollTop === 0) return 'ok';
+        return JSON.stringify({focused, extent, end, beginning: source.scrollTop});
+      })()
+      """) as? String
+    guard sourceNavigation == "ok" else { throw failure("Program source navigation in WebKit: \(sourceNavigation ?? "missing")") }
+    for type in [NSEvent.EventType.keyDown, .keyUp] {
+        guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [.function],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sessionWindow.windowNumber,
+            context: nil, characters: "\u{f72d}", charactersIgnoringModifiers: "\u{f72d}", isARepeat: false, keyCode: 121)
+        else { throw failure("Could not create a Page Down event") }
+        sessionWindow.sendEvent(event)
+    }
+    try await wait("Page Down to scroll the focused program source in WebKit") {
+        try await session.evaluateJavaScript("document.activeElement?.dataset.testid === 'code-source' && document.activeElement.scrollTop > 1") as? Bool == true
     }
     let release = workspace.appendingPathComponent("finish-station-check")
     _ = try await session.callAsyncJavaScript("""

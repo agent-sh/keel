@@ -1,8 +1,7 @@
 import { Collapsible } from "@base-ui/react/collapsible";
 import { ChevronRight } from "lucide-react";
-import { ToolOutputText } from "./ToolOutputText.tsx";
+import { ToolText } from "./ToolText.tsx";
 import { SavedOutput } from "./SavedOutput.tsx";
-import { Copyable } from "./CopyButton.tsx";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ToolResultBlock, ToolUseBlock } from "../../../src/core/types.ts";
 import { detailed, taskNoticeOf, useCodeCalls, useCodeJob, type CodeCall, type Row } from "../lib/codemode.ts";
@@ -80,7 +79,7 @@ function SavedResponse({ row, sessionId, parent, label }: { row: Row; sessionId:
     <Collapsible.Panel className="k-tool-panel">
       <div className="k-tool-body" data-testid="code-response" data-call={row.id}>
         {result ? <>
-          {text ? <ToolOutputText text={text} failed={result.is_error} /> : <p className="text-caption text-muted">No text in this response.</p>}
+          {text ? <ToolText text={text} failed={result.is_error} /> : <p className="text-caption text-muted">No text in this response.</p>}
           {text && <SavedOutput sessionId={sessionId} tool={row.tool ?? ""} text={text} />}
           <ResultAttachments result={result} sessionId={sessionId} />
         </> : pending}
@@ -186,9 +185,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
         </div>
       )}
       <Collapsible.Panel className="k-tool-panel overflow-hidden">
-        <Copyable text={code} className="m-2.5" label="Copy program source" testid="copy-program">
-          <pre className="k-out max-h-72 text-fg" data-testid="code-source">{code}</pre>
-        </Copyable>
+        <div className="m-2.5"><ToolText text={code} kind="source" testid="code-source" /></div>
         {historyFailed && <button type="button" className="k-line-more k-line-more-open" onClick={retry}>Couldn’t load tool calls. Retry</button>}
         {!historyFailed && rows.length > calls.length && <div role="status" className="mx-2.5 text-caption text-muted">Loading tool calls…</div>}
         {calls.length > 0 && (
@@ -199,7 +196,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
         {out && (
           <div className="m-2.5 flex flex-col gap-1.5">
             <ProgramResultLabel text={out} atTimeout={!!job} />
-            <ToolOutputText text={out} failed={result?.is_error} programReport startLine={shown?.result_line} startAtEnd={shown?.error_at_end ?? shown?.return_at_end} testid="code-output" />
+            <ToolText text={out} failed={result?.is_error} kind="report" startLine={shown?.result_line} startAtEnd={shown?.error_at_end ?? shown?.return_at_end} testid="code-output" />
             <SavedOutput sessionId={sessionId} tool={use.name} text={out} />
           </div>
         )}

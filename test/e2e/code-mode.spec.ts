@@ -1210,6 +1210,56 @@ test("a spilled echoed report keeps its progress in the next model request", asy
   }
 });
 
+test("readers can page through a long program source and jump to its return", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "uses known station readings and an exact recorded program");
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", title: "Station temperatures" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`/s/${session.id}`);
+    const readings = Array.from({ length: 48 }, (_, i) => `  { station: ${i + 1}, celsius: ${12 + i / 4} },`);
+    const code = [
+      "const readings = [", ...readings, "];",
+      "return readings.map(({ station, celsius }) => `Station ${station} · ${celsius}°C`).join('\\n');",
+    ].join("\n");
+    const composer = page.getByTestId("composer");
+    await composer.fill(ask("List the station temperatures.", `script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`));
+    await composer.press("Enter");
+    await endsAre(page, 1);
+    await page.reload();
+    await openProgram(page);
+    const row = page.locator('[data-tool="run_code"]');
+    const source = row.getByTestId("code-source"), output = row.getByTestId("code-output");
+    const outputTop = await output.evaluate(el => el.scrollTop);
+    await expect(source).toHaveText(code, { useInnerText: false });
+    await row.getByRole("button", { name: "Copy program source" }).focus();
+    await page.keyboard.press("Shift+Tab");
+    console.log("Program source", await source.evaluate(el => ({ height: el.clientHeight, content: el.scrollHeight, focused: document.activeElement === el, name: el.getAttribute("aria-label") })));
+    await expect(row.getByRole("region", { name: "Program source" })).toBeFocused();
+    await page.keyboard.press("PageDown");
+    await expect.poll(() => source.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    const edges = row.getByRole("group", { name: "Navigate program source" });
+    const end = edges.getByRole("button", { name: "End of program source" });
+    await end.focus();
+    await page.keyboard.press("Enter");
+    await expect(end).toHaveAttribute("aria-current", "location");
+    await expect.poll(() => source.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+    expect(await output.evaluate(el => el.scrollTop)).toBe(outputTop);
+    await shoot(page, "long-program-source");
+    await edges.getByRole("button", { name: "Beginning of program source" }).click();
+    await expect.poll(() => source.evaluate(el => el.scrollTop)).toBe(0);
+
+    await composer.fill(ask("Read the station count.", `script:calls ${JSON.stringify([{ name: "run_code", input: { code: "return 48;" } }])}`));
+    await composer.press("Enter");
+    await endsAre(page, 2);
+    await openProgram(page);
+    const short = row.last().getByTestId("code-source");
+    await expect(short).toHaveText("return 48;");
+    expect(await short.getAttribute("tabindex")).toBeNull();
+    await expect(row.last().getByRole("group", { name: "Navigate program source" })).toHaveCount(0);
+  } finally { await request.delete(base); }
+});
+
 test("opening an inline Code Mode report shows the result after the progress", async ({ page, request }) => {
   test.skip(!SCRIPTED, "uses a scripted program with a distinct report after its progress");
   const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", title: "Station inspection" } })).json();

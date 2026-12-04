@@ -6,10 +6,22 @@ import { Copyable } from "./CopyButton.tsx";
 
 type Edge = "beginning" | "result" | "end";
 
-export function ToolOutputText({ text, failed, programReport, startAtEnd = false, startLine, testid }: { text: string; failed?: boolean; programReport?: boolean; startAtEnd?: boolean; startLine?: number; testid?: string }) {
+type Props = {
+  text: string;
+  kind?: "source" | "output" | "report";
+  failed?: boolean;
+  startAtEnd?: boolean;
+  startLine?: number;
+  testid?: string;
+};
+
+export function ToolText({ text, kind = "output", failed, startAtEnd = false, startLine, testid }: Props) {
   const box = useRef<HTMLPreElement>(null);
   const id = useId();
-  const styled = programReport && hasSgr(text);
+  const source = kind === "source";
+  const subject = source ? "program source" : "output";
+  const styled = kind === "report" && hasSgr(text);
+  const appearance = source ? "max-h-72 text-fg" : `max-h-80 ${failed ? "text-danger" : "text-muted"}`;
   const [position, setPosition] = useState<"beginning" | "middle" | "result" | "end" | null>(null);
   const [resultTop, setResultTop] = useState<number | null>(null);
   const follow = useRef<Edge | null>(null);
@@ -57,18 +69,18 @@ export function ToolOutputText({ text, failed, programReport, startAtEnd = false
   }, [text, startAtEnd, startLine]);
   return (
     <div className="k-tool-output overflow-hidden rounded-sm border border-line bg-code">
-      <Copyable text={styled ? () => stripSgr(text) : text} label="Copy the output" testid="copy-output">
+      <Copyable text={styled ? () => stripSgr(text) : text} label={source ? "Copy program source" : "Copy the output"} testid={source ? "copy-program" : "copy-output"}>
         <pre ref={box} id={id} data-testid={testid} tabIndex={position ? 0 : undefined}
-          role={position ? "region" : undefined} aria-label={position ? "Tool output" : undefined}
-          className={`k-out max-h-80 ${failed ? "text-danger" : "text-muted"}`}>{styled ? <Ansi text={text} mode="report" /> : text}</pre>
+          role={position ? "region" : undefined} aria-label={position ? (source ? "Program source" : "Tool output") : undefined}
+          className={`k-out ${appearance}`}>{styled ? <Ansi text={text} mode="report" /> : text}</pre>
       </Copyable>
       {position && <div className="k-out-more">
-        <div className="k-out-edges" role="group" aria-label="Navigate output">
-          <button type="button" aria-label="Beginning of output" aria-controls={id} aria-current={position === "beginning" ? "location" : undefined}
+        <div className="k-out-edges" role="group" aria-label={`Navigate ${subject}`}>
+          <button type="button" aria-label={`Beginning of ${subject}`} aria-controls={id} aria-current={position === "beginning" ? "location" : undefined}
             onClick={() => jump("beginning")}>Beginning</button>
           {resultTop !== null && <button type="button" aria-label="Start of program result" aria-controls={id} aria-current={position === "result" ? "location" : undefined}
             onClick={() => jump("result")}>Result</button>}
-          <button type="button" aria-label="End of output" aria-controls={id} aria-current={position === "end" ? "location" : undefined}
+          <button type="button" aria-label={`End of ${subject}`} aria-controls={id} aria-current={position === "end" ? "location" : undefined}
             onClick={() => jump("end")}>End</button>
         </div>
       </div>}
