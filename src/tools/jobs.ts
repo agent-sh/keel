@@ -384,7 +384,7 @@ export function startJob(o: StartOpts): Job {
     finish(job, code, proc.signalCode == null ? null : String(proc.signalCode));
   });
   jobs.set(id, job);
-  if (job.background) jobsChanged.tell?.(job.sessionId);
+  if (job.background) jobChanged(job);
   try { jobStarted.tell?.(job); } catch {}
   // Ended jobs are kept for their output and status, the newest MAX_ENDED of
   // them: a long-running daemon does not hold every command it ever ran (the
@@ -415,27 +415,30 @@ export function codeJob(o: CodeJobOpts): Job {
   job.boot = procStart(job.pid);
   writeMeta(log, meta(job, job.pid));
   jobs.set(id, job);
-  jobsChanged.tell?.(job.sessionId);
+  jobChanged(job);
   trim();
   return job;
 }
 const codeEnds = new Map<string, () => void>();
 export type CodeJobState = "running" | "finished" | "failed" | "stopped" | "interrupted";
 
+function programState(ended?: number, code?: number | null, signal?: string | null, stop?: string): CodeJobState {
+  if (ended === undefined) return "running";
+  return stop ? "stopped" : signal || code == null ? "interrupted" : code === 0 ? "finished" : "failed";
+}
+
 // A program's original tool result stays as it was when the wait expired. Its own job
 // supplies the eventual outcome, including after an ended job leaves memory.
 export async function codeJobState(spillRoot: string, sessionId: string, parent: string, id: string): Promise<CodeJobState | null> {
   if (!parent || !/^[\w-]+$/.test(sessionId) || !/^b[a-z0-9]+$/.test(id)) return null;
   const job = jobs.get(id);
-  const settled = (code?: number | null, signal?: string | null, stop?: string): CodeJobState =>
-    stop ? "stopped" : signal || code == null ? "interrupted" : code === 0 ? "finished" : "failed";
   if (job?.sessionId === sessionId && job.callId === parent && job.kind === "code") {
-    return job.ended === undefined ? "running" : settled(job.exitCode, job.signal, job.stopReason);
+    return programState(job.ended, job.exitCode, job.signal, job.stopReason);
   }
   try {
     const meta: Meta = JSON.parse(await fsp.readFile(join(spillRoot, sessionId, "jobs", `${id}.json`), "utf8"));
     if (meta.kind === "code" && meta.id === id && meta.sessionId === sessionId && meta.call_id === parent && meta.ended !== undefined) {
-      return settled(meta.exit_code, meta.signal, meta.stop_reason);
+      return programState(meta.ended, meta.exit_code, meta.signal, meta.stop_reason);
     }
   } catch { /* the session may no longer retain this record */ }
   return null;
@@ -704,12 +707,18 @@ function alive(m: Meta): boolean {
 // A session's background commands changed: one started, went on in the
 // background, or ended. The daemon says so on the bus, and a page reads the
 // list then instead of asking for it at every event of a turn.
-export const jobsChanged: { tell?: (sessionId: string) => void } = {};
+export const jobsChanged: { tell?: (sessionId: string, change?: { job: string; parent?: string; state?: CodeJobState }) => void } = {};
+function jobChanged(job: Job) {
+  const change = job.kind === "code" && job.callId
+    ? { job: job.id, parent: job.callId, state: programState(job.ended, job.exitCode, job.signal, job.stopReason) }
+    : { job: job.id };
+  jobsChanged.tell?.(job.sessionId, change);
+}
 export function backgrounded(job: Job) {
   job.background = true;
   // (Kept in its record: a next daemon tells its end as a background command's, not as a cut call's.)
   if (!job.pty) try { patchMeta(job.log, { background: true }); } catch {}
-  jobsChanged.tell?.(job.sessionId);
+  jobChanged(job);
 }
 
 // Whether an owner's steer has waited long enough on this session's step that a command now put in
@@ -821,7 +830,7 @@ function finish(job: Job, code: number | null, signal: string | null, at?: numbe
 // watching its former process, running finish hooks again, or assigning a new end time.
 function reportEnd(job: Job, at?: number) {
   if (!job.background || job.ended === undefined) return;
-  queueMicrotask(() => jobsChanged.tell?.(job.sessionId));
+  queueMicrotask(() => jobChanged(job));
   const code = job.exitCode ?? null, signal = job.signal;
   const what = jobWhat(job);
   const code_ = job.kind === "code";
@@ -2108,7 +2117,7 @@ export function cutCommand(sessionId: string, callId: string, o: { since?: numbe
     const pids = left.map((m) => m.pid);
     setLeft(j, left);
     j.looked = Date.now();
-    jobsChanged.tell?.(sessionId);
+    jobChanged(j);
     const which = pids.length === 1 ? `process ${pids[0]} of it still runs` : `${pids.length} processes of it still run (${pids.slice(0, 4).join(", ")}${pids.length > 4 ? ", ..." : ""})`;
     // Claude's family stops a job by its ID; the others have no such tool, so the processes are named for their shell.
     const stop = (j.handle ?? "id") === "id" ? `TaskStop with ID ${j.id}` : `\`kill ${pids.slice(0, 8).join(" ")}\` in the shell`;

@@ -34,7 +34,7 @@ const agentJob = (v: BackgroundView, session: string) => concealDeep({
 
 export const toolRoutes: RouteModule = (deps) => {
   // A page shows a session's background commands above its box: it is told when the list changed.
-  jobsChanged.tell = (sessionId) => deps.bus.emit({ t: "feature", name: "jobs", session_id: sessionId, data: {} });
+  jobsChanged.tell = (sessionId, change) => deps.bus.emit({ t: "feature", name: "jobs", session_id: sessionId, data: change ?? {} });
   acpJobs.changed = jobsChanged.tell;
   // A command a cut call was waiting on has ended: that is what its session's turn waited for, so
   // it starts one (an agent's too: it is not done while such a command runs, src/automation/agents.ts).

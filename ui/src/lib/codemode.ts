@@ -14,24 +14,37 @@ export function useCodeJob(sessionId: string | undefined, parent: string, job: s
   useEffect(() => {
     if (!sessionId || !job) return;
     let current: AbortController | undefined;
-    let mounted = true;
+    let active = true;
+    const update = (state: CodeJobState | null) => {
+      setSaved({ key, state });
+      if (state && state !== "running") {
+        active = false;
+        off();
+      }
+    };
     const load = async () => {
-      if (!mounted) return;
+      if (!active) return;
       current?.abort();
       const request = new AbortController();
       current = request;
       try {
         const { state } = await api<{ state: CodeJobState | null }>(`/api/sessions/${sessionId}/code-jobs/${encodeURIComponent(job)}?${new URLSearchParams({ parent })}`, { signal: request.signal });
         if (request.signal.aborted) return;
-        setSaved({ key, state });
-        if (state && state !== "running") off();
+        update(state);
       } catch (e) { if (!request.signal.aborted) reportUnlessGone(e); }
     };
     const off = onFeature({
       reconnect: readAtOpen(load),
-      frame(f) { if (f.name === "jobs" && f.session_id === sessionId) void load(); },
+      frame(f) {
+        if (f.name !== "jobs" || f.session_id !== sessionId || (f.data?.job && f.data.job !== job)) return;
+        if (f.data?.job === job && f.data.parent === parent && f.data.state) {
+          // A read already in flight may still describe the running program.
+          current?.abort();
+          update(f.data.state);
+        } else void load();
+      },
     });
-    return () => { mounted = false; off(); current?.abort(); };
+    return () => { active = false; off(); current?.abort(); };
   }, [sessionId, parent, job, key]);
   return saved?.key === key ? saved.state : undefined;
 }

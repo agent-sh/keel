@@ -47,8 +47,17 @@ return (reading.includes("Station ready") ? "Station ready\\n" : "Missing readin
     await expect(child).toHaveAttribute("data-state", "running");
     await expect(program).not.toContainText("Did not finish");
     await shoot(page, "code-mode-background-running");
+    // A live completion should reach the mounted row even while status reads lag behind.
+    const statusReads: string[] = [];
+    const statusRoute = `**${base}/code-jobs/*?*`;
+    await page.route(statusRoute, async route => {
+      statusReads.push(new URL(route.request().url()).pathname);
+      await route.fulfill({ json: { state: "running" } });
+    });
     writeFileSync(gate, "");
     await expect(state).toHaveText("finished in background");
+    expect(statusReads).toEqual([]);
+    await page.unroute(statusRoute);
     await expect(child).toHaveAttribute("data-state", "ok");
     const { jobs } = await (await request.get(`${base}/jobs`)).json();
     const job = jobs.find((j: any) => j.command.startsWith("run_code:"));
@@ -114,8 +123,15 @@ test("two background programs finishing together show their own results in one t
     const { jobs } = await (await request.get(`${base}/jobs`)).json();
     const south = jobs.find((j: any) => j.command.includes("South station"));
     expect(jobs.filter((j: any) => j.command.startsWith("run_code:") && j.running)).toHaveLength(2);
+    const jobStates = page.getByTestId("code-job-state");
+    await expect(jobStates).toHaveText(["running in background", "running in background"]);
+    const reads: string[] = [];
+    page.on("request", r => { if (new URL(r.url()).pathname.startsWith(`${base}/code-jobs/`)) reads.push(r.url()); });
     writeFileSync(`${gate}.tmp`, JSON.stringify({ south: south.id }));
     renameSync(`${gate}.tmp`, gate);
+    await expect(jobStates).toHaveText(["finished in background", "failed in background"]);
+    console.log(`Two live program completions used ${reads.length} additional status reads.`);
+    expect(reads).toHaveLength(0);
     await endsAre(page, 2);
     const { events } = await (await request.get(base)).json();
     const batch = events.find((e: any) => e.kind === "user" && e.data.parts?.length === 2);
