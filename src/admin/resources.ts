@@ -1,5 +1,5 @@
-// What the daemon and every process it started cost the machine, read from
-// /proc: memory, CPU, threads and open files per process, the processes of a
+// What the daemon and its children cost the machine, from procfs or libproc:
+// memory, CPU, threads and available open-file counts, the processes of a
 // session booked to it (tools run with KEEL_SESSION in their environment),
 // and a history of samples. Sampling is cheap (a few small /proc reads) and
 // runs every 5 s while a turn works, every 30 s when idle.
@@ -11,6 +11,8 @@ import type { Reads } from "../server/reads.ts";
 import { timed } from "./stall.ts";
 import { vault } from "../safety/secrets.ts";
 import { ongoing, ran, ranWords, type Ran } from "./activity.ts";
+import { serverOwners } from "../mcp/procs.ts";
+import { darwinProcessUsage } from "../tools/darwin-jobs.ts";
 
 // A process's command line as shown, known values hidden: read once a command
 // line (a sample reads every process, and most stay the same).
@@ -183,7 +185,7 @@ export class Resources {
   private timer?: ReturnType<typeof setTimeout>;
   private busy = new Set<string>();
   readonly started = Date.now();
-  private startRss = process.memoryUsage().rss;
+  private startRss = (process.platform === "darwin" ? darwinProcessUsage(process.pid)?.rss : undefined) ?? process.memoryUsage().rss;
   helpers = 0;
   // The steps told (the newest last), the sample the last one was found at, and the loop's read totals at each sample.
   private steps: RssStep[] = [];
@@ -219,7 +221,8 @@ export class Resources {
   // every 5 s and reads a few dozen processes), on the loop when the daemon is idle (it would keep
   // the thread, and its memory, alive for a pass of a few reads).
   private ask(jobs: Job[]): ProcAsk {
-    return { self: process.pid, jobs: jobs.map((j) => ({ id: j.id, pid: j.pid, cgroup: j.cgroup })), seen: [...this.seen].map(([pid, p]) => [pid, p.name]) };
+    return { self: process.pid, jobs: jobs.map((j) => ({ id: j.id, pid: j.pid, cgroup: j.cgroup, born: j.boot })),
+      ...(process.platform === "darwin" && { servers: serverOwners() }), seen: [...this.seen].map(([pid, p]) => [pid, p.name]) };
   }
 
   // One pass on the loop.
@@ -258,17 +261,18 @@ export class Resources {
     const procs: Proc[] = [];
     for (const r of got.procs) {
       const known = this.seen.get(r.pid); // its environment was read at its first sample
+      const job = jobOf.get(r.pid);
       // A process's arguments can hold a value it was given (a plugin server's
       // sensitive setting in its argv): known values are hidden in what is shown.
       const args = shown(r.cmdline).split("\0").filter(Boolean);
-      const command = args.join(" ").slice(0, 1000) || r.name;
+      const command = (args.join(" ") || (job?.pid === r.pid ? shown(job.command) : r.name)).slice(0, 1000);
       // (A process whose name changed ran another program: its environment is read again.)
-      const session_id = (r.env ? r.env.session : known?.session_id) ?? jobOf.get(r.pid)?.sessionId;
+      const session_id = (r.env ? r.env.session : known?.session_id) ?? job?.sessionId;
       const lsp = r.env ? r.env.lsp : known?.kind === "lsp" ? "lsp" : undefined;
       const cpu = r.utime + r.stime;
       const p: Proc = {
-        pid: r.pid, ppid: r.ppid, name: r.name, label: labelOf(r.name, args), command, kind: kindOf(r.name, command, session_id, lsp), session_id, started_ms: r.start,
-        rss_bytes: r.rss, peak_rss_bytes: r.hwm, cpu_user_ms: r.utime, cpu_system_ms: r.stime, cpu_percent: this.percent(r.pid, cpu, now), threads: r.threads, open_files: r.fds,
+        pid: r.pid, ppid: r.ppid, name: r.name, label: args.length ? labelOf(r.name, args) : command.slice(0, 200), command, kind: kindOf(r.name, command, session_id, lsp), session_id, started_ms: r.start,
+        rss_bytes: r.rss, peak_rss_bytes: r.hwm ?? Math.max(r.rss, known?.started_ms === r.start ? known.peak_rss_bytes : 0), cpu_user_ms: r.utime, cpu_system_ms: r.stime, cpu_percent: this.percent(r.pid, cpu, now), threads: r.threads, open_files: r.fds,
       };
       procs.push(p);
       this.seen.set(r.pid, p);
@@ -355,14 +359,15 @@ export class Resources {
     const usage = process.memoryUsage();
     const st = process.platform === "linux" ? stat(process.pid) : null;
     const s = st ? status(process.pid) : undefined;
+    const mac = process.platform === "darwin" ? darwinProcessUsage(process.pid) : undefined;
     const runtime = process.resourceUsage();
     const userMs = st?.utime ?? runtime.userCPUTime / 1000;
     const systemMs = st?.stime ?? runtime.systemCPUTime / 1000;
-    const rss = s?.rss ?? usage.rss;
+    const rss = s?.rss ?? mac?.rss ?? usage.rss;
     return {
-      pid: process.pid, started_ms: this.started, rss_bytes: rss, peak_rss_bytes: s?.hwm ?? runtime.maxRSS * 1024,
+      pid: process.pid, started_ms: this.started, rss_bytes: rss, peak_rss_bytes: Math.max(rss, s?.hwm ?? runtime.maxRSS * 1024),
       cpu_user_ms: userMs, cpu_system_ms: systemMs, cpu_percent: this.percent(process.pid, userMs + systemMs, now),
-      threads: s?.threads, open_files: st ? fds(process.pid) : undefined, heap_bytes: usage.heapUsed,
+      threads: s?.threads ?? mac?.threads, open_files: st ? fds(process.pid) : undefined, heap_bytes: usage.heapUsed,
       memory: memorySplit(st ? read(`/proc/${process.pid}/status`) : "", usage), swap: st ? swap() : undefined,
       // Over the last hour's samples and this one, not from the daemon's start.
       growth: { start_rss_bytes: this.startRss, per_hour_bytes: growthPerHour([...this.history.map((h) => ({ ts_ms: h.ts_ms, rss_bytes: h.daemon_rss_bytes })), { ts_ms: now, rss_bytes: rss }], now) },

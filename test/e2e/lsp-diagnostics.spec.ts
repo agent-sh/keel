@@ -346,12 +346,13 @@ test("a cold start, a commit and a command's changes leave no edit unchecked or 
   await request.post(`/api/sessions/${sid2}/messages`, { data: { text: calls([
     { name: "Read", input: { file_path: pc } },
     edit(pc, "export const c = 1;", "export const c = 2;"),
-    { name: "Bash", input: { command: "sed -i 's/answer/reply/' src/b.ts" } },
+    { name: "Bash", input: { command: "sed 's/answer/reply/' src/b.ts > src/b.tmp && mv src/b.tmp src/b.ts" } },
     edit(pc, "export const c = 2;", 'import { reply } from "./b.ts";\nexport const c = reply;'),
   ]) } });
   await turnsDone(request, sid2, 1);
   const got = await results(request, sid2);
   expect(got[1]).not.toContain("<diagnostics");
+  expect(readFileSync(join(plain, "src/b.ts"), "utf8")).toContain("export const reply");
   // `reply` exists on disk: a server still holding the old b.ts would call this import an error.
   expect(got[3]).not.toContain("error");
   await request.delete(`/api/sessions/${sid2}`);

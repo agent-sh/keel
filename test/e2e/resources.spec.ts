@@ -9,15 +9,8 @@ import { HAIKU, ask, scrollsSideways, shoot } from "./shots.ts";
 // that called setsid and lost its parent is still counted, from the job's cgroup.
 test("resources view", async ({ page, request }) => {
   const report = await (await request.get("/api/resources?refresh=1")).json();
-  if (report.platform === "darwin") {
-    expect(report.daemon.rss_bytes).toBeGreaterThan(0);
-    expect(report.daemon.cpu_user_ms + report.daemon.cpu_system_ms).toBeGreaterThan(0);
-    await page.goto("/settings/resources");
-    const panel = page.getByTestId("resources-panel");
-    await expect(panel.getByTestId("tile-memory")).toContainText("Daemon");
-    await expect(panel.getByTestId("resources-processes")).toContainText(`pid ${report.daemon.pid}`);
-    return;
-  }
+  expect(report.daemon.rss_bytes).toBeGreaterThan(0);
+  expect(report.daemon.cpu_user_ms + report.daemon.cpu_system_ms).toBeGreaterThan(0);
   const cmd = `sleep ${100 + Math.floor(Math.random() * 800)}`;
   const prev = (await (await request.get("/api/permissions/settings")).json()).default_mode;
   await request.put("/api/permissions/settings", { data: { default_mode: "full-auto" } });

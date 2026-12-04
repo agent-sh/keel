@@ -70,8 +70,8 @@ export function ResourcesPanel() {
   }, []);
   if (!r) return <Empty>Measuring.</Empty>;
   const d = r.daemon;
-  const daemonOnly = r.platform === "darwin";
-  const series = daemonOnly ? [{ label: "Daemon", color: "var(--series-2)" }] : [{ label: "All processes", color: "var(--series-1)" }, { label: "Daemon", color: "var(--series-2)" }];
+  const linux = r.platform === "linux";
+  const series = [{ label: "All processes", color: "var(--series-1)" }, { label: "Daemon", color: "var(--series-2)" }];
   const span = r.history.length > 1 ? r.history.at(-1)!.ts_ms - r.history[0]!.ts_ms : 60_000;
   const bucket = Math.max(60_000, r.interval_ms);
   // One point per minute: the last sample of each.
@@ -91,12 +91,12 @@ export function ResourcesPanel() {
   const S: Record<string, Col> = { session: { head: "Session", grow: true }, running: { head: "Running", end: true, minor: true }, mem: { head: "Memory", end: true }, time: { head: "CPU time", end: true, minor: true }, procs: { head: "Processes", end: true, minor: true } };
 
   return (
-    <Page testid="resources-panel" intro={`${daemonOnly ? "Daemon sampled" : "Read from /proc"} every ${Math.round(r.interval_ms / 1000)} s. CPU is measured against one core. Memory is resident.`}>
+    <Page testid="resources-panel" intro={`Keel processes sampled every ${Math.round(r.interval_ms / 1000)} s. CPU is measured against one core. Memory is resident.`}>
       <Stats>
-        {!daemonOnly && <Stat testid="tile-memory" label="Memory, all" value={fmtBytes(r.totals.rss_bytes)} sub={`${plural(r.totals.processes, "process", "processes")}${r.totals.threads === undefined ? "" : `, ${plural(r.totals.threads, "thread")}`}`} />}
-        <Stat testid={daemonOnly ? "tile-memory" : undefined} label="Daemon" value={fmtBytes(d.rss_bytes)} sub={d.growth.per_hour_bytes == null ? `peak ${fmtBytes(d.peak_rss_bytes)}` : `${d.growth.per_hour_bytes >= 0 ? "+" : "-"}${fmtBytes(Math.abs(d.growth.per_hour_bytes))} an hour`} />
+        <Stat testid="tile-memory" label="Memory, all" value={fmtBytes(r.totals.rss_bytes)} sub={`${plural(r.totals.processes, "process", "processes")}${r.totals.threads === undefined ? "" : `, ${plural(r.totals.threads, "thread")}`}`} />
+        <Stat label="Daemon" value={fmtBytes(d.rss_bytes)} sub={d.growth.per_hour_bytes == null ? `peak ${fmtBytes(d.peak_rss_bytes)}` : `${d.growth.per_hour_bytes >= 0 ? "+" : "-"}${fmtBytes(Math.abs(d.growth.per_hour_bytes))} an hour`} />
         <Stat testid="tile-cpu" label="CPU now" value={fmtCpu(r.totals.cpu_percent)} sub={`daemon ${fmtCpu(d.cpu_percent)}, ${fmtMs(d.cpu_user_ms + d.cpu_system_ms)} in all`} />
-        {!daemonOnly && <Stat testid="tile-left" label="Left running" value={r.left?.at ? fmtBytes(r.left.memory_bytes) : "not measured yet"}
+        {linux && <Stat testid="tile-left" label="Left running" value={r.left?.at ? fmtBytes(r.left.memory_bytes) : "not measured yet"}
           sub={r.left?.at ? <button type="button" className="k-link k-truncate hover:underline" data-testid="tile-left-open" onClick={() => navigate({ name: "settings", section: "leftovers" })}
             title={r.left.others.scopes ? `${fmtBytes(r.left.others.memory_bytes)} more in ${r.left.others.scopes} job scopes of other Keel daemons, which this one leaves alone` : undefined}>
             {r.left.scopes} {r.left.scopes === 1 ? "command" : "commands"}{r.left.others.scopes ? `, others ${fmtBytes(r.left.others.memory_bytes)}` : ""}
@@ -115,7 +115,7 @@ export function ResourcesPanel() {
       {step && (
         <Notice testid="resources-step">
           The daemon's memory grew {fmtBytes(step.to_bytes - step.from_bytes)} in {Math.max(1, Math.round((step.at_ms - step.from_ms) / 1000))} s, at {clock(step.at_ms)}
-          {" "}({fmtBytes(step.from_bytes)} to {fmtBytes(step.to_bytes)}; heap {fmtBytes(step.heap_bytes)}{!daemonOnly && `, kernel anon ${fmtBytes(step.memory.anon_bytes)}, mapped files ${fmtBytes(step.memory.file_bytes)}`}).
+          {" "}({fmtBytes(step.from_bytes)} to {fmtBytes(step.to_bytes)}, heap {fmtBytes(step.heap_bytes)}{linux && `, kernel anon ${fmtBytes(step.memory.anon_bytes)}, mapped files ${fmtBytes(step.memory.file_bytes)}`}).
           Then running: {plural(step.running.turns, "turn")}, {plural(step.running.readers, "reader")}, {plural(step.running.run_code, "run_code program")}, {plural(step.running.acp_agents, "ACP agent")}, {plural(step.running.cold_reads.n, "whole-session read")} and {plural(step.running.body_reads.n, "body read")} on the loop, {plural(step.running.spawned.length, "process", "processes")} started.
         </Notice>
       )}
@@ -127,7 +127,7 @@ export function ResourcesPanel() {
       <Group title="Memory" hint="Last hour." pad>
         <TimeChart
           label="Memory over the last hour"
-          data={points.map(([t, h]) => ({ t, values: daemonOnly ? [h.daemon_rss_bytes] : [h.rss_bytes, h.daemon_rss_bytes] }))}
+          data={points.map(([t, h]) => ({ t, values: [h.rss_bytes, h.daemon_rss_bytes] }))}
           series={series}
           bucket={bucket} since={since} until={Date.now()} format={fmtBytes} height={160} unit={1024 * 1024}
         />
@@ -135,7 +135,7 @@ export function ResourcesPanel() {
       <Group title="CPU" hint={`Percent of one core${span > 0 ? ", last hour" : ""}.`} pad>
         <TimeChart
           label="CPU over the last hour"
-          data={points.map(([t, h]) => ({ t, values: daemonOnly ? [h.daemon_cpu_percent] : [h.cpu_percent, h.daemon_cpu_percent] }))}
+          data={points.map(([t, h]) => ({ t, values: [h.cpu_percent, h.daemon_cpu_percent] }))}
           series={series}
           bucket={bucket} since={since} until={Date.now()} format={fmtCpu} height={160}
         />

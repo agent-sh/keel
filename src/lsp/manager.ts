@@ -279,7 +279,7 @@ export class LspManager {
       e.scan = this.refresh(e, true);
       e.state = "starting";
       e.error = undefined;
-      track(this.d.stateDir, client.process, `lsp:${def.id}`);
+      track(this.d.stateDir, client.process, `lsp:${def.id}`, { session: s.id, lsp: def.id });
       void client.ready.then(() => { if (entry.client === client && !client.ended) { entry.state = "running"; this.d.onChange?.({ what: "started", id: def.id, root, session: s.id }); } }, () => {});
       return e;
     } catch (err) {

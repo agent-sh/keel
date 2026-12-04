@@ -68,17 +68,31 @@ export function darwinResidentBytes(pid: number): number {
   return Number(usage.readBigUInt64LE(64)); // ri_resident_size
 }
 let msPerTick: number | undefined;
-export function darwinCpuMs(pid: number): number | undefined {
-  const lib = native();
+function tickMs(): number {
   if (msPerTick === undefined) {
     const base = new Uint32Array(2);
-    if (lib.mach_timebase_info(ptr(base)) !== 0 || !base[1]) throw new Error("Could not read the Mac CPU timebase");
+    if (native().mach_timebase_info(ptr(base)) !== 0 || !base[1]) throw new Error("Could not read the Mac CPU timebase");
     msPerTick = base[0]! / base[1] / 1_000_000;
   }
-  if (lib.proc_pid_rusage(pid, 1 /* RUSAGE_INFO_V1 */, ptr(usage)) !== 0) return undefined;
+  return msPerTick;
+}
+export function darwinCpuMs(pid: number): number | undefined {
+  if (native().proc_pid_rusage(pid, 1 /* RUSAGE_INFO_V1 */, ptr(usage)) !== 0) return undefined;
   // Own user and system time, plus that of children already reaped.
   return Number(usage.readBigUInt64LE(16) + usage.readBigUInt64LE(24)
-    + usage.readBigUInt64LE(96) + usage.readBigUInt64LE(104)) * msPerTick;
+    + usage.readBigUInt64LE(96) + usage.readBigUInt64LE(104)) * tickMs();
+}
+
+// A single sample of a process's identity and costs, from struct proc_taskallinfo.
+const task = Buffer.alloc(136 + 96);
+export function darwinProcessUsage(pid: number) {
+  if (native().proc_pidinfo(pid, 2 /* PROC_PIDTASKALLINFO */, 0, ptr(task), task.length) !== task.length
+      || task.readUInt32LE(12) !== pid || task.readUInt32LE(4) === 5 /* SZOMB */) return undefined;
+  const sec = task.readBigUInt64LE(120), usec = task.readBigUInt64LE(128);
+  return { pid, ppid: task.readUInt32LE(16), name: cString(task, 64, 32) || cString(task, 48, 16),
+    born: `${sec}.${usec}`, start: Number(sec) * 1000 + Number(usec) / 1000,
+    rss: Number(task.readBigUInt64LE(136 + 8)), threads: task.readInt32LE(136 + 84),
+    utime: Number(task.readBigUInt64LE(136 + 16)) * tickMs(), stime: Number(task.readBigUInt64LE(136 + 24)) * tickMs() };
 }
 
 const socket = Buffer.alloc(792); // struct socket_fdinfo

@@ -45,7 +45,9 @@ const forget = (stateDir: string, pid: number, mark: string) => {
   write(stateDir, recs);
 };
 
-const live = new Set<Child>();
+type Owner = { session: string; lsp: string };
+const live = new Map<Child, (Owner & { pid: number; born: string }) | undefined>();
+export const serverOwners = () => [...live.values()].filter(o => o !== undefined);
 let hooked = false;
 // How long a server told to stop is given before it is killed, when the daemon exits.
 export const EXIT_GRACE_MS = 300;
@@ -53,7 +55,7 @@ export const EXIT_GRACE_MS = 300;
 // The daemon exits: every server it still has is told to stop, given a
 // moment, and killed. Nothing else runs after this, so the wait is a plain one.
 function endAll() {
-  const left = [...live];
+  const left = [...live.keys()];
   if (!left.length) return;
   for (const p of left) try { p.kill("SIGTERM"); } catch {}
   const until = Date.now() + EXIT_GRACE_MS;
@@ -65,13 +67,13 @@ function endAll() {
 }
 
 // A server this daemon started. `stateDir`: where it is written down for the next daemon.
-export function track(stateDir: string | undefined, proc: Child, name: string) {
-  live.add(proc);
+export function track(stateDir: string | undefined, proc: Child, name: string, owner?: Owner) {
+  const mark = stateDir || owner ? born(proc.pid) : null;
+  live.set(proc, owner && mark ? { ...owner, pid: proc.pid, born: mark } : undefined);
   if (!hooked) {
     hooked = true;
     process.on("exit", endAll);
   }
-  const mark = stateDir ? born(proc.pid) : null;
   if (stateDir && mark) write(stateDir, { ...read(stateDir), [proc.pid]: { born: mark, name } });
   void proc.exited.then(() => {
     live.delete(proc);
@@ -84,7 +86,7 @@ export function track(stateDir: string | undefined, proc: Child, name: string) {
 // and start time; one of this process's own is left alone. Returns their names.
 export function reapLeft(stateDir: string, graceMs = 2000): string[] {
   const recs = read(stateDir);
-  const mine = new Set([...live].map((p) => String(p.pid)));
+  const mine = new Set([...live.keys()].map((p) => String(p.pid)));
   const ended: string[] = [];
   const keep: Record<string, Rec> = {};
   for (const [pid, r] of Object.entries(recs)) {

@@ -5,6 +5,7 @@
 // it is one named read of the read thread (src/server/read-tasks.ts), and the
 // loop only puts the answer together. It imports nothing of the daemon.
 import { readdirSync, readFileSync } from "node:fs";
+import { darwinPids, darwinProcessUsage } from "../tools/darwin-jobs.ts";
 
 const TICK_MS = 10; // USER_HZ is 100 on Linux (getconf CLK_TCK)
 
@@ -53,14 +54,15 @@ function environOf(pid: number): { session?: string; lsp?: string } {
 export type ProcAsk = {
   self: number;
   // The jobs alive: where each runs (its cgroup, else its leader and the leader's children).
-  jobs: { id: string; pid: number; cgroup?: string }[];
+  jobs: { id: string; pid: number; cgroup?: string; born?: string }[];
+  servers?: { pid: number; born: string; session: string; lsp: string }[];
   // The processes the last pass found, with the name each had. A process's environment does not
   // change, so it is read for one not in this list, or one whose name changed (it ran another program).
   seen: [number, string][];
 };
 export type ProcRaw = {
   pid: number; ppid: number; name: string; utime: number; stime: number; start: number;
-  rss: number; hwm: number; threads: number; cmdline: string; fds?: number;
+  rss: number; hwm?: number; threads: number; cmdline: string; fds?: number;
   env?: { session?: string; lsp?: string };
 };
 export type ProcRead = {
@@ -71,6 +73,28 @@ export type ProcRead = {
   procs: ProcRaw[];
 };
 
+// Follow only the daemon's children and its live jobs. A language server and its
+// descendants inherit the session Keel recorded when the server actually started.
+function readDarwin(ask: ProcAsk): ProcRead {
+  const at = Date.now(), procs: ProcRaw[] = [], jobOf: [number, string][] = [];
+  const seen = new Set([ask.self]);
+  const servers = new Map(ask.servers?.map(s => [s.pid, s]));
+  const walk = (pid: number, parent?: number, job?: string, birth?: string, owner?: ProcRaw["env"]) => {
+    if (seen.has(pid)) return;
+    const p = darwinProcessUsage(pid);
+    if (!p || (parent !== undefined && p.ppid !== parent) || (birth && p.born !== birth)) return;
+    seen.add(pid);
+    const server = servers.get(pid);
+    if (server?.born === p.born) owner = { session: server.session, lsp: server.lsp };
+    procs.push({ ...p, cmdline: "", env: owner ?? {} });
+    if (job) jobOf.push([pid, job]);
+    for (const child of darwinPids(pid)) walk(child, pid, job, undefined, owner);
+  };
+  for (const job of ask.jobs) walk(job.pid, undefined, job.id, job.born);
+  for (const child of darwinPids(ask.self)) walk(child, ask.self);
+  return { at, pids: procs.map(p => p.pid), procs, jobOf, cgroups: ask.jobs.map(() => null) };
+}
+
 // Every process under the daemon, children of children included, and every
 // process of the jobs still alive: from its cgroup when it has one (that
 // holds setsid and double-forked descendants, and what a finished command
@@ -78,6 +102,7 @@ export type ProcRead = {
 // previous daemon started and this one adopted. Each thread's `children`
 // file names the processes it started, so only these trees are read.
 export function readProcs(ask: ProcAsk): ProcRead {
+  if (process.platform === "darwin") return readDarwin(ask);
   const at = Date.now();
   const cgroups = ask.jobs.map((j) => (j.cgroup ? cgroupCost(j.cgroup) : null));
   const pids: number[] = [];
