@@ -75,7 +75,7 @@ test("a parent with an agent at work reads as working until the agent ends", asy
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.mouse.move(1, 1);
     // The palette's mark says the same.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     await page.getByTestId("palette-input").fill("Parent with an agent");
     await expect(page.getByRole("option").filter({ hasText: "Parent with an agent at work" }).locator('[title="Working · 1 agent"]')).toBeVisible();
     await page.keyboard.press("Escape");
@@ -119,6 +119,7 @@ test("sessions on another machine sit under that machine's separator; a local on
   test.skip(!(await scripted(request)), "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");
   await page.setViewportSize({ width: 1920, height: 1040 });
   mkdirSync(ROOT, { recursive: true });
+  mkdirSync(WS, { recursive: true });
   // Start clean: no old record of that daemon, nor sessions placed on one.
   const old = (await (await request.get("/api/fleet/machines")).json()).machines.filter((m: any) => m.daemon_url === PEER).map((m: any) => m.id);
   for (const s of (await (await request.get("/api/sessions")).json()).sessions) if (old.includes(s.machine)) await request.delete(`/api/sessions/${s.id}`);
@@ -155,7 +156,7 @@ test("sessions on another machine sit under that machine's separator; a local on
     await shoot(page, "session-rows-03-remote-row");
 
     // The palette: the machine's sessions are a group of their own.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     await page.getByTestId("palette-input").fill("on its machine");
     await expect(page.getByTestId("palette").getByText("Sessions on rowbox")).toBeVisible();
     await shoot(page, "session-rows-04-palette");
