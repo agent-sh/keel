@@ -9,6 +9,10 @@ import { HAIKU, ask, scrollsSideways, shoot } from "./shots.ts";
 // that called setsid and lost its parent is still counted, from the job's cgroup.
 test("resources view", async ({ page, request }) => {
   const report = await (await request.get("/api/resources?refresh=1")).json();
+  if (report.platform === "darwin") {
+    expect(report.daemon.footprint.bytes).toBeGreaterThan(0);
+    expect(report.daemon.footprint.peak_bytes).toBeGreaterThanOrEqual(report.daemon.footprint.bytes);
+  } else expect(report.daemon.footprint).toBeUndefined();
   expect(report.daemon.rss_bytes).toBeGreaterThan(0);
   expect(report.daemon.cpu_user_ms + report.daemon.cpu_system_ms).toBeGreaterThan(0);
   const cmd = `sleep ${100 + Math.floor(Math.random() * 800)}`;
@@ -67,6 +71,23 @@ test("resources view", async ({ page, request }) => {
   await request.delete(`/api/sessions/${s.id}`);
   await expect.poll(async () => (await (await request.get("/api/resources?refresh=1")).json()).processes.some((p: any) => p.command.includes(cmd) || p.command === orphan)).toBe(false);
   await request.put("/api/permissions/settings", { data: { default_mode: prev } });
+});
+
+test("the daemon tile distinguishes physical footprint from resident bytes and accepts older reports", async ({ page, request }) => {
+  const report = await (await request.get("/api/resources")).json();
+  const mib = 1024 * 1024;
+  let daemon = { ...report.daemon, rss_bytes: 240 * mib, peak_rss_bytes: 310 * mib, growth: { per_hour_bytes: null }, footprint: { bytes: 80 * mib, peak_bytes: 120 * mib } };
+  await page.route(/\/api\/resources\?/, (route) => route.fulfill({ json: { ...report, daemon } }));
+  await page.goto("/settings/resources");
+  const tile = page.getByTestId("tile-daemon");
+  await expect(tile).toContainText("Daemon footprint");
+  await expect(tile).toContainText("80 MB");
+  await expect(tile).toContainText("peak 120 MB · 240 MB resident");
+  daemon = { ...daemon, footprint: undefined };
+  await page.reload();
+  await expect(tile).toContainText("240 MB");
+  await expect(tile).toContainText("peak 310 MB");
+  await expect(tile).not.toContainText("footprint");
 });
 
 // The panel reads the daemon every five seconds. With a slow answer and a

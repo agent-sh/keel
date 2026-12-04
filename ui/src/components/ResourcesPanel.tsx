@@ -32,7 +32,7 @@ type StartStalls = { id: string; pid: number; up_ms: number; end_ms: number; sta
 type Report = {
   measured_ms: number; interval_ms: number; platform?: string;
   totals: { rss_bytes: number; cpu_percent: number; processes: number; threads?: number; cpu_user_ms: number; cpu_system_ms: number };
-  daemon: { pid: number; started_ms: number; rss_bytes: number; peak_rss_bytes: number; cpu_percent: number; cpu_user_ms: number; cpu_system_ms: number; threads?: number; open_files?: number; heap_bytes: number; growth: { start_rss_bytes: number; per_hour_bytes: number | null }; steps?: Step[]; swap?: { process_bytes: number; unit_bytes?: number; unit_limit_bytes?: number; unit?: string; own?: boolean }; stalls_per_start?: StartStalls[] };
+  daemon: { pid: number; started_ms: number; rss_bytes: number; peak_rss_bytes: number; footprint?: { bytes: number; peak_bytes: number }; cpu_percent: number; cpu_user_ms: number; cpu_system_ms: number; threads?: number; open_files?: number; heap_bytes: number; growth: { start_rss_bytes: number; per_hour_bytes: number | null }; steps?: Step[]; swap?: { process_bytes: number; unit_bytes?: number; unit_limit_bytes?: number; unit?: string; own?: boolean }; stalls_per_start?: StartStalls[] };
   processes: { pid: number; name: string; label: string; command: string; kind: string; session_id?: string; rss_bytes: number; cpu_percent: number; cpu_user_ms: number; cpu_system_ms: number; threads: number; open_files?: number }[];
   sessions: { session_id: string; processes: number; rss_bytes: number; cpu_percent: number; total: { cpu_user_ms: number; cpu_system_ms: number; processes: number } }[];
   disk: { path: string; free_bytes: number; total_bytes: number } | null;
@@ -87,14 +87,20 @@ export function ResourcesPanel() {
   const step = d.steps?.findLast((x) => x.at_ms > Date.now() - 3600_000);
   const swapped = sw?.process_bytes || (sw?.own ? sw.unit_bytes : 0) || 0;
 
+  const hourly = d.growth.per_hour_bytes;
+  const growth = hourly == null ? undefined : `${hourly >= 0 ? "+" : "−"}${fmtBytes(Math.abs(hourly))} an hour`;
+  const daemonDetail = d.footprint
+    ? `peak ${fmtBytes(d.footprint.peak_bytes)} · ${fmtBytes(d.rss_bytes)} resident${growth ? ` (${growth})` : ""}`
+    : growth ?? `peak ${fmtBytes(d.peak_rss_bytes)}`;
+
   const P: Record<string, Col> = { name: { head: "Process", grow: true }, kind: { head: "Kind", minor: true }, mem: { head: "Memory", end: true }, cpu: { head: "CPU", end: true }, time: { head: "CPU time", end: true, minor: true }, threads: { head: "Threads", end: true, minor: true } };
   const S: Record<string, Col> = { session: { head: "Session", grow: true }, running: { head: "Running", end: true, minor: true }, mem: { head: "Memory", end: true }, time: { head: "CPU time", end: true, minor: true }, procs: { head: "Processes", end: true, minor: true } };
 
   return (
-    <Page testid="resources-panel" intro={`Keel processes sampled every ${Math.round(r.interval_ms / 1000)} s. CPU is measured against one core. Memory is resident.`}>
+    <Page testid="resources-panel" intro={`Keel processes sampled every ${Math.round(r.interval_ms / 1000)} s. CPU is measured against one core. Process totals and the chart show resident memory.${d.footprint ? " Footprint is the memory macOS charges to the daemon." : ""}`}>
       <Stats>
-        <Stat testid="tile-memory" label="Memory, all" value={fmtBytes(r.totals.rss_bytes)} sub={`${plural(r.totals.processes, "process", "processes")}${r.totals.threads === undefined ? "" : `, ${plural(r.totals.threads, "thread")}`}`} />
-        <Stat label="Daemon" value={fmtBytes(d.rss_bytes)} sub={d.growth.per_hour_bytes == null ? `peak ${fmtBytes(d.peak_rss_bytes)}` : `${d.growth.per_hour_bytes >= 0 ? "+" : "-"}${fmtBytes(Math.abs(d.growth.per_hour_bytes))} an hour`} />
+        <Stat testid="tile-memory" label="Total resident" value={fmtBytes(r.totals.rss_bytes)} sub={`${plural(r.totals.processes, "process", "processes")}${r.totals.threads === undefined ? "" : `, ${plural(r.totals.threads, "thread")}`}`} />
+        <Stat testid="tile-daemon" label={d.footprint ? "Daemon footprint" : "Daemon"} value={fmtBytes(d.footprint?.bytes ?? d.rss_bytes)} sub={daemonDetail} />
         <Stat testid="tile-cpu" label="CPU now" value={fmtCpu(r.totals.cpu_percent)} sub={`daemon ${fmtCpu(d.cpu_percent)}, ${fmtMs(d.cpu_user_ms + d.cpu_system_ms)} in all`} />
         {linux && <Stat testid="tile-left" label="Left running" value={r.left?.at ? fmtBytes(r.left.memory_bytes) : "not measured yet"}
           sub={r.left?.at ? <button type="button" className="k-link text-left hover:underline" data-testid="tile-left-open" onClick={() => navigate({ name: "settings", section: "leftovers" })}
@@ -114,7 +120,7 @@ export function ResourcesPanel() {
 
       {step && (
         <Notice testid="resources-step">
-          The daemon's memory grew {fmtBytes(step.to_bytes - step.from_bytes)} in {Math.max(1, Math.round((step.at_ms - step.from_ms) / 1000))} s, at {clock(step.at_ms)}
+          The daemon's resident memory grew {fmtBytes(step.to_bytes - step.from_bytes)} in {Math.max(1, Math.round((step.at_ms - step.from_ms) / 1000))} s, at {clock(step.at_ms)}
           {" "}({fmtBytes(step.from_bytes)} to {fmtBytes(step.to_bytes)}, heap {fmtBytes(step.heap_bytes)}{linux && `, kernel anon ${fmtBytes(step.memory.anon_bytes)}, mapped files ${fmtBytes(step.memory.file_bytes)}`}).
           Then running: {plural(step.running.turns, "turn")}, {plural(step.running.readers, "reader")}, {plural(step.running.run_code, "run_code program")}, {plural(step.running.acp_agents, "ACP agent")}, {plural(step.running.cold_reads.n, "whole-session read")} and {plural(step.running.body_reads.n, "body read")} on the loop, {plural(step.running.spawned.length, "process", "processes")} started.
         </Notice>

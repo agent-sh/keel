@@ -67,6 +67,13 @@ export function darwinResidentBytes(pid: number): number {
   if (native().proc_pid_rusage(pid, 1 /* RUSAGE_INFO_V1 */, ptr(usage)) !== 0) return 0;
   return Number(usage.readBigUInt64LE(64)); // ri_resident_size
 }
+
+const footprint = Buffer.alloc(296); // struct rusage_info_v4, <sys/resource.h>
+export function darwinFootprint(pid: number) {
+  if (native().proc_pid_rusage(pid, 4 /* RUSAGE_INFO_V4 */, ptr(footprint)) !== 0) return undefined;
+  return { bytes: Number(footprint.readBigUInt64LE(72)), peak_bytes: Number(footprint.readBigUInt64LE(240)) };
+}
+
 let msPerTick: number | undefined;
 function tickMs(): number {
   if (msPerTick === undefined) {

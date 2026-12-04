@@ -12,7 +12,7 @@ import { timed } from "./stall.ts";
 import { vault } from "../safety/secrets.ts";
 import { ongoing, ran, ranWords, type Ran } from "./activity.ts";
 import { serverOwners } from "../mcp/procs.ts";
-import { darwinProcessUsage } from "../tools/darwin-jobs.ts";
+import { darwinFootprint, darwinProcessUsage } from "../tools/darwin-jobs.ts";
 
 // A process's command line as shown, known values hidden: read once a command
 // line (a sample reads every process, and most stay the same).
@@ -366,6 +366,7 @@ export class Resources {
     const rss = s?.rss ?? mac?.rss ?? usage.rss;
     return {
       pid: process.pid, started_ms: this.started, rss_bytes: rss, peak_rss_bytes: Math.max(rss, s?.hwm ?? runtime.maxRSS * 1024),
+      footprint: process.platform === "darwin" ? darwinFootprint(process.pid) : undefined,
       cpu_user_ms: userMs, cpu_system_ms: systemMs, cpu_percent: this.percent(process.pid, userMs + systemMs, now),
       threads: s?.threads ?? mac?.threads, open_files: st ? fds(process.pid) : undefined, heap_bytes: usage.heapUsed,
       memory: memorySplit(st ? read(`/proc/${process.pid}/status`) : "", usage), swap: st ? swap() : undefined,
