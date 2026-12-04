@@ -314,11 +314,27 @@ test("context popup: system prompt, tools by server and messages by origin", asy
     const afterOff = (await context()).parts.tools.groups;
     expect(afterOff.find((g: any) => g.key === "mcp:bulk")).toBeUndefined();
     expect(afterOff.find((g: any) => g.key === "retained")).toMatchObject({ carried: 3, tokens: bulk.tokens });
+    await expect(popup.locator('[data-group="retained"]')).toContainText("Previously loaded tools");
+    await expect(row).toHaveCount(0);
+    expect((await request.patch(sessionUrl, { data: { settings: { compact_at: 12_000 } } })).ok()).toBe(true);
+    await expect(popup).toContainText("Compaction threshold · 12k tokens");
+    await expect(popup.locator('[data-group="retained"]')).toBeVisible();
     await page.setViewportSize({ width: 1920, height: 1040 });
     await page.reload();
     await (await boxTools(page)).getByTestId("context-meter").click();
     await expect(popup.locator('[data-group="retained"]')).toContainText("Previously loaded tools");
     await shoot(page, "context-retained-tools");
+    expect((await request.post(`${sessionUrl}/mcp/bulk/off`, { data: { off: false } })).ok()).toBe(true);
+    await expect(row).toContainText("3 of 40");
+    await expect(popup.locator('[data-group="retained"]')).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(popup).toHaveCount(0);
+    let closedReads = 0;
+    page.on("request", (r) => { if (r.url().endsWith(`${sessionUrl}/context`)) closedReads++; });
+    expect((await request.patch(sessionUrl, { data: { settings: { compact_at: 10_000 } } })).ok()).toBe(true);
+    await expect((await boxTools(page)).getByTestId("context-meter")).toHaveAccessibleName(/Automatic compaction at 10k tokens/);
+    expect(closedReads).toBe(0);
+    expect((await request.post(`${sessionUrl}/mcp/bulk/off`, { data: { off: true } })).ok()).toBe(true);
     expect((await request.post(`${sessionUrl}/clear`)).ok()).toBe(true);
     expect((await context()).parts.tools.groups.some((g: any) => g.key === "retained")).toBe(false);
   } finally {

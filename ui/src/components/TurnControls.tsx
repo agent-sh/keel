@@ -281,8 +281,12 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
   const all = useStore((s) => s.events[sessionId]);
   const session = useStore((s) => s.sessions[sessionId]);
   const models = useStore((s) => s.models);
-  const [inspection, setInspection] = useState<{ id: string; head: string | null; model: string; info: ContextInfo; build: BuildState | null } | null>(null);
-  const current = inspection?.id === sessionId && inspection.head === session?.head && inspection.model === session.model ? inspection : null;
+  // MCP switches and the compaction threshold can change without a new conversation event.
+  const settings = session?.settings;
+  const inspectionKey = useMemo(() => JSON.stringify([sessionId, session?.head, session?.model, settings?.mcp_off ?? [], settings?.compact_at, settings?.compact_share]),
+    [sessionId, session?.head, session?.model, settings?.mcp_off, settings?.compact_at, settings?.compact_share]);
+  const [inspection, setInspection] = useState<{ key: string; info: ContextInfo; build: BuildState | null } | null>(null);
+  const current = inspection?.key === inspectionKey ? inspection : null;
   const info = current?.info;
   const build = current?.build;
   const [open, setOpen] = useState(false);
@@ -314,12 +318,12 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
   }, [short, session?.head, session?.model, sessionId]);
   const count = short && counted?.id === sessionId && counted.head === session?.head && counted.model === session.model ? counted : est;
   const used = count?.used ?? 0;
-  // One breakdown at a time for this session and model. If events arrive while
-  // it loads, only the newest head needs another read.
+  // One breakdown at a time for this session and model. If the conversation or
+  // its settings change while it loads, only the latest state needs another read.
   const reads = useMemo(() => ({ busy: false, next: null as (() => void) | null }), [sessionId, session?.model]);
   useEffect(() => {
     if (!open || !session) return;
-    const { head, model } = session;
+    const { model } = session;
     let active = true;
     const read = async () => {
       reads.busy = true;
@@ -328,7 +332,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
         const [info, build] = await Promise.all([actions.context(sessionId), actions.buildState(sessionId).catch(() => null)]);
         if (active) {
           if (info.bytes_per_token) setRatio(model, info.bytes_per_token);
-          setInspection({ id: sessionId, head, model, info, build });
+          setInspection({ key: inspectionKey, info, build });
         }
       } catch (error) {
         reportError(error);
@@ -342,7 +346,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
     if (reads.busy) reads.next = read;
     else void read();
     return () => { active = false; reads.next = null; };
-  }, [reads, open, sessionId, session?.head, session?.model, refresh]);
+  }, [reads, open, sessionId, inspectionKey, refresh]);
   if (!session) return null;
   // No model row (the listing lacks it): counts and actions stay, without a share.
   const share = window_ ? Math.min(1, used / window_) : 0;
