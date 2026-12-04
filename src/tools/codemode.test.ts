@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { running, stopJob } from "./jobs.ts";
-import { runCodeTool, runProgram } from "./codemode.ts";
+import { render, runCodeTool, runProgram } from "./codemode.ts";
 import { savedAt } from "./spill-note.ts";
 import type { ToolContext } from "./types.ts";
 
@@ -134,6 +134,24 @@ test("a noisy background failure carries the whole recovery message and keeps th
   expect(job!.result).toEndWith("ToolError: Read: " + failure);
   expect(job!.result!.length).toBeLessThan(8000);
   expect(readFileSync(job!.log, "utf8")).toContain("progress\n\nToolError: Read: " + failure);
+});
+
+test("bytes held across the timeout snapshot reach the background result and log exactly once", async () => {
+  const c = ctx();
+  const gate = Bun.file(join(c.cwd, "continue"));
+  const snapshot = await runProgram(`
+    console.log("x".repeat((1 << 20) + 8192));
+    console.log("Before timeout 🧭");
+    while (!await Bun.file("continue").exists()) await Bun.sleep(20);
+    console.log("After timeout 🧭");
+  `, c, rec, 300);
+  const job = snapshot.moved!;
+  try {
+    expect(render(snapshot)).toEndWith("Before timeout 🧭");
+  } finally { await Bun.write(gate, ""); }
+  await job.exited;
+  expect(job.result).toBe("After timeout 🧭");
+  expect(readFileSync(job.log, "utf8")).toBe("After timeout 🧭\n");
 });
 
 test("a background diagnosis over the capture limit keeps the cause and remedy in its completion", async () => {

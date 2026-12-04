@@ -65,12 +65,40 @@ const captureEnding = (s, label) => {
   return head.text + "\\n" + endingGap + "\\n" + tail.toString("utf8", start);
 };
 let printed = "", held = 0, dropped = 0, lastPrintLength = 0;
+// A program can report only by printing. Keep the latest 4 KiB past the head,
+// in a ring so many small progress lines never copy the preceding lines.
+const tailCap = 4096;
+let ring, at = 0, tailBytes = 0;
+const keepTail = (s, headLength, size) => {
+  ring ??= Buffer.allocUnsafe(tailCap);
+  const count = Math.min(size, tailCap);
+  if (size <= tailCap - at) {
+    ring.write(s.slice(headLength), at, size, "utf8");
+  } else {
+    const bytes = Buffer.from(s.slice(Math.max(headLength, s.length - tailCap)));
+    const tail = bytes.subarray(bytes.length - count);
+    const first = Math.min(count, tailCap - at);
+    tail.copy(ring, at, 0, first);
+    tail.copy(ring, 0, first);
+  }
+  at = (at + count) % tailCap;
+  tailBytes = Math.min(tailCap, tailBytes + count);
+};
+const printedTail = () => {
+  if (!tailBytes) return "";
+  const bytes = tailBytes < tailCap ? ring.subarray(0, tailBytes)
+    : Buffer.concat([ring.subarray(at), ring.subarray(0, at)]);
+  let start = 0;
+  while ((bytes[start] & 0xc0) === 0x80) start++;
+  return bytes.toString("utf8", start);
+};
 const keep = (s) => {
   lastPrintLength = s.length;
   const part = clip(s, dropped ? 0 : KEPT - held);
   printed += part.text;
   held += part.bytes;
   dropped += part.dropped;
+  if (part.dropped) keepTail(s, part.text.length, part.dropped);
   if (liveAt >= 0) liveTimer ??= setTimeout(flush, 250);
 };
 const show = (v) => typeof v === "string" ? v : Bun.inspect(v, { depth: 6 });
@@ -108,9 +136,13 @@ const flush = () => {
   process.send({ print: printed.slice(liveAt), from: liveAt, to: printed.length });
   liveAt = printed.length;
 };
-const finish = (error, returned) => { clearTimeout(liveTimer); flush(); process.send({ done: true, printed, lastPrintLength, dropped, error, returned, endingGap }); };
+const finish = (error, returned) => {
+  clearTimeout(liveTimer);
+  flush();
+  process.send({ done: true, printed, printedTail: error || returned ? "" : printedTail(), lastPrintLength, dropped, error, returned, endingGap });
+};
 process.on("message", async (m) => {
-  if (m?.snap) { process.send({ snap: true, printed, dropped }); return; }
+  if (m?.snap) { process.send({ snap: true, printed, printedTail: printedTail(), dropped }); return; }
   if (typeof m?.live === "number") { liveAt = m.live; liveTimer ??= setTimeout(flush, 250); return; }
   if (typeof m?.code === "string") {
     let error = null, returned = "";
@@ -152,10 +184,22 @@ export type CodeCall = { id: string; parent: string; seq: number; tool: string; 
 
 export type CodeRecorder = { start(sessionId: string, c: CodeCall): void; end(sessionId: string, c: CodeCall): void };
 
-type ProgramEnd = { endingGap?: string; printed: string; lastPrintLength?: number; dropped: number; returned: string; error: string | null };
+type Printed = { printed: string; printedTail: string; dropped: number };
+type ProgramEnd = Printed & { endingGap?: string; lastPrintLength?: number; returned: string; error: string | null };
 type Outcome = ProgramEnd & { output: string; outputDropped: number; calls: number; finished: boolean; exit: number | null };
 // A program that outlived its wait: the job it goes on as, and what it had printed when the call returned.
 export type Moved = Outcome & { moved?: Job };
+
+// The child's count covers everything beyond the head. A completion includes
+// only bytes printed since the timeout snapshot, which ends on a print boundary.
+function printedSince(frame: Printed | null, from: { printed: number; dropped: number }): Printed {
+  const dropped = Math.max(0, (frame?.dropped ?? 0) - from.dropped);
+  let printedTail = frame?.printedTail ?? "";
+  if (Buffer.byteLength(printedTail) > dropped) {
+    printedTail = dropped ? Buffer.from(printedTail).subarray(-dropped).toString("utf8") : "";
+  }
+  return { printed: frame?.printed.slice(from.printed) ?? "", printedTail, dropped: dropped - Buffer.byteLength(printedTail) };
+}
 
 // Reads a stream, keeping its head; the rest is read and counted so the child
 // never blocks on a full pipe. `text(from)` is what was kept so far, from a byte on.
@@ -178,7 +222,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
   let done: ProgramEnd | null = null;
   let resolveDone!: () => void;
   const doneP = new Promise<void>((r) => (resolveDone = r));
-  let snapped: ((m: { printed: string; dropped: number } | null) => void) | undefined;
+  let snapped: ((m: Printed | null) => void) | undefined;
   // Once the program is a job: what it printed that was appended to the job's log as it came (the character
   // the log has reached, in the program's printed text), and the log to append to.
   let live: { log: string; at: number } | undefined;
@@ -262,7 +306,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
     const d = done as ProgramEnd | null;
     const output = [out.text(from.out), err.text(from.err)].filter((t) => t.trim()).join("\n");
     return {
-      endingGap: d?.endingGap, printed: d?.printed.slice(from.printed) ?? "", dropped: Math.max(0, (d?.dropped ?? 0) - from.dropped), returned: d?.returned ?? "", error: d?.error ?? null,
+      ...printedSince(d, from), endingGap: d?.endingGap, returned: d?.returned ?? "", error: d?.error ?? null,
       lastPrintLength: d?.lastPrintLength,
       output, outputDropped: out.dropped() - from.outDropped + err.dropped() - from.errDropped, calls, finished: !!d, exit: d ? 0 : exit,
     };
@@ -290,12 +334,12 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
     // Its wait is over: what it printed so far is asked of the program (one stuck in a loop of its own
     // answers nothing, and the call says what its commands wrote).
     const snap = await Promise.race([
-      new Promise<{ printed: string; dropped: number } | null>((r) => { snapped = r; try { proc.send({ snap: true }); } catch { r(null); } setTimeout(() => r(null), 500); }),
+      new Promise<Printed | null>((r) => { snapped = r; try { proc.send({ snap: true }); } catch { r(null); } setTimeout(() => r(null), 500); }),
       ended.then(() => null),
     ]);
     if (done || proc.exitCode !== null || proc.signalCode !== null) return outcome((await ended).exit);
     const given = { printed: snap?.printed.length ?? 0, dropped: snap?.dropped ?? 0, out: out.held(), err: err.held(), outDropped: out.dropped(), errDropped: err.dropped() };
-    const sofar: Outcome = { printed: snap?.printed ?? "", dropped: snap?.dropped ?? 0, returned: "", error: null, output: [out.text(), err.text()].filter((t) => t.trim()).join("\n"), outputDropped: out.dropped() + err.dropped(), calls, finished: true, exit: null };
+    const sofar: Outcome = { ...printedSince(snap, { printed: 0, dropped: 0 }), returned: "", error: null, output: [out.text(), err.text()].filter((t) => t.trim()).join("\n"), outputDropped: out.dropped() + err.dropped(), calls, finished: true, exit: null };
     const first_ = code.trim().split("\n")[0]!.slice(0, 80);
     const job = codeJob({ sessionId: ctx.sessionId, command: `run_code: ${first_}`, cwd: ctx.cwd, logDir: logDir(ctx), callId: ctx.callId, proc, cgroup: scope.cgroup });
     // From here the program is the job's: the turn's stop is not its stop, and its calls stop with it.
@@ -311,7 +355,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
       // The log already has what streamed: only the rest is appended (the wake carries it all).
       const streamed = live!.at > given.printed;
       const tail = outcome(exit, { ...given, printed: live!.at });
-      const quiet = streamed && !tail.printed && !tail.dropped && !tail.returned && !tail.output.trim() && !tail.outputDropped && !tail.error && tail.finished;
+      const quiet = streamed && !tail.printed && !tail.printedTail && !tail.dropped && !tail.returned && !tail.output.trim() && !tail.outputDropped && !tail.error && tail.finished;
       // (A program that finished was ended by us, with a kill: that is no signal of its own.)
       const sig = rest.finished || proc.signalCode == null ? null : String(proc.signalCode);
       endCodeJob(job, {
@@ -329,11 +373,13 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
 // The text the model gets back.
 function programOutput(o: Outcome): string {
   // Ordinary console output already ends in a newline. Preserve its spacing before the return value.
-  if (!o.dropped && !o.outputDropped && !o.output.trim()) return (o.printed + o.returned).trimEnd();
+  if (!o.dropped && !o.outputDropped && !o.output.trim()) return (o.printed + o.printedTail + o.returned).trimEnd();
   const parts: string[] = [];
   const cut = (n: number, what: string) => (n > 0 ? `\n[${n} more bytes of ${what} were not kept]` : "");
-  const printed = o.printed.trimEnd();
-  if (printed || o.dropped) parts.push(printed + cut(o.dropped, "printed output"));
+  const head = o.printedTail ? o.printed : o.printed.trimEnd();
+  const separator = o.dropped && o.printedTail ? "\n" : "";
+  const printed = head + cut(o.dropped, "printed output") + separator + o.printedTail;
+  if (printed) parts.push(printed.trimEnd());
   if (o.output.trim() || o.outputDropped) parts.push(`[output of commands]\n${o.output.trimEnd()}${cut(o.outputDropped, "command output")}`);
   // Keep the answer at the end so it also survives the inline head/tail preview.
   return [parts.join("\n\n"), o.returned].filter(Boolean).join("\n").trimEnd();
@@ -381,10 +427,18 @@ function programEdges(text: string, ending: string, failed: boolean, cap: number
   return { head, tail: last.length + head, from: 0, complete: true };
 }
 
+// When console was the program's only output, give the recovered last print
+// the same space as an explicit return. A short verdict needs little context.
+function reportEnding(o: Outcome) {
+  if (o.returned || !o.printedTail || o.output.trim() || o.outputDropped) return o.returned;
+  return o.printedTail.slice(-(o.lastPrintLength ?? o.printedTail.length));
+}
+
 // An inline excerpt can skip the marker in the file. Tell the model which bytes
 // were discarded before saving so it knows what a read of the log can recover.
 function withCaptureGap(o: Outcome, preview: string) {
-  return o.endingGap && !preview.includes(o.endingGap) ? `${o.endingGap}\n${preview}` : preview;
+  const gap = o.endingGap ?? (o.printedTail && o.dropped ? `[${o.dropped} more bytes of printed output were not kept]` : "");
+  return gap && !preview.includes(gap) ? `${gap}\n${preview}` : preview;
 }
 
 // The session learns a background program's outcome in its next input. Its job log holds the full capture.
@@ -393,7 +447,7 @@ function backgroundOutput(o: Outcome, sessionId: string) {
   const text = conceal(contextOutput(o, CODE_CARRY).trim(), sessionId);
   if (text.length <= CODE_CARRY) return text;
   const error = programError(o);
-  const edges = programEdges(text, error?.trimEnd() ?? o.returned, !!error, CODE_CARRY, sessionId);
+  const edges = programEdges(text, error?.trimEnd() ?? reportEnding(o), !!error, CODE_CARRY, sessionId);
   const { beginning, end, omitted } = outputExcerpt(text, edges?.head ?? CODE_CARRY / 2, edges?.tail ?? CODE_CARRY / 2, edges?.from);
   return withCaptureGap(o, `${beginning}\n[... ${omitted} characters cut; see the saved log ...]\n${end}`);
 }
@@ -406,7 +460,7 @@ async function completedOutput(o: Outcome, ctx: ToolContext): Promise<ToolOutput
   const result = error ? fail : ok;
   if (text.length <= cap) return error ? { ...fail(text), shown: { error_at_end: true } } : ok(text);
   const saved = await saveSpill(text, ctx.spillDir, RUN_CODE);
-  const edges = programEdges(saved.text, error ?? o.returned, !!error, cap);
+  const edges = programEdges(saved.text, error ?? reportEnding(o), !!error, cap);
   if (edges) {
     return { ...result(withCaptureGap(o, spillPreview(saved, edges.head, edges.tail, edges.from))),
       shown: error ? { error_at_end: edges.complete } : { return_at_end: edges.complete } };

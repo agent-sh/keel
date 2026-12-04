@@ -762,6 +762,53 @@ test("a noisy Code Mode program delivers its return value within the session's o
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
+test("a print-only Code Mode report keeps its final observations beyond the capture limit", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "inspects the next scripted model request");
+  const workspace = mkdtempSync(info.outputPath() + "-printed-");
+  const verdict = "Willow station passed 🧭";
+  try {
+    writeFileSync(join(workspace, "verdict.txt"), verdict);
+    const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Station inspection" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+      await page.goto(`/s/${session.id}`);
+      const code = [
+        'console.log("Readings\\n" + "🧭北\\n".repeat(150000));',
+        'for (let n = 0; n < 600; n++) console.log("Gauge", n, "🌲");',
+        'console.log(await Bun.file("verdict.txt").text());',
+      ].join("\n");
+      const composer = page.getByTestId("composer");
+      await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+      await composer.press("Enter");
+      await endsAre(page, 1);
+      const { events } = await (await request.get(base)).json();
+      const preview = events.find((e: any) => e.kind === "tool_result").data.results[0].content as string;
+      const saved = readFileSync(savedAt(preview)!, "utf8");
+      const gap = /\n\[(\d+) more bytes of printed output were not kept\]\n/.exec(saved)!;
+      expect(preview).toContain(gap[0].trim());
+      expect(preview.endsWith(verdict)).toBe(true);
+      expect(preview.length).toBeLessThan(3000);
+      const produced = "Readings\n" + "🧭北\n".repeat(150000) + "\n"
+        + Array.from({ length: 600 }, (_, n) => `Gauge ${n} 🌲\n`).join("") + verdict;
+      const head = saved.slice(0, gap.index), tail = saved.slice(gap.index + gap[0].length);
+      expect(produced.startsWith(head)).toBe(true);
+      expect(produced.endsWith(tail)).toBe(true);
+      expect(tail).toContain("Gauge 598 🌲\nGauge 599 🌲\n" + verdict);
+      expect(Buffer.byteLength(head + tail) + Number(gap[1])).toBe(Buffer.byteLength(produced));
+      await openProgram(page);
+      const row = page.locator('[data-tool="run_code"]');
+      await expect(row.getByRole("button", { name: "End of output" })).toHaveAttribute("aria-current", "location");
+      await expect(row.getByRole("link", { name: "Save program output" })).toBeVisible();
+      await shoot(page, "printed-station-verdict");
+      await composer.fill("script:find Willow");
+      await composer.press("Enter");
+      await endsAre(page, 2);
+      await expect(page.getByTestId("assistant-text").last()).toHaveText(verdict);
+    } finally { await request.delete(base); }
+  } finally { rmSync(workspace, { recursive: true, force: true }); }
+});
+
 test("a large Code Mode return carries the report header and verdict into the next model request", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "inspects the actual input of the scripted provider");
   const workspace = mkdtempSync(info.outputPath() + "-report-");
