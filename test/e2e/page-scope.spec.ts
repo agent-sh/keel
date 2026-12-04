@@ -22,7 +22,7 @@ const LINGER_MS = 20_000; // ui/src/lib/scope.ts
 // when the daemon was restarted into this build): its resume names the sessions it holds and says
 // nothing of `only`, and it never asks for one more session or lets one go.
 type Tap = { got: any[]; sent: any[]; replayed: number[]; opened: number; cut: () => Promise<void> };
-async function tap(page: Page, earlier = false): Promise<Tap> {
+async function tap(page: Page, earlier: boolean | "shell-preview" = false): Promise<Tap> {
   let route: WebSocketRoute | undefined;
   const t: Tap = { got: [], sent: [], replayed: [], opened: 0, cut: async () => { await route?.close({ code: 4000, reason: "cut by the test" }); } };
   await page.routeWebSocket(/\/ws$/, (ws) => {
@@ -32,8 +32,9 @@ async function tap(page: Page, earlier = false): Promise<Tap> {
     ws.onMessage((m) => {
       let f: any;
       try { f = JSON.parse(String(m)); } catch { return void server.send(m); }
-      if (earlier && (f.op === "sub" || f.op === "unsub")) return;
-      if (earlier && f.op === "resume") f = { op: "resume", cursors: f.cursors };
+      if (earlier === true && (f.op === "sub" || f.op === "unsub")) return;
+      if (earlier === true && f.op === "resume") f = { op: "resume", cursors: f.cursors };
+      if (earlier === "shell-preview" && f.op === "resume") delete f.defer_reads;
       t.sent.push({ socket, ...f });
       server.send(earlier ? JSON.stringify(f) : m);
     });
@@ -195,32 +196,60 @@ test("only a window following a program receives its live tool output", async ({
   const study = await create(request, "Read instrument samples", ws);
   const other = await create(request, "Lab notes", ws);
   const notes = await context.newPage();
+  const older = await context.newPage();
+  const gate = join(ws, "continue");
   try {
     writeFileSync(file, "sample read from the instrument\n".repeat(1000));
-    const active = await tap(page), observer = await tap(notes);
-    await Promise.all([page.goto(`/s/${study}`), notes.goto(`/s/${other}`)]);
+    const active = await tap(page), observer = await tap(notes), legacy = await tap(older, "shell-preview");
+    const details: string[] = [];
+    page.on("request", req => {
+      const path = new URL(req.url()).pathname;
+      if (path.includes("/code-calls/") && path.endsWith("/result")) details.push(path);
+    });
+    await Promise.all([page.goto(`/s/${study}`), notes.goto(`/s/${other}`), older.goto(`/s/${study}`)]);
     await expect(pane(page, study).getByTestId("composer")).toBeVisible();
     await expect(pane(notes, other).getByTestId("composer")).toBeVisible();
-    await expect.poll(() => [active.replayed.length, observer.replayed.length]).toEqual([1, 1]);
+    await expect.poll(() => [active.replayed.length, observer.replayed.length, legacy.replayed.length]).toEqual([1, 1, 1]);
     await request.put(`/api/sessions/${study}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
-    const code = `const text = await tools.Read({file_path: ${JSON.stringify(file)}}); return text.includes("instrument");`;
+    const code = `await tools.Bash({command:"until test -f continue; do sleep 0.1; done"}); const text = await tools.Read({file_path: ${JSON.stringify(file)}}); return text.includes("instrument");`;
     await request.post(`/api/sessions/${study}/messages`, { data: { text: calls([{ name: "run_code", input: { code } }]) } });
+    const program = pane(page, study).locator('[data-testid="tool-call"][data-tool="run_code"]');
+    const trigger = program.getByRole("button").first();
+    await expect(trigger).toBeVisible();
+    if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
+    await expect(program.locator('[data-tool="Bash"]')).toBeVisible();
+    writeFileSync(gate, "ready");
     await expect(pane(page, study).getByTestId("turn-end")).toHaveCount(1);
-    // A later turn in the second window establishes that its socket has received everything before it.
+    // A later turn in the other window establishes that its socket has received everything before it.
     await request.post(`/api/sessions/${other}/messages`, { data: { text: "script:say Ready" } });
     await expect(pane(notes, other).getByTestId("turn-end")).toHaveCount(1);
-    const frames = (t: Tap) => t.got.filter(f => f.t === "feature" && f.name === "code_call" && f.session_id === study);
-    const seen = frames(active), elsewhere = frames(observer);
+    const frames = (t: Tap) => t.got.filter(f => f.t === "feature" && f.name === "code_call" && f.session_id === study && f.data.tool === "Read");
+    const seen = frames(active), elsewhere = frames(observer), whole = frames(legacy);
     const bytes = (rows: any[]) => rows.reduce((n, f) => n + Buffer.byteLength(JSON.stringify(f)), 0);
-    console.log(`Live Code Mode frames: ${bytes(seen)} bytes following, ${bytes(elsewhere)} bytes in the other window.`);
     expect(seen).toHaveLength(2);
-    expect(seen[1].data.result.content).toContain("sample read from the instrument");
+    expect(whole).toHaveLength(2);
     expect(elsewhere).toHaveLength(0);
+    expect(seen[1].data).toMatchObject({ output_deferred: true, result: { content: "" } });
+    expect(whole[1].data.result.content).toContain("sample read from the instrument");
+    expect(bytes(seen)).toBeLessThan(bytes(whole) / 20);
+    expect(details).toEqual([]);
+    const fileCard = program.locator('[data-tool="Read"]');
+    await expect(fileCard).toContainText("readings.txt");
+    writeFileSync(file, "Replacement observation.\n");
+    const path = `/api/sessions/${study}/code-calls/${seen[1].data.id}/result`;
+    const detail = page.waitForResponse(r => new URL(r.url()).pathname === path);
+    await fileCard.getByRole("button").first().press("Enter");
+    expect(await (await detail).json()).toEqual(whole[1].data.result);
+    await expect(fileCard).toContainText("sample read from the instrument");
+    expect(details).toEqual([path]);
+    console.log(`Live Code Mode file frames: ${bytes(seen)} bytes on demand, ${bytes(whole)} bytes for the earlier app, ${bytes(elsewhere)} bytes in the other window.`);
+    await shoot(page, "page-scope-live-file");
     await notes.goto(`/s/${study}`);
-    await expect(pane(notes, study).getByTestId("code-call-count")).toHaveText("1 call");
+    await expect(pane(notes, study).getByTestId("code-call-count")).toHaveText("2 calls");
     await shoot(notes, "page-scope-code-history");
   } finally {
-    await notes.close();
+    writeFileSync(gate, "ready");
+    await Promise.all([notes.close(), older.close()]);
     await drop(request, study, other);
     rmSync(ws, { recursive: true, force: true });
   }

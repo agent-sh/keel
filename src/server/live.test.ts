@@ -91,6 +91,12 @@ test("a resume names what a socket hears, a sub adds to it and an unsub takes aw
   // A second resume says the whole again: what it leaves out is no longer heard.
   say({ op: "resume", cursors: { [a.id]: 0 }, only: true, code_output: "preview" });
   expect(on()).toEqual(["all", "rows:list", `s:${a.id}`, `code:preview:${a.id}`].sort());
+  say({ op: "resume", cursors: {}, only: true, code_output: "preview", defer_reads: true, watch: [a.id] });
+  say({ op: "sub", watch: [b.id] });
+  say({ op: "unsub", watch: [a.id] });
+  expect(on()).toEqual(["all", "rows:list", `s:${b.id}`, `code:on-demand:${b.id}`].sort());
+  say({ op: "resume", cursors: {}, watch: [b.id] });
+  expect(on()).toEqual(["all", "live", "rows"]);
 });
 
 // A client that does not say `only`: the form the API's page documents, and what a tab of an

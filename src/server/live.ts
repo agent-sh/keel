@@ -17,7 +17,7 @@ import type { ClientFrame, DraftBlocks, Frame, SocketFrame } from "../core/types
 import { shellPreview } from "../core/error-line.ts";
 import { allPendingQuestions } from "../tools/interact.ts";
 import { keepLook } from "./routes/looks.ts";
-import { ALL, codeLogTopic, EVERY, feedNames, feedTopic, isScoped, LIST_ROWS, named, route, ROWS, RowGate, sessionTopic } from "./scope.ts";
+import { ALL, codeLogTopic, type CodeOutput, EVERY, feedNames, feedTopic, isScoped, LIST_ROWS, named, route, ROWS, RowGate, sessionTopic } from "./scope.ts";
 
 export class Live {
   // The reply each running turn has streamed since its last stored step.
@@ -28,21 +28,20 @@ export class Live {
   // The page version served now (a page that loaded another reloads).
   ui?: () => string;
 
-  private previewSockets = new WeakSet<Bun.ServerWebSocket<unknown>>();
+  private codeOutput = new WeakMap<Bun.ServerWebSocket<unknown>, CodeOutput>();
 
   constructor(private store: Store, private bus: Bus, private publish: (topic: string, data: string) => void, private subscribed: (topic: string) => boolean = () => true) {
     bus.on((f) => {
       this.track(f);
-      if (f.t === "feature" && f.name === "code_call" && f.session_id && f.data?.process_preview && f.data.result) {
-        const preview = codeLogTopic(f.session_id, true);
-        if (this.subscribed(preview)) this.publish(preview, JSON.stringify({ ...f, data: shellPreview(f.data) }));
-        // Serialize the full log only if a client requested it.
-        const full = codeLogTopic(f.session_id, false);
-        if (this.subscribed(full) || this.subscribed(EVERY)) {
-          const data = JSON.stringify(f);
-          this.publish(full, data);
-          this.publish(EVERY, data);
-        }
+      if (f.t === "feature" && f.name === "code_call" && f.session_id && f.data?.result && (f.data.process_preview || f.data.read_preview)) {
+        const { read_preview, ...call } = f.data;
+        const compact = [codeLogTopic(f.session_id, "on-demand")];
+        const full = [codeLogTopic(f.session_id, "full"), EVERY];
+        // Earlier preview clients can open recorded terminals, but need file text in the frame.
+        (read_preview ? full : compact).push(codeLogTopic(f.session_id, "preview"));
+        this.publishHeard(compact, { ...f, data: read_preview
+          ? { ...call, result: { ...call.result, content: "" }, output_deferred: true } : shellPreview(call) });
+        this.publishHeard(full, { ...f, data: call });
         return;
       }
       const to = route(f);
@@ -56,6 +55,13 @@ export class Live {
         this.publish(ALL, data);
       }
     });
+  }
+
+  private publishHeard(topics: string[], frame: Frame) {
+    const heard = topics.filter(this.subscribed);
+    if (!heard.length) return;
+    const data = JSON.stringify(frame);
+    for (const topic of heard) this.publish(topic, data);
   }
 
   // What the lists were last told of each session's row and queue.
@@ -95,7 +101,7 @@ export class Live {
     if (m.op === "unsub") {
       for (const id of named(m.watch)) {
         ws.unsubscribe(sessionTopic(id));
-        ws.unsubscribe(codeLogTopic(id, this.previewSockets.has(ws)));
+        ws.unsubscribe(codeLogTopic(id, this.codeOutput.get(ws) ?? "full"));
       }
       for (const name of feedNames(m.feeds)) ws.unsubscribe(feedTopic(name));
       return;
@@ -109,14 +115,14 @@ export class Live {
     const every = m.op === "resume" ? !m.only : (ws.subscriptions ?? []).includes(EVERY);
     if (m.op === "resume") {
       for (const topic of [...(ws.subscriptions ?? [])]) if (isScoped(topic)) ws.unsubscribe(topic);
-      if (!every && m.code_output === "preview") this.previewSockets.add(ws);
-      else this.previewSockets.delete(ws);
+      if (!every && m.code_output === "preview") this.codeOutput.set(ws, m.defer_reads === true ? "on-demand" : "preview");
+      else this.codeOutput.delete(ws);
       ws.subscribe(every ? EVERY : LIST_ROWS);
       if (every) ws.subscribe(ROWS);
     }
     const subscribeSession = (id: string) => {
       ws.subscribe(sessionTopic(id));
-      ws.subscribe(codeLogTopic(id, this.previewSockets.has(ws)));
+      ws.subscribe(codeLogTopic(id, this.codeOutput.get(ws) ?? "full"));
     };
     const cursors: Record<string, number> = {};
     for (const [id, seq] of Object.entries(m.cursors ?? {})) {

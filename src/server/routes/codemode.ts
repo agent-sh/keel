@@ -33,11 +33,21 @@ const foldedRow = `CASE WHEN data ->> '$.structured_error' IS NOT NULL
 
 // A file card names its path and range from its input. Leave annotated reads
 // and rich results intact so their notes, attachments and marks stay available.
-const plainRead = `data ->> '$.tool' IN ('Read', 'read_file') AND data ->> '$.result.type' = 'tool_result'
+const readTools = ["Read", "read_file"];
+const readMarks = ["<nested-instructions", "<memory", "<diagnostics"];
+function deferredRead(row: CodeCall, json: string) {
+  const result = row.result;
+  if (!readTools.includes(row.tool) || result?.type !== "tool_result" || result.is_error || row.structured_error != null
+      || result.shown !== undefined || typeof result.content !== "string") return false;
+  return (result.content.length > CODE_PREVIEW_LIMIT || Buffer.byteLength(result.content) > CODE_PREVIEW_LIMIT)
+    && !readMarks.some(mark => json.includes(mark));
+}
+// Apply the same criteria directly to stored JSON when listing archived calls.
+const plainRead = `data ->> '$.tool' IN (${readTools.map(tool => `'${tool}'`).join(", ")}) AND data ->> '$.result.type' = 'tool_result'
   AND COALESCE(data ->> '$.result.is_error', 0) = 0 AND data ->> '$.structured_error' IS NULL
   AND json_type(data, '$.result.shown') IS NULL AND json_type(data, '$.result.content') = 'text'
   AND length(CAST(data ->> '$.result.content' AS BLOB)) > ${CODE_PREVIEW_LIMIT}
-  AND instr(data, '<nested-instructions') = 0 AND instr(data, '<memory') = 0 AND instr(data, '<diagnostics') = 0`;
+  AND ${readMarks.map(mark => `instr(data, '${mark}') = 0`).join(" AND ")}`;
 // Earlier desktop builds can fetch deferred terminals only.
 const expandedColumns = (deferReads: boolean) => `CASE WHEN ${hasPreview} THEN ${previewRow}
   ${deferReads ? `WHEN ${plainRead} THEN json_set(data, '$.result.content', '', '$.output_deferred', json('true'))` : ""}
@@ -82,6 +92,7 @@ CREATE TABLE IF NOT EXISTS code_calls (
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   parent TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, seq);`);
+  const record = store.db.query("INSERT INTO code_calls (id, session_id, parent, seq, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data");
   const save = (sessionId: string, c: CodeCall) => {
     // Apply the transcript's policy to complete values before clipping for the page.
     // The recorder's copy is separate from the result the program is about to use.
@@ -96,15 +107,17 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
         if (preview !== undefined || row.process_exit !== 0) row.process_preview = preview ?? null;
       }
     }
+    let readPreview = false;
     try {
-      store.db.query("INSERT INTO code_calls (id, session_id, parent, seq, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data")
-        .run(c.id, sessionId, c.parent, c.seq, JSON.stringify(row));
+      const json = JSON.stringify(row);
+      record.run(c.id, sessionId, c.parent, c.seq, json);
+      readPreview = deferredRead(row, json);
     } catch (e) {
       // A page cannot fetch a result that failed to save. Keep its live copy whole.
       delete row.process_preview;
       deps.errors.capture("server", e, { at: "code_calls", session: sessionId });
     }
-    bus.emit({ t: "feature", name: "code_call", session_id: sessionId, data: row });
+    bus.emit({ t: "feature", name: "code_call", session_id: sessionId, data: readPreview ? { ...row, read_preview: true } : row });
   };
   registerShared(runCodeTool({ start: save, end: save }));
 

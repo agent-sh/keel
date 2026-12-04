@@ -1504,6 +1504,11 @@ test("opening a saved program lists its files and fetches only the read the owne
         if (url.pathname === historyPath) views.push(url.searchParams.get("view"));
         if (url.pathname.startsWith(historyPath + "/") && url.pathname.endsWith("/result")) selected.push(url.pathname);
       });
+      const live: any[] = [];
+      page.on("websocket", socket => socket.on("framereceived", ({ payload }) => {
+        const f = JSON.parse(String(payload));
+        if (f.t === "feature" && f.name === "code_call" && f.session_id === session.id && f.data.result) live.push(f.data);
+      }));
       const history = page.waitForResponse(r => new URL(r.url()).pathname === historyPath);
       await page.reload();
       const program = page.locator('[data-testid="tool-call"][data-tool="run_code"]');
@@ -1551,19 +1556,29 @@ test("opening a saved program lists its files and fetches only the read the owne
       writeFileSync(join(station, "AGENTS.md"), "Report station temperatures in Celsius.\n");
       writeFileSync(join(station, "weather.txt"), observations);
       writeFileSync(join(workspace, "gauge.png"), readFileSync(join(import.meta.dirname, "../../ui/public/icon-192.png")));
-      const files = [join(station, "weather.txt"), join(workspace, "gauge.png"), join(workspace, "observation-3.txt")];
+      const unicodeFile = join(workspace, "weather-code.txt");
+      writeFileSync(unicodeFile, "曇".repeat(800));
+      const files = [join(station, "weather.txt"), join(workspace, "gauge.png"), join(workspace, "observation-3.txt"), unicodeFile];
       const mixed = `for (const file_path of ${JSON.stringify(files)}) await tools.Read({file_path}); return "Station inspected";`;
       await page.getByTestId("composer").fill(ask("Inspect the station readings, gauge image and short note.", `script:calls ${JSON.stringify([{ name: "run_code", input: { code: mixed } }])}`));
       await page.keyboard.press("Enter");
       await endsAre(page, 2);
-      const mixedParent = await program.last().getAttribute("data-call");
-      const mixedHistory = `${historyPath}?parent=${encodeURIComponent(mixedParent!)}`;
+      // The preceding program may still be the last mounted row while the next turn settles.
+      const stationRead = () => live.find(c => c.input.file_path === files[0]);
+      await expect.poll(() => stationRead()?.parent).toEqual(expect.any(String));
+      const mixedParent = stationRead().parent;
+      const mixedHistory = `${historyPath}?parent=${encodeURIComponent(mixedParent)}`;
       const rich = (await (await request.get(mixedHistory)).json()).calls;
-      expect(rich).toHaveLength(3);
+      expect(rich).toHaveLength(files.length);
       expect(rich[0].result.content).toContain("<nested-instructions");
       expect(rich[1].result.content).toEqual(expect.arrayContaining([expect.objectContaining({ type: "image" })]));
       expect(rich[2].result.content).toContain("File replaced after this turn.");
-      expect((await (await request.get(mixedHistory + "&view=preview&defer_reads=1")).json()).calls).toEqual(rich);
+      expect(rich[3].result.content.length).toBeLessThan(2048);
+      expect(Buffer.byteLength(rich[3].result.content)).toBeGreaterThan(2048);
+      const preview = (await (await request.get(mixedHistory + "&view=preview&defer_reads=1")).json()).calls;
+      expect(preview.slice(0, 3)).toEqual(rich.slice(0, 3));
+      expect(preview[3]).toEqual({ ...rich[3], result: { ...rich[3].result, content: "" }, output_deferred: true });
+      await expect.poll(() => live.filter(c => c.parent === mixedParent)).toEqual(preview);
     } finally { await request.delete(base); }
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
