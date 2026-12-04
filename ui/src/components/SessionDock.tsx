@@ -5,14 +5,15 @@ import { Collapsible } from "@base-ui/react/collapsible";
 import { Popover } from "@base-ui/react/popover";
 import { ChevronRight, FileDiff, Hourglass, ListChecks, ListTodo, Plug, Square, SquareTerminal } from "lucide-react";
 import { clockOf, usePace } from "../lib/pace.ts";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "../../../src/core/types.ts";
 import { readyToLand, toLand } from "../../../src/board/rules.ts";
 import { rootOf } from "../lib/agent-tree.ts";
 import { useBoard, useTreeMark } from "../lib/board.ts";
 import { useChanged, type Changed } from "../lib/session-changes.ts";
 import { branchLine } from "../lib/rows.ts";
-import { actions, api, liveNow, onFeature, readAtOpen, reportError, reportUnlessGone, useStore, type JobView } from "../lib/store.ts";
+import { actions, api, liveNow, onFeature, readAtOpen, reportError, reportUnlessGone, useStore, whileLinked, type JobView } from "../lib/store.ts";
+import { every } from "../lib/clock.ts";
 import { splitId } from "../lib/fleet-ids.ts";
 import { stopKind } from "../../../src/core/stops.ts";
 import { loadSkillCommands } from "../lib/tools-ui.ts";
@@ -44,22 +45,23 @@ const recentJobsSince = () => Date.now() - 60_000;
 // The session's background commands. For a session of this daemon the list
 // is read when the session is shown, when the daemon says it changed (a
 // command started, went on in the background or ended: the "jobs" frame) and
-// at a reconnect: a turn at work costs no read by itself. Only while a
-// background command runs is it read again every two seconds, for the line it
-// last printed. A session on another machine gets the same frame through
-// that machine's relay; its list is also read as its turn starts and ends,
-// for a daemon there that does not send the frame yet.
+// at a reconnect. The popup follows a running command's last line while it is shown.
+// A session on another machine may be on a daemon that does not send the frame:
+// keep checking its running commands, and read as its turn starts and ends.
 function useJobs(sessionId: string, working: boolean) {
   const [jobs, setJobs] = useState<JobView[]>([]);
-  const turn = !!splitId(sessionId) && working;
+  const [open, setOpen] = useState(false);
+  const refresh = useRef<((opening: boolean) => void) | null>(null);
+  const remote = !!splitId(sessionId);
+  const turn = remote && working;
   useEffect(() => {
     let stop = false;
-    let timer: Timer | undefined;
+    let active = false;
     let reading = false;
     let changed = false;
+    let failed = false;
     const load = async () => {
       if (stop) return;
-      clearTimeout(timer);
       if (reading) {
         changed = true;
         return;
@@ -72,9 +74,11 @@ function useJobs(sessionId: string, working: boolean) {
         // A session placed on another machine answers from there, perhaps without the list.
         // Snapshots arrive in order, so an active session can show progress even as more changes arrive.
         const list = r.jobs ?? [];
+        active = list.some((j) => j.running && j.background);
+        failed = false;
         setJobs(list);
-        if (!changed && list.some((j) => j.running && j.background)) timer = setTimeout(load, 2000);
       } catch (e) {
+        failed = true;
         if (!stop) reportError(e, { at: "jobs" });
       } finally {
         reading = false;
@@ -82,13 +86,23 @@ function useJobs(sessionId: string, working: boolean) {
         if (changed && !stop) void load();
       }
     };
+    refresh.current = (opening) => {
+      if (active && whileLinked() && (opening || (!reading && !failed))) void load();
+    };
     const again = readAtOpen(load);
     const off = onFeature({ frame: (f) => { if (f.name === "jobs" && f.session_id === sessionId) void load(); }, reconnect: again });
-    return () => { stop = true; clearTimeout(timer); off(); };
+    return () => { stop = true; refresh.current = null; off(); };
   }, [sessionId, turn]);
+  const popupRef = useCallback((node: HTMLDivElement | null) => {
+    setOpen(!!node);
+    if (node) refresh.current?.(true);
+  }, []);
+  // An exited command can leave live children. Their disappearance is discovered on a read.
+  const follow = jobs.some((j) => j.running && j.background && (open || remote || j.ended !== undefined));
+  useEffect(() => follow ? every(2000, () => refresh.current?.(false)) : undefined, [follow, sessionId]);
   // Age completed commands out between reads, including on older daemons that send the full list.
   const since = recentJobsSince();
-  return jobs.filter((j) => j.background && (j.running || (j.ended ?? 0) > since));
+  return { jobs: jobs.filter((j) => j.background && (j.running || (j.ended ?? 0) > since)), popupRef };
 }
 
 
@@ -130,7 +144,7 @@ function BoardChangesPart({ sessionId, root, changed }: { sessionId: string; roo
 
 // The session's background commands: one chip in the line of the plan and the agents that opens each command, its
 // last line and its end, with Stop for one that runs.
-function JobsChip({ sessionId, jobs, calls, cut }: { sessionId: string; jobs: JobView[]; calls: WaitRecord[]; cut: Set<string> }) {
+function JobsChip({ sessionId, jobs, calls, cut, popupRef }: { sessionId: string; jobs: JobView[]; calls: WaitRecord[]; cut: Set<string>; popupRef: (node: HTMLDivElement | null) => void }) {
   const n = jobs.length + calls.length;
   const running = jobs.filter((j) => j.running).length + calls.length;
   // Commands, MCP calls that went on in the background, or both under one word.
@@ -145,7 +159,7 @@ function JobsChip({ sessionId, jobs, calls, cut }: { sessionId: string; jobs: Jo
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner sideOffset={8} align="end" side="top" className="z-50 outline-none">
-          <Popover.Popup data-testid="dock-jobs-popup" className="w-[min(30rem,calc(100vw-1rem))] max-h-[70vh] overflow-y-auto rounded-lg border border-line bg-raised py-1 shadow-3 outline-none">
+          <Popover.Popup ref={popupRef} data-testid="dock-jobs-popup" className="w-[min(30rem,calc(100vw-1rem))] max-h-[70vh] overflow-y-auto rounded-lg border border-line bg-raised py-1 shadow-3 outline-none">
             {jobs.map((j) => <JobRow key={j.id} sessionId={sessionId} j={j} cut={cut} />)}
             {calls.map((w) => <McpCallRow key={w.id} w={w} />)}
           </Popover.Popup>
@@ -275,7 +289,7 @@ export function SessionDock({ sessionId, panel }: { sessionId: string; panel?: b
     return () => { stop = true; };
   }, [key]);
   const plan = held?.plan ?? (older?.key === key ? older.plan : null);
-  const jobs = useJobs(sessionId, working);
+  const { jobs, popupRef } = useJobs(sessionId, working);
   const allWaits = useAuto((s) => s.waits);
   const calls = useMemo(() => Object.values(allWaits).filter((w) => w.session_id === sessionId && w.kind === "mcp_call" && w.status === "active").sort((a, b) => (a.spec as any).started - (b.spec as any).started), [allWaits, sessionId]);
   const changed = useChanged(sessionId);
@@ -333,7 +347,7 @@ export function SessionDock({ sessionId, panel }: { sessionId: string; panel?: b
       {asksEl}
       {elsewhere && <NeedElsewhere ids={elsewhere} />}
       {agents && <AgentsDock sessionId={sessionId} />}
-      {(jobs.length > 0 || calls.length > 0) && <JobsChip sessionId={sessionId} jobs={jobs} calls={calls} cut={cut} />}
+      {(jobs.length > 0 || calls.length > 0) && <JobsChip sessionId={sessionId} jobs={jobs} calls={calls} cut={cut} popupRef={popupRef} />}
     </div>
   ) : null;
   return (

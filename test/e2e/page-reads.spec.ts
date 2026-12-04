@@ -1,6 +1,8 @@
 import { expect, test, type WebSocketRoute } from "./isolate.ts";
 import { ask, boxTools, shoot } from "./shots.ts";
 import { connect, createServer, type Socket } from "node:net";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 // Feature: what the page asks the daemon for. A session at work costs no
 // read of its own: its background commands are read when the daemon says
@@ -67,6 +69,62 @@ test("a session at work reads its background commands when they change, not per 
   await expect(page.getByTestId("dock-job-last")).toHaveText("job-finished");
   await shoot(page, "page-reads-session-background-command");
   await request.delete(`/api/sessions/${session.id}`);
+});
+
+test("live command output is read while its dock is open", async ({ page, request }, info) => {
+  const models = (await (await request.get("/api/models")).json()).models as { id: string }[];
+  test.skip(!models.some((m) => m.id === STAND_IN), "needs the scripted provider to hold a background command at each output line");
+  const workspace = mkdtempSync(info.outputPath() + "-output-");
+  const { session } = await (await request.post("/api/sessions", { data: { model: STAND_IN, workspace, title: "Report progress" } })).json();
+  const path = `/api/sessions/${session.id}/jobs`;
+  let reads = 0;
+  page.on("request", (r) => { if (r.method() === "GET" && new URL(r.url()).pathname === path) reads++; });
+  const last = async () => (await (await request.get(path)).json()).jobs[0]?.last;
+  const closedReads = async () => {
+    const before = reads;
+    for (let i = 0; i < 3; i++) {
+      await page.clock.fastForward(2100);
+      // Round trip through the same page so requests fired on this beat have reached the daemon.
+      await page.evaluate(async () => { await (await fetch("/api/daemon")).json(); });
+    }
+    return reads - before;
+  };
+  try {
+    await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.clock.install();
+    await page.goto(`/s/${session.id}`);
+    const command = `echo Preparing; for stage in Reviewed Saved Finished; do while [ ! -f "$stage" ]; do sleep 0.05; done; echo "$stage"; done`;
+    const composer = page.getByTestId("composer");
+    await composer.fill(ask("Run the report in the background.", `script:calls ${JSON.stringify([{ name: "Bash", input: { command, description: "Report progress", run_in_background: true } }])}`));
+    await composer.press("Enter");
+    const chip = page.getByTestId("dock-jobs");
+    await expect(chip).toHaveAccessibleName("1 command, 1 running");
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 500));
+    writeFileSync(join(workspace, "Reviewed"), "");
+    await expect.poll(last).toBe("Reviewed");
+    expect(await closedReads(), "output was hidden for three polling intervals").toBe(0);
+
+    await chip.focus();
+    await page.keyboard.press("Enter");
+    const line = page.getByTestId("dock-job-last");
+    await expect(line).toHaveText("Reviewed"); // opening catches up while the page's clock is paused
+    writeFileSync(join(workspace, "Saved"), "");
+    await expect.poll(last).toBe("Saved");
+    await page.clock.fastForward(2100);
+    await expect(line).toHaveText("Saved");
+    await page.clock.resume();
+    await shoot(page, "page-reads-open-job-output");
+    await page.keyboard.press("Escape");
+    await expect(line).toHaveCount(0);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 500));
+    expect(await closedReads(), "closing the popup stops output reads").toBe(0);
+    writeFileSync(join(workspace, "Finished"), "");
+    await expect(chip).toHaveAccessibleName("1 command"); // a completion still updates the closed dock
+  } finally {
+    await page.clock.resume();
+    await request.delete(`/api/sessions/${session.id}`);
+    rmSync(workspace, { recursive: true, force: true });
+  }
 });
 
 test("a burst of background commands refreshes a busy dock once", async ({ page, request }) => {
