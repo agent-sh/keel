@@ -233,7 +233,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
   // is a press away), so the reply above it stays the thing on screen.
   // A command that ran on this page keeps its line under its closed step until it has left the view
   // (lib/held.ts): dropping it then would move every line under it. The owner's own fold lets it go.
-  const [picked, pick] = useKept(live ? null : `call:${sessionId ?? ""}:${use.id}`);
+  const [picked, pick] = useKept(sessionId, live ? null : `call:${use.id}`);
   useHeld();
   const held = !!auto && callHeld(use.id, state === "running" && !!sessionId);
   const setPicked = (to: boolean) => { pick(to); if (!to) letGo(callKey(use.id)); };

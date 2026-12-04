@@ -4,15 +4,16 @@
 // Null: the owner never chose (the row's own default stands). A null key keeps nothing (a call
 // still being written has no id of its own yet).
 //
-// A journal notes what the lens's Find opens and puts it back when Find ends, drawn rows too.
+// Each session's journal notes what its lens's Find opens and puts it back when Find ends, drawn rows too.
 // A later choice by the owner takes precedence over that temporary opening.
 import { useEffect, useState } from "react";
 
 const chosen = new Map<string, boolean>();
 const drawn = new Map<string, Set<(v: boolean | null) => void>>();
-let journal: Map<string, boolean | undefined> | null = null;
+const journals = new Map<string, Map<string, boolean | undefined>>();
 
-export function useKept(key: string | null): [boolean | null, (to: boolean, byFind?: boolean) => void] {
+export function useKept(sessionId: string | undefined, row: string | null): [boolean | null, (to: boolean, byFind?: boolean) => void] {
+  const key = row === null ? null : `${sessionId ?? ""}:${row}`;
   const [value, setValue] = useState<boolean | null>(() => (key === null ? null : chosen.get(key) ?? null));
   useEffect(() => {
     if (key === null) return;
@@ -24,6 +25,7 @@ export function useKept(key: string | null): [boolean | null, (to: boolean, byFi
   const set = (to: boolean, byFind?: boolean) => {
     if (chosen.size > 4000) chosen.clear(); // a page open for days
     if (key !== null) {
+      const journal = sessionId ? journals.get(sessionId) : undefined;
       if (!byFind) journal?.delete(key);
       else if (journal && !journal.has(key)) journal.set(key, chosen.get(key));
       chosen.set(key, to);
@@ -34,11 +36,11 @@ export function useKept(key: string | null): [boolean | null, (to: boolean, byFi
 }
 
 // The returned function restores entries that Find still owns.
-export function keptJournal(): () => void {
+export function keptJournal(sessionId: string): () => void {
   const mine = new Map<string, boolean | undefined>();
-  journal = mine;
+  journals.set(sessionId, mine);
   return () => {
-    if (journal === mine) journal = null;
+    if (journals.get(sessionId) === mine) journals.delete(sessionId);
     for (const [key, was] of mine) {
       if (was === undefined) chosen.delete(key);
       else chosen.set(key, was);

@@ -226,7 +226,7 @@ function UserMessage({ e, sid, vs }: { e: StoredEvent; sid: string; vs: StoredEv
   const long = text.length > 1400 || text.split("\n").length > 18;
   // (What the words quote is set apart as it is shown: the text kept and sent is the owner's own.)
   const parts = useMemo(() => quoteParts(text), [text]);
-  const [shownAll, setFull] = useKept(`full:${sid}:${e.id}`);
+  const [shownAll, setFull] = useKept(sid, `full:${e.id}`);
   const full = !!shownAll;
   // `keys`: opened by Up in the message box, where the keyboard goes back when the edit ends.
   const [editing, setEditing] = useState<false | "click" | "keys">(false);

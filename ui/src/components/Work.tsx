@@ -159,7 +159,7 @@ const StepView = memo(function StepView({ step, sid, cwd, remote, all, table, en
     }
     return (id: string) => by.get(id) ?? "";
   }, [step]);
-  const [kept, setOpen] = useKept(`step:${sid}:${step.key}`);
+  const [kept, setOpen] = useKept(sid, `step:${step.key}`);
   const open = kept ?? false;
   useEffect(() => { if (all.n) setOpen(all.open); }, [all]);
   // What ran on this page and is held as it stood (lib/held.ts).
@@ -254,7 +254,7 @@ const StepView = memo(function StepView({ step, sid, cwd, remote, all, table, en
 function AgentsStep({ step, sid, cwd, remote, events, live, all }: { step: Step; sid: string; cwd?: string; remote: boolean; events: string; live: Live; all: All }) {
   const calls = callsOf(step);
   const many = (live.waiting?.size ?? 0) > 1;
-  const [kept, setOpen] = useKept(`step:${sid}:${step.key}`);
+  const [kept, setOpen] = useKept(sid, `step:${step.key}`);
   const open = kept ?? false;
   useEffect(() => { if (all.n) setOpen(all.open); }, [all]);
   const hit = useUI(({ focusCall }) => focusCall?.session === sid && calls.some((c) => c.id === focusCall.id) ? focusCall : null);
@@ -330,7 +330,7 @@ export function Work({ row, sid, cwd, remote, passed = false }: { row: Row; sid:
   // turn (lib/work-fold.ts); a press opens it, and so does a search or Find hit on one of its calls (the
   // step and the call take it from there).
   const calm = useCalm();
-  const [kept, setOpened] = useKept(`work:${sid}:${row.id}`);
+  const [kept, setOpened] = useKept(sid, `work:${row.id}`);
   const opened = kept ?? false;
   // An agent the run started that still works keeps the run whole: its line under the step is where it is watched.
   const spawnCalls = useMemo(() => new Set(row.steps!.filter((st) => st.family === "agents").flatMap((st) => callsOf(st).map((c) => c.id))), [row.steps]);

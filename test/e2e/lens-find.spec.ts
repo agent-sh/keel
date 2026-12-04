@@ -18,6 +18,48 @@ const marked = (page: Page) => page.evaluate(() => {
   return { now: now ? [...now.values()].map((r) => r.toString()).join("|") : "", all: h.get("keel-find")?.size ?? 0 };
 });
 
+test("closing Find in one Conversation pane keeps the other pane's matching call open", async ({ page }) => {
+  const { state, ids: [left, right] } = seeded("lens-find-beside", 300, { shape: "coordinator", env: { KEEL_FIXTURE_FIND: WORD } }, "North", "South");
+  const d = await daemon(state);
+  try {
+    await page.setViewportSize({ width: 1920, height: 1040 });
+    await expect.poll(async () => (await (await fetch(`${d.url}/api/search?q=${WORD}`)).json()).hits.length, { timeout: 60_000 }).toBe(2);
+    await page.addInitScript(() => localStorage.setItem("keel.workbench", "true"));
+    await page.goto(`${d.url}/s/${left}`);
+    const row = page.locator(`[data-testid="session-row"][data-session="${right}"]`);
+    await row.hover();
+    await row.getByTestId("row-beside").click();
+    const leftPane = page.locator(`[data-slot][data-station="${left}"]`);
+    const rightPane = page.locator(`[data-slot][data-station="${right}"]`);
+    for (const pane of [leftPane, rightPane]) {
+      await expect(pane.getByTestId("lens")).toBeVisible();
+      await pane.getByTestId("composer").focus();
+      await page.keyboard.press("ControlOrMeta+f");
+      await expect(pane.getByTestId("find-input")).toBeFocused();
+    }
+
+    // Both searches are open before either of them unfolds a call.
+    const matchingCall = (pane: typeof leftPane) => pane.locator('[data-testid="tool-call"][data-open]').filter({ hasText: WORD });
+    for (const pane of [leftPane, rightPane]) {
+      await pane.getByTestId("find-input").fill(WORD);
+      await expect(pane.getByTestId("find-count")).toHaveText("1 of 1");
+      await expect(matchingCall(pane)).toBeInViewport();
+    }
+    await rightPane.getByTestId("find-close").click();
+    await expect(rightPane.getByTestId("find-bar")).toHaveCount(0);
+    await expect(rightPane.locator('[data-testid="lens-run"][data-open]')).toHaveCount(0);
+    await expect(matchingCall(leftPane)).toBeInViewport();
+    await expect(leftPane.getByTestId("find-count")).toHaveText("1 of 1");
+    await shoot(page, "lens-find-beside");
+    await leftPane.getByTestId("find-close").click();
+    await expect(leftPane.locator('[data-testid="lens-run"][data-open]')).toHaveCount(0);
+  } finally {
+    d.proc.kill("SIGTERM");
+    await exited(d.proc);
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
 test("find in the lens opens only the stretch and the call that hold the match, and Escape folds them back", async ({ page }) => {
   // 1500 events: stretches of about 300; the word is in a call's output 220 events into the second
   // stretch (past the part a stretch opens with) and in an early call of the third.

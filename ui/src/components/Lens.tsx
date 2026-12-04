@@ -277,8 +277,8 @@ export function Lens({ sessionId }: { sessionId: string }) {
   useLayoutEffect(() => {
     if (!finding || before.current) return;
     const el = scroller.current;
-    before.current = { top: el?.scrollTop ?? 0, stick: stick.current, back: keptJournal() };
-  }, [finding]);
+    before.current = { top: el?.scrollTop ?? 0, stick: stick.current, back: keptJournal(sessionId) };
+  }, [finding, sessionId]);
   const runAt = (seq: number) => items.find((x): x is Run => x.t === "run" && x.from <= seq && seq <= x.to);
   const reach = (p: Place) => {
     const run = runAt(p.seq);

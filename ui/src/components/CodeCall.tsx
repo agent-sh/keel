@@ -20,7 +20,7 @@ type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; sess
 const PEEK = 3;
 
 function StructuredResponse({ row, sessionId, parent }: { row: Row; sessionId: string; parent: string }) {
-  const [picked, setOpen] = useKept(`code-response:${sessionId}:${parent}:${row.id}`);
+  const [picked, setOpen] = useKept(sessionId, `code-response:${parent}:${row.id}`);
   const open = picked === true;
   const [loaded, setLoaded] = useState<ToolResultBlock>();
   const [failed, setFailed] = useState(false);
@@ -74,7 +74,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
   // Open while it runs, so its calls show as it makes them; closed once it has ended, with the calls
   // that must be seen under its line. What the owner opened or closed stays as they left it.
   // (It stays open as it stood until it has left the view: lib/held.ts.)
-  const [picked, pick] = useKept(live ? null : `call:${sessionId ?? ""}:${use.id}`);
+  const [picked, pick] = useKept(sessionId, live ? null : `call:${use.id}`);
   useHeld();
   const held = callHeld(use.id, !result && !live);
   const setOpen = (to: boolean) => { pick(to); if (!to) letGo(callKey(use.id)); };

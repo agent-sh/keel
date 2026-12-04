@@ -139,7 +139,7 @@ function coordinator(id: string, model: string) {
       j++;
       if (j % 7 === 3) add("user", { text: "[harness] A wait fired.", kind: "wait", wait_id: `w-${p}-${j}`, outcome: "fired" });
       else if (j % 11 === 5) {
-        const entries = [`land-${p}-${j}-a`, `land-${p}-${j}-b`];
+        const entries = [`land-${id}-${p}-${j}-a`, `land-${id}-${p}-${j}-b`];
         for (const [i, e] of entries.entries()) store.db.run("INSERT INTO landing_queue (id, repo, branch, pos, queued_by, tip, state, created, updated) VALUES (?, '/repo', ?, ?, ?, 'abc', 'landed', 0, 0)", [e, `keel/lane-${j}-${i}`, j * 2 + i, id]);
         add("user", { text: "[harness] Landing queue: two branches landed.", kind: "landing", entries, landed: 2, left: 0 });
       } else add("user", { text: `[harness] Agent report: ${say(j, 10)}.`, kind: "subagent", agent_id: `a-${kids[j % 3]}`, status: p === 1 && j === 4 ? "failed" : "completed" });
