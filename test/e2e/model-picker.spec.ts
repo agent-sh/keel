@@ -199,7 +199,7 @@ test("model picker: counts, exact ids, the default, recent picks, two hide rules
 // Two stand-in OpenAI-compatible servers with long, alike names: providers
 // whose labels differ in their last word, models whose ids differ in their
 // last letter.
-// (Long enough to be cut in the chooser at a desk's type size.)
+// Long enough to need a second line at the desktop type size.
 const LAB_MODELS = "abcdefgh".split("").map((x) => `laboratory/long-context-instruct-preview-quantized-for-extended-windows-${x}`);
 async function withLab(request: APIRequestContext, run: () => Promise<void>) {
   const server = createServer((req, res) => {
@@ -220,22 +220,29 @@ async function withLab(request: APIRequestContext, run: () => Promise<void>) {
     server.close();
   }
 }
-// A name that fits its row is shown whole; one that does not is cut to a line, whole in its tooltip.
 const whole = (names: Locator) => names.evaluateAll((els) => els.every((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight));
-const cutWithTitle = (names: Locator) => names.evaluateAll((els) => els.every((el) => !el.getAttribute("title") || el.getAttribute("title") === el.textContent) && els.some((el) => el.scrollWidth > el.clientWidth));
+// The last character is the only difference between these routes. It must be drawn inside
+// the name column, even on rows below the scrollport that the owner has yet to scroll to.
+const visibleEndings = (names: Locator) => names.evaluateAll((els) => els.filter((el) => {
+  const text = el.firstChild!;
+  const end = document.createRange();
+  end.setStart(text, text.textContent!.length - 1);
+  end.setEnd(text, text.textContent!.length);
+  const glyph = end.getBoundingClientRect(), box = el.getBoundingClientRect();
+  return glyph.width > 0 && glyph.left >= box.left - 1 && glyph.right <= box.right + 1 && glyph.top >= box.top - 1 && glyph.bottom <= box.bottom + 1;
+}).length);
 
-// Long names stay apart in the chooser at its full width: a name too long for
-// its row is cut to one line, and its whole name is the row's tooltip.
-test("model picker: long names are cut to a line and named in a tooltip", async ({ page, request }) => {
+test("model picker: long names show the variant at the end of each result", async ({ page, request }) => {
   await withLab(request, async () => {
     await page.goto("/");
     const popup = page.getByTestId("model-popup");
     await page.getByTestId("model-picker").click();
     await page.getByPlaceholder("Search models").fill("preview-quantized");
     await expect(popup.getByTestId("model-option")).toHaveCount(2 * LAB_MODELS.length);
-    expect(await cutWithTitle(popup.getByTestId("model-name"))).toBe(true);
+    const names = popup.getByTestId("model-name");
+    expect(await visibleEndings(names), "visible variant endings").toBe(2 * LAB_MODELS.length);
+    expect(await whole(names)).toBe(true);
     await expect(popup.getByTestId("model-name").first()).toHaveAttribute("title", `${LAB_MODELS[0]}`);
-    expect(await popup.getByTestId("model-name").evaluateAll((els) => els.every((el) => el.getBoundingClientRect().height < 1.5 * parseFloat(getComputedStyle(el).lineHeight)))).toBe(true);
     await expect(popup.getByTestId("model-group-label")).toHaveText(["Laboratory inference cluster east", "Laboratory inference cluster west"]);
     expect(await whole(popup.getByTestId("model-group-label"))).toBe(true);
     await expect(popup.getByTestId("model-option").first()).toContainText(`${LAB_MODELS[0]}`);
@@ -251,7 +258,7 @@ test("model picker: long names are cut to a line and named in a tooltip", async 
     const label = recent.getByTestId("model-provider");
     await expect(label).toHaveAttribute("title", "Laboratory inference cluster east");
     expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth && el.getBoundingClientRect().height < 2 * parseFloat(getComputedStyle(el).lineHeight))).toBe(true);
-    expect(await recent.getByTestId("model-name").evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)))).toBe(1);
+    expect(await visibleEndings(recent.getByTestId("model-name"))).toBe(1);
     await shoot(page, "picker-08-long-provider-label");
     await page.evaluate(() => localStorage.removeItem("keel.recentModels"));
   });
@@ -542,7 +549,12 @@ test("model picker: the effort on each row, one Enter sets both", async ({ page,
 
     // Escape leaves both as they were, whatever the rows were set to.
     await page.keyboard.press("Alt+m");
+    const search = page.getByPlaceholder("Search models");
+    await expect(search).toBeFocused();
+    await search.fill("Scripted backup");
+    await expect(row).toHaveAttribute("data-highlighted", "");
     await page.keyboard.press("Alt+ArrowLeft");
+    await expect(row.getByTestId("row-effort")).toHaveAttribute("data-effort", "low");
     await page.keyboard.press("Escape");
     await expect(popup).toBeHidden();
     expect(await read()).toMatchObject({ model: "scripted:stand-in-backup", settings: { effort: "high" } });
@@ -577,9 +589,9 @@ test("model picker: the effort on each row, one Enter sets both", async ({ page,
 });
 
 // Feature: the rows of the chooser are columns. The cache cost, the effort, the window and the image mark
-// stand at the same place on every row, whatever a row has or lacks; a name too long for its row is cut
-// with its whole name in the tooltip; and an ACP agent's models are folded under one header an agent.
-test("model picker: columns line up, long names are cut, agents' models fold", async ({ page, request }) => {
+// stand at the same place on every row, whatever a row has or lacks. Long names wrap inside their
+// column, and an ACP agent's models are folded under one header an agent.
+test("model picker: columns line up, long names wrap, agents' models fold", async ({ page, request }) => {
   const STAND_IN = "scripted:stand-in";
   const listed = (await (await request.get("/api/models")).json()).models as any[];
   const base = listed.find((m) => m.id === STAND_IN);
@@ -618,10 +630,10 @@ test("model picker: columns line up, long names are cut, agents' models fold", a
     await expect(popup.locator('[data-group="agent:codex"] [data-testid="model-option"]')).toHaveCount(1);
     await open.getByTestId("model-option").nth(1).scrollIntoViewIfNeeded();
 
-    // A long name is one line, cut, with the whole name in its tooltip.
+    // Both the agent and the model version are visible in the name column.
     const long = open.getByTestId("model-name").nth(1);
     await expect(long).toHaveAttribute("title", `OpenCode: ${LONG}-0`);
-    expect(await long.evaluate((el) => el.scrollWidth > el.clientWidth && el.getBoundingClientRect().height < 1.5 * parseFloat(getComputedStyle(el).lineHeight))).toBe(true);
+    expect(await visibleEndings(open.getByTestId("model-name"))).toBe(13);
 
     // Each column is at the same x on every row that has it, to the pixel.
     const xs = async (id: string, edge: "left" | "right") => {

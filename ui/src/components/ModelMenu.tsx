@@ -344,7 +344,7 @@ export function ModelMenu({ value, onChange, compact, openSignal, machine, place
                           <Check className="size-3.5" />
                         </Combobox.ItemIndicator>
                         <span className={cn("col-start-2 flex min-w-0 items-center gap-1.5", item.unavailable && "flex-wrap gap-y-0", NARROW.apart)}>
-                          <span className={cn("min-w-0 truncate", NARROW.name, item.hidden && "max-w-[55%]")} title={item.label} data-testid="model-name">{item.label}</span>
+                          <span className={cn("min-w-0 whitespace-normal [overflow-wrap:anywhere]", NARROW.name, item.hidden && "max-w-[55%]")} title={item.label} data-testid="model-name">{item.label}</span>
                           {item.value === def && <span data-testid="model-default" className="shrink-0 rounded-xs bg-accent-soft px-1 text-micro font-medium text-accent-ink">default</span>}
                           {!group.provider && !item.hidden && <span className={cn("min-w-16 shrink-[8] truncate text-micro text-faint", NARROW.wrap)} title={item.providerLabel} data-testid="model-provider">{item.providerLabel}</span>}
                           {/* Why it cannot answer is read whole on a line of its own under the name: beside it, the two cut each other short. */}
@@ -461,7 +461,7 @@ const NARROW = {
   mark: "picker-narrow:absolute picker-narrow:left-2 picker-narrow:top-2",
   apart: "picker-narrow:contents",
   tail: "picker-narrow:flex picker-narrow:min-h-7 picker-narrow:max-w-full picker-narrow:flex-[1_0_auto] picker-narrow:flex-wrap picker-narrow:items-center picker-narrow:gap-1",
-  name: "picker-narrow:max-w-none picker-narrow:basis-full picker-narrow:overflow-visible picker-narrow:whitespace-normal picker-narrow:[overflow-wrap:anywhere]",
+  name: "picker-narrow:max-w-none picker-narrow:basis-full",
   wrap: "picker-narrow:min-w-0 picker-narrow:shrink picker-narrow:whitespace-normal picker-narrow:[overflow-wrap:anywhere]",
   facts: "picker-narrow:order-first picker-narrow:flex picker-narrow:items-center picker-narrow:gap-1",
   window: "picker-narrow:w-auto",
