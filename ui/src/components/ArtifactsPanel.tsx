@@ -134,10 +134,10 @@ export function ArtifactBrowser({ list, testid, withSession }: { list: Listed[] 
                 <li key={key(a)}>
                   <button type="button" data-testid="artifact-row" data-path={a.path} data-kind={a.kind} aria-current={cur === a || undefined}
                     onClick={() => { setPicked(key(a)); if (one) { left.current = rows.current?.scrollTop ?? 0; setReading(true); } }}
-                    className={cn("flex w-full items-center focus-visible:-outline-offset-2 gap-2.5 px-3 text-left text-ui hover:bg-hover", one ? "h-11" : "h-9", cur === a ? "k-picked" : "text-muted", !a.exists && "line-through opacity-60")}>
+                    className={cn("flex w-full items-center focus-visible:-outline-offset-2 gap-2.5 px-3 text-left text-ui hover:bg-hover", one ? "h-11" : "h-9", cur === a ? "k-picked" : "text-muted")}>
                     <Icon className="size-4 shrink-0 text-faint" />
                     <span className="min-w-0 flex-1 truncate"><span className="text-fg">{a.name}</span> <span className="text-caption text-faint">{[withSession && a.session_title, where(a)].filter(Boolean).join(" · ")}</span></span>
-                    <span className={cn("rounded-xs px-1.5 text-micro", a.created ? "bg-accent-soft text-accent-ink" : "bg-sunken text-muted")}>{a.created ? "new" : "changed"}</span>
+                    <span className={cn("rounded-xs px-1.5 text-micro", a.exists && a.created ? "bg-accent-soft text-accent-ink" : "bg-sunken text-muted")}>{!a.exists ? "missing" : a.created ? "new" : "changed"}</span>
                     <span className="w-8 text-right text-caption tabular-nums text-faint" title={when(a.last_ts)}>{ago(a.last_ts)}</span>
                   </button>
                 </li>
@@ -155,7 +155,7 @@ export function ArtifactBrowser({ list, testid, withSession }: { list: Listed[] 
                 <span className="min-w-0 flex-1 truncate text-right text-ui font-medium" data-testid="artifact-name">{cur.name}</span>
               </div>
             )}
-            <Preview key={`${key(cur)}\u0000${cur.last_ts}`} a={cur} />
+            <Preview key={`${key(cur)}\u0000${cur.last_ts}\u0000${cur.exists}`} a={cur} />
           </div>
         )}
       </div>
@@ -190,21 +190,21 @@ function Preview({ a }: { a: Listed }) {
       setDiff(first === undefined ? { files: [], diff: "", truncated: false } : await api(`/api/sessions/${a.session_id}/checkpoints/diff?from=${first}&path=${encodeURIComponent(a.rel)}`));
     })().catch((e) => setDiffError(failed(e, { at: "artifact diff" })));
   }, [view]);
-  const views: ["show" | "source" | "diff", string][] = [["show", a.kind === "code" ? "Code" : "Preview"], ...(a.kind === "html" || a.kind === "markdown" ? [["source", "Source"]] as ["source", string][] : []), ...(inFolder ? [["diff", "Diff"]] as ["diff", string][] : [])];
+  const views: ["show" | "source" | "diff", string][] = [["show", a.kind === "code" ? "Code" : "Preview"], ...(a.exists && (a.kind === "html" || a.kind === "markdown") ? [["source", "Source"]] as ["source", string][] : []), ...(inFolder ? [["diff", "Diff"]] as ["diff", string][] : [])];
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="artifact-preview" data-kind={a.kind}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2" data-testid="artifact-toolbar">
         <Seg kind="tabs" panel={panel} label="View" value={view} onChange={setView} options={views.map(([v, label]) => ({ value: v, label, testid: `artifact-view-${v}` }))} />
         <div className="ml-auto flex items-center gap-1.5">
-        <button type="button" className={button} data-testid="artifact-open" title={said || "Open in your editor on this machine"} onClick={() => api(`/api/sessions/${a.session_id}/artifacts/open`, { method: "POST", body: JSON.stringify({ path: a.path }) }).then(() => setSaid("Opened"), (e) => setSaid((e as Error).message))}><ExternalLink className="size-3.5" />{said === "Opened" ? "Opened" : "Open"}</button>
-        <button type="button" className={button} data-testid="artifact-copy-path" onClick={(e) => copyOrSay(a.path, e.currentTarget).then((ok) => { if (ok) setSaid("Path copied"); })}>{said === "Path copied" ? "Copied" : "Copy path"}</button>
-        <a className={button} href={raw(a, true)} download={a.name} data-testid="artifact-download" aria-label="Download"><Download className="size-3.5" /></a>
+          {a.exists && <button type="button" className={button} data-testid="artifact-open" title={said || "Open in your editor on this machine"} onClick={() => api(`/api/sessions/${a.session_id}/artifacts/open`, { method: "POST", body: JSON.stringify({ path: a.path }) }).then(() => setSaid("Opened"), (e) => setSaid((e as Error).message))}><ExternalLink className="size-3.5" />{said === "Opened" ? "Opened" : "Open"}</button>}
+          <button type="button" className={button} data-testid="artifact-copy-path" onClick={(e) => copyOrSay(a.path, e.currentTarget).then((ok) => { if (ok) setSaid("Path copied"); })}>{said === "Path copied" ? "Copied" : "Copy path"}</button>
+          {a.exists && <a className={button} href={raw(a, true)} download={a.name} data-testid="artifact-download" aria-label="Download"><Download className="size-3.5" /></a>}
         </div>
       </div>
       <p className="flex px-3 pb-2"><PathText path={a.path} className="font-mono text-micro text-faint" /></p>
       <div role="tabpanel" id={panel} aria-labelledby={tabId(panel, view)} className="min-h-0 flex-1 overflow-auto border-t border-line" data-testid="artifact-body">
-        {!a.exists ? <p className="p-4 text-ui text-faint">The file is gone from disk.</p>
-          : view === "diff" ? <div className="p-3">{diffError ? <p className="text-caption text-muted">{diffError}</p> : diff ? <DiffView files={diff.files} patch={diff.diff} truncated={diff.truncated} empty="No change of this file is in the session's checkpoints." /> : <p className="text-caption text-faint">Loading…</p>}</div>
+        {view === "diff" ? <div className="p-3">{diffError ? <p className="text-caption text-muted">{diffError}</p> : diff ? <DiffView files={diff.files} patch={diff.diff} truncated={diff.truncated} empty="No change of this file is in the session's checkpoints." /> : <p className="text-caption text-faint">Loading…</p>}</div>
+          : !a.exists ? <p className="p-4 text-ui text-faint">The file is gone from disk.</p>
           : view === "show" && a.kind === "image" ? <div className="grid place-items-center p-4"><img src={raw(a)} alt={a.name} className="max-h-full max-w-full rounded-md border border-line bg-[repeating-conic-gradient(var(--color-sunken)_0_25%,transparent_0_50%)] bg-[length:1rem_1rem]" data-testid="artifact-image" /></div>
           : view === "show" && a.kind === "html" ? <ContentFrame what="page" title={a.name} src={raw(a)} sandbox="allow-scripts" referrerPolicy="no-referrer" className="block h-full min-h-[12rem] w-full bg-white" data-testid="artifact-frame" />
           : view === "show" && a.kind === "markdown" ? <div className="px-5 py-4">{text === null ? null : <Markdown text={text} />}</div>

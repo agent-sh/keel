@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "./isolate.ts";
+import { contrast } from "./text-contrast.ts";
 import { openPanel, shoot } from "./shots.ts";
 
 test.use({ viewport: { width: 1700, height: 980 } });
@@ -96,6 +97,33 @@ fetch("/api/sessions").then(() => document.body.append(" reached the daemon"), (
   await expect(all.getByTestId("artifact-image")).toBeVisible();
   await page.getByTestId("project-artifacts").scrollIntoViewIfNeeded();
   await shoot(page, "artifacts-04-project");
+
+  // A file can leave the workspace after its edit was recorded. Its entry is still readable and actionable.
+  unlinkSync(join(ws, "README.md"));
+  await page.reload();
+  const missing = all.getByTestId("artifact-row").filter({ hasText: "README.md" });
+  await missing.click();
+  await expect(all.getByTestId("artifact-body")).toContainText("The file is gone from disk.");
+  await page.mouse.move(0, 0);
+  for (const dark of [false, true]) {
+    await page.evaluate((value) => document.documentElement.classList.toggle("dark", value), dark);
+    const [filename, status, time] = await Promise.all([
+      missing.getByText("README.md", { exact: true }).evaluate(contrast),
+      missing.getByText("missing", { exact: true }).evaluate(contrast),
+      missing.locator("[title]").last().evaluate(contrast),
+    ]);
+    console.log(`Missing artifact in ${dark ? "dark" : "light"} mode: name ${filename.toFixed(2)}, status ${status.toFixed(2)}, time ${time.toFixed(2)}:1`);
+    expect(Math.min(filename, status, time)).toBeGreaterThanOrEqual(7);
+  }
+  await expect(missing.getByText("missing", { exact: true })).toBeVisible();
+  await expect(all.getByTestId("artifact-open")).toHaveCount(0);
+  await expect(all.getByTestId("artifact-download")).toHaveCount(0);
+  await expect(all.getByTestId("artifact-view-source")).toHaveCount(0);
+  await all.getByTestId("artifact-copy-path").click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(join(ws, "README.md"));
+  await all.getByTestId("artifact-view-diff").click();
+  await expect(all.getByTestId("diff-view")).toContainText("Old line.");
+  await shoot(page, "artifacts-missing-file");
 
   await request.delete(`/api/projects/${p.id}`);
   await request.delete(`/api/sessions/${s.id}`);
