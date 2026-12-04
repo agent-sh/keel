@@ -173,7 +173,7 @@ test("panes by number, dragging, and text size", async ({ page, request }) => {
 
   // Text size: Ctrl + steps the whole interface up, and it is remembered.
   const read0 = await fontPx('[data-testid="transcript"] .prose-keel');
-  await page.keyboard.press("Control+=");
+  await page.keyboard.press("ControlOrMeta+=");
   expect(await rootPx()).toBeCloseTo(18.7, 1);
   expect(await fontPx('[data-testid="transcript"] .prose-keel')).toBeCloseTo(read0 * 1.1, 1);
   expect(await stored("keel.textScale")).toBe(1.1);
@@ -195,17 +195,17 @@ test("panes by number, dragging, and text size", async ({ page, request }) => {
   await expect(bridge.locator(`[data-station="${long}"]`)).toContainText("lorem ipsum");
   await fits();
   await shoot(page, "layout-07-text-135");
-  await page.keyboard.press("Control+-");
+  await page.keyboard.press("ControlOrMeta+-");
   expect(await rootPx()).toBeCloseTo(20.4, 1);
   await fits();
   await shoot(page, "layout-08-text-120");
-  await page.keyboard.press("Control+0");
+  await page.keyboard.press("ControlOrMeta+0");
   expect(await rootPx()).toBe(17);
   expect(await stored("keel.textScale")).toBe(1);
-  await page.keyboard.press("Control+-");
+  await page.keyboard.press("ControlOrMeta+-");
   expect(await rootPx()).toBeCloseTo(15.3, 1);
   await fits();
-  await page.keyboard.press("Control+0");
+  await page.keyboard.press("ControlOrMeta+0");
 
   for (const id of [a, b, c, d, long]) await request.delete(`/api/sessions/${id}`);
 });
@@ -250,7 +250,7 @@ test("pane count and settings choices by keyboard", async ({ page, request }) =>
   await expect(panes).toHaveCount(1);
   expect((await stored("keel.panes")).count).toBe(1);
   // A pane command sets the number from outside the menu: the menu then marks the number shown.
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill("3 panes");
   await page.getByRole("option", { name: /3 panes/ }).first().click();
   await expect(panes).toHaveCount(3);
@@ -289,6 +289,8 @@ test("pane count and settings choices by keyboard", async ({ page, request }) =>
   const theme = page.getByRole("radiogroup", { name: "Theme" });
   const sizes = page.getByTestId("text-size");
   const send = page.getByRole("radiogroup", { name: "Send with" });
+  const modifier = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl");
+  await expect(page.getByText(`${modifier} 0 restores the default.`, { exact: false })).toBeVisible();
   const dark = () => page.evaluate(() => document.documentElement.classList.contains("dark"));
   await page.emulateMedia({ colorScheme: "light" });
   await tabInto(page, theme);
@@ -316,23 +318,23 @@ test("pane count and settings choices by keyboard", async ({ page, request }) =>
   await page.keyboard.press("Tab");
   await expect(at(send)).toHaveText("Enter");
   await page.keyboard.press("ArrowRight");
-  await expect(at(send)).toHaveText("Ctrl Enter");
-  await expect(page.getByText("Ctrl Enter sends, Enter makes a new line.")).toBeVisible();
+  await expect(at(send)).toHaveText(`${modifier} Enter`);
+  await expect(page.getByText(`${modifier} Enter sends, Enter makes a new line.`)).toBeVisible();
   expect(await stored("keel.enterSends")).toBe(false);
   await shoot(page, "layout-10-settings-choices-by-keyboard");
   // Out of the group and back: it is entered on the option chosen, from either end.
   await page.keyboard.press("Tab");
   await expect(at(send)).toHaveCount(0);
   await page.keyboard.press("Shift+Tab");
-  await expect(at(send)).toHaveText("Ctrl Enter");
+  await expect(at(send)).toHaveText(`${modifier} Enter`);
   expect(await inside(send)).toBe(true);
   // A size set from outside the group (Ctrl +) moves its Tab stop with it.
-  await page.keyboard.press("Control+=");
+  await page.keyboard.press("ControlOrMeta+=");
   expect(await stored("keel.textScale")).toBe(1.1);
   await page.keyboard.press("Shift+Tab");
   await expect(at(sizes)).toHaveAttribute("data-testid", "text-size-110");
   // Set while the keyboard is in the group (Ctrl 0), the focus goes to the size now in use.
-  await page.keyboard.press("Control+0");
+  await page.keyboard.press("ControlOrMeta+0");
   await expect(at(sizes)).toHaveAttribute("data-testid", "text-size-100");
   // The palette's command changes the theme: Tab into the group lands on the new one.
   await setTheme(page, "dark");
@@ -672,7 +674,7 @@ test("End follows the end of the active pane only", async ({ page, request }) =>
     await page.waitForTimeout(400);
     expect(await top(a)).toBe(200);
     await expect(pane(a).getByTestId("jump-latest")).toBeVisible();
-    await page.keyboard.press("Control+End");
+    await page.keyboard.press("ControlOrMeta+End");
     await expect(pane(a).getByTestId("jump-latest")).toHaveCount(0);
     await expect.poll(() => fromEnd(a)).toBeLessThan(2);
     expect(await top(b)).toBe(200);
@@ -783,7 +785,7 @@ test("a session placed in a chosen pane by keyboard", async ({ page, request }) 
     const kept = () => page.evaluate(() => { const k = JSON.parse(localStorage.getItem("keel.panes")!); return { slots: k.slots, active: k.active }; });
     await expect.poll(slots).toEqual([a, b, c]);
     const row = page.getByTestId("session-list").locator(`[data-testid="session-row"][data-session="${d}"]`);
-    const menu = page.getByTestId("pane-menu");
+    const menu = page.getByTestId("pane-menu").and(page.locator("[data-open]"));
 
     // From the list, by keys alone. Escape first: nothing moved, the keys are back on the row.
     await row.focus();

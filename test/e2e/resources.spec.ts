@@ -130,6 +130,7 @@ test("the resources panel waits for a slow answer and rests while hidden", async
   await page.clock.runFor(10_000);
   await expect.poll(() => started).toBeGreaterThan(base + 4);
   await expect(panel).toContainText("every 55 s");
+  await page.clock.resume();
   await shoot(page, "resources-03-polling");
 });
 

@@ -8,7 +8,7 @@ import { navigate, savePref, SCALE_NAMES, SCALES, setScale, setTheme, setUI, use
 import { cn, fmtTokens } from "../lib/utils.ts";
 import { settingsFind } from "../lib/settings-find.macro.ts" with { type: "macro" };
 import { findSettings } from "../lib/settings-match.ts";
-import { everyCommand, composing } from "../lib/keys.ts";
+import { everyCommand, composing, keyLabel, SEND_KEYS } from "../lib/keys.ts";
 import { ShortcutList } from "./ShortcutSheet.tsx";
 import { ReadThrough } from "./ReadThrough.tsx";
 import { SmallModels } from "./SmallModels.tsx";
@@ -60,12 +60,14 @@ function General() {
   const theme = useUI((s) => s.theme);
   const enterSends = useUI((s) => s.enterSends);
   const scale = useUI((s) => s.scale);
+  const modifier = keyLabel("mod")[0];
+  const sendShortcut = keyLabel(SEND_KEYS(false).send).join(" ");
   return (
     <Card>
       <SettingRow label="Theme" hint="Follow the system, or keep one.">
         <Segmented<ThemePref> label="Theme" value={theme} onChange={setTheme} options={[{ value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
       </SettingRow>
-      <SettingRow label="Text size" hint={`${SCALE_NAMES[SCALES.indexOf(scale as (typeof SCALES)[number])] ?? "Default"}, ${Math.round(scale * 100)}%.${matchMedia("(pointer: coarse)").matches ? "" : " Ctrl + and Ctrl - step it from anywhere, Ctrl 0 puts the default back."}`}>
+      <SettingRow label="Text size" hint={`${SCALE_NAMES[SCALES.indexOf(scale as (typeof SCALES)[number])] ?? "Default"}, ${Math.round(scale * 100)}%.${matchMedia("(pointer: coarse)").matches ? "" : ` ${modifier} + and ${modifier} − adjust text size. ${modifier} 0 restores the default.`}`}>
         <TextSize />
       </SettingRow>
       {/* A touch screen's keyboard has a return key and no Ctrl or Shift: there the choice is what that key does. */}
@@ -74,8 +76,8 @@ function General() {
           <Segmented label="Return key" value={enterSends ? "enter" : "mod"} onChange={(v) => savePref("enterSends", v === "enter")} options={[{ value: "enter", label: "Sends" }, { value: "mod", label: "New line" }]} />
         </SettingRow>
       ) : (
-        <SettingRow label="Send with" hint={enterSends ? "Enter sends, Shift Enter makes a new line." : "Ctrl Enter sends, Enter makes a new line."}>
-          <Segmented label="Send with" value={enterSends ? "enter" : "mod"} onChange={(v) => savePref("enterSends", v === "enter")} options={[{ value: "enter", label: "Enter" }, { value: "mod", label: "Ctrl Enter" }]} />
+        <SettingRow label="Send with" hint={enterSends ? "Enter sends, Shift Enter makes a new line." : `${sendShortcut} sends, Enter makes a new line.`}>
+          <Segmented label="Send with" value={enterSends ? "enter" : "mod"} onChange={(v) => savePref("enterSends", v === "enter")} options={[{ value: "enter", label: "Enter" }, { value: "mod", label: sendShortcut }]} />
         </SettingRow>
       )}
     </Card>
