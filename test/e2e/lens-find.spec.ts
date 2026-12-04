@@ -59,7 +59,7 @@ test("find in the lens opens only the stretch and the call that hold the match, 
 
     // The key is the page's: from the message box it opens the bar over the lens.
     await page.getByTestId("composer").focus();
-    await page.keyboard.press("Control+f");
+    await page.keyboard.press("ControlOrMeta+f");
     await expect(page.getByTestId("find-input")).toBeFocused();
     await page.keyboard.type(WORD);
     await expect(page.getByTestId("find-count")).toHaveText(/ of 2$|^2 matches$/, { timeout: 15_000 });

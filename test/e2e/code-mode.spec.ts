@@ -1093,6 +1093,43 @@ test("returning to a session restores its opened Code Mode program and nested re
   }
 });
 
+test("Find reveals and highlights a match in a folded Code Mode result", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses a scripted Code Mode program");
+  const workspace = mkdtempSync(info.outputPath() + "-find-");
+  try {
+    const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Find a reading" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+      await page.goto(`/s/${session.id}`);
+      const composer = page.getByTestId("composer");
+      // Only the program's output contains the match, past the excerpt the scripted model quotes.
+      const code = 'return "Sample verified. ".repeat(22) + ["archive", "needle"].join("-");';
+      await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+      await composer.press("Enter");
+      await endsAre(page, 1);
+      await page.reload();
+      const program = page.locator('[data-tool="run_code"]');
+      const trigger = program.getByRole("button").first();
+      await expect(trigger).toHaveAttribute("aria-expanded", "false");
+      await composer.focus();
+      await page.keyboard.press("ControlOrMeta+f");
+      const find = page.getByTestId("find-input");
+      await find.fill("archive-needle");
+      await expect(page.getByTestId("find-count")).toHaveText("1 of 1");
+      await expect(trigger).toHaveAttribute("aria-expanded", "true");
+      const output = program.getByTestId("code-output");
+      await expect(output).toBeInViewport();
+      await expect.poll(() => output.evaluate(el => {
+        const ranges = CSS.highlights.get("keel-find-now");
+        return ranges && [...ranges].some(range => el.contains(range.startContainer) && range.toString() === "archive-needle");
+      })).toBe(true);
+      await expect(find).toBeFocused();
+      await shoot(page, "find-code-mode-result");
+    } finally { await request.delete(base); }
+  } finally { rmSync(workspace, { recursive: true, force: true }); }
+});
+
 test("Grok searches the session catalog inside Code Mode and calls its result", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses the scripted Grok profile and a local MCP server");
   const workspace = mkdtempSync(info.outputPath() + "-search-");

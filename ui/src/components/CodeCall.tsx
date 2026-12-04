@@ -11,10 +11,11 @@ import { useCallsLive } from "../lib/call-live.ts";
 import { callState } from "../lib/work.ts";
 import { api, reportUnlessGone } from "../lib/store.ts";
 import { useKept } from "../lib/kept.ts";
+import { useCallSearchHit } from "../lib/find-ask.ts";
 import { resultText } from "../lib/tools.ts";
 import { Apart, ResultAttachments, ToolCall } from "./ToolCall.tsx";
 
-type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; sessionId?: string; cwd?: string; event?: string };
+type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; sessionId?: string; cwd?: string; event?: string; peek?: boolean };
 // How many of a program's calls stand under its closed line (as a step shows of its own).
 const PEEK = 3;
 
@@ -60,7 +61,7 @@ function StructuredResponse({ row, sessionId, parent }: { row: Row; sessionId: s
 // ones that must be seen (failed, denied, refused) stand under its closed line, each a line
 // of its own; opened, it shows its code, every call it made and what it printed, the only part the
 // model read.
-export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
+export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Props) {
   const code = String((use.input as any)?.code ?? "");
   const out = resultText(result);
   const shown = (result as (ToolResultBlock & { shown?: { background_job?: string; return_at_end?: boolean; error_at_end?: boolean } }) | undefined)?.shown;
@@ -82,6 +83,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
   const calls = useMemo(() => rows.filter(detailed), [rows]);
   const root = useRef<HTMLDivElement>(null);
   useLetGoUnseen(root, callKey(use.id), held);
+  useCallSearchHit(peek ? undefined : use.id, root, pick);
   const firstLine = code.split("\n").find((l) => l.trim() && !l.trim().startsWith("//"))?.trim() ?? "";
   // What the policy says of the calls it made is asked for as they come.
   useEffect(() => { if (sessionId && event && rows.length) marksAgain(sessionId, event); }, [sessionId, event, rows.length]);

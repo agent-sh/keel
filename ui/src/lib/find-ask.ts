@@ -7,7 +7,26 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { findKey } from "./find.ts";
 import { isMac } from "./keys.ts";
+import { setUI, useUI } from "./ui.ts";
 import { focusBox } from "./utils.ts";
+
+// A folded step opens first. Its full call row takes the search hit, then scrolls
+// to the open result after the transcript has positioned the step.
+export function useCallSearchHit(id: string | undefined, root: RefObject<HTMLElement | null>, pick: (open: boolean, byFind?: boolean) => void) {
+  const hit = useUI(s => id && s.focusCall?.id === id ? s.focusCall : null);
+  useEffect(() => {
+    if (!hit) return;
+    pick(true, hit.byFind);
+    setUI({ focusCall: null });
+    const el = root.current;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!el?.isConnected) return;
+      el.scrollIntoView({ block: "center" });
+      el.classList.add("flash");
+      setTimeout(() => el.classList.remove("flash"), 1600);
+    }));
+  }, [hit]);
+}
 
 // A touch screen has no find key: the session menu asks for Find by the session's id.
 const ASK = "keel:find";

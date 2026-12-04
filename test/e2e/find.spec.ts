@@ -49,7 +49,8 @@ test("the find bar counts every match of a conversation and goes to each, folded
       i.focus();
       let prevented: boolean | null = null;
       addEventListener("keydown", (e: KeyboardEvent) => { if (e.key === "f") prevented = e.defaultPrevented; }, { once: true });
-      i.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+      i.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: !mac, metaKey: mac, bubbles: true, cancelable: true }));
       i.remove();
       return prevented;
     });
@@ -58,7 +59,7 @@ test("the find bar counts every match of a conversation and goes to each, folded
 
     // From the message box the key is the conversation's.
     await page.getByTestId("composer").focus();
-    await page.keyboard.press("Control+f");
+    await page.keyboard.press("ControlOrMeta+f");
     await expect(page.getByTestId("find-input")).toBeFocused();
     await page.keyboard.type(WORD);
     // Three matches. None is under the view at the end, so the nearest above it is taken: the call's,
@@ -125,7 +126,7 @@ test("the find bar counts every match of a conversation and goes to each, folded
 
     // On a phone: the bar is the column's width, and it finds the same.
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.keyboard.press("Control+f");
+    await page.keyboard.press("ControlOrMeta+f");
     await page.keyboard.type(WORD);
     await expect(page.getByTestId("find-count")).toHaveText(/of 3$/, { timeout: 15_000 });
     const bar = (await page.getByTestId("find-bar").boundingBox())!;

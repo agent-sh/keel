@@ -8,7 +8,7 @@ import { BACKGROUND_COMMAND_KEYS, MOVABLE, moveToBackground } from "../lib/backg
 import { keyLabel } from "../lib/keys.ts";
 import { useKept } from "../lib/kept.ts";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { setUI, useUI } from "../lib/ui.ts";
+import { useCallSearchHit } from "../lib/find-ask.ts";
 import type { ToolResultBlock, ToolUseBlock } from "../../../src/core/types.ts";
 import type { SavedFile } from "../../../src/tools/blob.ts";
 import { diffLines, splitLines } from "../../../src/tools/diff.ts";
@@ -177,7 +177,7 @@ export function ToolCall({ use: asked, result, live, backgroundRunning, sessionI
   // without: made again there, it would lose what it holds, and a card that stays open would stand empty.)
   const beside = (card: ReactNode) => <>{card}{hook && <HookRows hook={hook} asked={asked.input} name={use.name} cwd={cwd} />}</>;
   if (AGENT_TOOLS.has(use.name)) return beside(<AgentCall use={use} result={result} live={live} sessionId={sessionId} />);
-  if (use.name === "run_code") return beside(<CodeCall use={use} result={result} live={live} sessionId={sessionId} cwd={cwd} event={event} />);
+  if (use.name === "run_code") return beside(<CodeCall use={use} result={result} live={live} sessionId={sessionId} cwd={cwd} event={event} peek={peek} />);
   if (use.name === "AskReaders" || use.name === "ask_readers") return beside(<ReadersCall use={use} result={result} live={live} sessionId={sessionId} cwd={cwd} />);
   const kind = toolKind(use.name);
   const input: any = use.input ?? {};
@@ -240,17 +240,9 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
   const open = picked ?? false;
   const files = useMemo(() => (open ? callFiles(kind, use, cwd, (result as { shown?: { line?: number } } | undefined)?.shown?.line) : null), [open, kind, use, cwd, result]);
   const change = useMemo(() => (kind === "edit" || kind === "write" || kind === "patch" ? changeOf(use) : null), [kind, use]);
-  // A search hit on this call or its output opens this card (not a sibling call of the same reply).
-  const focused = useUI((s) => !peek && s.focusCall?.id === use.id ? s.focusCall : null);
   const root = useRef<HTMLDivElement>(null);
   useLetGoUnseen(root, callKey(use.id), held);
-  useEffect(() => {
-    if (!focused) return;
-    pick(true, focused.byFind);
-    setUI({ focusCall: null });
-    // After the transcript has scrolled to the reply that holds it (its frame comes first).
-    requestAnimationFrame(() => requestAnimationFrame(() => { root.current?.scrollIntoView({ block: "center" }); root.current?.classList.add("flash"); setTimeout(() => root.current?.classList.remove("flash"), 1600); }));
-  }, [focused]);
+  useCallSearchHit(peek ? undefined : use.id, root, pick);
   const rejected = plan && result?.is_error && !ended ? resultText(result) : undefined;
   // Why it failed, in a line of its own output, while the call is closed. A call that was turned away says
   // who turned it away and why: the words written for the model are not the reason.
