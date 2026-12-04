@@ -350,6 +350,20 @@ test("the start page lists what needs the owner in a pane beside others, and a p
   await wheelUp(page, 0);
   const before = await look(page);
 
+  const readingPane = slot(page, 0).locator(".k-reading");
+  await expect(slot(page, 0).getByTestId("jump-latest")).toBeVisible();
+  const passage = await readingPane.evaluateHandle((pane) => {
+    const paragraph = [...pane.querySelectorAll(".prose-keel p")].find((p) => p.textContent?.includes("Filling the context"))!;
+    const y = pane.getBoundingClientRect().top;
+    const caret = document.caretRangeFromPoint(paragraph.getBoundingClientRect().left + 1, y + 1)!;
+    if (!paragraph.contains(caret.startContainer)) throw Error("The top line should be in the long reply");
+    caret.setEnd(caret.startContainer, caret.startOffset + 1);
+    return { caret, pane, width: pane.clientWidth, offset: caret.getBoundingClientRect().top - y };
+  });
+  const widthChange = () => passage.evaluate(({ pane, width }) => pane.clientWidth - width);
+  const passageDrift = () => passage.evaluate(({ caret, pane, offset }) =>
+    Math.abs(caret.getBoundingClientRect().top - pane.getBoundingClientRect().top - offset));
+
   // The coordinator's header: its title whole and its state, cut where the pane ends. It waits on an approval whose
   // card is under it, so the head does not say the call again.
   const head = slot(page, 1).getByTestId("station-head");
@@ -378,6 +392,14 @@ test("the start page lists what needs the owner in a pane beside others, and a p
   await expect(home.getByTestId("look-says")).toHaveText("The start page. This pane holds Spike: full-text search over the notes.");
   // What needs the owner comes first, above the start box, as in an empty pane.
   expect((await home.getByTestId("home-attention").boundingBox())!.y).toBeLessThan((await home.getByTestId("new-composer").boundingBox())!.y);
+  // A window resize rewraps the long paragraph under the start page. Keep the
+  // character being read at the same height at both widths, including on return.
+  await page.setViewportSize({ width: 1920, height: 1040 });
+  await expect.poll(widthChange).toBeGreaterThan(100);
+  await expect.poll(passageDrift).toBeLessThan(4);
+  await page.setViewportSize({ width: 1290, height: 900 });
+  await expect.poll(widthChange).toBe(0);
+  await expect.poll(passageDrift).toBeLessThan(4);
   await shoot(page, "panes-stay-05-home-pane-480");
 
   // A row's Answer opens that session as a look and begins the answering sequence.
@@ -398,6 +420,13 @@ test("the start page lists what needs the owner in a pane beside others, and a p
   await page.keyboard.press("Escape");
   await expect(slot(page, 0)).toHaveAttribute("data-station", reader);
   expect(Math.abs((await look(page)).panes[0]!.top! - before.panes[0]!.top!)).toBeLessThan(4);
+
+  await expect.poll(passageDrift).toBeLessThan(4);
+  await passage.dispose();
+  // The owner can still deliberately resume following the end.
+  await slot(page, 0).getByTestId("jump-latest").click();
+  await expect.poll(() => readingPane.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+  await expect(slot(page, 0).getByTestId("jump-latest")).toBeHidden();
 
   // A pane added beside them takes the session that waits and no pane shows (the coordinator has its pane).
   await page.setViewportSize({ width: 1920, height: 1040 });

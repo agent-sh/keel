@@ -54,6 +54,26 @@ import { probeWords } from "../../../src/engine/trail.ts";
 import { appSaysNow } from "./Stale.tsx";
 import { afterSize } from "../lib/after-size.ts";
 
+// A paragraph can be taller than the pane. Its top alone cannot identify the
+// line being read once a different number of words fits on each line.
+function characterAtTop(part: Element, top: number): Range | undefined {
+  const paragraph = part.closest(".prose-keel p");
+  if (!paragraph) return;
+  const box = paragraph.getBoundingClientRect();
+  if (box.top >= top || box.bottom <= top + 1) return;
+  const x = box.left + 1, y = top + 1;
+  const caret = document.caretPositionFromPoint?.(x, y);
+  const legacy = caret ? null : document.caretRangeFromPoint?.(x, y);
+  const node = caret?.offsetNode ?? legacy?.startContainer;
+  const offset = caret?.offset ?? legacy?.startOffset;
+  if (!(node instanceof Text) || !node.length || offset === undefined || !paragraph.contains(node)) return;
+  const start = Math.min(offset, node.length - 1);
+  const range = document.createRange();
+  range.setStart(node, start);
+  range.setEnd(node, start + 1);
+  return range;
+}
+
 // The find bar is drawn on the find key only: its code is its own chunk, fetched once the page has settled,
 // so the first press finds it there (lib/preload.ts).
 const loadFindBar = () => import("./FindBar.tsx");
@@ -1091,11 +1111,11 @@ export function Transcript({ sessionId }: { sessionId: string }) {
   // `ev`: the event that element shows, and where its row or step stood: when
   // the element itself is taken away (its step was made again as older events
   // joined it), the place is found again by the event.
-  const anchor = useRef<{ el: Element; top: number; ev?: string; evTop?: number } | null>(null);
+  const anchor = useRef<{ el: Element; top: number; ev?: string; evTop?: number; character?: { range: Range; top: number } } | null>(null);
   // Where an element's top stands on screen once it has arrived: a row that is still coming in is
   // drawn a little under its place for a moment (animate-in), and a place measured there is off by that.
-  const yOf = (el: Element) => {
-    let y = el.getBoundingClientRect().top;
+  const yOf = (el: Element, range?: Range) => {
+    let y = (range ?? el).getBoundingClientRect().top;
     for (let a = el.closest<HTMLElement>(".animate-in"); a && content.current?.contains(a); a = a.parentElement?.closest<HTMLElement>(".animate-in") ?? null) {
       const t = getComputedStyle(a).transform;
       if (t && t !== "none") y -= new DOMMatrixReadOnly(t).m42;
@@ -1134,7 +1154,9 @@ export function Transcript({ sessionId }: { sessionId: string }) {
     }
     const holder = part.closest<HTMLElement>("[data-events], [data-event-id]");
     const ev = holder ? holder.dataset.eventId ?? holder.dataset.events!.split(" ")[0] : undefined;
-    anchor.current = { el: part, top: yOf(part) - top, ev, evTop: holder ? yOf(holder) - top : undefined };
+    const range = characterAtTop(part, top);
+    anchor.current = { el: part, top: yOf(part) - top, ev, evTop: holder ? yOf(holder) - top : undefined,
+      character: range && { range, top: yOf(part, range) - top } };
   };
   const holderOf = (ev: string) => content.current?.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(ev)}"], [data-events~="${CSS.escape(ev)}"]`);
 
@@ -1620,7 +1642,7 @@ export function Transcript({ sessionId }: { sessionId: string }) {
         if (Math.abs(moved) >= 0.5) {
           const was = el.scrollTop;
           el.scrollTop += moved;
-          settling.current = el.scrollTop !== was ? el.scrollTop : null;
+          if (el.scrollTop !== was || el.scrollTop !== lastTop.current) settling.current = el.scrollTop;
           lastTop.current = el.scrollTop;
         }
       } else if (anchor.current?.el.isConnected) {
@@ -1628,11 +1650,15 @@ export function Transcript({ sessionId }: { sessionId: string }) {
         // are added above it (an earlier part read), the row now at the top is
         // one of those, still at its estimated height, and holding on to it
         // would let the reader's row slide as it takes its real height.
-        const moved = yOf(anchor.current.el) - el.getBoundingClientRect().top - anchor.current.top;
+        const a = anchor.current;
+        const offset = a.character && !a.character.range.collapsed
+          ? yOf(a.el, a.character.range) - a.character.top
+          : yOf(a.el) - a.top;
+        const moved = offset - el.getBoundingClientRect().top;
         if (Math.abs(moved) >= 0.5) {
           const was = el.scrollTop;
           el.scrollTop += moved;
-          settling.current = el.scrollTop !== was ? el.scrollTop : null; // a scroll event follows only when it moved
+          if (el.scrollTop !== was || el.scrollTop !== lastTop.current) settling.current = el.scrollTop;
           lastTop.current = el.scrollTop;
         }
         return;
@@ -2169,7 +2195,18 @@ export function Transcript({ sessionId }: { sessionId: string }) {
         }}
         onScroll={(e) => {
           const el = e.currentTarget;
-          const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          const max = el.scrollHeight - el.clientHeight;
+          // The browser can clamp the old position to a shorter transcript before the
+          // size observer restores the line. Neither that scroll nor the restoration
+          // means the reader asked to follow the end or chose a new anchor.
+          const clamped = !stick.current && lastTop.current > max && Math.abs(el.scrollTop - max) < 1;
+          const held = settling.current !== null && Math.abs(el.scrollTop - settling.current) < 1;
+          settling.current = null;
+          if (clamped || held) {
+            lastTop.current = el.scrollTop;
+            return;
+          }
+          const near = max - el.scrollTop < 80;
           // Following the end stops when the reader moves up, not when content
           // grew since the last scroll (rows mounted above, a reply streaming):
           // that leaves the scroll where it was, and the size observer puts it
@@ -2181,9 +2218,10 @@ export function Transcript({ sessionId }: { sessionId: string }) {
           if (!stick.current) atWork.current = null;
           lastTop.current = el.scrollTop;
           if (away === stick.current) setAway(!stick.current);
-          // The scroll this transcript made itself to hold the anchor in place is not the reader's.
-          if (settling.current !== null && Math.abs(el.scrollTop - settling.current) < 1) settling.current = null;
-          else { settling.current = null; again.current = null; remember(); saveSoon(); lookSoon(); }
+          again.current = null;
+          remember();
+          saveSoon();
+          lookSoon();
           // Which blocks to draw where the view went. (A scroll that only reports where this
           // transcript put the view, as it follows the end, is measured by the size observer.)
           if (up || down) measureLater();
