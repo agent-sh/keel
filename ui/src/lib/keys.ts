@@ -44,8 +44,13 @@ export const keyRan = new Set<(id: string) => void>();
 // Whether a command is registered, shown or not (a feature that opens its own panel names it `panel-<id>`).
 export const hasCommand = (id: string) => commands.has(id);
 export const runCommand = (id: string) => commands.get(id)?.run();
-// A command's key as the owner reads it ("Alt P"), or nothing when it has none: for a title that names the key of what it opens.
-export const commandKeys = (id: string) => { const k = commands.get(id)?.keys; return k ? keyLabel(k).join(" ") : ""; };
+export const commandBinding = (id: string) => commands.get(id)?.keys;
+// The primary binding as the owner reads it, or an empty label for a command with no shortcut.
+export const commandKeys = (id: string) => { const k = commandBinding(id); return k ? keyLabel(k).join(" ") : ""; };
+export function withCommandKeys(label: string, id: string) {
+  const keys = commandKeys(id);
+  return keys ? `${label} (${keys})` : label;
+}
 
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 

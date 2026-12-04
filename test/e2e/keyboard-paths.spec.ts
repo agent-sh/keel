@@ -8,6 +8,32 @@ const MODEL = "scripted:stand-in";
 // Every pane on screen: no focus mode (the config's default for the other specs).
 test.use({ storageState: WORKBENCH });
 
+for (const [platform, chord, mod, shift] of [["MacIntel", "Meta", "⌘", "⇧"], ["Linux x86_64", "Control", "Ctrl", "Shift"]] as const) {
+  test(`sidebar shortcut labels match the working bindings on ${platform}`, async ({ page }) => {
+    await page.addInitScript((platform) => Object.defineProperty(navigator, "platform", { get: () => platform }), platform);
+    await page.goto("/settings/general");
+    await expect(page.getByTestId("text-size")).toBeVisible();
+    const toggle = page.getByTestId("rail-toggle");
+    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+    for (const [id, keys] of [["open-palette", [mod, "K"]], ["open-helper", [mod, "J"]], ["new-session", [mod, shift, "O"]]] as const) {
+      const button = page.getByTestId(id);
+      expect(await button.locator("kbd").allTextContents()).toEqual([...keys]);
+      expect(await button.getAttribute("title")).toContain(`(${keys.join(" ")})`);
+    }
+    await expect(toggle).toHaveAttribute("title", `Fold the session list (${mod} B)`);
+    const search = page.getByTestId("open-palette");
+    await search.hover();
+    await expect(search.locator(".k-act-key")).toHaveCSS("opacity", "1");
+    await shoot(page, `sidebar-shortcuts-${chord.toLowerCase()}`);
+    await page.keyboard.press(`${chord}+b`);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await page.keyboard.press(`${chord}+k`);
+    await expect(page.getByTestId("palette-input")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("palette")).toHaveCount(0);
+  });
+}
+
 async function scripted(request: APIRequestContext) {
   const models = (await (await request.get("/api/models")).json()).models as { id: string }[];
   test.skip(!models.some((m) => m.id === MODEL), "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");

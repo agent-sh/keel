@@ -7,7 +7,7 @@ import { Fragment, lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, us
 import { flushSync } from "react-dom";
 import type { Session } from "../../../src/core/types.ts";
 import { headerActions } from "../lib/extend.ts";
-import { commandKeys, composing, runCommand } from "../lib/keys.ts";
+import { commandKeys, composing, runCommand, withCommandKeys } from "../lib/keys.ts";
 import { actions, getState, reportError } from "../lib/store.ts";
 import { navigate, phone, savePref, useCrowded, useUI } from "../lib/ui.ts";
 import { openPlaced } from "../lib/looks.ts";
@@ -41,7 +41,7 @@ export function SidebarButton() {
   // Desktop has the rail; a phone opens the list from here.
   if (sidebar || !phone()) return null;
   return (
-    <button type="button" aria-label="Show the sidebar" title="Show the sidebar (Ctrl B)" data-testid="show-sidebar" onClick={() => savePref("sidebar", true)} className={cn(iconButton, "k-list-button")}>
+    <button type="button" aria-label="Show the sidebar" title={withCommandKeys("Show the sidebar", "sidebar")} data-testid="show-sidebar" onClick={() => savePref("sidebar", true)} className={cn(iconButton, "k-list-button")}>
       <MenuIcon className="size-4" />
     </button>
   );

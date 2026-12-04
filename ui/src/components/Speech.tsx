@@ -5,7 +5,7 @@ import { useState } from "react";
 import { AudioLines, Mic, Square, X } from "lucide-react";
 import { STATE_WORD } from "../../../src/core/state-words.ts";
 import { dismissDictationError, stopDictation, toggleDictation, useDictation, warmDictation } from "../lib/dictation.ts";
-import { commandKeys, composing } from "../lib/keys.ts";
+import { composing, withCommandKeys } from "../lib/keys.ts";
 import { chooseVoice, dismissConversationError, skipVoice, stop as endConversation, toggleConversation, useConversation, warmConversation } from "../lib/talk.ts";
 import { useStore } from "../lib/store.ts";
 import { useWatch } from "../lib/watch.ts";
@@ -14,7 +14,6 @@ import { Mark } from "./Mark.tsx";
 import { Select } from "./Select.tsx";
 
 const button = "grid size-8 shrink-0 place-items-center rounded-md text-faint hover:bg-hover hover:text-fg aria-pressed:bg-accent-soft aria-pressed:text-accent";
-const withKeys = (what: string, id: string) => { const k = commandKeys(id); return k ? `${what} (${k})` : what; };
 
 export function SpeechButtons({ sid }: { sid: string | undefined }) {
   const d = useDictation();
@@ -28,7 +27,7 @@ export function SpeechButtons({ sid }: { sid: string | undefined }) {
         data-testid="dictate"
         aria-pressed={dictating}
         aria-label={dictating ? "Stop dictating" : "Dictate"}
-        title={dictating ? withKeys("Stop dictating", "dictate") : withKeys("Dictate: speak, and the words go in the box", "dictate")}
+          title={withCommandKeys(dictating ? "Stop dictating" : "Dictate: speak, and the words go in the box", "dictate")}
         disabled={talking}
         onPointerEnter={warmDictation}
         onFocus={warmDictation}
@@ -44,7 +43,7 @@ export function SpeechButtons({ sid }: { sid: string | undefined }) {
           data-testid="converse"
           aria-pressed={talking}
           aria-label={talking ? "End the conversation" : "Talk with this session"}
-          title={talking ? withKeys("End the conversation (Esc also ends it)", "converse") : withKeys("Conversation: speak a message, hear the reply, and go on", "converse")}
+          title={withCommandKeys(talking ? "End the conversation (Esc also ends it)" : "Conversation: speak a message, hear the reply, and go on", "converse")}
           disabled={dictating}
           onPointerEnter={warmConversation}
           onFocus={warmConversation}

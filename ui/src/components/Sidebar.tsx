@@ -15,7 +15,7 @@ import { restOff, restOn } from "../lib/open-ahead.ts";
 import { Archive, ArchiveRestore, ArrowDown, Blocks, Bug, ChevronRight, Columns2, Folder, Gauge, Layers2, ListFilter, MessageSquareMore, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Pin, PinOff, Plus, Search, Settings, Tag, X } from "lucide-react";
 import { createContext, Fragment, lazy, memo, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Session } from "../../../src/core/types.ts";
-import { composing, runCommand } from "../lib/keys.ts";
+import { commandBinding, composing, runCommand, withCommandKeys } from "../lib/keys.ts";
 import { machineName, useFleet } from "../lib/fleet.ts";
 import { splitId } from "../lib/fleet-ids.ts";
 import { getStations, stations, useStations } from "../lib/stations.ts";
@@ -1434,7 +1434,7 @@ export function Sidebar({ open }: { open: boolean }) {
       aria-expanded={open}
       aria-controls="k-sessions"
       aria-label={open ? "Fold the session list" : "Show the session list"}
-      title={open ? "Fold the session list (Ctrl B)" : rail.tight ? "Show the session list over the panes (Ctrl B)" : "Show the session list (Ctrl B)"}
+      title={withCommandKeys(open ? "Fold the session list" : rail.tight ? "Show the session list over the panes" : "Show the session list", "sidebar")}
       onClick={() => toggleList()}
     >
       <Toggle />
@@ -1467,14 +1467,14 @@ export function Sidebar({ open }: { open: boolean }) {
       )}
       <div className="k-rail-acts">
         {!open && toggle}
-        <button type="button" className="k-new-session k-act" data-testid="new-session" aria-label={newUnsent ? `New session, ${NEW_UNSENT[newUnsent].line}` : "New session"} title={newUnsent ? NEW_UNSENT[newUnsent].title : "New session (Ctrl Shift O)"} aria-current={route.name === "new" ? "page" : undefined} onClick={() => runCommand("new-session")}>
+        <button type="button" className="k-new-session k-act" data-testid="new-session" aria-label={newUnsent ? `New session, ${NEW_UNSENT[newUnsent].line}` : "New session"} title={newUnsent ? NEW_UNSENT[newUnsent].title : withCommandKeys("New session", "new-session")} aria-current={route.name === "new" ? "page" : undefined} onClick={() => runCommand("new-session")}>
           <Plus /><span className="k-act-label">New session</span>
           {/* A first message kept in the New box, which nobody may be looking at: said here, in words when the list is open (in the shortcut's place). */}
           {newUnsent && <span data-testid="new-unsent-mark" className="k-act-mark">{NEW_UNSENT[newUnsent].word}</span>}
-          {open && !newUnsent && <Kbd keys="mod+shift+o" className="k-act-key ml-auto" />}
+          {open && !newUnsent && <Kbd keys={commandBinding("new-session")} className="k-act-key ml-auto" />}
         </button>
-        <button type="button" className="k-act" data-testid="open-palette" aria-label="Search and commands" title="Search and commands (Ctrl K)" onClick={() => setUI({ palette: true })}>
-          <Search /><span className="k-act-label">Search and commands</span>{open && <Kbd keys="mod+k" className="k-act-key ml-auto" />}
+        <button type="button" className="k-act" data-testid="open-palette" aria-label="Search and commands" title={withCommandKeys("Search and commands", "palette")} onClick={() => setUI({ palette: true })}>
+          <Search /><span className="k-act-label">Search and commands</span>{open && <Kbd keys={commandBinding("palette")} className="k-act-key ml-auto" />}
         </button>
         {/* The helper: one conversation kept above the sessions (src/helper/). */}
         {/* Where the drawer is slim the filter is behind this icon until it is used (bridge.css, k-act-filter). */}
@@ -1484,8 +1484,8 @@ export function Sidebar({ open }: { open: boolean }) {
         }}>
           <ListFilter /><span className="k-act-label">Filter sessions</span>
         </button>
-        <button type="button" className="k-act" data-testid="open-helper" aria-label={helperName} title={`${helperName} (Ctrl J)`} aria-current={onHelper ? "page" : undefined} onClick={() => void openHelper().catch(reportError)}>
-          <HelperFace size="rail" testid="helper-rail-face" /><span className="k-act-label" data-testid="helper-rail-name">{helperName}</span>{open && <Kbd keys="mod+j" className="k-act-key ml-auto" />}
+        <button type="button" className="k-act" data-testid="open-helper" aria-label={helperName} title={withCommandKeys(helperName, "open-helper")} aria-current={onHelper ? "page" : undefined} onClick={() => void openHelper().catch(reportError)}>
+          <HelperFace size="rail" testid="helper-rail-face" /><span className="k-act-label" data-testid="helper-rail-name">{helperName}</span>{open && <Kbd keys={commandBinding("open-helper")} className="k-act-key ml-auto" />}
         </button>
       </div>
       <div ref={top} className="k-rail-top"><StuckStrip open={open} /><LoadLine open={open} /></div>

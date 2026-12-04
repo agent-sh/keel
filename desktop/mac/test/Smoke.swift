@@ -52,6 +52,10 @@ import WebKit
       return !s.enabled && !s.watches && !list.sessions.length && shell.shells.some(s => s.engine === 'WKWebView');
       """, arguments: [:], in: nil, contentWorld: .page)
     guard manual as? Bool == true else { throw failure("The desktop did not attach with an empty, manual-import session list") }
+    _ = try await view.evaluateJavaScript("document.querySelector('[data-testid=import-sheet] button[aria-label=Close]').click()")
+    try await wait("the import picker to close") {
+        try await view.evaluateJavaScript("!document.querySelector('[data-testid=import-sheet]')") as? Bool == true
+    }
     let delegate = NSApp.delegate as! KeelApp
     delegate.application(NSApp, open: [URL(string: "keel://settings/elsewhere")!])
     try await wait("the Settings deep link") {
@@ -71,6 +75,41 @@ import WebKit
     _ = try await view.evaluateJavaScript("\(contrast).querySelector('[role=radio]').click()")
     try await wait("the system contrast preference in WebKit") {
         try await view.evaluateJavaScript("document.documentElement.hasAttribute('data-high-text-contrast') === matchMedia('(prefers-contrast: more)').matches") as? Bool == true
+    }
+
+    let shortcuts = try await view.evaluateJavaScript("""
+      const titles = ['open-palette', 'open-helper', 'rail-toggle', 'new-session'].map(id => document.querySelector(`[data-testid="${id}"]`)?.title);
+      titles.every((title, i) => title?.endsWith(`(⌘ ${['K', 'J', 'B', 'N'][i]})`));
+      """)
+    guard shortcuts as? Bool == true, menu.item(withTitle: "New Session")?.keyEquivalent == "n" else {
+        throw failure("The desktop shortcut hints disagree with the Mac bindings or File menu")
+    }
+    guard let mainWindow = view.window else { throw failure("Missing the main window for Command-K") }
+    do {
+        let previous = NSWorkspace.shared.frontmostApplication
+        defer { if NSApp.isActive, let previous, previous != .current { previous.activate() } }
+        mainWindow.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        try await wait("keyboard focus in the main window") { NSApp.keyWindow === mainWindow }
+        mainWindow.makeFirstResponder(view)
+        func pressCommandK() throws {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: .command,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: mainWindow.windowNumber,
+                    context: nil, characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40) else {
+                    throw failure("Could not create a Command-K event")
+                }
+                NSApp.sendEvent(event)
+            }
+        }
+        try pressCommandK()
+        try await wait("Command-K opening Search with the input focused") {
+            try await view.evaluateJavaScript("document.activeElement?.dataset.testid === 'palette-input'") as? Bool == true
+        }
+        try pressCommandK()
+        try await wait("Command-K closing Search") {
+            try await view.evaluateJavaScript("!document.querySelector('[data-testid=palette]')") as? Bool == true
+        }
     }
 
     let workspace = URL(fileURLWithPath: defaultFolder).appendingPathComponent("Focused project")
