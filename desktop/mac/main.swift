@@ -35,7 +35,9 @@ import WebKit
         window.title = "Keel"
         window.minSize = NSSize(width: 620, height: 420)
         window.center()
+        #if !KEEL_DESKTOP_TEST
         window.setFrameAutosaveName("KeelMainWindow")
+        #endif
         window.isReleasedWhenClosed = false
         window.delegate = self
         retry.target = self
