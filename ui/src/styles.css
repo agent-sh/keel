@@ -798,6 +798,22 @@ code, pre, .font-mono { font-variant-ligatures: none; font-feature-settings: "ca
 .th-inserted { color: var(--syn-inserted); }
 .th-operator { color: var(--muted); }
 
+.k-ansi { color: var(--ansi-fg, inherit); }
+.k-ansi-bg { background-color: var(--ansi-bg); }
+/* Command output can specify both colors, even the same RGB for both. Keep
+   the hue in Higher contrast and give the words and their ground room apart. */
+:root[data-high-text-contrast] .k-ansi {
+  opacity: 1;
+  color: var(--fg);
+  color: oklch(from var(--ansi-fg, currentColor) min(l, 0.36) min(c, 0.12) h);
+}
+:root[data-high-text-contrast] .k-ansi-bg {
+  background-color: var(--code-bg);
+  background-color: oklch(from var(--ansi-bg) max(l, 0.95) min(c, 0.04) h);
+}
+:root.dark[data-high-text-contrast] .k-ansi { color: oklch(from var(--ansi-fg, currentColor) max(l, 0.82) min(c, 0.16) h); }
+:root.dark[data-high-text-contrast] .k-ansi-bg { background-color: oklch(from var(--ansi-bg) min(l, 0.26) min(c, 0.06) h); }
+
 /* A reply's row (its actions, its time, tokens and cost) shows when the reply or the row is
    pointed at, or the keyboard is in it (Tab reaches every action, as before): every reply carried
    it, and two panes held a hundred controls nobody was reaching for. What a turn ended on (stopped,

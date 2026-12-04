@@ -59,6 +59,25 @@ async function measure(page: Page, probes: { name: string; classes?: string; col
   }, { probes, surfaces });
 }
 
+// The contrast of an element's text against what is painted behind it, its ancestors' opacity counted.
+const contrast = (el: Element) => {
+  const cv = document.createElement("canvas");
+  cv.width = cv.height = 1;
+  const ctx = cv.getContext("2d", { willReadFrequently: true })!;
+  const rgba = (css: string) => { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = css; ctx.fillRect(0, 0, 1, 1); const d = ctx.getImageData(0, 0, 1, 1).data; return [d[0]!, d[1]!, d[2]!, d[3]! / 255]; };
+  const over = (f: number[], b: number[]) => [0, 1, 2].map((i) => f[i]! * f[3]! + b[i]! * (1 - f[3]!)).concat(1);
+  const lum = (c: number[]) => { const v = c.slice(0, 3).map((u) => { u /= 255; return u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4; }); return 0.2126 * v[0]! + 0.7152 * v[1]! + 0.0722 * v[2]!; };
+  const stack: number[][] = [];
+  let op = 1;
+  for (let p: Element | null = el; p; p = p.parentElement) { const s = getComputedStyle(p); op *= Number(s.opacity); const c = rgba(s.backgroundColor); if (c[3]! > 0) stack.push(c); }
+  let bg = [255, 255, 255, 1];
+  for (const c of stack.reverse()) bg = over(c, bg);
+  const fg = rgba(getComputedStyle(el).color);
+  fg[3] = fg[3]! * op;
+  const [x, y] = [lum(over(fg, bg)), lum(bg)].sort((a, b) => b - a);
+  return (x! + 0.05) / (y! + 0.05);
+};
+
 test("higher text contrast follows the system or a saved choice across windows", async ({ page }) => {
   await page.emulateMedia({ contrast: "no-preference" });
   await page.goto("/settings/general");
@@ -105,6 +124,56 @@ test("higher text contrast follows the system or a saved choice across windows",
     await page.emulateMedia({ contrast: "no-preference" });
     await expect(enabled(page)).toHaveCount(0);
   } finally { await second.close(); }
+});
+
+test("higher text contrast keeps terminal output readable with dim and custom ANSI colors", async ({ page, request }) => {
+  const model = process.env.KEEL_TEST_MODEL ?? "scripted:stand-in";
+  test.skip(!model.startsWith("scripted:"), "the stand-in runs a command with known colors");
+  const workspace = test.info().outputPath("station-checks");
+  mkdirSync(workspace, { recursive: true });
+  const { session } = await (await request.post("/api/sessions", { data: { model, workspace, title: "Station checks" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.emulateMedia({ contrast: "no-preference" });
+    await page.goto(`/s/${session.id}`);
+    const reports = [
+      ["2", "Waiting for a reading"], ["31", "Gauge unavailable"], ["32", "Gauge ready"],
+      ["38;5;16", "Relay connected"], ["38;2;255;255;255", "Calibration complete"],
+      ["38;2;153;153;153;48;2;153;153;153", "Sample recorded"],
+      ["38;2;255;255;255;48;2;0;0;0", "Report saved"],
+      ["38;2;0;0;0;48;2;255;255;255", "Run complete"],
+      ["38;5;50;48;5;203", "Sensor restored"], ["38;5;203;48;5;50", "Sensor offline"],
+    ];
+    writeFileSync(join(workspace, "stations.sh"), "printf '" + reports.map(([sgr, text]) => `\\033[${sgr}m${text}\\033[0m\\n`).join("") + "'\n");
+    await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "Bash", input: { command: "sh stations.sh", description: "Check station readings" } }])}`);
+    await page.getByTestId("composer").press("Enter");
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
+    const card = page.getByTestId("tool-call").last();
+    await card.locator("button").first().click();
+    const output = card.getByTestId("terminal").locator("pre").last();
+    const words = (index: number) => output.getByText(reports[index]![1]!, { exact: true });
+    await expect(words(5)).toBeVisible();
+    await expect(words(4)).toHaveCSS("color", "rgb(255, 255, 255)");
+    expect(await words(5).evaluate(contrast)).toBe(1);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html[data-high-text-contrast]")).toHaveCount(1);
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((t) => {
+        document.documentElement.classList.add("theme-switch");
+        document.documentElement.classList.toggle("dark", t === "dark");
+      }, theme);
+      const ratios = await Promise.all(reports.map((_, index) => words(index).evaluate(contrast)));
+      console.log(`${theme} terminal contrast ${ratios.map(r => r.toFixed(2)).join(", ")}`);
+      expect(Math.min(...ratios), theme).toBeGreaterThanOrEqual(7);
+      const colors = await Promise.all([1, 2].map(i => words(i).evaluate(el => getComputedStyle(el).color)));
+      expect(colors[0]).not.toBe(colors[1]);
+    }
+    await shoot(page, "higher-contrast-terminal-output");
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(words(4)).toHaveCSS("color", "rgb(255, 255, 255)");
+    await expect(words(0)).toHaveCSS("opacity", "0.7");
+  } finally { await request.delete(base); }
 });
 
 test("warn text reads on every surface in both themes", async ({ page }) => {
@@ -410,24 +479,6 @@ test("the folded rail's quiet words and a switched-off setting's name read in bo
   const name = page.getByText("Network in the sandbox");
   await name.waitFor();
   await expect(page.getByRole("dialog").filter({ has: name })).toHaveCSS("opacity", "1");
-  // The contrast of an element's text against what is painted behind it, its ancestors' opacity counted.
-  const contrast = (el: Element) => {
-    const cv = document.createElement("canvas");
-    cv.width = cv.height = 1;
-    const ctx = cv.getContext("2d", { willReadFrequently: true })!;
-    const rgba = (css: string) => { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = css; ctx.fillRect(0, 0, 1, 1); const d = ctx.getImageData(0, 0, 1, 1).data; return [d[0]!, d[1]!, d[2]!, d[3]! / 255]; };
-    const over = (f: number[], b: number[]) => [0, 1, 2].map((i) => f[i]! * f[3]! + b[i]! * (1 - f[3]!)).concat(1);
-    const lum = (c: number[]) => { const v = c.slice(0, 3).map((u) => { u /= 255; return u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4; }); return 0.2126 * v[0]! + 0.7152 * v[1]! + 0.0722 * v[2]!; };
-    const stack: number[][] = [];
-    let op = 1;
-    for (let p: Element | null = el; p; p = p.parentElement) { const s = getComputedStyle(p); op *= Number(s.opacity); const c = rgba(s.backgroundColor); if (c[3]! > 0) stack.push(c); }
-    let bg = [255, 255, 255, 1];
-    for (const c of stack.reverse()) bg = over(c, bg);
-    const fg = rgba(getComputedStyle(el).color);
-    fg[3] = fg[3]! * op;
-    const [x, y] = [lum(over(fg, bg)), lum(bg)].sort((a, b) => b - a);
-    return Math.round(((x! + 0.05) / (y! + 0.05)) * 100) / 100;
-  };
   const got: string[] = [];
   for (const theme of ["light", "dark"]) {
     await page.evaluate((t) => { document.documentElement.classList.add("theme-switch"); document.documentElement.classList.toggle("dark", t === "dark"); }, theme);
