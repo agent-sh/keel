@@ -1815,6 +1815,9 @@ export function Transcript({ sessionId }: { sessionId: string }) {
     if (r.top >= box.top + 4 * rem && r.bottom <= box.bottom - 3 * rem) return;
     stick.current = false;
     sc.scrollTop += r.top - box.top - Math.max(0, (box.height - r.height) / 2);
+    lastTop.current = sc.scrollTop;
+    remember();
+    saveSoon(true);
   };
 
   // A search hit opens the session at its message.

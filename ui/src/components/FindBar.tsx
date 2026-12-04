@@ -195,8 +195,15 @@ export function FindBar({ sessionId, events, head, before, after, whole, content
         if (hit.top < box.top || hit.bottom > box.bottom)
           pre.scrollTop += hit.top - box.top - Math.max(0, (pre.clientHeight - hit.height) / 2);
       }
-      bring(r.getBoundingClientRect());
-      return true;
+      const line = r.getClientRects()[0] ?? r.getBoundingClientRect();
+      // While a folded panel is growing, the transcript may not yet be tall
+      // enough to reveal this line. Wait for it to fit before finishing the jump.
+      const panel = r.startContainer.parentElement?.closest(".k-tool-panel");
+      if (panel && line.bottom > panel.getBoundingClientRect().bottom + 1) return false;
+      bring(line);
+      const pane = c.closest(".k-reading")?.getBoundingClientRect();
+      const at = r.getClientRects()[0] ?? r.getBoundingClientRect();
+      return !pane || (at.top >= pane.top - 1 && at.bottom <= pane.bottom + 1);
     };
     if (land()) return;
     mark(NOW, []);

@@ -95,14 +95,19 @@ test("the find bar counts every match of a conversation and goes to each, folded
     // Reading elsewhere does not drop the current match. The middle row is redrawn as it comes
     // into view; back at the end, the matching call stays open and its text stays marked.
     const middle = page.locator(`#e-${mid!.id}`);
-    await middle.evaluate((el) => {
-      // Only the transcript scrolls. scrollIntoView also moves its clipped ancestors.
-      const sc = el.closest<HTMLElement>(".k-reading")!;
-      const match = el.getBoundingClientRect();
-      const view = sc.getBoundingClientRect();
-      sc.scrollTop += match.top - view.top - (view.height - match.height) / 2;
-    });
-    await expect(page.locator(`[data-testid="user-message"]#e-${mid!.id}`)).toBeInViewport({ timeout: 30_000 });
+    // A virtualized block changes height as its rows come into view. Wheel
+    // through the transcript, measuring the remaining distance after each move.
+    await expect(async () => {
+      const scroll = await middle.evaluate((el) => {
+        const view = el.closest<HTMLElement>(".k-reading")!.getBoundingClientRect();
+        const match = el.getBoundingClientRect();
+        const delta = match.top - view.top - (view.height - match.height) / 2;
+        return { x: view.left + view.width / 3, y: view.top + view.height / 2, delta: Math.max(-view.height * 2, Math.min(view.height * 2, delta)) };
+      });
+      await page.mouse.move(scroll.x, scroll.y);
+      await page.mouse.wheel(0, scroll.delta);
+      await expect(page.locator(`[data-testid="user-message"]#e-${mid!.id}`)).toBeInViewport({ timeout: 250 });
+    }).toPass({ timeout: 20_000, intervals: [100] });
     await expect(card).not.toBeInViewport();
     await expect(card).toHaveAttribute("data-open", "");
     await expect.poll(async () => (await marked(page)).now).toBe(WORD);

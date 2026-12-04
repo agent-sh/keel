@@ -389,32 +389,49 @@ import WebKit
           })()
           """) as? Bool == true
     }
-    _ = try await session.evaluateJavaScript("""
-      const report = Array.from(document.querySelectorAll('[data-testid=code-output]')).find(el => el.textContent.endsWith('Station verdict.'));
-      report.closest('[data-tool=run_code]').querySelector(':scope > button').click();
-      const composer = document.querySelector('[data-testid=composer]');
-      composer.focus();
-      composer.dispatchEvent(new KeyboardEvent('keydown', {key:'f', metaKey:true, bubbles:true, cancelable:true}));
-      """)
-    try await wait("the Mac conversation Find field") {
-        try await session.evaluateJavaScript("document.activeElement?.dataset.testid === 'find-input'") as? Bool == true
+    do {
+        let previous = NSWorkspace.shared.frontmostApplication
+        defer { if NSApp.isActive, let previous, previous != .current { previous.activate() } }
+        sessionWindow.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        sessionWindow.makeFirstResponder(session)
+        try await wait("the session in view for Command-F") {
+            guard NSApp.keyWindow === sessionWindow else { return false }
+            return try await session.evaluateJavaScript("!document.hidden") as? Bool == true
+        }
+        _ = try await session.evaluateJavaScript("""
+          const report = Array.from(document.querySelectorAll('[data-testid=code-output]')).find(el => el.textContent.endsWith('Station verdict.'));
+          report.closest('[data-tool=run_code]').querySelector(':scope > button').click();
+          document.querySelector('[data-testid=composer]').focus();
+          """)
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sessionWindow.windowNumber,
+                context: nil, characters: "f", charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3) else {
+                throw failure("Could not create a Command-F event")
+            }
+            NSApp.sendEvent(event)
+        }
+        try await wait("the Mac conversation Find field") {
+            try await session.evaluateJavaScript("document.activeElement?.dataset.testid === 'find-input'") as? Bool == true
+        }
+        _ = try await session.evaluateJavaScript("""
+          const field = document.activeElement;
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'Station verdict.');
+          field.dispatchEvent(new Event('input', {bubbles:true}));
+          """)
+        try await wait("the highlighted verdict within the native output's visible lines") {
+            try await session.evaluateJavaScript("""
+              Array.from(CSS.highlights.get('keel-find-now') ?? []).some(range => {
+                const output = range.startContainer.parentElement?.closest('[data-testid=code-output]');
+                if (!output || range.toString() !== 'Station verdict.') return false;
+                const hit = range.getBoundingClientRect(), box = output.getBoundingClientRect(), pane = output.closest('.k-reading').getBoundingClientRect();
+                return hit.height > 0 && hit.top >= Math.max(box.top, pane.top) && hit.bottom <= Math.min(box.bottom, pane.bottom);
+              })
+              """) as? Bool == true
+        }
+        _ = try await session.evaluateJavaScript("document.querySelector('[data-testid=find-close]').click()")
     }
-    _ = try await session.evaluateJavaScript("""
-      const field = document.activeElement;
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'Station verdict.');
-      field.dispatchEvent(new Event('input', {bubbles:true}));
-      """)
-    try await wait("the highlighted verdict within the native output's visible lines") {
-        try await session.evaluateJavaScript("""
-          Array.from(CSS.highlights.get('keel-find-now') ?? []).some(range => {
-            const output = range.startContainer.parentElement?.closest('[data-testid=code-output]');
-            if (!output || range.toString() !== 'Station verdict.') return false;
-            const hit = range.getBoundingClientRect(), box = output.getBoundingClientRect(), pane = output.closest('.k-reading').getBoundingClientRect();
-            return hit.height > 0 && hit.top >= Math.max(box.top, pane.top) && hit.bottom <= Math.min(box.bottom, pane.bottom);
-          })
-          """) as? Bool == true
-    }
-    _ = try await session.evaluateJavaScript("document.querySelector('[data-testid=find-close]').click()")
     _ = try await session.callAsyncJavaScript("""
       const code = `try { return await tools.mcp_call({tool:"board__board",arguments:{team:"blue"}},{result:"structured",pointer:"/venue"}); }
         catch (error) { return error.message; }`;
@@ -603,5 +620,5 @@ import WebKit
         throw error
     }
     try await deleteSession()
-    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, docking, daemon recovery, draft restoration, attachment Save and Cancel, replacement, download failure, MCP App desktop context, saved Code Mode output, background program status, session Preview with live assets and WebSocket across windows, and picking into the session draft")
+    print("Native macOS smoke passed: manual import, settings link, window reuse, detached draft paste and file drop, New Session from a detached panel, docking, daemon recovery, draft restoration, attachment Save and Cancel, replacement, download failure, MCP App desktop context, saved Code Mode output, Command-F revealing a folded report verdict, background program status, session Preview with live assets and WebSocket across windows, and picking into the session draft")
 }
