@@ -61,6 +61,7 @@ import { REWORD_SYSTEM, rewordHolds, rewordPrompt } from "../automation/successo
 import { cleanTitle, derivedTitle, firstReply, modelTitles, overLong, ownerPrompts, TITLE_OUTPUT, TITLE_SYSTEM, titleOwed, titlePrompt, weakStart } from "./title.ts";
 import { STALE_BIND } from "../providers/wires/binding.ts";
 import { derived } from "../core/message-facts.ts";
+import { hasTerminalStyle, modelResults } from "./terminal-result.ts";
 import { clearedFile, clearedText, clearingOf, pickCleared, resultProjection } from "./cold-clear.ts";
 import { TRANSCRIPT_PARTS_MAX, transcriptPartsPaced, countPaced, bytesPerToken, capRatio, checkpointAt, OWNER_WORDS_BYTES, COMPACT_SHARE, contextBytes, contextTokens, openingBytes, messagesBytes, RATIO_MAX, headMoved, learnRatio, partPrompt, setRatio, transcriptParts, recut, condensePrompt, shorterPrompt, utf8Bytes, IDLE_MARGIN_MS, idleDue, idleMinTokens, type IdleFacts, checkpointData, settle, settleAsk, type Settled, lastWarm, preparedWarm, preparedFits, preparedHolds, PREPARE_SHARE, summarizable, summaryMessage, summaryPrompt, worthSummarizing, keptMessages, keptTexts, fixedContext } from "./compact.ts";
 import { effectiveEffort, LONGEST_KEEP_MS, longestSure, PAUSE_MARGIN_MS, retention, switchWarning } from "./cachewarn.ts";
@@ -239,7 +240,8 @@ export function toMessages(events: readonly StoredEvent[]): Message[] {
       results?.remember(e.data.blocks);
       if (kept.length) out.push({ role: "assistant", content: kept });
     } else if (e.kind === "tool_result") {
-      out.push({ role: "user", content: results ? e.data.results.map(results.result) : e.data.results });
+      const items = modelResults(e.data);
+      out.push({ role: "user", content: results ? items.map(results.result) : items });
     } else if (e.kind === "note" && e.data.model) {
       // A note meant for the model (a background job ended): stored, so the
       // same bytes come back on every later request.
@@ -3492,7 +3494,7 @@ export class Engine {
       const at = Date.now(), eid = Bun.randomUUIDv7();
       // What an error result is, kept with it: the call ran and failed, a gate refused it, or it was not
       // run for another reason. Whoever counts later (an agent's report) counts as this turn's end does.
-      const data = this.store.redact(id, "tool_result", { results: [r], ...(r.is_error ? { verdict: how ?? "none" } : {}), ...(shown !== undefined ? { shown: { [r.tool_use_id]: shown } } : {}), ...(ruled ? { ruled } : {}) });
+      const data = this.store.redact(id, "tool_result", { results: [r], ...(hasTerminalStyle(u.name, r) ? { terminal_sgr: r.tool_use_id } : {}), ...(r.is_error ? { verdict: how ?? "none" } : {}), ...(shown !== undefined ? { shown: { [r.tool_use_id]: shown } } : {}), ...(ruled ? { ruled } : {}) });
       let made = false;
       const stored = this.store.orLater("a tool's result", () => this.store.atomic(id, () => {
         this.emitEvent(this.store.append(id, "tool_result", data, undefined, at, eid));

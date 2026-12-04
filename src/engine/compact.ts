@@ -8,6 +8,7 @@ import type { AssistantBlock, AttachmentBlock, Message, PromptBlock, StoredEvent
 import { ownerPrompt } from "../core/owner.ts";
 import { denialReason } from "../core/stops.ts";
 import { clearingOf, resultProjection, type Clearing } from "./cold-clear.ts";
+import { modelResults } from "./terminal-result.ts";
 import { imageTokens } from "./images.ts";
 import { fileTexts, type FileText } from "./work-calls.ts";
 import { probeOf, trailText, workOf, type Work } from "./trail.ts";
@@ -767,7 +768,7 @@ export function fixedContext(lineage: readonly StoredEvent[], prior: FixedBlock[
     // Where the session works now (its frozen system prompt names the folder it started in) and the instructions there.
     if (e.kind === "note" && e.data.model && e.data.kind === "folder") { put(/a git repository\.$/.test(String(e.data.text)) && !e.data.to ? "folder:git" : "folder:place", String(e.data.text)); continue; }
     const texts: string[] = e.kind === "tool_result"
-      ? (e.data.results ?? []).flatMap((r: any) => (typeof r.content === "string" ? [r.content] : (r.content ?? []).filter((b: any) => b.type === "text").map((b: any) => b.text)))
+      ? modelResults(e.data).flatMap(r => typeof r.content === "string" ? [r.content] : r.content.flatMap(b => b.type === "text" ? [b.text] : []))
       : e.kind === "note" && e.data.model && (e.data.skill || e.data.mcp_prompt) ? [String(e.data.text ?? "")] : [];
     const loaded = e.kind === "tool_result" ? (e.data.results ?? []).flatMap((r: ToolResultBlock) => e.data.shown?.[r.tool_use_id]?.nestedInstructions ?? []) : [];
     for (const t of texts) {
@@ -1055,7 +1056,7 @@ function projectedBytes(clear: Clearing | undefined, per: number) {
         return kept;
       }
     } else if (results && e.kind === "tool_result") {
-      const items: ToolResultBlock[] = e.data.results ?? [];
+      const items = modelResults(e.data);
       if (items.some((r) => clear.ids.has(r.tool_use_id))) {
         let bytes = items.length + 1; // JSON array brackets and commas
         for (const r of items) bytes += blockBytes(results.result(r), per);
@@ -1242,7 +1243,7 @@ const none: Measure = { bytes: 0, images: 0 };
 const textOnly = (bytes: number): Measure => ({ bytes, images: 0 });
 function eventMeasure(e: StoredEvent): Measure {
   if (e.kind === "assistant") return e.data.stop === "refusal" ? none : textOnly(replyBytes(e.data.blocks ?? []));
-  if (e.kind === "tool_result") return jsonMeasure(e.data.results ?? []);
+  if (e.kind === "tool_result") return jsonMeasure(modelResults(e.data));
   if (e.kind === "note") return e.data.model ? textOnly(utf8Bytes(String(e.data.text ?? ""))) : none;
   if (e.kind === "compaction") return e.data.mode === "summary" ? jsonMeasure({ summary: e.data.summary, trail_text: e.data.trail_text, fixed: e.data.fixed, owner_messages: e.data.owner_messages, owner_about: e.data.owner_about, owner_media: e.data.owner_media, other_messages: e.data.other_messages }) : none;
   if (e.kind !== "user") return none;

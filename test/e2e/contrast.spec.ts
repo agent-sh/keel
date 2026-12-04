@@ -149,6 +149,16 @@ test("higher text contrast keeps terminal output readable with dim and custom AN
     await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "Bash", input: { command: "sh stations.sh", description: "Check station readings" } }])}`);
     await page.getByTestId("composer").press("Enter");
     await expect(page.getByTestId("turn-end")).toHaveCount(1);
+    // The stand-in quotes the first 300 characters it actually received. Every station fits
+    // when the model gets the words, while the terminal below still uses the program's colors.
+    const plain = reports.map(([, text]) => text).join("\n");
+    const { events } = await (await request.get(base)).json();
+    const carried = events.findLast((e: any) => e.kind === "assistant").data.blocks.find((b: any) => b.type === "text").text;
+    expect(carried.split("\n\n")[0]).toBe(`Done with 1 call. Last result: ${plain}`);
+    const raw = events.find((e: any) => e.kind === "tool_result").data.results[0].content.split("\n\n")[0];
+    expect(raw).toBe(reports.map(([sgr, text]) => `\x1b[${sgr}m${text}\x1b[0m`).join("\n"));
+    console.log(`Station readings: ${Buffer.byteLength(raw)} bytes in the transcript, ${Buffer.byteLength(plain)} bytes in the model's result`);
+    await expect(page.getByTestId("assistant-text").last()).toContainText("Sensor offline");
     const card = page.getByTestId("tool-call").last();
     await card.locator("button").first().click();
     const output = card.getByTestId("terminal").locator("pre").last();

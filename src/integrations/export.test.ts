@@ -161,6 +161,15 @@ test("a resume handoff carries the active context only", () => {
   expect(sum.map((e) => e.kind)).toEqual(["compaction", "user"]);
 });
 
+test("a resume handoff carries the same terminal result the Keel model read", () => {
+  const raw = "\x1b[32mready\x1b[0m";
+  const result = ev("tool_result", { results: [{ type: "tool_result", tool_use_id: "job", content: raw }], terminal_sgr: "job" });
+  expect(forClaude([result])[0]!.data.results[0].content).toBe("ready");
+  const rollout = toCodexRollout(s, [result], "x", 0).trim().split("\n").map(line => JSON.parse(line));
+  expect(rollout.find(line => line.payload.type === "function_call_output").payload.output).toBe("ready");
+  expect(result.data.results[0].content).toBe(raw);
+});
+
 test("Codex resume adds display events without changing model history or Keel reimport", async () => {
   const summary = ev("compaction", { mode: "summary", summary: "Earlier context" });
   const prompt = ev("user", { text: "What changed?" });

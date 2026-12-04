@@ -7,6 +7,7 @@ import { linkSync, mkdirSync, openSync, rmSync, writeSync, closeSync, fsyncSync 
 import { dirname, join } from "node:path";
 import { EVENT_REFS } from "../core/store.ts";
 import type { EventKind, Session, StoredEvent } from "../core/types.ts";
+import { modelResults } from "../engine/terminal-result.ts";
 import { toClaudeRecords, toJsonl } from "./claude-format.ts";
 import { claudeRoot } from "./import/claude.ts";
 import { codexHome } from "./import/codex.ts";
@@ -272,7 +273,7 @@ export function forClaude(events: StoredEvent[]): StoredEvent[] {
   return events.map((e) => {
     if (e.kind === "assistant")
       return { ...e, data: { ...e.data, blocks: (e.data.blocks ?? []).filter((b: any) => b.type !== "thinking" && b.type !== "redacted_thinking").map((b: any) => (b.type === "tool_use" ? { ...b, id: idOf(b.id) } : b)) } };
-    if (e.kind === "tool_result") return { ...e, data: { results: e.data.results.map((r: any) => ({ ...r, tool_use_id: idOf(r.tool_use_id) })) } };
+    if (e.kind === "tool_result") return { ...e, data: { results: modelResults(e.data).map(r => ({ ...r, tool_use_id: idOf(r.tool_use_id) })) } };
     return e;
   });
 }
@@ -352,12 +353,12 @@ export function toCodexRollout(s: Session, events: StoredEvent[], id: string, no
         }
       }
     } else if (e.kind === "tool_result") {
-      for (const r of e.data.results ?? []) {
+      for (const r of modelResults(e.data)) {
         // A result with images goes as Codex's content items, the bytes kept; text alone as a string.
-        const images = Array.isArray(r.content) && r.content.some((b: any) => b.type === "image");
-        const text = textOf(r.content);
-        const output = images
-          ? [...(r.is_error ? [{ type: "input_text", text: FAILED_LABEL }] : []), ...r.content.map((b: any) => (b.type === "image" ? { type: "input_image", image_url: `data:${b.media_type};base64,${b.data}` } : { type: "input_text", text: partText(b) }))]
+        const content = r.content;
+        const text = textOf(content);
+        const output = Array.isArray(content) && content.some(b => b.type === "image")
+          ? [...(r.is_error ? [{ type: "input_text", text: FAILED_LABEL }] : []), ...content.map(b => (b.type === "image" ? { type: "input_image", image_url: `data:${b.media_type};base64,${b.data}` } : { type: "input_text", text: partText(b) }))]
           : r.is_error ? `${FAILED_LABEL}\n${text}` : text;
         line(e.ts, "response_item", { type: custom.has(r.tool_use_id) ? "custom_tool_call_output" : "function_call_output", call_id: r.tool_use_id, output });
       }

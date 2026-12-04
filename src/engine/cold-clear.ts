@@ -21,6 +21,7 @@
 // a warm cache never sees a change.
 import type { AssistantBlock, StoredEvent, ToolResultBlock, ToolUseBlock } from "../core/types.ts";
 import { savedAt } from "../tools/spill-note.ts";
+import { modelResults } from "./terminal-result.ts";
 
 // A result shorter than this stays: the stub is about 250 characters, and a
 // small result is often what the model acts on.
@@ -165,7 +166,7 @@ export function pickCleared(events: readonly StoredEvent[], from: number, opts: 
         }
       }
     } else if (e.kind === "tool_result") {
-      for (const r of e.data.results ?? []) {
+      for (const r of modelResults(e.data)) {
         const c = calls.get(r.tool_use_id);
         const text = textOnly(r.content);
         const ok = text !== undefined && !r.is_error && !!c && !opts.asks(c.name) && !done?.ids.has(r.tool_use_id) && text.length >= CLEAR_MIN;

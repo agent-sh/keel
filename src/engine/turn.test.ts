@@ -3,7 +3,8 @@ import { afterAll, expect, test } from "bun:test";
 import { leafOf, lineage, versions } from "../core/tree.ts";
 import type { Message, StoredEvent } from "../core/types.ts";
 import { cutOf, followUpMark, noDearer, RESTART_CUT, stalledContinuations, toMessages, toolLimits, unanswered, withPending } from "./turn.ts";
-import { checkpointAt, keptMessages } from "./compact.ts";
+import { checkpointAt, contextBytes, keptMessages } from "./compact.ts";
+import { hasTerminalStyle } from "./terminal-result.ts";
 import { allHooks } from "./hooks.ts";
 
 // Turn hooks are process-wide: the files after this one run without the ones its tests register.
@@ -33,6 +34,27 @@ test("toMessages is a pure function of the branch", () => {
   // the steer lands after the tool results in the same user message
   const m = toMessages(line);
   expect(m.at(-1)!.content.map((c: any) => c.type)).toEqual(["tool_result", "text"]);
+});
+
+test("only new styled shell results change the model's bytes, and counting and replay agree", () => {
+  const visible = "  sample\t42\nliteral \\x1b[31m, cursor \x1b[2K, link \x1b]8;;file:///sample\x07";
+  const colored = `\x1b[38:2:0:1:2m${visible}\x1b[m`;
+  const result = { type: "tool_result" as const, tool_use_id: "t1", content: colored, is_error: true };
+  for (const name of ["Bash", "exec_command", "write_stdin", "run_shell_command", "run_terminal_command"]) expect(hasTerminalStyle(name, result)).toBe(true);
+  expect(hasTerminalStyle("bash", { ...result, resolved_as: "Bash" })).toBe(true);
+  for (const name of ["Read", "run_code", "server__read"]) expect(hasTerminalStyle(name, result)).toBe(false);
+  expect(hasTerminalStyle("Bash", { ...result, content: visible })).toBe(false);
+  const history = (data: object) => [events[0]!, events[1]!, ev("r", "a1", "tool_result", data)];
+  const legacy = history({ results: [result] });
+  const styled = history({ results: [result], terminal_sgr: result.tool_use_id });
+  const plain = history({ results: [{ ...result, content: visible }] });
+  expect(toMessages(legacy).at(-1)!.content[0]).toBe(result);
+  expect(toMessages(styled)).toEqual(toMessages(plain));
+  expect(toMessages(structuredClone(styled))).toEqual(toMessages(plain));
+  expect(toMessages(styled).at(-1)!.content[0]).toBe(toMessages(styled).at(-1)!.content[0]);
+  expect(contextBytes(styled)).toBe(contextBytes(plain));
+  expect(contextBytes(legacy)).toBeGreaterThan(contextBytes(styled));
+  expect(styled[2]!.data.results[0].content).toBe(colored);
 });
 
 // The engine reads the branch a session shows many times a step. The store
