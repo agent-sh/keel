@@ -9,7 +9,7 @@ import { terminalExcerpt } from "../core/shell-preview.ts";
 import { hold } from "./files.ts";
 import { APPLY_PATCH_GRAMMAR as grammar } from "./apply_patch_grammar.ts";
 import { ask, ruledText, shownOf, type Question } from "./interact.ts";
-import { cleanTerm, findJob, hasUnread, running, takeUnread, waitJob, writeJob, type Job } from "./jobs.ts";
+import { cleanTerm, findJob, hasUnread, running, takeUnread, UNREAD_CAP, waitJob, writeJob, type Job } from "./jobs.ts";
 import { memoryWords } from "./job-slice.ts";
 import { slotRefusal, startHeld, takeFor, waitedLine } from "./heavy.ts";
 import { BASH_PROGRAM, goneCwd, logDir, shellCwd, syntaxBash } from "./shell.ts";
@@ -24,12 +24,27 @@ const obj = (properties: Record<string, unknown>, required: string[]) =>
 const clamp = (v: unknown, def: number, lo: number, hi: number) => Math.min(Math.max(Number(v) || def, lo), hi);
 
 // About four bytes a token: keep the head and the tail of a long output.
-function truncate(text: string, maxTokens: number, log?: string): { text: string; original?: number } {
+function truncate(text: string, maxTokens: number, job: Job): { text: string; original?: number } {
   const budget = maxTokens * 4;
-  if (text.length <= budget) return { text };
+  const bytes = Buffer.byteLength(text);
+  // takeUnread may already have omitted the middle of this read. Count it once.
+  const captured = job.taken ?? 0;
+  const original = captured > UNREAD_CAP ? captured : bytes;
+  if (bytes <= budget) return { text, original: captured > UNREAD_CAP ? Math.ceil(original / 4) : undefined };
   const half = Math.floor(budget / 2);
-  const { beginning, end, omitted } = terminalExcerpt(text, half, half);
-  return { text: `${beginning}\n…${Math.ceil(omitted / 4)} tokens truncated${log ? ` (the whole output is in ${log})` : ""}…\n${end}`, original: Math.ceil(text.length / 4) };
+  let head = half, tail = half;
+  if (bytes !== text.length) {
+    // Each code unit takes at least one UTF-8 byte. Encode only the two candidate edges.
+    const prefix = Buffer.from(text.slice(0, half)), suffix = Buffer.from(text.slice(-half));
+    let left = half, right = suffix.length - half;
+    while (left < prefix.length && (prefix[left]! & 0xc0) === 0x80) left--;
+    while (right < suffix.length && (suffix[right]! & 0xc0) === 0x80) right++;
+    head = prefix.toString("utf8", 0, left).length;
+    tail = suffix.toString("utf8", right).length;
+  }
+  const { beginning, end } = terminalExcerpt(text, head, tail);
+  const omitted = original - Buffer.byteLength(beginning) - Buffer.byteLength(end);
+  return { text: `${beginning}\n…${Math.ceil(omitted / 4)} tokens truncated (the whole output is in ${job.log})…\n${end}`, original: Math.ceil(original / 4) };
 }
 
 // The model names its own output budget in tokens (max_output_tokens, 10,000
@@ -40,10 +55,7 @@ const EXEC_CAP = MAX_TOKENS * 4 + 1000;
 
 function execResult(job: Job, t0: number, maxTokens: number): string {
   const raw = takeUnread(job);
-  const cut = truncate(job.pty ? cleanTerm(raw) : raw, maxTokens, job.log);
-  const text = cut.text;
-  // Counted on everything this read covered, not only the part kept in memory.
-  const original = cut.original || (job.taken ?? 0) > raw.length ? Math.max(cut.original ?? 0, Math.ceil((job.taken ?? 0) / 4)) : undefined;
+  const { text, original } = truncate(job.pty ? cleanTerm(raw) : raw, maxTokens, job);
   const lines = [`Chunk ID: ${Math.random().toString(16).slice(2, 8)}`, `Wall time: ${((Date.now() - t0) / 1000).toFixed(4)} seconds`];
   if (!running(job)) lines.push(`Process exited with code ${job.exitCode ?? (job.signal ? 128 : -1)}`, ...(job.oom ? [memoryWords(job.oom, job.oomCap)] : []));
   else lines.push(`Process running with session ID ${job.num}`);

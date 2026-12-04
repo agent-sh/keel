@@ -11,6 +11,45 @@ import { ask, SCRIPTED, shoot } from "./shots.ts";
 const MODEL = "scripted:stand-in";
 const CAP = 30_000;
 
+test("GPT shell output budgets preserve whole UTF-8 characters and count the full log", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses a scripted GPT model to set the shell output budget");
+  const workspace = info.outputPath("station-logs");
+  mkdirSync(workspace, { recursive: true });
+  const first = "開始 " + "状".repeat(63) + " ", last = " " + "ש".repeat(97) + " ✓";
+  const readings = first + "🌊" + "בדיקה".repeat(12) + "📍" + last;
+  const short = "チェック完了 ✓";
+  const big = "a".repeat(2_000_000);
+  const logs = [readings, short, big];
+  logs.forEach((log, i) => writeFileSync(join(workspace, `station-${i}.log`), log));
+  const calls = logs.map((_, i) => ({ name: "exec_command", input: { cmd: `cat station-${i}.log`, login: false, max_output_tokens: 100 } }));
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:gpt-stand-in", workspace, title: "Station readings" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`/s/${session.id}`);
+    await page.getByTestId("composer").fill(ask("Read the three station logs.", `script:calls ${JSON.stringify(calls)}`));
+    await page.getByTestId("composer").press("Enter");
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
+    const { events } = await (await request.get(base)).json();
+    const results: string[] = events.filter((e: any) => e.kind === "tool_result").flatMap((e: any) => e.data.results.map((r: any) => r.content));
+    expect(results).toHaveLength(3);
+    const removed = Buffer.byteLength(readings) - Buffer.byteLength(first + last);
+    expect(results[0]).toContain(`Original token count: ${Math.ceil(Buffer.byteLength(readings) / 4)}`);
+    expect(results[0]).toContain(`Output:\n${first}\n…${Math.ceil(removed / 4)} tokens truncated`);
+    expect(results[0]).toContain(`)…\n${last}`);
+    expect(results[1]).toContain(`Output:\n${short}`);
+    expect(results[1]).not.toContain("Original token count:");
+    expect(results[2]).toContain("Original token count: 500000");
+    expect(results[2]).toContain("…499900 tokens truncated");
+    const { jobs } = await (await request.get(`${base}/jobs`)).json();
+    calls.forEach((c, i) => expect(readFileSync(jobs.find((j: any) => j.command === c.input.cmd).log, "utf8")).toBe(logs[i]!));
+    const call = page.locator('[data-testid="tool-call"][data-tool="exec_command"]').first();
+    await call.getByRole("button").first().click();
+    await expect(call).toContainText("tokens truncated");
+    await shoot(page, "gpt-shell-station-budget");
+  } finally { await request.delete(base); }
+});
+
 test("native shell excerpts keep color codes whole at both cuts", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "needs scripted models to request each family's exact output budget");
   const workspace = info.outputPath("transfer-audit");
