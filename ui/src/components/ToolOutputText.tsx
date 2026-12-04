@@ -4,16 +4,26 @@ import { outputLineTop } from "../lib/error-scroll.ts";
 import { Ansi } from "./Ansi.tsx";
 import { Copyable } from "./CopyButton.tsx";
 
+type Edge = "beginning" | "result" | "end";
+
 export function ToolOutputText({ text, failed, programReport, startAtEnd = false, startLine, testid }: { text: string; failed?: boolean; programReport?: boolean; startAtEnd?: boolean; startLine?: number; testid?: string }) {
   const box = useRef<HTMLPreElement>(null);
   const id = useId();
   const styled = programReport && hasSgr(text);
   const [position, setPosition] = useState<"beginning" | "middle" | "result" | "end" | null>(null);
   const [resultTop, setResultTop] = useState<number | null>(null);
+  const follow = useRef<Edge | null>(null);
+  const jump = (edge: Edge) => {
+    const el = box.current;
+    if (!el) return;
+    // A resize can arrive before the scroll event from this button.
+    follow.current = edge;
+    el.scrollTop = edge === "beginning" ? 0 : edge === "end" ? el.scrollHeight : resultTop ?? 0;
+  };
   useLayoutEffect(() => {
     const el = box.current!;
     let previousExtent = -1, previousWidth = -1;
-    let follow: "result" | "end" | null = startLine ? "result" : startAtEnd ? "end" : null;
+    follow.current = startLine ? "result" : startAtEnd ? "end" : null;
     let target: number | null = null;
     const measure = () => {
       const extent = el.scrollHeight - el.clientHeight;
@@ -29,12 +39,13 @@ export function ToolOutputText({ text, failed, programReport, startAtEnd = false
         previousWidth = el.clientWidth;
         target = startLine ? outputLineTop(el, startLine, 1) : null;
         setResultTop(target !== null && target > 1 && target < extent - 1 ? target : null);
-        if (follow === "result" && target !== null) el.scrollTop = target;
-        else if (follow === "end") el.scrollTop = extent;
+        if (follow.current === "result" && target !== null) el.scrollTop = target;
+        else if (follow.current === "end") el.scrollTop = extent;
+        else if (follow.current === "beginning") el.scrollTop = 0;
       }
       const atResult = target !== null && Math.abs(el.scrollTop - Math.min(target, extent)) <= 1;
       const atEnd = extent - el.scrollTop <= 1;
-      follow = atResult ? "result" : atEnd ? "end" : null;
+      follow.current = atResult && (!atEnd || follow.current === "result") ? "result" : atEnd ? "end" : el.scrollTop <= 1 ? "beginning" : null;
       setPosition(atEnd ? "end" : el.scrollTop <= 1 ? "beginning" : atResult ? "result" : "middle");
     };
     measure();
@@ -54,11 +65,11 @@ export function ToolOutputText({ text, failed, programReport, startAtEnd = false
       {position && <div className="k-out-more">
         <div className="k-out-edges" role="group" aria-label="Navigate output">
           <button type="button" aria-label="Beginning of output" aria-controls={id} aria-current={position === "beginning" ? "location" : undefined}
-            onClick={() => { if (box.current) box.current.scrollTop = 0; }}>Beginning</button>
+            onClick={() => jump("beginning")}>Beginning</button>
           {resultTop !== null && <button type="button" aria-label="Start of program result" aria-controls={id} aria-current={position === "result" ? "location" : undefined}
-            onClick={() => { if (box.current) box.current.scrollTop = resultTop; }}>Result</button>}
+            onClick={() => jump("result")}>Result</button>}
           <button type="button" aria-label="End of output" aria-controls={id} aria-current={position === "end" ? "location" : undefined}
-            onClick={() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }}>End</button>
+            onClick={() => jump("end")}>End</button>
         </div>
       </div>}
     </div>
