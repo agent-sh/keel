@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import type { CodeCall } from "../../../src/tools/codemode.ts";
 import type { CodeJobState } from "../../../src/tools/jobs.ts";
+import { taskCheckNotice, toolKind } from "../../../src/core/tool-line.ts";
 import { api, onFeature, readAtOpen, reportUnlessGone } from "./store.ts";
 
 export type { CodeCall };
@@ -48,8 +49,15 @@ export function useCodeJob(sessionId: string | undefined, parent: string, job: s
   }, [sessionId, parent, job, key]);
   return saved?.key === key ? saved.state : undefined;
 }
-export type Row = CodeCall | (Pick<CodeCall, "id" | "seq" | "structured_error"> & { tool?: string });
+export type Row = CodeCall | (Pick<CodeCall, "id" | "seq" | "structured_error"> & { tool?: string; task_check?: string });
 export const detailed = (row: Row): row is CodeCall => "started" in row;
+export const taskNoticeOf = (row: Row) => {
+  if (!detailed(row)) return row.task_check;
+  if (toolKind(row.tool) !== "task-output" || !row.result || row.result.is_error) return;
+  const shown = row.result.shown as { hook?: { input?: { task_ids?: unknown } } } | undefined;
+  const input = shown?.hook?.input !== undefined ? shown.hook.input : row.input;
+  return taskCheckNotice(input?.task_ids, shown);
+};
 const finished = (row: Row) => !detailed(row) || !!row.result;
 const EMPTY: Row[] = [];
 
@@ -99,7 +107,7 @@ export function useCodeCalls(sessionId: string | undefined, parent: string, open
         if (call.parent !== parent) return;
         const { id, seq, tool, structured_error } = call;
         const row = !open && call.result && !call.result.is_error && (!call.process_exit || structured_error)
-          ? structured_error ? { id, seq, tool, structured_error } : { id, seq }
+          ? structured_error ? { id, seq, tool, structured_error } : { id, seq, task_check: taskNoticeOf(call) }
           : call;
         duringRead?.set(row.id, row);
         save(old => ({ key, rows: merge(old?.key === key ? old.rows : EMPTY, [row]), failed: old?.key === key && old.failed }));

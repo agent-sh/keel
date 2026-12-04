@@ -463,6 +463,71 @@ test("a folded GPT program shows a failed shell check after reload", async ({ pa
   } finally { await request.delete(base); }
 });
 
+test("a folded Grok program shows a background task's exit and fetches its log on demand", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "needs the scripted Grok profile and a real local background task");
+  const workspace = info.outputPath("grok-station-check");
+  mkdirSync(workspace, { recursive: true });
+  const marker = "station diagnostic";
+  writeFileSync(join(workspace, "diagnostics.log"), `${marker}\n`.repeat(600) + "Exit code 0\n");
+  writeFileSync(join(workspace, "verify.sh"), "while [ ! -f ready ]; do sleep 0.05; done\ncat diagnostics.log\nexit 23\n");
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:grok-stand-in", workspace, title: "Station report" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    const code = [
+      'const job = await tools.run_terminal_command({command:"sh verify.sh", description:"Verify station readings", block_until_ms:0});',
+      'const id = job.match(/^Task (\\S+) is running/)[1];',
+      'await tools.get_command_or_subagent_output({task_ids:[id]});',
+      'const result = await tools.get_command_or_subagent_output({task_ids:[id], timeout_ms:30000});',
+      'return result.startsWith(`Task ${id}: exit 23`) ? "Station report needs review." : "Station report ready.";',
+    ].join("\n");
+    await page.goto(`/s/${session.id}`);
+    await page.getByTestId("composer").fill(ask("Verify the station readings and tell me if they are ready.", `script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`));
+    await page.keyboard.press("Enter");
+    const program = page.locator('[data-tool="run_code"]');
+    const trigger = program.getByRole("button").first();
+    const checks = program.locator('[data-tool="get_command_or_subagent_output"]');
+    await expect(checks).toHaveCount(2);
+    await expect(checks.last()).toHaveAttribute("data-state", "running");
+    const foldedHistory = page.waitForResponse(r => new URL(r.url()).pathname === `${base}/code-calls` && new URL(r.url()).searchParams.get("view") === "summary");
+    await trigger.click();
+    expect((await foldedHistory).ok()).toBe(true);
+    writeFileSync(join(workspace, "ready"), "");
+    await endsAre(page, 1);
+    const history = `${base}/code-calls?parent=${encodeURIComponent((await program.getAttribute("data-call"))!)}`;
+    const full = await (await request.get(history)).text();
+    const folded = await (await request.get(history + "&view=summary")).text();
+    const records = JSON.parse(full).calls;
+    const rows = JSON.parse(folded).calls;
+    expect(rows.slice(0, 2)).toEqual(records.slice(0, 2).map((r: any) => ({ id: r.id, seq: r.seq })));
+    const task = records[2].input.task_ids[0];
+    const label = `Checked output from task ${task} · exit 23`;
+    expect(rows[2].task_check).toBe(label);
+    expect(full).toContain(marker);
+    expect(folded).not.toContain(marker);
+    expect(Buffer.byteLength(folded)).toBeLessThan(Buffer.byteLength(full) / 10);
+    const returned = (await (await request.get(base)).json()).events.find((e: any) => e.kind === "tool_result").data.results[0];
+    expect(returned.content).toBe("Station report needs review.");
+    const observed = program.getByTestId("code-peek").getByRole("button", { name: label });
+    await expect(observed).toBeVisible();
+    await page.reload();
+    await expect(observed).toBeVisible();
+    await expect(program).toHaveAttribute("data-state", "ok");
+    await expect(program.getByTestId("code-call-count")).toHaveText("3 calls");
+    await shoot(page, "code-mode-grok-task-check");
+    const detail = page.waitForResponse(r => new URL(r.url()).pathname === `${base}/code-calls/${rows[2].id}/result`);
+    await observed.press("Enter");
+    expect((await detail).ok()).toBe(true);
+    await expect(program.getByTestId("code-response")).toContainText(marker);
+    await expect(program.getByTestId("code-response")).toContainText("Exit code 0");
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    console.log(`Grok task check: ${Buffer.byteLength(full)} bytes in full history, ${Buffer.byteLength(folded)} folded, ${Buffer.byteLength(returned.content)} in the program result.`);
+  } finally {
+    writeFileSync(join(workspace, "ready"), "");
+    await request.delete(base);
+  }
+});
+
 test("Code Mode filters complete MCP surveys while the transcript keeps a preview", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses scripted native and compatibility profiles and a local survey MCP server");
   const workspace = mkdtempSync(info.outputPath() + "-survey-");

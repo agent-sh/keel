@@ -4,7 +4,7 @@ import { ToolOutputText } from "./ToolOutputText.tsx";
 import { SavedOutput } from "./SavedOutput.tsx";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ToolResultBlock, ToolUseBlock } from "../../../src/core/types.ts";
-import { detailed, useCodeCalls, useCodeJob, type CodeCall, type Row } from "../lib/codemode.ts";
+import { detailed, taskNoticeOf, useCodeCalls, useCodeJob, type CodeCall, type Row } from "../lib/codemode.ts";
 import { marksAgain, marksOf, useMarked } from "../lib/marks.ts";
 import { callHeld, callKey, letGo, useHeld, useLetGoUnseen } from "../lib/held.ts";
 import { useCallsLive } from "../lib/call-live.ts";
@@ -19,7 +19,7 @@ type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; sess
 // How many of a program's calls stand under its closed line (as a step shows of its own).
 const PEEK = 3;
 
-function StructuredResponse({ row, sessionId, parent }: { row: Row; sessionId: string; parent: string }) {
+function SavedResponse({ row, sessionId, parent, label }: { row: Row; sessionId: string; parent: string; label: string }) {
   const [picked, setOpen] = useKept(sessionId, `code-response:${parent}:${row.id}`);
   const open = picked === true;
   const [loaded, setLoaded] = useState<ToolResultBlock>();
@@ -42,7 +42,7 @@ function StructuredResponse({ row, sessionId, parent }: { row: Row; sessionId: s
   return <Collapsible.Root open={open} onOpenChange={value => setOpen(value)}>
     <Collapsible.Trigger className="k-line-more-open group/response px-1.5 py-1 text-caption break-words text-muted" title="Inspect this tool response">
       <ChevronRight aria-hidden="true" className="mr-1 inline-block size-3 transition-transform group-aria-expanded/response:rotate-90" />
-      {row.tool} · {row.structured_error}
+      {label}
     </Collapsible.Trigger>
     <Collapsible.Panel className="k-tool-panel">
       <div className="k-tool-body" data-testid="code-response" data-call={row.id}>
@@ -98,6 +98,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
   let failed = 0, denied = 0, refused = 0, unavailable = 0;
   const must = rows.filter((c) => {
     if (c.structured_error) unavailable++;
+    else if (taskNoticeOf(c)) return true;
     else if (detailed(c)) {
       switch (callState(ended(c), c.tool)) {
         case "error": failed++; break;
@@ -114,7 +115,10 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
   if (refused) ends.push(["warn", `${refused} refused`]);
   if (unavailable) ends.push(["warn", `${unavailable} result${unavailable === 1 ? "" : "s"} unavailable`]);
   const inner = (c: Row, peek: boolean) => {
-    if (peek && c.structured_error && sessionId) return <StructuredResponse key={`${sessionId}:${use.id}:${c.id}`} row={c} sessionId={sessionId} parent={use.id} />;
+    if (peek && sessionId) {
+      const label = c.structured_error ? `${c.tool} · ${c.structured_error}` : taskNoticeOf(c);
+      if (label) return <SavedResponse key={`${sessionId}:${use.id}:${c.id}`} row={c} sessionId={sessionId} parent={use.id} label={label} />;
+    }
     if (!detailed(c)) return null;
     return <Fragment key={c.id}>
       <ToolCall use={{ type: "tool_use", id: c.id, name: c.tool, input: c.input }} result={ended(c)} backgroundRunning={jobState === "running"} sessionId={sessionId} cwd={cwd} peek={peek || undefined} auto={peek || undefined} />

@@ -31,7 +31,35 @@ export const isTerminalPoll = (name: string, input: unknown): boolean =>
 export function taskOutputTarget(ids: unknown): string {
   const tasks = Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === "string" && id))] : [];
   if (!tasks.length) return "background tasks";
-  return tasks.length === 1 ? `task ${tasks[0]}` : `${tasks.length} tasks`;
+  if (tasks.length > 1) return `${tasks.length} tasks`;
+  const id = tasks[0]!;
+  return `task ${id.length <= 96 ? id : `${id.slice(0, 72)}…${id.slice(-12)}`}`;
+}
+
+// The check succeeded independently of the jobs it inspected. Only recorded
+// statuses supply these counts, since the log itself can print any exit code.
+export function taskOutputSummary(value: unknown, attentionOnly = false): string {
+  const shown = value as { task_ends?: Record<string, unknown>; task_running?: number; task_missing?: number } | undefined;
+  if (!shown?.task_ends) return "";
+  const ends = Object.values(shown.task_ends);
+  const running = shown.task_running ?? 0;
+  const missing = shown.task_missing ?? 0;
+  const passed = ends.filter(end => end === 0).length;
+  const failures = ends.filter(end => typeof end === "number" && end !== 0);
+  const stopped = ends.filter(end => end === "stopped").length;
+  const unknown = ends.filter(end => end === "unknown").length;
+  if (attentionOnly && !failures.length && !stopped && !unknown && !missing) return "";
+  if (shown.task_running === 0 && shown.task_missing === 0 && !ends.length) return "no tasks";
+  return [
+    failures.length === 1 ? `exit ${failures[0]}` : failures.length && `${failures.length} failed`,
+    stopped && `${stopped} stopped`, running && `${running} running`, passed && `${passed} passed`,
+    unknown && `${unknown} ended without an exit code`, missing && `${missing} not found`,
+  ].filter(Boolean).join(", ");
+}
+
+export function taskCheckNotice(ids: unknown, shown: unknown): string | undefined {
+  const outcome = taskOutputSummary(shown, true);
+  return outcome ? `Checked output from ${taskOutputTarget(ids)} · ${outcome}` : undefined;
 }
 
 export const isGptShell = (name?: string) => name === "exec_command" || name === "write_stdin";

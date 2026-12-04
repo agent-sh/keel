@@ -4,25 +4,34 @@
 import { registerHooks } from "../../engine/hooks.ts";
 import { registerShared } from "../../tools/registry.ts";
 import { RUN_CODE, resultText, runCodeTool, type CodeCall } from "../../tools/codemode.ts";
-import { gptShellStatus, isGptShell } from "../../core/tool-line.ts";
+import { gptShellStatus, isGptShell, taskCheckNotice } from "../../core/tool-line.ts";
 import type { Deps, RouteModule } from "../app.ts";
 import { readsOf } from "../reads.ts";
 import { join } from "node:path";
 import { codeJobState } from "../../tools/jobs.ts";
 
-// A folded program needs only a successful call's identity and position. If the program
-// couldn't read a structured field, include its diagnostic. Other outcomes carry the result.
+// A folded program needs only an ordinary successful call's identity and position.
+// A structured-result diagnostic or a task check that needs attention can fetch its log on demand.
 const olderShell = `(data ->> '$.tool' IN ('exec_command', 'write_stdin') AND json_type(data, '$.process_exit') IS NULL
+  AND data ->> '$.result.type' = 'tool_result' AND COALESCE(data ->> '$.result.is_error', 0) = 0 AND data ->> '$.structured_error' IS NULL)`;
+const taskCheck = `(data ->> '$.tool' = 'get_command_or_subagent_output' AND json_type(data, '$.result.shown.task_ends') = 'object'
   AND data ->> '$.result.type' = 'tool_result' AND COALESCE(data ->> '$.result.is_error', 0) = 0 AND data ->> '$.structured_error' IS NULL)`;
 const foldedRow = `CASE WHEN data ->> '$.structured_error' IS NOT NULL
   THEN json_object('id', id, 'seq', seq, 'tool', data ->> '$.tool', 'structured_error', data ->> '$.structured_error')
+  WHEN ${taskCheck} THEN json_object('id', id, 'seq', seq, 'task_ids',
+    CASE WHEN json_type(data, '$.result.shown.hook.input') IS NOT NULL THEN data -> '$.result.shown.hook.input.task_ids' ELSE data -> '$.input.task_ids' END,
+    'shown', json_object('task_ends', data -> '$.result.shown.task_ends', 'task_running', data ->> '$.result.shown.task_running', 'task_missing', data ->> '$.result.shown.task_missing'))
   WHEN data ->> '$.result.type' = 'tool_result' AND COALESCE(data ->> '$.result.is_error', 0) = 0
     AND COALESCE(data ->> '$.process_exit', 0) = 0 AND NOT ${olderShell}
   THEN json_object('id', id, 'seq', seq) ELSE data END`;
 
 // Older recordings kept the process status only in the shell result. Fold successful calls
 // before sending their potentially lengthy output to the page, just as for a new recording.
-function historyJson(row: { data: string; older?: number }) {
+function historyJson(row: { data: string; older?: number; task?: number }) {
+  if (row.task) {
+    const { id, seq, task_ids, shown } = JSON.parse(row.data);
+    return JSON.stringify({ id, seq, task_check: taskCheckNotice(task_ids, shown) });
+  }
   if (!row.older) return row.data;
   const c: CodeCall = JSON.parse(row.data);
   return gptShellStatus(resultText(c.result!))?.exit ? row.data : JSON.stringify({ id: c.id, seq: c.seq });
@@ -94,9 +103,9 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
       GET: async (req: any) => {
         const query = new URL(req.url).searchParams;
         const parent = query.get("parent");
-        const columns = query.get("view") === "summary" ? `${foldedRow} AS data, ${olderShell} AS older` : "data";
+        const columns = query.get("view") === "summary" ? `${foldedRow} AS data, ${olderShell} AS older, ${taskCheck} AS task` : "data";
         const match = parent ? "session_id = ? AND parent = ?" : "session_id = ?";
-        const rows = await readsOf(store).sql<{ data: string; older?: number }>(`SELECT ${columns} FROM code_calls WHERE ${match} ORDER BY parent, seq`,
+        const rows = await readsOf(store).sql<{ data: string; older?: number; task?: number }>(`SELECT ${columns} FROM code_calls WHERE ${match} ORDER BY parent, seq`,
           parent ? [req.params.id, parent] : [req.params.id]);
         return new Response(`{"calls":[${rows.map(historyJson).join(",")}]}`, { headers: { "content-type": "application/json" } });
       },
