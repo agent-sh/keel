@@ -42,7 +42,7 @@ test("an imported session is one row with its mark; the owner's name stays; agy 
   const sheet = page.getByTestId("import-sheet");
   const sheetRows = sheet.getByTestId("import-row");
   const openSheet = async (tab: string, q: string) => {
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     await page.getByTestId("palette-input").fill("Import sessions");
     await expect(page.getByRole("option", { name: "Import sessions" })).toBeVisible();
     await page.keyboard.press("Enter");

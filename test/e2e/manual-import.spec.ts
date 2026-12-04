@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { expect, test } from "./isolate.ts";
 import { shoot } from "./shots.ts";
+import { contrast } from "./text-contrast.ts";
 
 test("external sessions enter the list only when the owner imports a preview", async ({ page, request }, info) => {
   const listing = await (await request.get("/api/import/sessions?limit=1")).json();
@@ -24,12 +25,51 @@ test("external sessions enter the list only when the owner imports a preview", a
     }
     await page.goto("/settings/elsewhere");
     await expect(page.getByTestId("outside-enabled")).toHaveAttribute("aria-checked", "false");
-    await page.getByRole("button", { name: "Import sessions…" }).click();
+    const picker = page.getByRole("button", { name: "Import sessions…" });
+    await picker.click();
     await page.getByTestId("import-search").fill(tag);
     const rows = page.getByTestId("import-row");
     await expect(rows).toHaveCount(2);
     await rows.filter({ hasText: "Selected" }).click();
     await expect(page.getByTestId("import-preview-owner").first()).toContainText("Selected");
+    expect(await sessions()).toHaveLength(0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("import-sheet")).toBeHidden();
+    // The transcript search refreshes the list after the initial title search.
+    // Let both populate the reopened picker before simulating a failed preview.
+    await Promise.all([
+      page.waitForResponse(r => {
+        const url = new URL(r.url());
+        return url.pathname === "/api/import/sessions" && url.searchParams.get("q") === tag && url.searchParams.has("inside");
+      }),
+      picker.click(),
+    ]);
+    await expect(page.getByTestId("import-inside")).toBeHidden();
+    await expect(page.getByTestId("import-pick-hint")).toBeVisible();
+    await expect(page.getByTestId("import-search")).toHaveValue(tag);
+    const preview = "**/api/import/preview?**";
+    await page.route(preview, route => route.fulfill({ status: 503, json: { error: "Store temporarily unavailable" } }));
+    await rows.filter({ hasText: "Selected" }).click();
+    const retry = page.getByRole("button", { name: "Retry preview" });
+    await expect(retry).toBeVisible();
+    await expect(page.getByTestId("import-go")).toBeDisabled();
+    const error = page.getByRole("alert").filter({ hasText: "Store temporarily unavailable" });
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(theme => {
+        document.documentElement.classList.add("theme-switch");
+        document.documentElement.classList.toggle("dark", theme === "dark");
+      }, theme);
+      const ratios = await Promise.all([error, retry].map(label => label.evaluate(contrast)));
+      console.log(`${theme} preview error and retry contrast: ${ratios.map(r => r.toFixed(2)).join(", ")}`);
+      expect(Math.min(...ratios)).toBeGreaterThanOrEqual(7);
+    }
+    await shoot(page, "manual-session-preview-retry");
+    await page.unroute(preview);
+    await retry.focus();
+    await retry.press("Enter");
+    await expect(page.getByTestId("import-preview-owner").first()).toContainText("Selected");
+    await expect(page.getByRole("heading", { name: new RegExp(`Selected ${tag}`) })).toBeFocused();
+    await expect(retry).toBeHidden();
     expect(await sessions()).toHaveLength(0);
     await shoot(page, "manual-session-import");
     await page.getByTestId("import-go").click();

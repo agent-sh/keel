@@ -39,8 +39,9 @@ const message = (type: "user" | "assistant", content: unknown, stop?: string) =>
 const env = { ...process.env, CLAUDE_CODE_SESSION_ID: sid, CLAUDECODE: "1" };
 
 // The record of a live session: its process, and the start that tells it from a later process with the same number.
-const stat = readFileSync("/proc/self/stat", "utf8");
-writeFileSync(record, JSON.stringify({ pid: process.pid, sessionId: sid, cwd, startedAt: Date.now(), procStart: stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19], version: "2.1.300", kind: "interactive", entrypoint: "cli" }));
+const stat = process.platform === "linux" ? readFileSync("/proc/self/stat", "utf8") : undefined;
+const procStart = stat?.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+writeFileSync(record, JSON.stringify({ pid: process.pid, sessionId: sid, cwd, startedAt: Date.now(), procStart, version: "2.1.300", kind: "interactive", entrypoint: "cli" }));
 
 writeFileSync(file, "");
 message("user", "Start the benchmark in the background, then run the slow check and tell me how it went.");

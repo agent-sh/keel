@@ -71,23 +71,30 @@ function PreviewPane({ row, from, resume, intent, onIntent, onDone }: { row: Row
   const [p, setP] = useState<Preview | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  // Only the answer for the row shown now counts: a slower answer for the row
-  // picked before is dropped, and Import waits for this row's own preview.
-  // The same row from a fresher listing keeps its preview, and Import stays
-  // on, while it is read again: a click there is not lost to a blank pane.
-  const readFor = useRef("");
+  const [readError, setReadError] = useState("");
+  const [reading, setReading] = useState(true);
+  const [attempt, retry] = useState(0);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  // A fresh listing of this row keeps its preview during the read. Leaving the
+  // row unmounts the pane and cancels the outstanding request.
   useEffect(() => {
-    let live = true;
-    const key = JSON.stringify([from, row.harness, row.id, row.path]);
-    if (readFor.current !== key) {
-      readFor.current = key;
-      setP(null);
-      setErr("");
-    }
+    const read = new AbortController();
+    setReading(true);
     const u = new URLSearchParams(Object.entries(from ? { harness: row.harness, id: row.id } : ident(row)) as [string, string][]);
-    api<Preview>(`${paths(from).preview}?${u}`).then((r) => { if (live) setP(r); }, (e) => { if (live) setErr(e.message); });
-    return () => { live = false; };
-  }, [row, from]); // the row picked again (a fresh listing's) is read again: copies made since show
+    api<Preview>(`${paths(from).preview}?${u}`, { signal: read.signal }).then(r => {
+      if (read.signal.aborted) return;
+      setP(r);
+      if (retryButton.current && retryButton.current === document.activeElement) heading.current?.focus();
+      setReadError("");
+      setReading(false);
+    }, e => {
+      if (read.signal.aborted) return;
+      setReadError(e.message);
+      setReading(false);
+    });
+    return () => read.abort();
+  }, [row, from, attempt]);
   const shown = p && p.session.id === row.id && (from || row.harness === "keel" || p.session.path === row.path) ? p : null;
   // A copy opens by its own id, the one the preview on screen names (a copy
   // made after it was read does not take its place); the original is not read.
@@ -110,7 +117,7 @@ function PreviewPane({ row, from, resume, intent, onIntent, onDone }: { row: Row
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="import-preview">
       <div className="border-b border-line px-5 py-4">
-        <div className="text-base font-semibold leading-snug">{row.title}</div>
+        <h3 ref={heading} tabIndex={-1} className="text-base font-semibold leading-snug">{row.title || shown?.session.title || row.id}</h3>
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-faint">
           <span className="inline-flex items-center gap-1"><FolderOpen className="size-3.5" />{home(row.cwd) || "no folder"}{shown && !shown.session.cwd_exists && row.cwd ? " (gone: the copy keeps it until you move the session)" : ""}</span>
           {row.model && <span className="font-mono">{row.model}</span>}
@@ -119,8 +126,13 @@ function PreviewPane({ row, from, resume, intent, onIntent, onDone }: { row: Row
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         {err && <p className="mb-3 rounded-md bg-danger-soft px-3 py-2 text-caption text-danger" data-testid="import-error">{err}</p>}
+        {readError && <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md bg-danger-soft px-3 py-2">
+          <p role="alert" className="min-w-0 break-words text-caption text-fg">{readError}</p>
+          <button ref={retryButton} type="button" aria-disabled={reading} aria-busy={reading || undefined}
+            className="k-btn shrink-0" onClick={() => { if (!reading) retry(n => n + 1); }}>{reading ? "Reading preview…" : "Retry preview"}</button>
+        </div>}
         {resume && <ResumeCard target={{ machine: from, harness: row.harness, id: row.id }} tool={TOOL[row.harness] ?? row.harness} machineName={resume.machineName} intent={intent} onIntent={onIntent} onDone={onDone} />}
-        {!shown && !err && <p className="text-ui text-faint">Reading the session</p>}
+        {!shown && !readError && <p className="text-ui text-faint">Reading the session</p>}
         {shown && (() => { const p = shown; return (
           <>
             <div className="flex gap-6" data-testid="import-counts">
@@ -306,7 +318,6 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
   const [inside, setInside] = useState<{ q: string; running: boolean; not: Harness[] }>({ q: "", running: false, not: [] });
   const insideShown = useRef(-1); // the listing (seq) whose search inside is on show: a quick answer for it comes too late
   const shownInside = useRef(false); // the list on show came from a search inside (its next pages are read the same way)
-  const picking = useRef<Row | null>(null); // the session to pick once the harness it was sent for is on show
   const [next, setNext] = useState<string | undefined>();
   const [building, setBuilding] = useState(false);
   const seq = useRef(0);
@@ -370,6 +381,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
   const reviewButton = useRef<HTMLButtonElement>(null);
   const [fails, setFails] = useState<Fail[]>([]);
   useLayoutEffect(() => {
+    if (!open) { setSel(null); setIntent(null); }
     setConfirm(null);
     setCollecting(false);
     setReviewNote("");
@@ -485,6 +497,17 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
     const deep = q.trim().length >= 3 && !from ? setTimeout(() => load(undefined, false, 60, true), 450) : undefined;
     return () => { clearTimeout(t); clearTimeout(deep); };
   }, [open, load, q, revision]);
+  const chooseSource = (nextHarness: Harness, machine: string, row: Row | null = null) => {
+    if (nextHarness !== harness || machine !== from) {
+      setRows(null);
+      setFails([]);
+      setBulk("");
+    }
+    setHarness(nextHarness);
+    setFrom(machine);
+    setSel(row);
+    setIntent(null);
+  };
   // Sent here for one session (the palette's search): its harness, the query that found it, and the session picked.
   useEffect(() => {
     if (!open || !openAt) return;
@@ -492,10 +515,8 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
     openAt = null;
     const row = { harness: at.harness, id: at.id, path: at.path, title: "", ...(at.machine ? { machine: at.machine } : {}) } as Row;
     setQ(at.q);
-    // (A change of harness or machine drops the pick: it is made once that change is on show.)
     // A machine's session is picked under that machine's part (`machine`), which the sheet shows with this one's.
-    if (at.harness === harness && !from) setSel(row);
-    else { picking.current = row; setFrom(""); setHarness(at.harness); }
+    chooseSource(at.harness, "", row);
   }, [open]);
   // The first listing of a large store goes on in the background: look again until it is whole.
   useEffect(() => {
@@ -503,7 +524,6 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
     const t = setTimeout(() => load(), 1500);
     return () => clearTimeout(t);
   }, [open, building, load]);
-  useEffect(() => { setSel(picking.current); picking.current = null; setRows(null); setFails([]); setBulk(""); setIntent(null); }, [harness, from]);
   // What runs the shown conversations there is looked at again every few
   // seconds while the sheet is open: a harness starts, works and ends meanwhile.
   const watched = fromSsh && !!rows?.length;
@@ -542,7 +562,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
               wrap={narrow}
               label="Where to import from"
               value={harness}
-              onChange={setHarness}
+              onChange={h => chooseSource(h, from)}
               options={(harnesses.length ? harnesses : [{ harness: "claude", label: "Claude Code" }, { harness: "codex", label: "Codex" }, { harness: "keel", label: "Keel (Rust)" }] as HarnessState[])
                 // A harness with no store on this machine is not a tab (with every harness Keel reads they would not fit); the one on show stays.
                 .filter((h) => h.installed !== false || h.total > 0 || h.harness === harness)
@@ -561,7 +581,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
             {linked.length > 0 && (
               <label className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-caption text-faint max-md:order-6 max-md:ml-auto">
                 <span className="max-md:sr-only">On</span>
-                <Select data-testid="import-from" value={from} onChange={(e) => setFrom(e.target.value)} className="k-field-sm">
+                <Select data-testid="import-from" value={from} onChange={(e) => chooseSource(harness, e.target.value)} className="k-field-sm">
                   <option value="">all machines</option>
                   {linked.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
                 </Select>
@@ -669,7 +689,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 {/* A phone shows the list or the session picked, one at a time: Back is the way to the list. */}
                 {narrow && <button type="button" data-testid="import-back" onClick={() => { setSel(null); setIntent(null); }} className="k-import-back"><ChevronLeft className="size-4" />Sessions</button>}
-                <PreviewPane row={sel} from={at} resume={ssh ? { machineName: ssh.name } : undefined} intent={intent} onIntent={setIntent} onDone={() => onOpenChange(false)} />
+                <PreviewPane key={JSON.stringify([at, sel.harness, sel.id, sel.path])} row={sel} from={at} resume={ssh ? { machineName: ssh.name } : undefined} intent={intent} onIntent={setIntent} onDone={() => onOpenChange(false)} />
               </div>
             ) : (
               <div className="flex-1 p-6 max-md:hidden">

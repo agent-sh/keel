@@ -52,7 +52,7 @@ async function stores(request: APIRequestContext) {
 test("the import sheet finds a session by what its replies say", async ({ page, request }) => {
   const { tag, done } = await stores(request);
   await page.goto("/");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill("Import sessions");
   await page.keyboard.press("Enter");
   const sheet = page.getByTestId("import-sheet");
@@ -74,7 +74,7 @@ test("search and commands finds other harnesses' sessions by what their replies 
   const { tag, done } = await stores(request);
   await page.goto("/");
   const sheet = page.getByTestId("import-sheet");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill(`zstd ${tag}`);
   const other = page.getByRole("option").filter({ hasText: "Pick a compression for the archive" });
   await expect(other).toHaveCount(1, { timeout: 15_000 });
@@ -90,7 +90,7 @@ test("search and commands finds other harnesses' sessions by what their replies 
   await page.keyboard.press("Escape");
 
   // Words said nowhere: nothing matches, and the palette says other harnesses' sessions were searched too.
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill(`nowhere${tag}`);
   await expect(page.getByTestId("palette-empty")).toHaveText(`Nothing matches "nowhere${tag}", here or in other harnesses' sessions.`, { timeout: 15_000 });
   await page.keyboard.press("Escape");
@@ -106,7 +106,7 @@ test("search and commands reads other harnesses' transcripts only when asked or 
     const inside: string[] = [];
     page.on("request", (r) => { if (r.url().includes("/api/import/sessions") && r.url().includes("inside=1")) inside.push(r.url()); });
     await page.goto("/");
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     await page.getByTestId("palette-input").fill(`zstd ${tag}`);
     await expect(page.getByRole("option").filter({ hasText: `zstd ${tag} notes` })).toHaveCount(1);
     const ask = page.getByRole("option").filter({ hasText: "Search other harnesses' sessions" });

@@ -30,7 +30,7 @@ function transcript(home: string, cwd: string, id: string, title: string) {
 }
 
 async function openSheet(page: Page) {
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill("Import sessions");
   await page.getByRole("option", { name: /^Import sessions/ }).first().click();
   const sheet = page.getByTestId("import-sheet");
@@ -59,14 +59,10 @@ test("import sheet: a machine's sessions under its separator, running ones first
   writeFileSync(join(proj, "fruit.txt"), "quince\n");
   await request.patch(`/api/fleet/machines/${m.id}`, { data: { workspace_root: root } });
   transcript(home, proj, sid(1), `Name the fruit ${tag}`);
-  const procs: number[] = [];
+  const harness = spawn("bun", [resolve("test/e2e/fixtures/harness-standin.ts"), "--home", home, "--cwd", proj, "--session", sid(2), "--hold", "600", "--job", "0", "--title", `Still running ${tag}`], { stdio: "ignore" });
+  const exited = new Promise<void>((resolve) => harness.once("close", () => resolve()));
   const made: string[] = [];
   try {
-    // A harness at work there: its transcript and the record of its live session.
-    const p = spawn("bun", [resolve("test/e2e/fixtures/harness-standin.ts"), "--home", home, "--cwd", proj, "--session", sid(2), "--hold", "600", "--job", "0", "--title", `Still running ${tag}`], { detached: true, stdio: "ignore" });
-    p.unref();
-    procs.push(p.pid!);
-
     await page.goto("/");
     const sheet = await openSheet(page);
     await page.getByTestId("import-search").fill(tag);
@@ -110,7 +106,8 @@ test("import sheet: a machine's sessions under its separator, running ones first
     expect(kept.sessions.some((x: any) => x.id === sid(1))).toBe(true);
     expect(kept.cached_ms).toBeGreaterThan(0);
   } finally {
-    for (const pid of procs) { try { process.kill(-pid, "SIGKILL"); } catch {} try { process.kill(pid, "SIGKILL"); } catch {} }
+    harness.kill("SIGTERM");
+    await exited;
     for (const id of made) await request.delete(`/api/sessions/${id}`);
     if (enabledHere) await request.delete(`/api/fleet/machines/${m.id}`);
     for (const n of [1, 2]) rmSync(join(home, ".claude", "projects", proj.replace(/[^A-Za-z0-9]/g, "-"), `${sid(n)}.jsonl`), { force: true });
