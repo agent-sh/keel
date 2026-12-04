@@ -781,6 +781,76 @@ test("a noisy Code Mode program delivers its return value within the session's o
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
+test("opening an inline Code Mode report shows the result after the progress", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "uses a scripted program with a distinct report after its progress");
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", title: "Station inspection" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`/s/${session.id}`);
+    for (const [turn, finish] of ["return report", "console.log(report)"].entries()) {
+      const code = [
+        'console.log("Calibrating readings. Waiting for the station sensors to settle.\\n".repeat(80));',
+        'const rows = Array.from({length: 32}, (_, i) => `Station ${i + 1} passed.`);',
+        'const report = "\\x1b[1mStation report\\x1b[0m\\n" + rows.join("\\n") + "\\nAll stations ready.";',
+        finish,
+      ].join("\n");
+      const composer = page.getByTestId("composer");
+      await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+      await composer.press("Enter");
+      await endsAre(page, turn + 1);
+      await page.reload();
+      await openProgram(page);
+      const row = page.locator('[data-tool="run_code"]').last(), output = row.getByTestId("code-output");
+      const header = output.getByText("Station report", { exact: true });
+      const headerOffset = () => header.evaluate(el => Math.round(el.getBoundingClientRect().top - el.closest("pre")!.getBoundingClientRect().top));
+      const height = await output.evaluate(el => el.clientHeight);
+      console.log(`Inline ${finish}: report begins ${await headerOffset()}px into a ${height}px viewport.`);
+      await expect.poll(headerOffset).toBeGreaterThanOrEqual(0);
+      await expect.poll(headerOffset).toBeLessThan(height / 2);
+      await expect(row.getByRole("link", { name: "Save program output" })).toHaveCount(0);
+      await expect(output).toContainText("Calibrating readings.");
+      const size = page.viewportSize()!;
+      await page.setViewportSize({ ...size, width: 480 });
+      await expect.poll(headerOffset).toBeGreaterThanOrEqual(0);
+      await expect.poll(headerOffset).toBeLessThan(height / 2);
+      await page.setViewportSize(size);
+      await output.scrollIntoViewIfNeeded();
+      await row.getByTestId("copy-output").focus();
+      await page.keyboard.press("Shift+Tab");
+      await expect(output).toBeFocused();
+      await expect.poll(() => output.evaluate(el => {
+        const style = getComputedStyle(el);
+        return el.matches(":focus-visible") && parseFloat(style.outlineOffset) <= -parseFloat(style.outlineWidth);
+      })).toBe(true);
+      if (!turn) await shoot(page, "inline-program-report");
+      await row.getByRole("button", { name: "Beginning of output" }).click();
+      await expect.poll(() => output.evaluate(el => el.scrollTop)).toBe(0);
+      await page.setViewportSize({ ...size, width: 480 });
+      await expect.poll(headerOffset).toBeGreaterThan(height);
+      await page.setViewportSize(size);
+      await row.getByRole("button", { name: "End of output" }).click();
+      await expect.poll(() => output.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThanOrEqual(1);
+      const result = row.getByRole("button", { name: "Start of program result" });
+      await result.focus();
+      await page.keyboard.press("Enter");
+      await expect(result).toHaveAttribute("aria-current", "location");
+      await expect.poll(headerOffset).toBeGreaterThanOrEqual(0);
+      await expect.poll(headerOffset).toBeLessThan(height / 2);
+    }
+    // A one-line verdict fits at End. Both ways of reaching it occupy the same place.
+    const code = 'console.log("Reading sensor.\\n".repeat(80)); return "All stations ready.";';
+    const composer = page.getByTestId("composer");
+    await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+    await composer.press("Enter");
+    await endsAre(page, 3);
+    await openProgram(page);
+    const row = page.locator('[data-tool="run_code"]').last();
+    await expect(row.getByRole("button", { name: "End of output" })).toHaveAttribute("aria-current", "location");
+    await expect(row.getByRole("button", { name: "Start of program result" })).toHaveCount(0);
+  } finally { await request.delete(base); }
+});
+
 test("a print-only Code Mode report keeps its final observations beyond the capture limit", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "inspects the next scripted model request");
   const workspace = mkdtempSync(info.outputPath() + "-printed-");

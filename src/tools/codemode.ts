@@ -499,6 +499,22 @@ function reportEnding(o: Outcome, ordinaryTail: number) {
   return lastPrint(o);
 }
 
+// A fitting report can still be several screens below its progress. Record where
+// it starts in the displayed text without repeating any of it in the transcript.
+function inlineReportLine(o: Outcome, text: string, sessionId: string) {
+  const ending = (o.returned || (!o.output.trim() && o.lastPrintLength ? lastPrint(o) : "")).trimEnd();
+  const raw = text.trimEnd();
+  if (!ending || raw === ending) return;
+  const visible = conceal(text, sessionId).trimEnd();
+  const suffix = visible === raw ? ending : conceal(ending, sessionId);
+  if (!visible.endsWith(suffix)) return;
+  const start = visible.length - suffix.length;
+  if (visible[start - 1] !== "\n") return;
+  let line = 1;
+  for (let at = visible.indexOf("\n"); at >= 0 && at < start; at = visible.indexOf("\n", at + 1)) line++;
+  return line;
+}
+
 // In the saved log the last console message can sit between two long streams.
 // Excerpt each channel from the concealed capture and put the console verdict in view.
 function mixedPreview(o: Outcome, text: string, cap: number, location: string, sessionId: string | null = null) {
@@ -549,7 +565,11 @@ async function completedOutput(o: Outcome, ctx: ToolContext): Promise<ToolOutput
   const cap = Math.max(ctx.inline?.cap ?? OUTPUT_CAP, Math.min(error?.length ?? 0, OUTPUT_CAP));
   const text = contextOutput(o, cap);
   const result = error ? fail : ok;
-  if (text.length <= cap) return error ? { ...fail(text), shown: { error_at_end: true } } : ok(text);
+  if (text.length <= cap) {
+    if (error) return { ...fail(text), shown: { error_at_end: true } };
+    const line = inlineReportLine(o, text, ctx.sessionId);
+    return line ? { ...ok(text), shown: { result_line: line } } : ok(text);
+  }
   const saved = await saveSpill(text, ctx.spillDir, RUN_CODE);
   const mixed = mixedPreview(o, saved.text, cap, `Full output saved to: ${saved.path}`);
   if (mixed) return { ...ok(withCaptureGap(o, mixed)), shown: { return_at_end: true } };

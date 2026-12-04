@@ -433,6 +433,28 @@ import WebKit
         _ = try await session.evaluateJavaScript("document.querySelector('[data-testid=find-close]').click()")
     }
     _ = try await session.callAsyncJavaScript("""
+      const code = `const nl = String.fromCharCode(10), esc = String.fromCharCode(27);
+        console.log(Array(80).fill("Collecting readings.").join(nl));
+        return esc + "[1mSensor report" + esc + "[0m" + nl + Array(32).fill("Sensor ready.").join(nl);`;
+      const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code', input:{code}}])})});
+      if (!response.ok) throw Error(await response.text());
+      """, arguments: ["id": id], in: nil, contentWorld: .page)
+    try await wait("the inline report heading in the native output pane") {
+        try await session.evaluateJavaScript("""
+          (() => {
+            document.querySelectorAll('[data-testid=work-fold][aria-expanded=false]').forEach(el => el.click());
+            const program = Array.from(document.querySelectorAll('[data-tool=run_code]')).at(-1);
+            program?.querySelector(':scope > button[aria-expanded=false]')?.click();
+            const pre = program?.querySelector('[data-testid=code-output]');
+            const header = pre?.querySelector('.k-ansi');
+            if (header?.textContent !== 'Sensor report') return false;
+            const top = header.getBoundingClientRect().top - pre.getBoundingClientRect().top;
+            return top >= 0 && top < pre.clientHeight / 2 && !!program.querySelector('[aria-label="Start of program result"][aria-current="location"]');
+          })()
+          """) as? Bool == true
+    }
+    _ = try await session.callAsyncJavaScript("""
       const code = `try { return await tools.mcp_call({tool:"board__board",arguments:{team:"blue"}},{result:"structured",pointer:"/venue"}); }
         catch (error) { return error.message; }`;
       const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},

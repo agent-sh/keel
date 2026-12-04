@@ -64,7 +64,7 @@ function StructuredResponse({ row, sessionId, parent }: { row: Row; sessionId: s
 export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Props) {
   const code = String((use.input as any)?.code ?? "");
   const out = resultText(result);
-  const shown = (result as (ToolResultBlock & { shown?: { background_job?: string; return_at_end?: boolean; error_at_end?: boolean } }) | undefined)?.shown;
+  const shown = (result as (ToolResultBlock & { shown?: { background_job?: string; result_line?: number; return_at_end?: boolean; error_at_end?: boolean } }) | undefined)?.shown;
   // Previous transcripts identify their background job in the timeout notice.
   const job = shown?.background_job ?? /^The program did not finish within its \d+s timeout and went on in the background with ID: (b[a-z0-9]+) \(pid \d+\)\./.exec(out)?.[1];
   const jobState = useCodeJob(sessionId, use.id, job);
@@ -160,7 +160,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
         {out && (
           <div className="m-2.5 flex flex-col gap-1.5">
             <div className="text-micro text-faint">{job ? "Returned to the model at timeout" : "Returned to the model"}</div>
-            <ToolOutputText text={out} failed={result?.is_error} programReport startAtEnd={shown?.error_at_end ?? shown?.return_at_end} testid="code-output" />
+            <ToolOutputText text={out} failed={result?.is_error} programReport startLine={shown?.result_line} startAtEnd={shown?.error_at_end ?? shown?.return_at_end} testid="code-output" />
             <SavedOutput sessionId={sessionId} tool={use.name} text={out} />
           </div>
         )}
