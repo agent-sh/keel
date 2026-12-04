@@ -25,7 +25,7 @@ import {
   type Held, type Only, type Receipt, type TimelineKind, type TimelineNow, type TimelineRow,
 } from "../lib/timeline.ts";
 import { savePref, setUI } from "../lib/ui.ts";
-import { clock, cn, fmtCost, fmtSize, fmtTokens, when } from "../lib/utils.ts";
+import { clock, clockFormatter, cn, fmtCost, fmtSize, fmtTokens, when } from "../lib/utils.ts";
 import { Seg } from "./Seg.tsx";
 import { ApprovalGrant } from "./ApprovalGrant.tsx";
 
@@ -55,12 +55,12 @@ const ink = (tone: TimelineRow["tone"], plain: string) => (tone === "failed" ? "
 // A row in the same minute as the one above shows its time with its seconds, whole ("09:36:37"), never ":37" alone.
 // The time column is as wide as that form (3.5rem): the rail and the detail's indent follow it.
 const DAY = 86_400_000;
-function day(ts: number, now: number): string {
-  const start = (t: number) => new Date(t).setHours(0, 0, 0, 0);
-  const back = Math.round((start(now) - start(ts)) / DAY);
+const dayStart = (ts: number) => new Date(ts).setHours(0, 0, 0, 0);
+function dayLabel(start: number, today: number): string {
+  const back = Math.round((today - start) / DAY);
   if (back === 0) return "Today";
   if (back === 1) return "Yesterday";
-  return new Date(ts).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", ...(back > 300 ? { year: "numeric" } : {}) });
+  return new Date(start).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", ...(back > 300 ? { year: "numeric" } : {}) });
 }
 // The turn a row sits in: a turn's own row, and what happened inside one.
 const turnOf = (r: TimelineRow | undefined) => r?.turn_event;
@@ -328,6 +328,9 @@ function Panel({ session }: { session: Session }) {
   };
 
   const today = Date.now();
+  const todayStart = dayStart(today);
+  const minute = clockFormatter();
+  const second = clockFormatter({ seconds: true });
   // The bound a filtered read stops at: nothing found is "none so far", not "none".
   const bounded = !!list?.next && !!list.scanned;
   return (
@@ -351,7 +354,8 @@ function Panel({ session }: { session: Session }) {
         <div ref={rowsEl} role="list" aria-label="What happened, newest first" onKeyDown={keys} data-testid="timeline-rows">
           {rows.map((r, i) => {
             const above = rows[i - 1], below = rows[i + 1];
-            const label = !above || day(above.ts, today) !== day(r.ts, today) ? day(r.ts, today) : null;
+            const start = dayStart(r.ts);
+            const label = !above || start !== dayStart(above.ts) ? dayLabel(start, todayStart) : null;
             const t = turnOf(r);
             const up = !!t && turnOf(above) === t;
             const down = !!t && r.kind !== "turn" && turnOf(below) === t;
@@ -360,8 +364,8 @@ function Panel({ session }: { session: Session }) {
             const aside = r.turn?.branch === "other";
             // Every row has its time to the second, in one format: a burst keeps its order and no row reads as a different kind of time.
             // A row in the same minute as the one above it is quieter, so the eye finds where a minute begins.
-            const sameMinute = !!above && !label && clock(above.ts) === clock(r.ts);
-            const stamp = clock(r.ts, { seconds: true });
+            const sameMinute = !!above && !label && minute.format(above.ts) === minute.format(r.ts);
+            const stamp = second.format(r.ts);
             return (
               <Fragment key={r.id}>
                 {label && (
@@ -388,11 +392,11 @@ function Panel({ session }: { session: Session }) {
                     <span className={cn("grid h-5 place-items-center", aside && "opacity-50")} aria-hidden><Mark row={r} /></span>
                     {/* A turn the owner started reads as their prompt's first words; what it took is the line under it. */}
                     {r.about ? (
-                      <span className={cn("min-w-0", aside && "opacity-60")}>
-                        <span className="block truncate text-ui leading-5 text-fg" data-testid="timeline-about">{r.about}</span>
+                      <span className="min-w-0">
+                        <span className={cn("block truncate text-ui leading-5", aside ? "text-muted" : "text-fg")} data-testid="timeline-about">{r.about}</span>
                         <span className={cn("block text-caption leading-5", ink(r.tone === "live" ? "plain" : r.tone, "text-muted"))}><Sentence row={r} /></span>
                       </span>
-                    ) : <span className={cn("text-ui leading-5", ink(r.tone === "live" ? "plain" : r.tone, turn ? "text-fg" : "text-muted"), aside && "text-faint")}><Sentence row={r} /></span>}
+                    ) : <span className={cn("text-ui leading-5", ink(r.tone === "live" ? "plain" : r.tone, aside ? "text-faint" : turn ? "text-fg" : "text-muted"))}><Sentence row={r} /></span>}
                     <span className="pt-px k-face-figure text-micro leading-5 text-muted">{turn ? (r.open ? <Since ts={r.ts} /> : r.ms ? dur(r.ms) : "") : ""}</span>
                   </button>
                   {isOpen && <Detail row={r} sessionId={id} />}

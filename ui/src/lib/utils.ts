@@ -48,11 +48,14 @@ export function timeBucket(ts: number, now = Date.now()): number {
 const WHEN = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 export const when = (ts: number) => (Number.isFinite(ts) ? WHEN.format(ts) : String(new Date(ts)));
 // A time of day (09:30), with its seconds, its weekday or its date when asked, in a zone other than the browser's when named.
-export const clock = (ts: number, o: { seconds?: boolean; weekday?: boolean; date?: boolean; zone?: string } = {}) =>
-  new Date(ts).toLocaleString(undefined, {
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-    ...(o.seconds ? { second: "2-digit" } : {}), ...(o.weekday ? { weekday: "short" } : {}), ...(o.date ? { month: "short", day: "numeric" } : {}), ...(o.zone ? { timeZone: o.zone } : {}),
-  });
+type ClockOptions = { seconds?: boolean; weekday?: boolean; date?: boolean; zone?: string };
+const clockOptions = (o: ClockOptions): Intl.DateTimeFormatOptions => ({
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  ...(o.seconds ? { second: "2-digit" } : {}), ...(o.weekday ? { weekday: "short" } : {}), ...(o.date ? { month: "short", day: "numeric" } : {}), ...(o.zone ? { timeZone: o.zone } : {}),
+});
+export const clock = (ts: number, o: ClockOptions = {}) => new Date(ts).toLocaleString(undefined, clockOptions(o));
+// A list can share its formatter for a render and pick up the current local zone on the next render.
+export const clockFormatter = (o: ClockOptions = {}) => new Intl.DateTimeFormat(undefined, clockOptions(o));
 // A session's cost as its header shows it, digit for digit: wherever the figure is said again it is this.
 export const fmtSessionCost = (usd: number) => `$${usd.toFixed(usd < 1 ? 4 : 2)}`;
 export function fmtCost(usd?: number): string {

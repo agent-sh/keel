@@ -518,6 +518,36 @@ test("every text reads in both themes, an earlier turn's stats and a diff's line
   }
   await page.evaluate(() => document.documentElement.classList.remove("theme-switch"));
   await shoot(page, "contrast-every-text");
+
+  // Revisiting a branch leaves the previous prompt and its outcome available in the timeline.
+  const base = `/api/sessions/${session.id}`;
+  const { events } = await (await request.get(base)).json();
+  const previous = events.find((e: any) => e.kind === "user" && e.data.text === "And say it is done.");
+  await request.post(`${base}/head`, { data: { head_event_id: previous.parent, leaf: false } });
+  await request.post(`${base}/messages`, { data: { text: "List the files that changed." } });
+  await openPanel(page, "timeline");
+  const row = page.locator('[data-testid="timeline-row"][data-branch="other"]').filter({ hasText: "And say it is done." });
+  const prompt = row.getByTestId("timeline-about");
+  const outcome = row.getByText(/on a branch not shown/);
+  await expect(prompt).toBeVisible();
+  await expect(outcome).toBeVisible();
+  const stamps = page.getByTestId("timeline-row").locator("time");
+  expect(await stamps.evaluateAll(times => times.every(el => {
+    const date = new Date(el.getAttribute("datetime")!);
+    return el.textContent === date.toLocaleString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+  }))).toBe(true);
+  const readings: number[] = [];
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(theme => {
+      document.documentElement.classList.add("theme-switch");
+      document.documentElement.classList.toggle("dark", theme === "dark");
+    }, theme);
+    const ratios = await Promise.all([prompt, outcome].map(el => el.evaluate(contrast)));
+    console.log(`${theme} other branch prompt and outcome: ${ratios.map(r => r.toFixed(2)).join(", ")}`);
+    readings.push(...ratios);
+  }
+  expect(Math.min(...readings)).toBeGreaterThanOrEqual(7);
+  await shoot(page, "contrast-timeline-branch");
 });
 
 // The light theme has contrast of surface: steel frames the work (the rail),
