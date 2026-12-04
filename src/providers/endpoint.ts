@@ -47,6 +47,13 @@ const metaCache = new Map<string, { at: number; ids: string; meta: Map<string, M
 const thinks = new Map<string, boolean>();
 const META_TTL = 10 * 60_000;
 
+// Associate a 401 with the actual signed request, including any configured headers.
+// The registry keeps only the fingerprint, never a key or header value.
+const refusedListings = new WeakMap<ProviderError, string>();
+export const refusedListing = (e: unknown) => e instanceof ProviderError ? refusedListings.get(e) : undefined;
+const listingFingerprint = (url: string, headers: Record<string, string>) =>
+  fingerprint(url, ...Object.keys(headers).sort().flatMap((name) => [name, headers[name]]));
+
 export class EndpointProvider implements Provider {
   readonly id: string;
   readonly label: string;
@@ -175,9 +182,18 @@ export class EndpointProvider implements Provider {
   private async listingPage(url: string, auth: { headers: Record<string, string>; secrets: string[] }, until?: number, signal?: AbortSignal) {
     try { return await getJson(this.label, url, auth.headers, auth.secrets, until, undefined, signal); }
     catch (e) {
+      if (e instanceof ProviderError && e.kind === "auth" && e.status === 401) {
+        refusedListings.set(e, listingFingerprint(this.listUrl, auth.headers));
+      }
       if (e instanceof ProviderError && e.kind === "auth") this.forgetCredentials();
       throw e;
     }
+  }
+
+  async stillRefused(stamp: string): Promise<boolean> {
+    this.forgetCredentials();
+    try { return listingFingerprint(this.listUrl, (await this.auth()).headers) === stamp; }
+    catch { return false; } // A missing key or header is reported by the normal listing path.
   }
 
   // The listing's rows, every page of it, from its first page. Anthropic-style

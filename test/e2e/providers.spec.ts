@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./isolate.ts";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FAKE_KEY, startFake } from "./fixtures/fake-endpoint.ts";
 import { ownDaemon } from "./peer.ts";
@@ -214,6 +214,68 @@ key_cred = "unused-fallback"
       await expect(page.getByTestId("providers-panel")).toContainText("Provider “refused” is no longer configured.");
     } finally { daemon.proc.kill("SIGTERM"); await exited(daemon.proc); }
   } finally { target.server.close(); other.server.close(); }
+});
+
+test("background discovery respects a listing 401 until the key changes or the retry interval ends", async ({ page, request }, info) => {
+  const root = info.outputPath("background-listing");
+  const config = join(root, "config", "endpoints");
+  mkdirSync(config, { recursive: true });
+  const value = join(root, "fixture-key");
+  const helper = join(root, "read-fixture-key");
+  writeFileSync(value, "fixture-refused");
+  writeFileSync(helper, '#!/bin/sh\n[ "$1" = "background-listing" ] && cat "$KEEL_TEST_KEY_FILE"\n', { mode: 0o755 });
+  let attempts = 0;
+  const target = await startFake(async (path) => { if (path === "/v1/models") attempts++; });
+  const env = { KEEL_CRED_GET: helper, KEEL_TEST_KEY_FILE: value };
+  writeFileSync(join(config, "lab.toml"), `label = "Lab"\nbase_url = "${target.url}/v1"\nkey_cred = "background-listing"\n`);
+  let daemon: Awaited<ReturnType<typeof ownDaemon>> | undefined;
+  const stop = async () => {
+    if (daemon) { daemon.proc.kill("SIGTERM"); await exited(daemon.proc); daemon = undefined; }
+  };
+  const saved = () => JSON.parse(readFileSync(join(root, "model-listings.json"), "utf8"));
+  // The full discovery pass persists every listing together. The scripted sibling's new
+  // timestamp witnesses completion even when the refused endpoint receives no request.
+  const start = async (previous: number) => {
+    daemon = await ownDaemon(root, 0, env);
+    await expect.poll(() => {
+      try { return saved().scripted?.fetched ?? 0; } catch { return 0; }
+    }).toBeGreaterThan(previous);
+    return daemon.url;
+  };
+  try {
+    await start(0);
+    expect(attempts).toBe(1);
+    expect(JSON.stringify(saved())).not.toContain("fixture-refused");
+    await stop();
+    let url = await start(saved().scripted.fetched);
+    expect(attempts).toBe(1);
+    await page.goto(`${url}/settings/providers`);
+    const row = page.locator('[data-provider="lab"][data-testid="provider-row"]');
+    await expect(row.getByTestId("provider-problem")).toContainText("HTTP 401");
+    await shoot(page, "providers-background-refused");
+    await row.getByRole("button", { name: "Retry Lab listing" }).click();
+    await expect(row.getByRole("status")).toHaveText("Listing still unavailable.");
+    expect(attempts).toBe(2);
+    expect((await request.get(`${url}/api/models?refresh`)).ok()).toBe(true);
+    expect(attempts).toBe(3);
+    await stop();
+    const file = join(root, "provider-problems.json");
+    const problems = JSON.parse(readFileSync(file, "utf8"));
+    problems.lab.until = Date.now() - 1;
+    writeFileSync(file, JSON.stringify(problems));
+    await start(saved().scripted.fetched);
+    expect(attempts).toBe(4);
+    await stop();
+    writeFileSync(value, FAKE_KEY);
+    url = await start(saved().scripted.fetched);
+    expect(attempts).toBe(5);
+    await page.goto(`${url}/settings/providers`);
+    await expect(row.getByTestId("provider-models-toggle")).toHaveText("2 models");
+    await expect(row.getByTestId("provider-problem")).toHaveCount(0);
+    const errors = (await (await request.get(`${url}/api/errors`)).json()).errors;
+    expect(errors.find((e: any) => e.context?.provider === "lab")?.recovered_ts).toBeGreaterThan(0);
+    await shoot(page, "providers-background-recovered");
+  } finally { await stop(); target.server.close(); }
 });
 
 test("edits made during a provider save survive its listing result", async ({ page, request }, info) => {

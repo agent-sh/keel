@@ -11,7 +11,7 @@ import { CodexProvider } from "./codex.ts";
 import { endpoints } from "./config.ts";
 import { familyOf } from "./family.ts";
 import { dismiss, freshModels, noteListing, type Seen } from "./first-seen.ts";
-import { EndpointProvider } from "./endpoint.ts";
+import { EndpointProvider, refusedListing } from "./endpoint.ts";
 import { MISSING_RECHECK_MS } from "./creds.ts";
 import { GeminiProvider, OpenAIProvider } from "./keyed.ts";
 import { Outages } from "./outage.ts";
@@ -82,6 +82,7 @@ export class Providers {
   readonly plugins: Plugins;
   private builtins: Provider[];
   private listings = new Map<string, Listing>();
+  private refusedListings = new Map<string, string>();
   // The day each provider first listed each model (first-seen.ts): what tells a new model from the old ones.
   private firstSeen = new Map<string, Seen>();
   private refreshedAt = 0;
@@ -90,6 +91,7 @@ export class Providers {
   private started = new Map<string, number>();
   private applied = new Map<string, number>();
   private pending: Promise<void> | null = null;
+  private forced: Promise<void> | null = null;
   private refreshing = new Map<string, { identity?: string; done: Promise<ListingResult> }>();
   private fixed: Provider[] | null;
   readonly limits = new Limits();
@@ -284,7 +286,10 @@ export class Providers {
     try {
       if (!existsSync(this.savedFile)) return;
       const d = JSON.parse(readFileSync(this.savedFile, "utf8"));
-      for (const [id, l] of Object.entries<any>(d)) this.listings.set(id, { state: l.error && !l.models?.length ? "failed" : "saved", fetched: l.fetched, error: l.error, models: l.models ?? [], identity: l.identity });
+      for (const [id, l] of Object.entries<any>(d)) {
+        if (typeof l.refused === "string") this.refusedListings.set(id, l.refused);
+        this.listings.set(id, { state: l.error && (l.refused || !l.models?.length) ? "failed" : "saved", fetched: l.fetched, error: l.error, models: l.models ?? [], identity: l.identity });
+      }
     } catch (e) {
       this.capture(e, { at: "reading model-listings.json" });
     }
@@ -345,8 +350,8 @@ export class Providers {
   }
 
   private persist() {
-    const out: Record<string, { fetched?: number; error?: string; models: ListedModel[]; identity?: string }> = {};
-    for (const [id, l] of this.listings) if (l.models.length || l.error) out[id] = { fetched: l.fetched, error: l.error, models: l.models, identity: l.identity };
+    const out: Record<string, Omit<Listing, "state"> & { refused?: string }> = {};
+    for (const [id, l] of this.listings) if (l.models.length || l.error) out[id] = { fetched: l.fetched, error: l.error, models: l.models, identity: l.identity, refused: this.refusedListings.get(id) };
     const tmp = `${this.savedFile}.tmp`;
     writeFileSync(tmp, JSON.stringify(out));
     renameSync(tmp, this.savedFile);
@@ -386,7 +391,7 @@ export class Providers {
   }
 
   // Asks every available provider (or the one named) for its listing again.
-  async refresh(only?: string): Promise<void> {
+  async refresh(only?: string, background = false): Promise<void> {
     // The keys first, beside the catalog (a fetch that may take seconds): which
     // providers are set up does not wait for it.
     if (only) void this.get(only)?.look?.();
@@ -395,7 +400,7 @@ export class Providers {
     if (!only && !this.fixed) this.plugins.load();
     if (!this.fixed) await this.plugins.settled();
     const asked = this.all().filter((p) => !only || p.id === only);
-    await Promise.all(asked.map((p) => this.refreshProvider(p)));
+    await Promise.all(asked.map((p) => this.refreshProvider(p, background)));
     if (!only) this.refreshedAt = Date.now();
     try { this.persist(); } catch (e) { this.capture(e, { at: "saving model-listings.json" }); }
   }
@@ -403,13 +408,18 @@ export class Providers {
   // A scoped refresh joins the same provider's work in a full refresh, not
   // the whole batch. After an account or endpoint changes, its old answer
   // still has to race by generation, not serve the new identity.
-  private async refreshProvider(p: Provider): Promise<void> {
+  private async refreshProvider(p: Provider, background: boolean): Promise<void> {
     // Its first look has ended (it began above).
     if (p.look) await p.look();
     // A key found missing before is looked for again: one saved since makes its
     // provider available. Not one found missing a moment ago (by the look above).
     await p.recheck?.(JUST_LOOKED_MS);
     if (!p.available()) return;
+    const stamp = background && this.refusedListings.get(p.id);
+    if (stamp && p instanceof EndpointProvider && p.cfg.listing !== false && this.listing(p.id).error) {
+      const problem = this.problem(p.id);
+      if (problem?.source === "listing" && problem.kind === "auth" && untilOf(problem) > Date.now() && await p.stillRefused(stamp)) return;
+    }
     await this.listOnce(p);
   }
 
@@ -437,6 +447,7 @@ export class Providers {
       const models = p instanceof EndpointProvider && p.cfg.listing === false ? this.sectionModels(p) : await p.list();
       if ((this.applied.get(p.id) ?? 0) > seq) return { ok: true };
       this.applied.set(p.id, seq);
+      this.refusedListings.delete(p.id);
       this.listings.set(p.id, { state: "ok", fetched: Date.now(), models, identity });
       // An empty answer says nothing about which models exist.
       if (models.length) {
@@ -456,6 +467,9 @@ export class Providers {
       // A newer answer already landed: this older failure says nothing about it.
       if ((this.applied.get(p.id) ?? 0) > seq) return { ok: false, error: e };
       this.applied.set(p.id, seq);
+      const refused = refusedListing(e);
+      if (refused) this.refusedListings.set(p.id, refused);
+      else this.refusedListings.delete(p.id);
       if (e instanceof NoKey) {
         // The first read of its key found none: the provider is not set up
         // (available() says so from here on). Nothing failed, nothing was
@@ -588,11 +602,14 @@ export class Providers {
     await this.catalog.ready();
     // A command's own daemon reads the stored listings; resolve() still asks one provider for a model they lack.
     if (!force && runMode.client && [...this.listings.values()].some((l) => l.models.length)) return this.current();
-    if (force || Date.now() - this.refreshedAt > LISTING_MAX_AGE) {
-      this.pending ??= this.refresh().finally(() => (this.pending = null));
+    if (force) {
+      // An explicit refresh can retry a 401 even while a background pass is skipping it.
+      await (this.forced ??= this.refresh().finally(() => (this.forced = null)));
+    } else if (Date.now() - this.refreshedAt > LISTING_MAX_AGE) {
+      const pending = this.forced ?? (this.pending ??= this.refresh(undefined, true).finally(() => (this.pending = null)));
       // A read waits only when no saved list can answer meanwhile (a first
       // start); else it answers from the last lists, marked saved.
-      if (force || (!this.refreshedAt && !this.all().some((p) => p.available() && this.listing(p.id).models.length))) await this.pending;
+      if (!this.refreshedAt && !this.all().some((p) => p.available() && this.listing(p.id).models.length)) await pending;
     }
     return this.current();
   }
