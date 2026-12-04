@@ -1135,6 +1135,55 @@ test("Find reveals and highlights a match in a folded Code Mode result", async (
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
+test("Find opens the matching Code Mode result only in the session being searched", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses two scripted sessions with the same tool call id");
+  const workspace = mkdtempSync(info.outputPath() + "-beside-");
+  const sessions: string[] = [];
+  try {
+    for (const station of ["North", "South"]) {
+      const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", title: `${station} station readings`, workspace } })).json();
+      sessions.push(session.id);
+      const base = `/api/sessions/${session.id}`;
+      expect((await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } })).ok()).toBe(true);
+      const code = `return "Sample verified.\\n".repeat(80) + ["${station}", "reading"].join("-");`;
+      expect((await request.post(`${base}/messages`, { data: { text: `script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}` } })).ok()).toBe(true);
+      await expect.poll(async () => (await (await request.get(base)).json()).events.some((e: { kind: string }) => e.kind === "turn_end")).toBe(true);
+    }
+    const [north, south] = sessions;
+    await page.addInitScript(() => localStorage.removeItem("keel.focus"));
+    await page.goto(`/s/${north}`);
+    const row = page.locator(`[data-testid="session-row"][data-session="${south}"]`);
+    await row.hover();
+    await row.getByTestId("row-beside").click();
+    const northPane = page.locator(`[data-slot][data-station="${north}"]`);
+    const southPane = page.locator(`[data-slot][data-station="${south}"]`);
+    const northCall = northPane.locator('[data-tool="run_code"]');
+    const southCall = southPane.locator('[data-tool="run_code"]');
+    const northToggle = northCall.getByRole("button").first();
+    const southToggle = southCall.getByRole("button").first();
+    await expect(northToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(southToggle).toHaveAttribute("aria-expanded", "false");
+    const callId = await northCall.getAttribute("data-call");
+    expect(callId).toBeTruthy();
+    await expect(southCall).toHaveAttribute("data-call", callId!);
+    await southPane.getByTestId("composer").focus();
+    await page.keyboard.press("ControlOrMeta+f");
+    const find = southPane.getByTestId("find-input");
+    await find.fill("South-reading");
+    await expect(southPane.getByTestId("find-count")).toHaveText("1 of 1");
+    await expect(southToggle).toHaveAttribute("aria-expanded", "true");
+    await expect.poll(() => southCall.getByTestId("code-output").evaluate(el =>
+      [...(CSS.highlights.get("keel-find-now") ?? [])].some(range => el.contains(range.startContainer) && range.toString() === "South-reading")
+    )).toBe(true);
+    await expect(northToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(find).toBeFocused();
+    await shoot(page, "find-code-mode-beside");
+  } finally {
+    for (const id of sessions) await request.delete(`/api/sessions/${id}`);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("Grok searches the session catalog inside Code Mode and calls its result", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses the scripted Grok profile and a local MCP server");
   const workspace = mkdtempSync(info.outputPath() + "-search-");

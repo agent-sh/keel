@@ -242,7 +242,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
   const change = useMemo(() => (kind === "edit" || kind === "write" || kind === "patch" ? changeOf(use) : null), [kind, use]);
   const root = useRef<HTMLDivElement>(null);
   useLetGoUnseen(root, callKey(use.id), held);
-  useCallSearchHit(peek ? undefined : use.id, root, pick);
+  useCallSearchHit(peek ? undefined : sessionId, use.id, root, pick);
   const rejected = plan && result?.is_error && !ended ? resultText(result) : undefined;
   // Why it failed, in a line of its own output, while the call is closed. A call that was turned away says
   // who turned it away and why: the words written for the model are not the reason.

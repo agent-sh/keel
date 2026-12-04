@@ -12,8 +12,8 @@ import { focusBox } from "./utils.ts";
 
 // A folded step opens first. Its full call row takes the search hit, then scrolls
 // to the open result after the transcript has positioned the step.
-export function useCallSearchHit(id: string | undefined, root: RefObject<HTMLElement | null>, pick: (open: boolean, byFind?: boolean) => void) {
-  const hit = useUI(s => id && s.focusCall?.id === id ? s.focusCall : null);
+export function useCallSearchHit(sessionId: string | undefined, id: string, root: RefObject<HTMLElement | null>, pick: (open: boolean, byFind?: boolean) => void) {
+  const hit = useUI(s => s.focusCall && s.focusCall.session === sessionId && s.focusCall.id === id ? s.focusCall : null);
   useEffect(() => {
     if (!hit) return;
     pick(true, hit.byFind);

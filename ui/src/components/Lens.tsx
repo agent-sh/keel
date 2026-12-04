@@ -284,7 +284,7 @@ export function Lens({ sessionId }: { sessionId: string }) {
     const run = runAt(p.seq);
     stick.current = false; // (Find moves the view: the end is not followed under it)
     setReveal(run ? { key: keyOf(run), seq: p.seq } : null);
-    setUI({ focusCall: p.call ? { id: p.call, byFind: true } : null });
+    setUI({ focusCall: p.call ? { session: sessionId, id: p.call, byFind: true } : null });
   };
   const stands = (p: Place) => {
     const run = runAt(p.seq);
@@ -303,7 +303,8 @@ export function Lens({ sessionId }: { sessionId: string }) {
     const was = before.current;
     before.current = null;
     setReveal(null);
-    if (getUI().focusCall?.byFind) setUI({ focusCall: null });
+    const hit = getUI().focusCall;
+    if (hit?.session === sessionId && hit.byFind) setUI({ focusCall: null });
     was?.back();
     find.close();
     if (!was) return;

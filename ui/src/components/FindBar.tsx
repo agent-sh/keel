@@ -167,7 +167,7 @@ export function FindBar({ sessionId, events, head, before, after, whole, content
   // Where a place's match stands once its row is drawn and its call open: marked as the current one.
   const markNow = (p: Place): Range | null | undefined => {
     const c = content.current;
-    const els = c && getUI().focusEvent === null && getUI().focusCall === null ? placeEls(c, p) : null;
+    const els = c && getUI().focusEvent === null && getUI().focusCall?.session !== sessionId ? placeEls(c, p) : null;
     if (!els) return undefined;
     const found = ranges(els, needle);
     const r = found[Math.min(p.k, found.length - 1)] ?? null;
@@ -212,13 +212,13 @@ export function FindBar({ sessionId, events, head, before, after, whole, content
       const held = events.some((e) => e.id === p.ev);
       // (A call whose step is drawn needs only its card opened; anything else is reached as a hit is.)
       const step = held && p.call && [...c.querySelectorAll(`[data-events~="${CSS.escape(p.ev)}"]`)].some(drawn);
-      setUI({ ...(step ? {} : { focusEvent: p.ev, focusStay: p.ev }), focusCall: p.call ? { id: p.call } : null });
+      setUI({ ...(step ? {} : { focusEvent: p.ev, focusStay: p.ev }), focusCall: p.call ? { session: sessionId, id: p.call } : null });
     }
     const until = performance.now() + REACH_MS;
     let quiet = 0;
     const look = () => {
       if (token !== reach.current) return;
-      const ok = getUI().focusEvent === null && getUI().focusCall === null && !!placeEls(c, p);
+      const ok = getUI().focusEvent === null && getUI().focusCall?.session !== sessionId && !!placeEls(c, p);
       // (Three frames after the hit is taken: the card scrolls itself into view two frames after it opens.)
       if (ok && ++quiet > 3 && land()) return;
       if (!ok) quiet = 0;

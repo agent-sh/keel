@@ -166,7 +166,7 @@ const StepView = memo(function StepView({ step, sid, cwd, remote, all, table, en
   useHeld();
   const held = new Set(calls.filter((c) => callHeld(c.id, !c.result && live.working && !live.waiting?.has(c.id))).map((c) => c.id));
   // A search hit inside a folded step opens it; the call's own line takes it from there.
-  const hit = useUI((u) => calls.some((c) => c.id === u.focusCall?.id) ? u.focusCall : null);
+  const hit = useUI(({ focusCall }) => focusCall?.session === sid && calls.some((c) => c.id === focusCall.id) ? focusCall : null);
   useEffect(() => { if (hit) setOpen(true, hit.byFind); }, [hit]);
   const events = [...new Set(step.items.map((i) => i.event))].join(" ");
   // What the model said on the way is on the page: a few words beside the line, more above it.
@@ -257,7 +257,7 @@ function AgentsStep({ step, sid, cwd, remote, events, live, all }: { step: Step;
   const [kept, setOpen] = useKept(`step:${sid}:${step.key}`);
   const open = kept ?? false;
   useEffect(() => { if (all.n) setOpen(all.open); }, [all]);
-  const hit = useUI((u) => calls.some((c) => c.id === u.focusCall?.id) ? u.focusCall : null);
+  const hit = useUI(({ focusCall }) => focusCall?.session === sid && calls.some((c) => c.id === focusCall.id) ? focusCall : null);
   useEffect(() => { if (hit) setOpen(true, hit.byFind); }, [hit]);
   const agents = useAuto((x) => x.agents);
   const told = useToldStates();
@@ -340,7 +340,7 @@ export function Work({ row, sid, cwd, remote, passed = false }: { row: Row; sid:
   // opened, the page loaded, the run brought back into view from far above).
   const [drawnPassed] = useState(passed);
   const folded = !busy && folds(row.steps!, calm, drawnPassed && passed);
-  const hit = useUI((u) => u.focusCall && row.steps!.some((st) => callsOf(st).some((c) => c.id === u.focusCall?.id)) ? u.focusCall : null);
+  const hit = useUI(({ focusCall }) => focusCall?.session === sid && row.steps!.some((st) => callsOf(st).some((c) => c.id === focusCall.id)) ? focusCall : null);
   useEffect(() => { if (hit && folded && !opened) setOpened(true, hit.byFind); }, [hit]);
   const table = isTable(row.steps!);
   if (folded && !opened) {

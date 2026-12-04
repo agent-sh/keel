@@ -83,7 +83,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
   const calls = useMemo(() => rows.filter(detailed), [rows]);
   const root = useRef<HTMLDivElement>(null);
   useLetGoUnseen(root, callKey(use.id), held);
-  useCallSearchHit(peek ? undefined : use.id, root, pick);
+  useCallSearchHit(peek ? undefined : sessionId, use.id, root, pick);
   const firstLine = code.split("\n").find((l) => l.trim() && !l.trim().startsWith("//"))?.trim() ?? "";
   // What the policy says of the calls it made is asked for as they come.
   useEffect(() => { if (sessionId && event && rows.length) marksAgain(sessionId, event); }, [sessionId, event, rows.length]);
