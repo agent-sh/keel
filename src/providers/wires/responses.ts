@@ -127,7 +127,7 @@ export function responsesToolDefinition(t: ResponseTool, dialect: ResponsesDiale
 
 // A first lookup scans the catalog. Replaying more calls builds the index once, keeping the
 // first declaration of each name, as find() does. Fresh requests need no index.
-function toolLookup(tools: ResponseTool[], deferredOnly = false) {
+export function toolLookup(tools: ResponseTool[], deferredOnly = false) {
   let searched = false;
   let index: Map<string, ResponseTool> | undefined;
   return (name: string) => {
@@ -143,7 +143,7 @@ function toolLookup(tools: ResponseTool[], deferredOnly = false) {
   };
 }
 
-function loaded(findDeferred: (name: string) => ResponseTool | undefined, names: string[]): any[] {
+export function responsesLoadedTools(findDeferred: (name: string) => ResponseTool | undefined, names: string[]): any[] {
   const out: any[] = [];
   const spaces = new Map<string, any>();
   for (const n of names) {
@@ -199,7 +199,7 @@ export function responsesBody(req: ProviderRequest, ctx: WireCtx, dialect: Respo
       } else if (b.type === "tool_result" && searches.has(b.tool_use_id)) {
         flush();
         const names = typeof b.content === "string" ? [] : b.content.flatMap((c) => (c.type === "tool_reference" ? [c.tool_name] : []));
-        input.push({ type: "tool_search_output", call_id: b.tool_use_id, execution: "client", status: "completed", tools: loaded(findDeferred, names) });
+        input.push({ type: "tool_search_output", call_id: b.tool_use_id, execution: "client", status: "completed", tools: responsesLoadedTools(findDeferred, names) });
       } else if (b.type === "tool_result") {
         flush();
         const output = typeof b.content === "string"

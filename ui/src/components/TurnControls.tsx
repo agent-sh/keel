@@ -342,7 +342,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
   const fill = limit ? Math.min(1, (used / limit) * COMPACT_SHARE) : share;
   const requestSize = info?.parts?.total_tokens ?? used;
   const requestShare = window_ ? Math.min(1, requestSize / window_) : 0;
-  const estimatedRequest = info ? !info.measured_tokens || info.estimated_tokens > 0 : !!count?.estimated;
+  const estimatedRequest = info ? !info.measured_tokens || requestSize > info.measured_tokens : !!count?.estimated;
   const windowText = !model ? "window unknown: the model is not in the current listing" : model.context_assumed ? `window unknown; ${fmtTokens(window_)} assumed for automatic compaction` : `${fmtTokens(window_)} window`;
   let usedText = `${fmtTokens(used)} tokens`;
   if (count?.estimated) usedText = count.measured
@@ -394,7 +394,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
             {preview && info && (preview.text.trim() || preview.images.length > 0) && (
               <DraftEstimate draft={preview} modelId={session.model} model={model} info={info} />
             )}
-            {info?.parts && <ContextPartsView parts={info.parts} estimated={info.estimated_tokens} measured={info.measured_tokens} />}
+            {info?.parts && <ContextPartsView parts={info.parts} measured={info.measured_tokens} />}
             {!!info?.native_pdfs && <p className="mt-1 text-caption text-muted">Only provider-reported totals include PDF contents.</p>}
             {info && !info.parts && (
               <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-caption tabular-nums">

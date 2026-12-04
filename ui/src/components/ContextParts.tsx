@@ -28,7 +28,8 @@ const Row = ({ label, tokens, id }: { label: string; tokens: number; id: string 
   </div>
 );
 
-export function ContextPartsView({ parts, measured, estimated }: { parts: ContextParts; measured: number; estimated: number }) {
+export function ContextPartsView({ parts, measured }: { parts: ContextParts; measured: number }) {
+  const estimated = Math.max(0, parts.total_tokens - measured);
   const { system, tools, messages } = parts;
   const deferred = tools.groups.filter((g) => g.kind !== "builtin" && !g.carried);
   const live = tools.groups.filter((g) => g.kind === "builtin" || g.carried > 0);

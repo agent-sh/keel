@@ -183,7 +183,7 @@ export const turnRoutes: RouteModule = (deps) => {
         });
         const window = info?.context ?? 0;
         // What the request carries beside the conversation, and who wrote the conversation's words.
-        const carried = await engine.requestParts(s.id, messages).catch(() => ({ system: [], tools: [], native: false }));
+        const carried = await engine.requestParts(s.id, messages, events, t.measured ? t.last : undefined).catch(() => ({ system: [], tools: [], native: false, addedBytes: 0 }));
         const byOrigin = new Map<Origin, number>();
         for (let i = Math.max(0, cp.keepFrom); i < events.length; i++) {
           const e = events[i]!;
@@ -199,8 +199,8 @@ export const turnRoutes: RouteModule = (deps) => {
           ...ORIGINS.map((o) => ({ section: "messages" as const, key: o.key, label: o.label, zone: "conversation", bytes: split ? Math.round((chat * (byOrigin.get(o.key) ?? 0)) / split) : o.key === "owner" ? chat : 0 })),
           ...([["thinking", "Thinking"], ["tool_calls", "Tool calls"], ["tool_results", "Tool results"], ["summary", "Summary"]] as const).map(([k, label]) => ({ section: "messages" as const, key: k, label, zone: k, bytes: zones[k]! })),
         ];
-        // The provider's own count when a reply measured one: the parts are scaled to add up to it.
-        const sized = sizeParts(rows.map((r) => r.bytes), per, t.measured > 0 ? t.used : 0);
+        // The last measured request plus the messages and tools loaded since.
+        const sized = sizeParts(rows.map((r) => r.bytes), per, t.measured > 0 ? t.used + Math.round(carried.addedBytes / per) : 0);
         const tokens = (section: string) => rows.reduce((n, r, i) => n + (r.section === section ? sized[i]! : 0), 0);
         const parts = {
           measured: t.measured > 0,

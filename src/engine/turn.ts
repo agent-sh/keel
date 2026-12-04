@@ -30,7 +30,7 @@ import { testBuild } from "../core/build.ts";
 import { BuildPins, coldReason, pinAged } from "./build-pin.ts";
 import { SCHEMA_RESENDS, ToolFit, targetOf, wireOf as fitWireOf } from "./tool-fit.ts";
 import { fitTools } from "../providers/wires/schema-fit.ts";
-import { defersTools, toolDefinition, toolsBytes } from "./tool-bytes.ts";
+import { defersTools, measuredSearchResults, newlyLoadedBytes, toolDefinition, toolsBytes } from "./tool-bytes.ts";
 import type { AssistantBlock, ErrorRecord, Message, QueueItem, Session, StoredEvent, ToolResultBlock, ToolUseBlock, TurnStatus, Usage, UserBlock } from "../core/types.ts";
 import { addUsage, emptyUsage } from "../core/types.ts";
 import type { Providers } from "../providers/registry.ts";
@@ -699,7 +699,7 @@ type System = { text: string; split: number; own?: number; blocks?: PromptBlock[
 // `least`: set when nothing in the request can be compacted, so a refusal
 // would be final: the fewest tokens the context can be (Engine.least). The
 // request is then refused unsent only when even that is over the window.
-type Fit = { tokens: number; base?: readonly Message[]; least?: number };
+type Fit = { tokens: number; base?: readonly Message[]; least?: number; measuredLoads?: (search?: string) => Set<ToolResultBlock> };
 
 // The bytes the built messages hold beyond the counted ones. A message that
 // is the same object in both cancels out, so only what a hook, a side
@@ -2249,7 +2249,7 @@ export class Engine {
   // rendered now) and its tool definitions by source. Reads only: no pin is
   // taken, nothing is stored. A tool the model loaded by search counts where
   // the conversation names it; one not loaded costs nothing.
-  async requestParts(id: string, messages: Message[]): Promise<{ system: { name: string; bytes: number }[]; tools: ToolGroup[]; native: boolean }> {
+  async requestParts(id: string, messages: Message[], events: readonly StoredEvent[], usage?: Usage): Promise<{ system: { name: string; bytes: number }[]; tools: ToolGroup[]; native: boolean; addedBytes: number }> {
     const session = this.store.session(id);
     if (!session) throw Object.assign(new Error("no such session"), { status: 404 });
     const r = await this.providers.resolve(session.model).catch(() => undefined);
@@ -2257,7 +2257,7 @@ export class Engine {
     const kept = this.systems.get(id)?.blocks ?? this.prompts.get(id)?.blocks;
     const blocks = kept ?? (info ? (await this.renderSystem(session, info)).blocks : []);
     const system = blocks.filter((b) => b.bytes > 0).map((b) => ({ name: b.name, bytes: b.bytes }));
-    if (!r || !info || info.tools === false) return { system, tools: [], native: false };
+    if (!r || !info || info.tools === false) return { system, tools: [], native: false, addedBytes: 0 };
     const native = loadsNatively(r.provider.wire, info);
     const sent = this.pins.sentList(id, { model: info.id, native, own: sessionToolsKey(info.family, id) });
     const target = targetOf(fitWireOf(r.provider, info));
@@ -2270,9 +2270,11 @@ export class Engine {
       groups.set(key, g);
       return g;
     };
+    const carriedSearch: ProviderRequest["tools"] = [];
     const carry = (g: ToolGroup, tool: ProviderRequest["tools"][number], bySearch: boolean) => {
       g.carried++;
       g.bytes += utf8Bytes(JSON.stringify(toolDefinition(tool, r.provider, bySearch)));
+      if (usage && (bySearch || tool.search)) carriedSearch.push(tool);
     };
     const names = new Set<string>();
     const defers = defersTools(list, r.provider);
@@ -2306,7 +2308,10 @@ export class Engine {
         carry(sources.get(t.name) ?? group("retained", "Previously loaded tools", "retained"), t, true);
       }
     }
-    return { system, tools: [...groups.values()], native };
+    const addedBytes = native && usage && carriedSearch.some((t) => t.defer)
+      ? newlyLoadedBytes(carriedSearch, r.provider, messages, (search) => measuredSearchResults(events, messages, usage, search))
+      : 0;
+    return { system, tools: [...groups.values()], native, addedBytes };
   }
 
   // What taking this build's tools and prompt in every open session would
@@ -2900,7 +2905,8 @@ export class Engine {
     // The caller's count plus what the request gained since, at the model's bytes a token.
     const fits = () => {
       if (!fit || !counted) return;
-      const gained = gainedBytes(counted.messages, req.messages, st.info.id) + toolsBytes(req.tools, st.provider) - counted.tools;
+      const loaded = fit.measuredLoads ? newlyLoadedBytes(req.tools, st.provider, req.messages, fit.measuredLoads) : 0;
+      const gained = gainedBytes(counted.messages, req.messages, st.info.id) + toolsBytes(req.tools, st.provider) - counted.tools + loaded;
       const tokens = fit.tokens + Math.round(gained / bytesPerToken(st.info.id));
       const held = fit.least === undefined ? tokens : fit.least + Math.round(gained / RATIO_MAX);
       if (held >= st.info.context) throw overWindow(st.info, tokens);
@@ -3717,7 +3723,7 @@ export class Engine {
           // sent unless it is over the window however its bytes are counted.
           const final = !worthSummarizing(summarizable(events));
           sentAt = Date.now();
-          res = await this.call(id, st, messages, signal, partial, session, false, "turn", { tokens: this.whole(events, st), ...(final ? { least: this.least(events, st) } : {}) });
+          res = await this.call(id, st, messages, signal, partial, session, false, "turn", this.historyFit(events, st, messages, final));
           sentAt = answeredAt.get(res) ?? sentAt;
           if (res.usage.cache_read + res.usage.cache_write > 0) this.sentAts.set(id, { model: st.info.id, at: sentAt });
         } catch (e) {
@@ -4971,6 +4977,15 @@ export class Engine {
     return contextTokens(events, st.info.id, Math.ceil(this.prefixBytes(st) / bytesPerToken(st.info.id))).used;
   }
 
+  // The exact reply whose usage supplies the count, also after an import or a
+  // model switch. Clearing or compacting can invalidate that measurement.
+  private historyFit(events: readonly StoredEvent[], st: Step, base: Message[], final = false): Fit {
+    const count = contextTokens(events, st.info.id, Math.ceil(this.prefixBytes(st) / bytesPerToken(st.info.id)));
+    const fit: Fit = { tokens: count.used, base, ...(final ? { least: this.least(events, st) } : {}) };
+    if (st.native) fit.measuredLoads = (search) => measuredSearchResults(events, base, count.measured ? count.last : undefined, search);
+    return fit;
+  }
+
   // The fewest tokens the request that carries this context can be. A count a
   // reply measured is that count. A count from bytes alone can be far too
   // high: the model's learned bytes a token come from tool-heavy sessions, and
@@ -5074,10 +5089,10 @@ export class Engine {
     };
     const messages = toMessages(events);
     let over: unknown;
-    const whole = transcript ? undefined : this.whole(events, st);
-    if (whole !== undefined && whole < st.info.context) {
+    const fit = transcript ? undefined : this.historyFit(events, st, messages);
+    if (fit && fit.tokens < st.info.context) {
       try {
-        return { summary: await one([...messages, { role: "user", content: [{ type: "text", text: summaryPrompt(focus) }] }], { tokens: whole, base: messages }), usage };
+        return { summary: await one([...messages, { role: "user", content: [{ type: "text", text: summaryPrompt(focus) }] }], fit), usage };
       } catch (e) {
         if (signal.aborted || (e as any)?.kind !== "context") throw e;
         over = e;
@@ -5709,7 +5724,7 @@ export class Engine {
     const messages = toMessages(line);
     // The stored branch is what the count below covers; the question's words come on top.
     // (A side question compacts nothing: an unmeasured branch is held to the fewest tokens it can be.)
-    const fit: Fit = { tokens: this.whole(line, st), base: [...messages], least: this.least(line, st) };
+    const fit = this.historyFit(line, st, [...messages], true);
     if (pending) messages.splice(0, messages.length, ...withPending(messages, pending));
     const last = messages.at(-1);
     for (const m of extra) {

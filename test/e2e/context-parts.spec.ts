@@ -8,6 +8,62 @@ import { boxTools, SCRIPTED, shoot } from "./shots.ts";
 const FIXTURE = `${import.meta.dirname}/fixtures/bulk-mcp.ts`;
 const STAND_IN = "scripted:claude-stand-in";
 
+test("a tool search near the context limit counts newly loaded definitions before sending", async ({ page, request }) => {
+  const model = (await (await request.get("/api/models")).json()).models.find((m: any) => m.id === STAND_IN);
+  test.skip(!SCRIPTED || !model, "needs the isolated Claude stand-in");
+  const server = "searchfit";
+  const names = Array.from({ length: 8 }, (_, i) => `mcp__${server}__item_0${i + 1}`);
+  const usage = { input: model.context - 700, output: 10, cache_read: 0, cache_write: 0 };
+  const lines = [
+    { kind: "user", data: { text: "Find the inventory tools." } },
+    { kind: "assistant", data: { blocks: [{ type: "tool_use", id: "inventory", name: "ToolSearch", input: { query: `select:${names.join(",")}` } }], model: STAND_IN, usage, stop: "tool_use" } },
+    { kind: "tool_result", data: { results: [{ type: "tool_result", tool_use_id: "inventory", content: names.map((tool_name) => ({ type: "tool_reference", tool_name })) }] } },
+  ];
+  const sessions: string[] = [];
+  const imported = async (measured: boolean) => {
+    const events = measured ? [...lines, { kind: "assistant", data: { blocks: [{ type: "text", text: "Inventory tools ready." }], model: STAND_IN, usage, stop: "end_turn" } }] : lines;
+    const header = { keel_export: 2, scope: "current branch", title: "Inventory tools", model: STAND_IN, events: events.length };
+    const data = [header, ...events.map((e, i) => ({ ...e, ref: `e${i}`, ts: 1_700_000_000_000 + i }))].map((e) => JSON.stringify(e)).join("\n");
+    const response = await request.post("/api/sessions/import", { data, headers: { "content-type": "application/x-ndjson" } });
+    expect(response.ok()).toBe(true);
+    const id: string = (await response.json()).session.id;
+    sessions.push(id);
+    return id;
+  };
+  try {
+    expect((await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [FIXTURE] } })).ok()).toBe(true);
+    const fresh = await imported(false);
+    await expect.poll(async () => {
+      const context = await (await request.get(`/api/sessions/${fresh}/context`)).json();
+      return context.parts.tools.groups.find((g: any) => g.key === `mcp:${server}`)?.carried;
+    }).toBe(names.length);
+    await page.goto(`/s/${fresh}`);
+    await (await boxTools(page)).getByTestId("context-meter").click();
+    const estimate = await (await request.get(`/api/sessions/${fresh}/context`)).json();
+    expect(estimate.parts.total_tokens).toBeGreaterThan(model.context);
+    await expect(page.getByTestId("context-summary")).toHaveAttribute("title", `About ${estimate.parts.total_tokens.toLocaleString()} tokens`);
+    await shoot(page, "context-search-loaded");
+    await page.keyboard.press("Escape");
+    const side = page.waitForResponse((r) => r.url().endsWith(`/api/sessions/${fresh}/side`) && r.request().method() === "POST");
+    await page.getByTestId("composer").fill("/btw Are these tools ready?");
+    await page.getByTestId("composer").press("Enter");
+    const rejected = await side;
+    expect(rejected.status()).toBe(409);
+    expect((await rejected.json()).code).toBe("context_over_window");
+    await expect(page.getByTestId("side-failed")).toContainText("so it was not sent");
+    await shoot(page, "context-search-fit");
+
+    const measured = await imported(true);
+    const after = await (await request.get(`/api/sessions/${measured}/context`)).json();
+    expect(after.parts.total_tokens).toBe(usage.input + usage.output);
+    const answer = await request.post(`/api/sessions/${measured}/side`, { data: { question: "Are these tools ready?" } });
+    expect(answer.ok()).toBe(true);
+  } finally {
+    for (const id of sessions) await request.delete(`/api/sessions/${id}`);
+    await request.delete(`/api/mcp/servers/${server}`);
+  }
+});
+
 for (const wire of ["openai_responses", "chat_completions"] as const) {
   test(`the fresh GPT context meter sizes the definitions received over ${wire}`, async ({ page, request }) => {
     test.skip(!SCRIPTED, "needs the isolated test daemon for a temporary local provider");
