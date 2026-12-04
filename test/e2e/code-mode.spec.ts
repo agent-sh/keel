@@ -541,6 +541,7 @@ test("a GPT program reads successful shell output on demand and shows a failed c
     const { state_dir } = await (await request.get("/api/daemon")).json();
     const db = new DatabaseSync(join(state_dir, "keel.db"));
     try {
+      db.exec("PRAGMA busy_timeout = 5000");
       expect(db.prepare("UPDATE code_calls SET data = json_remove(data, '$.process_exit', '$.process_preview') WHERE session_id = ? AND parent = ?")
         .run(session.id, success.parent).changes).toBe(2);
     } finally { db.close(); }
