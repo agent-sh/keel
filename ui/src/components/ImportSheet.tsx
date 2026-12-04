@@ -11,7 +11,7 @@ import type { Found, Harness } from "../../../src/integrations/import/types.ts";
 import { useFleet } from "../lib/fleet.ts";
 import { api, reportError, failed } from "../lib/store.ts";
 import { usePhoneWidth } from "../lib/list-hold.ts";
-import { navigate } from "../lib/ui.ts";
+import { getUI, navigate } from "../lib/ui.ts";
 import { takeOver, TOOL } from "./TakeOver.tsx";
 import { noteRows, OriginalStrip, ResumeCard, useStopped, type Intent, type Original, type Wait } from "./ResumeFrom.tsx";
 import { ago, cn, fmtSize } from "../lib/utils.ts";
@@ -25,6 +25,7 @@ import { MachineSep } from "./Where.tsx";
 // `in_text`: only a search inside what the transcript says found it (its title, folder and prompts do not hold the words).
 type Row = Found & { imported?: { session_id: string; synced_ms: number; grew: boolean; went_on?: boolean }; original?: Original; wait?: Wait; in_text?: true; machine?: string };
 type HarnessState = { harness: Harness; label: string; store: string; installed: boolean; total: number; interactive: number };
+type TrackImport = () => () => boolean;
 type Preview = {
   session: Found & { cwd_exists: boolean };
   counts: { prompts: number; assistant_messages: number; tool_calls: number; thoughts_dropped: number; skipped: number; media: number };
@@ -67,7 +68,7 @@ const paths = (from: string) => from
   ? { list: `/api/fleet/machines/${from}/transcripts`, preview: `/api/fleet/machines/${from}/transcripts/preview`, import: `/api/fleet/machines/${from}/transcripts/import` }
   : { list: "/api/import/sessions", preview: "/api/import/preview", import: "/api/import" };
 
-function PreviewPane({ row, from, resume, intent, onIntent, onDone }: { row: Row; from: string; resume?: { machineName: string }; intent: Intent; onIntent: (i: Intent) => void; onDone: () => void }) {
+function PreviewPane({ row, from, resume, intent, onIntent, onDone, trackImport }: { row: Row; from: string; resume?: { machineName: string }; intent: Intent; onIntent: (i: Intent) => void; onDone: () => void; trackImport: TrackImport }) {
   const [p, setP] = useState<Preview | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -100,11 +101,11 @@ function PreviewPane({ row, from, resume, intent, onIntent, onDone }: { row: Row
   // made after it was read does not take its place); the original is not read.
   const open = (id: string) => { onDone(); navigate({ name: "session", id }); };
   const go = async (mode?: "new" | "update") => {
+    const stillHere = trackImport();
     setBusy(true);
     try {
       const r = await api<{ session: { id: string } }>(paths(from).import, { method: "POST", body: JSON.stringify({ ...(from ? { harness: row.harness, id: row.id } : ident(row)), mode }) });
-      onDone();
-      navigate({ name: "session", id: r.session.id });
+      if (stillHere()) open(r.session.id);
     } catch (e) {
       setErr(failed(e, { at: "ImportSheet" }));
     } finally {
@@ -131,7 +132,7 @@ function PreviewPane({ row, from, resume, intent, onIntent, onDone }: { row: Row
           <button ref={retryButton} type="button" aria-disabled={reading} aria-busy={reading || undefined}
             className="k-btn shrink-0" onClick={() => { if (!reading) retry(n => n + 1); }}>{reading ? "Reading preview…" : "Retry preview"}</button>
         </div>}
-        {resume && <ResumeCard target={{ machine: from, harness: row.harness, id: row.id }} tool={TOOL[row.harness] ?? row.harness} machineName={resume.machineName} intent={intent} onIntent={onIntent} onDone={onDone} />}
+        {resume && <ResumeCard target={{ machine: from, harness: row.harness, id: row.id }} tool={TOOL[row.harness] ?? row.harness} machineName={resume.machineName} intent={intent} onIntent={onIntent} onDone={onDone} trackImport={trackImport} />}
         {!shown && !readError && <p className="text-ui text-faint">Reading the session</p>}
         {shown && (() => { const p = shown; return (
           <>
@@ -250,7 +251,7 @@ type RunningRow = { id: string; name: string; kind: string; state: string; cwd: 
 // where it runs and goes on here). Nothing running shows nothing; a list that
 // could not be read, or an agent view not set, says so (the stored
 // transcripts below stay usable either way).
-function Running({ onDone }: { onDone: () => void }) {
+function Running({ onDone, trackImport }: { onDone: () => void; trackImport: TrackImport }) {
   const [rows, setRows] = useState<RunningRow[]>([]);
   const [why, setWhy] = useState<{ text: string; unset?: boolean } | null>(null);
   const [err, setErr] = useState("");
@@ -265,10 +266,11 @@ function Running({ onDone }: { onDone: () => void }) {
   const shown = rows.filter((r) => r.harness && !r.imported);
   if (!shown.length && !why) return null;
   const go = async (p: Promise<{ session: { id: string } } | null>) => {
+    const stillHere = trackImport();
     setErr("");
     try {
       const r = await p;
-      if (!r) return;
+      if (!r || !stillHere()) return;
       onDone();
       navigate({ name: "session", id: r.session.id });
     } catch (e) {
@@ -335,11 +337,12 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
   const [keelFile, setKeelFile] = useState<KeelFile | null>(null);
   const openSession = (id: string) => { setKeelFile(null); onOpenChange(false); navigate({ name: "session", id }); };
   const importKeelFile = async (file: File) => {
+    const stillHere = trackImport();
     setKeelFile({ state: "sending", name: file.name });
     try {
       if (file.size > KEEL_FILE_MAX) throw new Error(`it is ${sizeText(file.size)}, and a Keel file can be at most ${sizeText(KEEL_FILE_MAX)}`);
       const r = await api<{ session: { id: string; title: string }; events_imported: number; files_imported: number; notes: string[] }>("/api/sessions/import", { method: "POST", headers: { "content-type": "application/x-ndjson" }, body: file });
-      if (!r.notes.length) return openSession(r.session.id);
+      if (stillHere() && !r.notes.length) return openSession(r.session.id);
       setKeelFile({ state: "done", name: file.name, id: r.session.id, title: r.session.title, events: r.events_imported, files: r.files_imported, notes: r.notes });
     } catch (e) {
       setKeelFile({ state: "failed", name: file.name, error: (e as { status?: number }).status === 413 ? `it is larger than a Keel file can be (${sizeText(KEEL_FILE_MAX)})` : failed(e, { at: "ImportSheet keel file" }) });
@@ -380,6 +383,21 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
   const [importing, setImporting] = useState(false);
   const reviewButton = useRef<HTMLButtonElement>(null);
   const [fails, setFails] = useState<Fail[]>([]);
+  const [revision, refreshList] = useState(0);
+  const importView = useRef(0);
+  // An explicit import always finishes. Its reply may open the copy only while
+  // the picker still shows the choice that issued it. A list refresh of the
+  // same row is not a new choice.
+  useLayoutEffect(() => () => { importView.current++; }, [open, filter, from, at, sel?.harness, sel?.id, sel?.path, !!confirm]);
+  const trackImport: TrackImport = () => {
+    const choice = ++importView.current;
+    const route = getUI().route;
+    return () => {
+      if (choice === importView.current && getUI().route === route) return true;
+      refreshList(n => n + 1);
+      return false;
+    };
+  };
   useLayoutEffect(() => {
     if (!open) { setSel(null); setIntent(null); }
     setConfirm(null);
@@ -443,7 +461,6 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
     setBulk(`Imported ${done}${missed.length ? `; ${missed.length} not imported` : ""}`);
     refreshList((value) => value + 1);
   };
-  const [revision, refreshList] = useState(0);
   const submit = (items: Item[]) => {
     void importAll(items).catch((e) => { setBulk(""); reportError(e); }).finally(() => setImporting(false));
   };
@@ -603,7 +620,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
           {keelFile && (
             <div data-testid="import-keel-result" data-state={keelFile.state} className={cn("flex items-start gap-3 border-b border-line px-4 py-2.5 text-caption", keelFile.state === "failed" ? "bg-danger-soft text-danger" : "bg-sunken text-muted")}>
               <FileUp className="mt-0.5 size-4 shrink-0" />
-              <div className="min-w-0 flex-1 space-y-0.5">
+              <div role="status" aria-atomic="true" className="min-w-0 flex-1 space-y-0.5">
                 {keelFile.state === "sending" && <p>Importing {keelFile.name}</p>}
                 {keelFile.state === "failed" && <p>{keelFile.name} was not imported: {keelFile.error}</p>}
                 {keelFile.state === "done" && (
@@ -613,7 +630,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
                   </>
                 )}
               </div>
-              {keelFile.state === "done" && <button type="button" data-testid="import-keel-open" onClick={() => openSession(keelFile.id)} className="h-6 shrink-0 rounded-md bg-accent px-2 font-medium text-accent-fg hover:opacity-90">Open</button>}
+              {keelFile.state === "done" && <button type="button" data-testid="import-keel-open" aria-label={`Open imported session ${keelFile.title || keelFile.name}`} onClick={() => openSession(keelFile.id)} className="h-6 shrink-0 rounded-md bg-accent px-2 font-medium text-accent-fg hover:opacity-90">Open</button>}
               {keelFile.state !== "sending" && <button type="button" aria-label="Dismiss" onClick={() => setKeelFile(null)} className="grid size-6 shrink-0 place-items-center rounded-md text-faint hover:bg-hover hover:text-fg"><X className="size-3.5" /></button>}
             </div>
           )}
@@ -637,7 +654,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
                   </Switch.Root>
                 </label>
               </div>
-              {!from && <Running onDone={() => onOpenChange(false)} />}
+              {!from && <Running onDone={() => onOpenChange(false)} trackImport={trackImport} />}
               <div className="flex items-center gap-2 px-3 py-1.5 text-micro text-faint tabular-nums">
                 <span className="min-w-0 flex-1 truncate" data-testid="import-total">{bulk || (rows ? `${total.toLocaleString()} session${total === 1 ? "" : "s"}${building ? " · reading the store" : ""}` : "Reading")}</span>
                 {/* What the search read: the conversations too, under way or not possible for this store. */}
@@ -689,7 +706,7 @@ export function ImportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 {/* A phone shows the list or the session picked, one at a time: Back is the way to the list. */}
                 {narrow && <button type="button" data-testid="import-back" onClick={() => { setSel(null); setIntent(null); }} className="k-import-back"><ChevronLeft className="size-4" />Sessions</button>}
-                <PreviewPane key={JSON.stringify([at, sel.harness, sel.id, sel.path])} row={sel} from={at} resume={ssh ? { machineName: ssh.name } : undefined} intent={intent} onIntent={setIntent} onDone={() => onOpenChange(false)} />
+                <PreviewPane key={JSON.stringify([at, sel.harness, sel.id, sel.path])} row={sel} from={at} resume={ssh ? { machineName: ssh.name } : undefined} intent={intent} onIntent={setIntent} onDone={() => onOpenChange(false)} trackImport={trackImport} />
               </div>
             ) : (
               <div className="flex-1 p-6 max-md:hidden">

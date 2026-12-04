@@ -152,3 +152,79 @@ test("bulk import copies only the sessions checked in the current review", async
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a confirmed import finishes in the background when the owner moves on", async ({ page, request }, info) => {
+  const listing = await (await request.get("/api/import/sessions?limit=1")).json();
+  const store = listing.harnesses.find((h: any) => h.harness === "claude")?.store;
+  test.skip(!store?.includes("keel-work"), "uses a scratch Claude Code store");
+  const tag = randomUUID(), dir = join(store, tag), cwd = info.outputPath(tag);
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  const sessions = async () => (await (await request.get("/api/sessions")).json()).sessions.filter((s: any) => s.workspace === cwd);
+  // The daemon gets the real request once. Only delivery of its reply is held.
+  const delayReply = async (endpoint: string) => {
+    let ready!: () => void, release!: () => void;
+    const saved = new Promise<void>(resolve => { ready = resolve; });
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    await page.route(endpoint, async route => {
+      const response = await route.fetch();
+      ready();
+      await hold;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    return { saved, release };
+  };
+  const sheet = page.getByTestId("import-sheet"), rows = sheet.getByTestId("import-row");
+  const picker = page.getByRole("button", { name: "Import sessions…" });
+  let release: (() => void) | undefined;
+  try {
+    for (const title of ["First", "Second"]) {
+      const id = randomUUID();
+      const record = { sessionId: id, uuid: randomUUID(), parentUuid: null, isSidechain: false, cwd, timestamp: new Date().toISOString(), type: "user", message: { role: "user", content: `${title} ${tag}` } };
+      writeFileSync(join(dir, `${id}.jsonl`), JSON.stringify(record) + "\n");
+    }
+    await page.goto("/settings/elsewhere");
+    await picker.click();
+    await sheet.getByTestId("import-search").fill(tag);
+    await rows.filter({ hasText: "First" }).click();
+    const first = await delayReply("**/api/import");
+    release = first.release;
+    await sheet.getByTestId("import-go").click();
+    await first.saved;
+    expect(await sessions()).toHaveLength(1);
+    await rows.filter({ hasText: "Second" }).click();
+    await expect(sheet.getByTestId("import-preview-owner")).toContainText("Second");
+    release();
+    await expect(rows).toHaveCount(1);
+    await expect(sheet.getByTestId("import-preview-owner")).toContainText("Second");
+    await expect(page).toHaveURL(/\/settings\/elsewhere$/);
+
+    const [copy] = await sessions();
+    const archive = await (await request.get(`/api/sessions/${copy.id}/export?format=jsonl`)).body();
+    const file = await delayReply("**/api/sessions/import");
+    release = file.release;
+    await sheet.getByTestId("import-keel-file-input").setInputFiles({ name: "conversation.jsonl", mimeType: "application/x-ndjson", buffer: archive });
+    await file.saved;
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+    await picker.click();
+    await rows.filter({ hasText: "Second" }).click();
+    release();
+    const fileResult = sheet.getByTestId("import-keel-result");
+    await expect(fileResult).toHaveAttribute("data-state", "done");
+    await expect(fileResult.getByRole("status")).toContainText(`First ${tag}`);
+    await expect(fileResult.getByTestId("import-keel-note")).toHaveCount(0);
+    await expect(sheet.getByTestId("import-preview-owner")).toContainText("Second");
+    await expect(page).toHaveURL(/\/settings\/elsewhere$/);
+    await shoot(page, "import-finished-in-background");
+    const copies = await sessions();
+    expect(copies).toHaveLength(2);
+    const archiveCopy = copies.find((s: { id: string }) => s.id !== copy.id);
+    await fileResult.getByRole("button", { name: `Open imported session First ${tag}` }).click();
+    await expect(page).toHaveURL(new RegExp(`/s/${archiveCopy.id}$`));
+  } finally {
+    release?.();
+    for (const s of await sessions()) await request.delete(`/api/sessions/${s.id}`);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

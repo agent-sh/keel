@@ -43,7 +43,7 @@ function harness(home: string, cwd: string, id: string, title: string, hold: num
 }
 
 async function openSheet(page: Page, machine: string) {
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill("Import sessions");
   await page.getByRole("option", { name: /^Import sessions/ }).first().click();
   const sheet = page.getByTestId("import-sheet");

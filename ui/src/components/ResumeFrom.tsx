@@ -130,7 +130,7 @@ export function OriginalStrip({ target, tool, onPick, onOpen }: { target: Target
 
 // The resume sheet: the top of a conversation's preview while its harness runs.
 // Also above the composer of a copy whose original still runs there (`every`: how often it looks).
-export function ResumeCard({ target, tool, machineName, every = 2000, onDone = () => {}, ...ctl }: { target: Target; tool: string; machineName: string; every?: number; intent?: Intent; onIntent?: (i: Intent) => void; onDone?: () => void }) {
+export function ResumeCard({ target, tool, machineName, every = 2000, onDone = () => {}, trackImport, ...ctl }: { target: Target; tool: string; machineName: string; every?: number; intent?: Intent; onIntent?: (i: Intent) => void; onDone?: () => void; trackImport?: () => () => boolean }) {
   const [own, setOwn] = useState<Intent>(null);
   const intent = ctl.onIntent ? ctl.intent ?? null : own;
   const onIntent = ctl.onIntent ?? setOwn;
@@ -168,19 +168,23 @@ export function ResumeCard({ target, tool, machineName, every = 2000, onDone = (
 
   // A wait that ends in a resume while this is on screen opens the session it made.
   const was = useRef(wait?.state);
+  const waitView = useRef<(() => boolean) | undefined>(undefined);
   useEffect(() => {
-    if ((was.current === "waiting" || was.current === "finishing") && wait?.state === "resumed" && wait.session_id) { onDone(); navigate({ name: "session", id: wait.session_id }); }
+    if ((was.current === "waiting" || was.current === "finishing") && wait?.state === "resumed" && wait.session_id && waitView.current?.() !== false) { onDone(); navigate({ name: "session", id: wait.session_id }); }
     was.current = wait?.state;
   }, [wait?.state, wait?.session_id]);
 
   if (!seen || (seen.state === "ended" && !seen.pending && !finishing)) return null;
   const go = async (when: "now" | "idle" | "copy") => {
+    const stillHere = trackImport?.();
+    if (when === "idle") waitView.current = stillHere;
     setBusy(true);
     setErr("");
     try {
       const r = await api<{ action: string; session?: { id: string } }>(`/api/fleet/machines/${target.machine}/transcripts/resume`, {
         method: "POST", body: JSON.stringify({ harness: target.harness, id: target.id, revision: seen.revision, when, jobs, wait_ms: when === "idle" ? waitMs : undefined }),
       });
+      if (stillHere?.() === false) return;
       onIntent(null);
       if (r.action === "taken_over" && r.session) { setSeen(null); onDone(); navigate({ name: "session", id: r.session.id }); }
     } catch (e) {
