@@ -61,7 +61,7 @@ function NestedCall({ call, result, deferred, sessionId, cwd, peek, backgroundRu
 function SavedResponse({ row, sessionId, parent, label }: { row: Row; sessionId: string; parent: string; label: string }) {
   const [picked, setOpen] = useKept(sessionId, `code-response:${parent}:${row.id}`);
   const open = picked === true;
-  const { result, pending } = useRecordedResponse(open, sessionId, parent, row.id, detailed(row) ? row.result : undefined);
+  const { result, pending } = useRecordedResponse(open, sessionId, parent, row.id, detailed(row) && !row.output_deferred ? row.result : undefined);
   const text = open && result ? resultText(result) : "";
   return <Collapsible.Root open={open} onOpenChange={value => setOpen(value)}>
     <Collapsible.Trigger className="k-line-more-open group/response px-1.5 py-1 text-caption break-words text-muted" title="Inspect this tool response">

@@ -33,13 +33,14 @@ export class Live {
   constructor(private store: Store, private bus: Bus, private publish: (topic: string, data: string) => void, private subscribed: (topic: string) => boolean = () => true) {
     bus.on((f) => {
       this.track(f);
-      if (f.t === "feature" && f.name === "code_call" && f.session_id && f.data?.result && (f.data.process_preview || f.data.read_preview)) {
-        const { read_preview, ...call } = f.data;
-        const compact = [codeLogTopic(f.session_id, "on-demand")];
+      if (f.t === "feature" && f.name === "code_call" && f.session_id && f.data?.result && (f.data.process_preview || f.data.body_preview)) {
+        const { body_preview, ...call } = f.data;
+        const compact = [codeLogTopic(f.session_id, "results")];
         const full = [codeLogTopic(f.session_id, "full"), EVERY];
-        // Earlier preview clients can open recorded terminals, but need file text in the frame.
-        (read_preview ? full : compact).push(codeLogTopic(f.session_id, "preview"));
-        this.publishHeard(compact, { ...f, data: read_preview
+        // Earlier clients opt into terminal previews, then file reads, separately.
+        (body_preview === "mcp" ? full : compact).push(codeLogTopic(f.session_id, "on-demand"));
+        (body_preview ? full : compact).push(codeLogTopic(f.session_id, "preview"));
+        this.publishHeard(compact, { ...f, data: body_preview
           ? { ...call, result: { ...call.result, content: "" }, output_deferred: true } : shellPreview(call) });
         this.publishHeard(full, { ...f, data: call });
         return;
@@ -115,7 +116,7 @@ export class Live {
     const every = m.op === "resume" ? !m.only : (ws.subscriptions ?? []).includes(EVERY);
     if (m.op === "resume") {
       for (const topic of [...(ws.subscriptions ?? [])]) if (isScoped(topic)) ws.unsubscribe(topic);
-      if (!every && m.code_output === "preview") this.codeOutput.set(ws, m.defer_reads === true ? "on-demand" : "preview");
+      if (!every && m.code_output === "preview") this.codeOutput.set(ws, m.defer_results === true ? "results" : m.defer_reads === true ? "on-demand" : "preview");
       else this.codeOutput.delete(ws);
       ws.subscribe(every ? EVERY : LIST_ROWS);
       if (every) ws.subscribe(ROWS);

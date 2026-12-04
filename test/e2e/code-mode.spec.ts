@@ -851,6 +851,11 @@ test("a caught missing field stays visible alongside the successful server respo
   const server = `sensors${Date.now()}`, tool = `${server}__observations`;
   const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:gpt-stand-in", workspace, title: "Station report fields" } })).json();
   const base = `/api/sessions/${session.id}`;
+  const live: any[] = [];
+  page.on("websocket", socket => socket.on("framereceived", ({ payload }) => {
+    const frame = JSON.parse(String(payload));
+    if (frame.t === "feature" && frame.name === "code_call" && frame.session_id === session.id && frame.data.result) live.push(frame.data);
+  }));
   try {
     expect((await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--observations", "--survey-note"] } })).ok()).toBe(true);
     await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
@@ -915,10 +920,30 @@ return fields.map(r => r.status === "fulfilled" ? r.value : r.reason.message).jo
     expect(historyReads).toEqual([`${detailPath}?parent=${parent}`]);
     expect((await request.get(`${detailPath}?parent=other-program`)).status()).toBe(404);
     expect((await request.get(`/api/sessions/other-session/code-calls/${unavailable.id}/result?parent=${parent}`)).status()).toBe(404);
+    const opening = page.waitForResponse(r => new URL(r.url()).pathname === `${base}/code-calls` && new URL(r.url()).searchParams.get("view") === "preview");
     const all = await openProgram(page);
+    const expanded = await (await opening).body();
+    const completed = live.filter(row => row.parent === parent).sort((a, b) => a.seq - b.seq);
+    const liveBytes = Buffer.byteLength(JSON.stringify(completed));
+    console.log(`Eight MCP surveys: ${Buffer.byteLength(full)} archived bytes, ${expanded.length} to open the program, ${liveBytes} in live call results, ${Buffer.byteLength(result.content)} returned to the model.`);
+    const preview = JSON.parse(expanded.toString()).calls;
+    expect(preview).toEqual(history.map((row: any) => ({ ...row, result: { ...row.result, content: "" }, output_deferred: true })));
+    expect(completed).toEqual(preview);
+    expect(expanded.length).toBeLessThan(Buffer.byteLength(full) / 10);
+    expect(await (await request.get(`${calls}&view=preview&defer_reads=1`)).text()).toBe(full);
     await expect(all.getByTestId("tool-call")).toHaveCount(history.length);
-    await expect(all.locator(`[data-call="${available.id}"]`).getByRole("button").first()).toHaveAttribute("aria-expanded", "false");
-    console.log(`Parallel field reads: ${Buffer.byteLength(full)} bytes of call history, ${Buffer.byteLength(summary)} bytes folded, ${detail.length} bytes to inspect one response, ${Buffer.byteLength(result.content)} bytes returned to the model.`);
+    const call = all.locator(`[data-call="${available.id}"]`), select = call.getByRole("button").first();
+    await expect(select).toHaveAttribute("aria-expanded", "false");
+    const selectedPath = `${base}/code-calls/${available.id}/result?parent=${parent}`;
+    const details = () => historyReads.filter(path => path.includes("/result?"));
+    expect(details()).toEqual([`${detailPath}?parent=${parent}`]);
+    await select.press("Enter");
+    await expect(call).toContainText("Readings include provisional stations.");
+    await select.press("Enter");
+    await select.press("Enter");
+    await expect(call).toContainText("Readings include provisional stations.");
+    expect(details()).toEqual([`${detailPath}?parent=${parent}`, selectedPath]);
+    await shoot(page, "code-mode-selected-survey");
     // A program-computed field name can itself contain private data. Conceal the whole path before clipping it.
     const privateField = `const pointer = "/ghp_" + "a1B2c3".repeat(6) + "/" + "x".repeat(2000) + "/elevation";
 try { return await tools.call(${JSON.stringify(tool)}, {count:1}, {result:"structured", pointer}); }

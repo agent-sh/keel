@@ -31,26 +31,31 @@ const foldedRow = `CASE WHEN data ->> '$.structured_error' IS NOT NULL
     AND COALESCE(data ->> '$.process_exit', 0) = 0 AND NOT ${olderShell}
   THEN json_object('id', id, 'seq', seq) ELSE data END`;
 
-// A file card names its path and range from its input. Leave annotated reads
-// and rich results intact so their notes, attachments and marks stay available.
+// File and MCP cards can name the call from its input. Keep rich and annotated
+// responses inline because their attachments and notes can appear on a closed card.
 const readTools = ["Read", "read_file"];
+const mcpDispatchers = ["mcp_call", "use_tool"];
 const readMarks = ["<nested-instructions", "<memory", "<diagnostics"];
-function deferredRead(row: CodeCall, json: string) {
+function deferredBody(row: CodeCall, json: string) {
   const result = row.result;
-  if (!readTools.includes(row.tool) || result?.type !== "tool_result" || result.is_error || row.structured_error != null
-      || result.shown !== undefined || typeof result.content !== "string") return false;
-  return (result.content.length > CODE_PREVIEW_LIMIT || Buffer.byteLength(result.content) > CODE_PREVIEW_LIMIT)
-    && !readMarks.some(mark => json.includes(mark));
+  if (result?.type !== "tool_result" || result.is_error || result.shown !== undefined || typeof result.content !== "string") return;
+  const read = readTools.includes(row.tool) && row.structured_error == null;
+  const mcp = mcpDispatchers.includes(row.tool) || (row.tool.includes("__") && !row.tool.startsWith("keel__"));
+  if (!(read || mcp) || (result.content.length <= CODE_PREVIEW_LIMIT && Buffer.byteLength(result.content) <= CODE_PREVIEW_LIMIT)
+      || readMarks.some(mark => json.includes(mark))) return;
+  return read ? "read" : "mcp";
 }
 // Apply the same criteria directly to stored JSON when listing archived calls.
-const plainRead = `data ->> '$.tool' IN (${readTools.map(tool => `'${tool}'`).join(", ")}) AND data ->> '$.result.type' = 'tool_result'
-  AND COALESCE(data ->> '$.result.is_error', 0) = 0 AND data ->> '$.structured_error' IS NULL
+const recordedRead = `(data ->> '$.tool' IN (${readTools.map(tool => `'${tool}'`).join(", ")}) AND data ->> '$.structured_error' IS NULL)`;
+const recordedMcp = `(data ->> '$.tool' IN (${mcpDispatchers.map(tool => `'${tool}'`).join(", ")})
+  OR (data ->> '$.tool' GLOB '*__*' AND data ->> '$.tool' NOT GLOB 'keel__*'))`;
+const plainText = `data ->> '$.result.type' = 'tool_result' AND COALESCE(data ->> '$.result.is_error', 0) = 0
   AND json_type(data, '$.result.shown') IS NULL AND json_type(data, '$.result.content') = 'text'
   AND length(CAST(data ->> '$.result.content' AS BLOB)) > ${CODE_PREVIEW_LIMIT}
   AND ${readMarks.map(mark => `instr(data, '${mark}') = 0`).join(" AND ")}`;
-// Earlier desktop builds can fetch deferred terminals only.
-const expandedColumns = (deferReads: boolean) => `CASE WHEN ${hasPreview} THEN ${previewRow}
-  ${deferReads ? `WHEN ${plainRead} THEN json_set(data, '$.result.content', '', '$.output_deferred', json('true'))` : ""}
+const expandedColumns = (deferReads: boolean, deferResults: boolean) => `CASE WHEN ${hasPreview} THEN ${previewRow}
+  ${deferReads || deferResults ? `WHEN (${recordedRead}${deferResults ? ` OR ${recordedMcp}` : ""}) AND ${plainText}
+    THEN json_set(data, '$.result.content', '', '$.output_deferred', json('true'))` : ""}
   ELSE data END AS data,
   (length(CAST(data AS BLOB)) > ${CODE_PREVIEW_LIMIT} AND json_type(data, '$.process_preview') IS NULL
     AND json_type(data, '$.process_exit') IS NOT 'null' AND ${recordedShell} AND json_type(data, '$.result.content') = 'text') AS expanded`;
@@ -107,17 +112,17 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
         if (preview !== undefined || row.process_exit !== 0) row.process_preview = preview ?? null;
       }
     }
-    let readPreview = false;
+    let bodyPreview: ReturnType<typeof deferredBody>;
     try {
       const json = JSON.stringify(row);
       record.run(c.id, sessionId, c.parent, c.seq, json);
-      readPreview = deferredRead(row, json);
+      bodyPreview = deferredBody(row, json);
     } catch (e) {
       // A page cannot fetch a result that failed to save. Keep its live copy whole.
       delete row.process_preview;
       deps.errors.capture("server", e, { at: "code_calls", session: sessionId });
     }
-    bus.emit({ t: "feature", name: "code_call", session_id: sessionId, data: readPreview ? { ...row, read_preview: true } : row });
+    bus.emit({ t: "feature", name: "code_call", session_id: sessionId, data: bodyPreview ? { ...row, body_preview: bodyPreview } : row });
   };
   registerShared(runCodeTool({ start: save, end: save }));
 
@@ -151,7 +156,7 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
         const parent = query.get("parent");
         const view = query.get("view");
         const columns = view === "summary" ? `${foldedRow} AS data, ${olderShell} AS older, ${taskCheck} AS task`
-          : view === "preview" ? expandedColumns(query.get("defer_reads") === "1") : "data";
+          : view === "preview" ? expandedColumns(query.get("defer_reads") === "1", query.get("defer_results") === "1") : "data";
         const match = parent ? "session_id = ? AND parent = ?" : "session_id = ?";
         const rows = await readsOf(store).sql<HistoryRecord>(`SELECT ${columns} FROM code_calls WHERE ${match} ORDER BY parent, seq`,
           parent ? [req.params.id, parent] : [req.params.id]);

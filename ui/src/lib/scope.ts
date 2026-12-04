@@ -20,7 +20,7 @@
 export const LINGER_MS = 20_000;
 
 export type ScopeMessage =
-  | { op: "resume"; cursors: Record<string, number>; only: true; code_output: "preview"; defer_reads: true; watch?: string[]; feeds?: string[] }
+  | { op: "resume"; cursors: Record<string, number>; only: true; code_output: "preview"; defer_reads: true; defer_results: true; watch?: string[]; feeds?: string[] }
   | { op: "sub"; cursors?: Record<string, number>; watch?: string[]; feeds?: string[] }
   | { op: "unsub"; watch?: string[]; feeds?: string[] };
 // Sends on the page's socket; false when it is not open.
@@ -112,7 +112,7 @@ export class Scope {
     for (const id of watch) this.heard.add(id);
     const feeds = [...this.feeds.keys()];
     // `only`: these sessions' streams and no other's (a daemon that does not know the word sends every session's).
-    return { op: "resume", cursors, only: true, code_output: "preview", defer_reads: true, ...(watch.length ? { watch } : {}), ...(feeds.length ? { feeds } : {}) };
+    return { op: "resume", cursors, only: true, code_output: "preview", defer_reads: true, defer_results: true, ...(watch.length ? { watch } : {}), ...(feeds.length ? { feeds } : {}) };
   }
 
   // Whether the open socket sends this session's stream now.

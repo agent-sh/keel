@@ -19,7 +19,7 @@ export const ROWS = "rows";
 export const LIST_ROWS = "rows:list";
 export const sessionTopic = (id: string) => `s:${id}`;
 // A socket follows one representation of durably recorded Code Mode output per session.
-export type CodeOutput = "full" | "preview" | "on-demand";
+export type CodeOutput = "full" | "preview" | "on-demand" | "results";
 export const codeLogTopic = (id: string, view: CodeOutput) => `code:${view}:${id}`;
 // Frames one view reads, across sessions: the Activity list, a project's files, the daemon panel, the lessons.
 export const FEEDS = ["activity", "artifacts", "awake", "caps", "fleet_outside", "landings", "lessons"] as const;

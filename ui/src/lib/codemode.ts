@@ -94,7 +94,10 @@ export function useCodeCalls(sessionId: string | undefined, parent: string, open
       duringRead = frames;
       try {
         const query = new URLSearchParams({ parent, view: open ? "preview" : "summary" });
-        if (open) query.set("defer_reads", "1");
+        if (open) {
+          query.set("defer_reads", "1");
+          query.set("defer_results", "1");
+        }
         const r = await api<{ calls: Row[] }>(`/api/sessions/${sessionId}/code-calls?${query}`, { signal: next.signal });
         if (!next.signal.aborted) save({ key, rows: merge(r.calls, frames.values(), open) });
       } catch (e) {

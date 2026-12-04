@@ -326,10 +326,11 @@ export type SocketFrame =
 // A scoped client can ask for `code_output: "preview"` to read long recorded
 // shell output on demand from the session's code-calls result endpoint. With
 // `defer_reads: true`, it also opens long, unannotated native file reads there.
+// `defer_results: true` covers those reads and large plain-text MCP results.
 // `sub` adds to what the socket hears, `unsub` takes away. `ping` asks for a pong.
 // `look` says how the page is drawn (src/server/routes/looks.ts).
 export type ClientFrame =
-  | { op: "resume"; cursors: Record<string, number>; only?: boolean; code_output?: "preview"; defer_reads?: boolean; watch?: string[]; feeds?: string[] }
+  | { op: "resume"; cursors: Record<string, number>; only?: boolean; code_output?: "preview"; defer_reads?: boolean; defer_results?: boolean; watch?: string[]; feeds?: string[] }
   | { op: "sub"; cursors?: Record<string, number>; watch?: string[]; feeds?: string[] }
   | { op: "unsub"; watch?: string[]; feeds?: string[] }
   | { op: "ping"; nonce?: number }
