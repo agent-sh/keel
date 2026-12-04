@@ -13,6 +13,7 @@ import { ChevronDown, ChevronUp, LoaderCircle, Search, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import type { StoredEvent } from "../../../src/core/types.ts";
 import { findKey, fold, placeAgain, placesOf, rangesOf, tally, unitsOf, type Outside, type Place } from "../lib/find.ts";
+import { paneHasFindKeys } from "../lib/find-ask.ts";
 import { composing, isMac } from "../lib/keys.ts";
 import { api, reportError } from "../lib/store.ts";
 import { getUI, setUI } from "../lib/ui.ts";
@@ -25,13 +26,26 @@ const MARKED = 3000;
 // How long a place is waited for: a part read around it, its row drawn, its step opened.
 const REACH_MS = 6000;
 
-const highlights = () => (typeof CSS !== "undefined" && "highlights" in CSS ? (CSS as unknown as { highlights: Map<string, unknown> }).highlights : null);
-const mark = (name: string, ranges: Range[]) => {
-  const h = highlights();
-  if (!h || typeof Highlight === "undefined") return;
-  if (ranges.length) h.set(name, new Highlight(...ranges));
-  else h.delete(name);
-};
+// The registry belongs to the document. Each open Find bar replaces only its own ranges.
+function useFindMarks() {
+  const mine = useRef(new Map<string, Range[]>());
+  return (name: string, ranges: Range[]) => {
+    if (typeof Highlight === "undefined" || !CSS.highlights) return;
+    const previous = mine.current.get(name) ?? [];
+    const shared = CSS.highlights.get(name);
+    if (shared && shared.size > previous.length) {
+      for (const range of previous) shared.delete(range);
+      for (const range of ranges) shared.add(range);
+    } else if (ranges.length) {
+      const highlight = new Highlight(...ranges);
+      if (name === NOW) highlight.priority = 1;
+      CSS.highlights.set(name, highlight);
+    } else {
+      CSS.highlights.delete(name);
+    }
+    mine.current.set(name, ranges);
+  };
+}
 
 // The text of some elements as one string, with the node and offset each character came from.
 function textOf(els: Element[]): { text: string; nodes: Text[]; starts: number[] } {
@@ -119,6 +133,7 @@ export type FindProps = {
 
 export function FindBar({ sessionId, events, head, before, after, whole, content, bring, pinMatch, ask, onClose, reach: reachIn, stands: standsIn, from }: FindProps) {
   const input = useRef<HTMLInputElement>(null);
+  const mark = useFindMarks();
   const [q, setQ] = useState("");
   const [needle, setNeedle] = useState("");
   useEffect(() => {
@@ -276,7 +291,7 @@ export function FindBar({ sessionId, events, head, before, after, whole, content
     go(p);
   };
   const close = () => { reach.current++; onClose(); };
-  useFindOn(step);
+  useFindOn(step, input);
 
   const total = list.length;
   const more = !!theirs?.more;
@@ -348,7 +363,7 @@ function Bar({ input, q, setQ, says, none, busy, total, step, close, title, labe
 }
 
 // F3 and Ctrl+G go on, as in a browser, while a bar is open.
-function useFindOn(step: (dir: 1 | -1) => void) {
+function useFindOn(step: (dir: 1 | -1) => void, paneInput?: RefObject<HTMLInputElement | null>) {
   const steps = useRef(step);
   steps.current = step;
   useEffect(() => {
@@ -356,12 +371,18 @@ function useFindOn(step: (dir: 1 | -1) => void) {
       if (e.defaultPrevented) return;
       const g = e.key.toLowerCase() === "g" && (e.ctrlKey || e.metaKey) && !e.altKey;
       if (e.key !== "F3" && !g) return;
+      if (paneInput && (!paneHasFindKeys(paneInput.current) || document.activeElement?.closest('[data-testid="find-bar"][data-page]'))) return;
       e.preventDefault();
       steps.current(e.shiftKey ? -1 : 1);
     };
-    addEventListener("keydown", onKey);
-    return () => removeEventListener("keydown", onKey);
-  }, []);
+    // Like Command-F, the conversation takes the key before the desktop page's fallback.
+    if (paneInput) {
+      document.addEventListener("keydown", onKey);
+      return () => document.removeEventListener("keydown", onKey);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [paneInput]);
 }
 
 // The desktop app's Find for the rest of the page. A browser tab has the browser's Find there; the
@@ -395,6 +416,7 @@ export function PageFind({ at }: { at: string }) {
 
 function PageBar({ ask, onClose }: { ask: number; onClose: () => void }) {
   const input = useRef<HTMLInputElement>(null);
+  const mark = useFindMarks();
   const [q, setQ] = useState("");
   const [needle, setNeedle] = useState("");
   useEffect(() => { const t = setTimeout(() => setNeedle(fold(q.trim())), 120); return () => clearTimeout(t); }, [q]);

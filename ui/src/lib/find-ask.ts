@@ -32,6 +32,13 @@ export function useCallSearchHit(sessionId: string | undefined, id: string, root
 const ASK = "keel:find";
 export function askFind(sessionId: string): void { window.dispatchEvent(new CustomEvent(ASK, { detail: sessionId })); }
 
+export function paneHasFindKeys(el: HTMLElement | null): boolean {
+  if (!el?.offsetParent) return false;
+  const mine = el.closest("[data-station]");
+  const at = document.activeElement?.closest("[data-station]");
+  return at ? at === mine : !mine || mine.hasAttribute("data-helm");
+}
+
 // `ask`: a request to take the keyboard (each press; 0 while closed). `close` gives the keyboard back.
 export function useFindAsk(scroller: RefObject<HTMLElement | null>, sessionId: string): { ask: number; close: () => void } {
   const [ask, setAsk] = useState(0);
@@ -42,13 +49,10 @@ export function useFindAsk(scroller: RefObject<HTMLElement | null>, sessionId: s
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || !findKey(e, isMac)) return;
-      const mine = scroller.current?.closest("[data-station]");
       const t = document.activeElement as HTMLElement | null;
-      const at = t?.closest("[data-station]");
-      if (at ? at !== mine : !!mine && !mine.hasAttribute("data-helm")) return;
+      if (!paneHasFindKeys(scroller.current)) return;
       const field = !!t && (t.matches("input, textarea, select") || t.isContentEditable);
       if (field && !t.matches('[data-testid="composer"], [data-testid="find-input"]')) return;
-      if (!scroller.current?.offsetParent) return; // not shown (a view under another)
       e.preventDefault();
       if (!t?.closest('[data-testid="find-bar"]')) { from.current = t; menu.current = false; }
       setAsk((n) => n + 1);

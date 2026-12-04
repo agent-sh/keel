@@ -1145,7 +1145,7 @@ test("Find opens the matching Code Mode result only in the session being searche
       sessions.push(session.id);
       const base = `/api/sessions/${session.id}`;
       expect((await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } })).ok()).toBe(true);
-      const code = `return "Sample verified.\\n".repeat(80) + ["${station}", "reading"].join("-");`;
+      const code = `return "Sample verified.\\n".repeat(80) + (["${station}", "reading"].join("-") + "\\n").repeat(${station === "North" ? 2 : 1});`;
       expect((await request.post(`${base}/messages`, { data: { text: `script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}` } })).ok()).toBe(true);
       await expect.poll(async () => (await (await request.get(base)).json()).events.some((e: { kind: string }) => e.kind === "turn_end")).toBe(true);
     }
@@ -1178,6 +1178,20 @@ test("Find opens the matching Code Mode result only in the session being searche
     await expect(northToggle).toHaveAttribute("aria-expanded", "false");
     await expect(find).toBeFocused();
     await shoot(page, "find-code-mode-beside");
+    await northPane.getByTestId("composer").focus();
+    await page.keyboard.press("ControlOrMeta+f");
+    const northFind = northPane.getByTestId("find-input");
+    await northFind.fill("North-reading");
+    const count = northPane.getByTestId("find-count");
+    await expect(count).toHaveText(/^[12] of 2$/);
+    const next = (await count.innerText()) === "1 of 2" ? "2 of 2" : "1 of 2";
+    await northFind.press("ControlOrMeta+g");
+    await expect(count).toHaveText(next);
+    const marked = () => page.evaluate(() => [...(CSS.highlights.get("keel-find-now") ?? [])].map(r => r.toString()).sort());
+    await expect.poll(marked).toEqual(["North-reading", "South-reading"]);
+    await northFind.press("Escape");
+    await expect(northFind).toHaveCount(0);
+    await expect.poll(marked).toEqual(["South-reading"]);
   } finally {
     for (const id of sessions) await request.delete(`/api/sessions/${id}`);
     rmSync(workspace, { recursive: true, force: true });
