@@ -113,10 +113,19 @@ export async function toOutput(r: McpCallResult, ctx: ToolContext, label: string
   const program = !is_error && !images.length ? ctx.programResult : undefined;
   const budget = program ? ctx.inline : undefined;
   let savedPath: string | undefined;
+  let savedJsonBytes: (() => number) | undefined;
   const text = await spill(wrong ? `${wrong}${body ? `\nWhat it sent:\n${body}` : ""}` : body || (images.length ? "" : "(no output)"),
     ctx.spillDir, label, budget?.cap, budget?.head, program && ((preview, full, path) => {
       if (program.format === "text") program.capture(preview, full);
-      else savedPath = path;
+      else if (json !== undefined) {
+        savedPath = path;
+        // A sole JSON document can span many lines. With server notes, the first line is
+        // compact JSON. Measure the concealed file only if the selected value can't fit.
+        savedJsonBytes = () => {
+          const newline = texts.length > 1 ? full.indexOf("\n") : -1;
+          return Buffer.byteLength(newline < 0 ? full : full.slice(0, newline));
+        };
+      }
     }));
   if (program?.format === "structured" && json !== undefined) {
     let selected: string | undefined = json;
@@ -126,7 +135,7 @@ export async function toOutput(r: McpCallResult, ctx: ToolContext, label: string
       try { selected = selectedJson(json === source ? root : JSON.parse(json), program.pointer); }
       catch { selected = undefined; }
     }
-    program.capture(text, selected, savedPath);
+    program.capture(text, selected, savedPath, savedJsonBytes);
   }
   const shown = files.length ? { files } : undefined;
   if (!images.length) return { content: text, is_error, ...(shown ? { shown } : {}) };

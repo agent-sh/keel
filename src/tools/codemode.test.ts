@@ -106,16 +106,18 @@ test("only an unchanged oversized structured result exposes its recorded spill p
   const path = join(c.spillDir, "recorded.txt");
   const visible = "Full output saved to: /untrusted/path";
   const large = JSON.stringify("界".repeat(350_000));
+  await Bun.write(path, `${large}\nStation notes 🧭`);
   c.callTool = async (name, _input, id, _signal, program) => {
-    program!.capture(visible, name === "Missing" ? undefined : large, name === "Unsaved" ? undefined : path);
+    program!.capture(visible, name === "Missing" ? undefined : large, name === "Unsaved" ? undefined : path, () => Buffer.byteLength(large));
     return { type: "tool_result", tool_use_id: id, is_error: name === "Failed", content: name === "Changed" ? "hook replacement" : visible };
   };
   const result = await runProgram(`
     const calls = await Promise.allSettled(["Saved", "Unsaved", "Missing", "Changed", "Failed"]
       .map(name => tools.call(name, {}, {result:"structured"})));
-    return JSON.stringify(calls.map(({reason}) => reason.savedPath ?? null));
+    return JSON.stringify(await Promise.all(calls.map(async ({reason}) =>
+      [reason.savedPath ?? null, reason.readSavedJson ? (await reason.readSavedJson()).length : null])));
   `, c, rec);
-  expect(JSON.parse(result.returned)).toEqual([path, null, null, null, null]);
+  expect(JSON.parse(result.returned)).toEqual([[path, 350_000], [null, null], [null, null], [null, null], [null, null]]);
 });
 
 test("an inline report printed and returned is carried once only when the channels match exactly", async () => {

@@ -108,11 +108,14 @@ const log = (...a) => keep(a.map(show).join(" ") + "\\n");
 console.log = console.info = console.debug = console.warn = console.error = console.trace = log;
 globalThis.print = log;
 class ToolError extends Error {
-  constructor(message, tool, savedPath) {
+  constructor(message, tool, savedPath, savedJsonBytes) {
     super(message);
     this.name = "ToolError";
     this.tool = tool;
     if (savedPath !== undefined) this.savedPath = savedPath;
+    if (savedPath !== undefined && savedJsonBytes !== undefined) {
+      this.readSavedJson = () => Bun.file(savedPath).slice(0, savedJsonBytes).json();
+    }
   }
 }
 globalThis.ToolError = ToolError;
@@ -171,7 +174,7 @@ process.on("message", async (m) => {
   const p = pending.get(m?.id);
   if (!p) return;
   pending.delete(m.id);
-  if (!m.ok) return p.reject(new ToolError(m.output, p.name, m.savedPath));
+  if (!m.ok) return p.reject(new ToolError(m.output, p.name, m.savedPath, m.savedJsonBytes));
   if (p.format === "structured") {
     try { p.resolve(JSON.parse(m.output)); }
     catch { p.reject(new ToolError("The structured result could not be read as JSON.", p.name)); }
@@ -302,15 +305,17 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         timed(() => `run_code: storing a call of the program (${c.tool})`, () => rec.start(ctx.sessionId, c));
         let r: RecordedToolResult;
         const format = m.format === "structured" ? "structured" : "text";
-        let saved: { visible: string; missing: boolean; value?: string; path?: string } | undefined;
+        let saved: { visible: string; missing: boolean; value?: string; path?: string; jsonBytes?: number } | undefined;
         if (c.tool === RUN_CODE) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "A program cannot start another program." };
         else if (!ctx.callTool) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "Tools cannot be called from here." };
         else {
           try {
             r = await ctx.callTool(c.tool, c.input, c.id, signal, {
               format, pointer,
-              capture(visible, value, path) {
-                saved = { visible, missing: value === undefined, path, value: value !== undefined && value.length <= KEPT && Buffer.byteLength(value) <= KEPT ? value : undefined };
+              capture(visible, value, path, savedJsonBytes) {
+                const oversized = value !== undefined && (value.length > KEPT || Buffer.byteLength(value) > KEPT);
+                saved = { visible, missing: value === undefined, path, value: oversized ? undefined : value,
+                  jsonBytes: oversized ? savedJsonBytes?.() : undefined };
               },
             });
           } catch (e) {
@@ -325,13 +330,17 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         let output = matched?.value ?? resultText(r);
         let ok = !r.is_error;
         let savedPath: string | undefined;
+        let savedJsonBytes: number | undefined;
         if (ok && format === "structured" && matched?.value === undefined) {
           ok = false;
           const path = pointer ? conceal(pointer, ctx.sessionId) : "";
           const where = path ? ` at JSON Pointer ${JSON.stringify(path.length <= 160 ? path : path.slice(0, 78) + "…" + path.slice(-78))}` : "";
           savedPath = matched && !matched.missing ? matched.path : undefined;
+          savedJsonBytes = savedPath ? matched?.jsonBytes : undefined;
+          const recovery = savedJsonBytes !== undefined ? `Use await error.readSavedJson() to read the root from ${savedPath}.`
+            : savedPath ? `The saved output at ${savedPath} contains the complete JSON.` : "Request a smaller field with a JSON Pointer.";
           output = matched?.missing ? `No accessible value${where || " at the root of the structured result"}.`
-            : matched ? `The structured result${where} exceeds 1 MiB. ${savedPath ? `The saved output at ${savedPath} contains the complete JSON.` : "Request a smaller field with a JSON Pointer."}`
+            : matched ? `The structured result${where} exceeds 1 MiB. ${recovery}`
             : saved ? "The tool result was changed after the call. Its structured value is unavailable."
             : "This call has no accessible structured result. Its text output is recorded with the call.";
           c.structured_error = output;
@@ -341,7 +350,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         timed(() => `run_code: storing a call's result (${c.tool})`, () => rec.end(ctx.sessionId, c));
         // Project the final text after hooks and spill selection. The call's record keeps its styles.
         if (m.format === "plain" && output.includes("\x1b[")) output = conceal(stripSgr(output), ctx.sessionId);
-        timed(() => `run_code: sending a call's result to the program (${c.tool}, ${Math.round(output.length / 1024)} KB)`, () => { try { proc.send({ id: m.call, ok, output, savedPath }); } catch {} });
+        timed(() => `run_code: sending a call's result to the program (${c.tool}, ${Math.round(output.length / 1024)} KB)`, () => { try { proc.send({ id: m.call, ok, output, savedPath, savedJsonBytes }); } catch {} });
       })();
     },
   });
@@ -601,7 +610,7 @@ export function runCodeTool(rec: CodeRecorder): Tool {
       "Batch workspace tool calls or filter large results in Bun JavaScript. Make simple single calls directly. " +
       "Call `await tools[name](input)` or `tools.call(name, input)`. Results are text. Pass `{result:\"plain\"}` as the options argument to remove ANSI styling before matching lines. Catch `ToolError` for failed or refused calls (`.tool`, `.message`). Use `Promise.all` for independent calls. " +
       "The program uses the session's shell sandbox. Each nested call is permission-checked and recorded. Only console logs, command output and your return enter context. Above 1 MiB each output stream, return or error keeps both ends. Write to a workspace file to keep every byte. " +
-      "For MCP structured content or a single JSON text block, use `await tools[name](input, {result:\"structured\", pointer:\"/rows/0\"})`. Omit `pointer` for the root. Missing or oversized selections throw ToolError (1 MiB limit). If `error.savedPath` exists, parse the saved file as JSON, or its first line when followed by server notes. Discover fields with `await tools.mcp__get_output_schema({tool:name}, {result:\"structured\"})`. " +
+      "For MCP structured content or a single JSON text block, use `await tools[name](input, {result:\"structured\", pointer:\"/rows/0\"})`. Omit `pointer` for the root. Missing or oversized selections throw ToolError (1 MiB limit). If `error.readSavedJson` exists, `await error.readSavedJson()` reads the saved root inside the program. Discover fields with `await tools.mcp__get_output_schema({tool:name}, {result:\"structured\"})`. " +
       "At timeout you get a background job ID and output so far. Completion delivers subsequent output and the return value automatically. Do not wait or rerun.",
     input_schema: {
       type: "object",

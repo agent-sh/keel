@@ -508,6 +508,19 @@ test("Code Mode selects one field from a text-only JSON survey", async ({ page, 
           expect(await (await request.get((await download.getAttribute("href"))!)).text()).toBe(full);
           await download.scrollIntoViewIfNeeded();
           await shoot(page, "code-mode-json-text-field");
+          const recover = [
+            `try { await tools.call(${JSON.stringify(tool)}, {count:12001}, {result:"structured"}); }`,
+            `catch (e) { if (!e.readSavedJson) throw e;`,
+            `  const {rows} = await e.readSavedJson();`,
+            `  return rows.find(r => r.note.startsWith("field-note")).station; }`,
+          ].join("\n");
+          await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code: recover } }])}`);
+          await composer.press("Enter");
+          await endsAre(page, 3);
+          const recovered = (await (await request.get(base)).json()).events.filter((e: any) => e.kind === "tool_result").at(-1).data.results[0];
+          expect(recovered.content).toBe("6001");
+          const recorded = (await (await request.get(`${base}/code-calls`)).json()).calls.filter((c: any) => c.input.count === 12001);
+          expect(recorded).toHaveLength(1);
         }
       } finally { await request.delete(base); }
     }
@@ -776,9 +789,8 @@ test("Code Mode reads structured rows alongside a server note", async ({ page, r
         // An oversized response can be filtered from the saved call without asking the server twice.
         const recover = [
           `try { await tools.call(${JSON.stringify(name)}, {count:12001}, {result:"structured"}); }`,
-          `catch (e) { if (!(e instanceof ToolError) || !e.savedPath) throw e;`,
-          `  const captured = await Bun.file(e.savedPath).text();`,
-          `  const {rows} = JSON.parse(captured.split("\\n", 1)[0]);`,
+          `catch (e) { if (!(e instanceof ToolError) || !e.readSavedJson) throw e;`,
+          `  const {rows} = await e.readSavedJson();`,
           `  return "Recovered station " + rows.find(r => r.note.startsWith("field-note")).station; }`,
         ].join("\n");
         await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code: recover } }])}`);
