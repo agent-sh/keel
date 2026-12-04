@@ -425,7 +425,8 @@ function Notice({ e }: { e: StoredEvent }) {
     const program = /^(?:Your )?background program /i.test(body);
     const failed = ended?.outcome === "failed";
     const label = `Background ${program ? "program" : "command"} ${ended?.outcome ?? "ended"}`;
-    const output = program && /\nWhat it printed since its call returned \(all of it is in [^\n]+\):\n/.exec(body);
+    // Older transcripts repeat the saved log path in the excerpt heading.
+    const output = program && /\n(?:Output since the call returned|What it printed since its call returned \(all of it is in [^\n]+\)):\n/.exec(body);
     return (
       <Shell icon={failed ? AlertTriangle : SquareTerminal} tone={failed ? "danger" : undefined} label={label} sub={ended?.detail} testid="job-notice">
         <p className="whitespace-pre-wrap break-words text-ui text-muted">{output ? body.slice(0, output.index) : body}</p>

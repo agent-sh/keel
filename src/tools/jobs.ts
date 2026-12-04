@@ -836,7 +836,7 @@ function reportEnd(job: Job, at?: number) {
   const code_ = job.kind === "code";
   const how = job.stopReason ?? (job.oom ? killedHow(job) : signal ? `was killed by ${signal}` : code === null ? (code_ ? "was interrupted when its daemon went down; it is not run again, run it again if its work is still needed" : "ended; its exit code was not recorded (it ended under another daemon, or was killed)") : `exited with code ${code}`);
   const noun = code_ ? "program" : "command";
-  const carried = code_ && job.result ? `\nWhat it printed since its call returned (all of it is in ${job.log}):\n${job.result}` : "";
+  const carried = code_ && job.result ? `\nOutput since the call returned:\n${job.result}` : "";
   // One that ended while no daemon watched it is told now, at this start: it says when it really ended.
   const down = at !== undefined ? whileDown(at, lastDown()) : undefined;
   const when = down ? ` It ended ${down}.` : "";

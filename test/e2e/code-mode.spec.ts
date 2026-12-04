@@ -66,7 +66,8 @@ return (reading.includes("Station ready") ? "Station ready\\n" : "Missing readin
     const { events } = await (await request.get(base)).json();
     const wake = events.find((e: any) => e.kind === "user" && e.data.text?.includes(`(ID ${job.id})`))?.data.text;
     expect(wake).toContain(`Its output is in ${job.log}`);
-    const excerpt = wake.split(`(all of it is in ${job.log}):\n`)[1];
+    expect(wake.split(job.log).length - 1).toBe(1);
+    const excerpt = wake.split("\nOutput since the call returned:\n")[1];
     const log = readFileSync(job.log, "utf8");
     console.log(`Background completion carried ${Buffer.byteLength(excerpt)} bytes from a ${Buffer.byteLength(log)}-byte job log; complete return: ${excerpt.includes(report)}.`);
     expect(log).toBe("First diagnostic\n" + "row observed\n".repeat(6000) + "Last diagnostic\n" + report + "\n");
@@ -170,7 +171,13 @@ test("two background programs finishing together show their own results in one t
         old.data.text += "\n\n" + wait;
       } else {
         delete old.data.part_lines;
-        if (history === "old") old.data.text = old.data.text.replace(`\n\n[harness] Your background program sample (ID ${south.id}) exited with code 0.`, "");
+        if (history === "old") {
+          old.data.text = old.data.text.replace(`\n\n[harness] Your background program sample (ID ${south.id}) exited with code 0.`, "");
+          for (const j of jobs) {
+            old.data.text = old.data.text.replace(`Its output is in ${j.log}.\nOutput since the call returned:\n`,
+              `Its output is in ${j.log}.\nWhat it printed since its call returned (all of it is in ${j.log}):\n`);
+          }
+        }
       }
       await route.fulfill({ response, json: stored });
     });
