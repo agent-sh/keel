@@ -59,6 +59,54 @@ async function measure(page: Page, probes: { name: string; classes?: string; col
   }, { probes, surfaces });
 }
 
+test("higher text contrast follows the system or a saved choice across windows", async ({ page }) => {
+  await page.emulateMedia({ contrast: "no-preference" });
+  await page.goto("/settings/general");
+  const group = page.getByRole("radiogroup", { name: "Text contrast" });
+  const system = group.getByRole("radio", { name: "System" });
+  const higher = group.getByRole("radio", { name: "Higher" });
+  const enabled = (p: Page) => p.locator("html[data-high-text-contrast]");
+  await expect(system).toBeChecked();
+  await expect(enabled(page)).toHaveCount(0);
+  const probes = [
+    { name: "timestamp", classes: "k-row-time" },
+    { name: "secondary text", classes: "text-muted" },
+    { name: "code comment", classes: "th-comment" },
+  ];
+  const surfaces = [...SURFACES, "bg-code"];
+  const normal = await measure(page, probes, surfaces);
+  const second = await page.context().newPage();
+  try {
+    await second.emulateMedia({ contrast: "no-preference" });
+    await second.goto("/settings/general");
+    await expect(second.getByRole("radiogroup", { name: "Text contrast" })).toBeVisible();
+    await higher.click();
+    await expect(enabled(page)).toHaveCount(1);
+    await expect(enabled(second)).toHaveCount(1);
+    const boosted = await measure(page, probes, surfaces);
+    for (const [i, row] of boosted.entries()) {
+      expect(row.ratio).toBeGreaterThan(normal[i]!.ratio);
+      expect(row.ratio).toBeGreaterThanOrEqual(10);
+    }
+    for (const theme of ["light", "dark"]) {
+      const minimum = (rows: typeof normal) => Math.min(...rows.filter((r) => r.theme === theme).map((r) => r.ratio));
+      console.log(`${theme} minimum secondary text contrast: ${minimum(normal)}:1 system default, ${minimum(boosted)}:1 higher`);
+    }
+    await shoot(page, "settings-higher-text-contrast");
+    await page.reload();
+    await expect(higher).toBeChecked();
+    await expect(enabled(page)).toHaveCount(1);
+    await system.click();
+    await expect(enabled(page)).toHaveCount(0);
+    await expect(enabled(second)).toHaveCount(0);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(enabled(page)).toHaveCount(1);
+    await expect(system).toBeChecked();
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(enabled(page)).toHaveCount(0);
+  } finally { await second.close(); }
+});
+
 test("warn text reads on every surface in both themes", async ({ page }) => {
   await page.goto("/settings/general");
   await page.getByTestId("text-size").waitFor();
@@ -361,6 +409,7 @@ test("the folded rail's quiet words and a switched-off setting's name read in bo
   await (await boxTools(page)).getByTestId("permission-menu").first().click();
   const name = page.getByText("Network in the sandbox");
   await name.waitFor();
+  await expect(page.getByRole("dialog").filter({ has: name })).toHaveCSS("opacity", "1");
   // The contrast of an element's text against what is painted behind it, its ancestors' opacity counted.
   const contrast = (el: Element) => {
     const cv = document.createElement("canvas");

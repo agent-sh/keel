@@ -59,6 +59,20 @@ import WebKit
     }
     try await wait("the native Settings window title") { view.window?.title == "Settings - Keel" }
 
+    delegate.application(NSApp, open: [URL(string: "keel://settings/general")!])
+    let contrast = "document.querySelector('[role=radiogroup][aria-label=\"Text contrast\"]')"
+    try await wait("text contrast in the desktop preferences") {
+        try await view.evaluateJavaScript("!!" + contrast) as? Bool == true
+    }
+    _ = try await view.evaluateJavaScript("\(contrast).querySelectorAll('[role=radio]')[1].click()")
+    try await wait("higher text contrast in WebKit") {
+        try await view.evaluateJavaScript("document.documentElement.hasAttribute('data-high-text-contrast') && getComputedStyle(document.documentElement).getPropertyValue('--muted').trim() === getComputedStyle(document.documentElement).getPropertyValue('--fg').trim()") as? Bool == true
+    }
+    _ = try await view.evaluateJavaScript("\(contrast).querySelector('[role=radio]').click()")
+    try await wait("the system contrast preference in WebKit") {
+        try await view.evaluateJavaScript("document.documentElement.hasAttribute('data-high-text-contrast') === matchMedia('(prefers-contrast: more)').matches") as? Bool == true
+    }
+
     let workspace = URL(fileURLWithPath: defaultFolder).appendingPathComponent("Focused project")
     try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
     guard let id = try await view.callAsyncJavaScript("""

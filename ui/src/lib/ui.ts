@@ -16,10 +16,13 @@ export type Route =
   | { name: "project"; id: string };
 
 export type ThemePref = "light" | "dark" | "system";
+export type TextContrast = "system" | "higher";
+const savedContrast = (): TextContrast => localStorage.getItem("keel.textContrast") === "higher" ? "higher" : "system";
 
 type UIState = {
   route: Route;
   theme: ThemePref;
+  textContrast: TextContrast;
   phoneLayout: boolean; // updated with sidebar when crossing the layout breakpoint
   sidebar: boolean; // desktop: the list is wanted (rail.ts says whether it fits); phone: the drawer is open
   peek: boolean; // desktop, no room for the list: it lays over the stations
@@ -94,6 +97,7 @@ const isPhone = () => phoneQuery.matches;
 let state: UIState = {
   route: parse(),
   theme: (localStorage.getItem("keel.theme") as ThemePref) || "system",
+  textContrast: savedContrast(),
   phoneLayout: isPhone(),
   sidebar: isPhone() ? false : pref("keel.list", true), // desktop: the list, unless it was folded by choice
   peek: false,
@@ -242,6 +246,23 @@ function applyTheme() {
   requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove("theme-switch")));
 }
 media.addEventListener("change", applyTheme);
+const contrastMedia = matchMedia("(prefers-contrast: more)");
+function applyTextContrast() {
+  document.documentElement.toggleAttribute("data-high-text-contrast", state.textContrast === "higher" || contrastMedia.matches);
+}
+applyTextContrast();
+contrastMedia.addEventListener("change", applyTextContrast);
+export function setTextContrast(textContrast: TextContrast) {
+  localStorage.setItem("keel.textContrast", textContrast);
+  setUI({ textContrast });
+  applyTextContrast();
+}
+// Detached desktop panels share the preference with the main window.
+window.addEventListener("storage", (event) => {
+  if (event.key !== "keel.textContrast" && event.key !== null) return;
+  setUI({ textContrast: savedContrast() });
+  applyTextContrast();
+});
 export function setTheme(t: ThemePref) {
   localStorage.setItem("keel.theme", t);
   setUI({ theme: t });

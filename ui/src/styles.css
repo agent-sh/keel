@@ -241,6 +241,12 @@
   --pic-mark: oklch(0.7 0.24 345);
 }
 
+:root[data-high-text-contrast] {
+  --muted: var(--fg);
+  --faint: color-mix(in oklab, var(--fg) 92%, var(--bg));
+  --syn-comment: var(--faint);
+}
+
 @theme inline {
   /* One weight step: regular for everything, semibold for a name that leads. Medium is regular and
      bold is semibold, so no class draws a third or a fourth weight. */

@@ -4,7 +4,7 @@ import { settingsSections } from "../lib/extend.ts";
 import { CUSTOMIZE_GROUPS, isCustomize } from "../lib/customize-ids.ts";
 import { actions, api, reportError, useStore, useModels } from "../lib/store.ts";
 import { ASK_USD_DEFAULT } from "../../../src/engine/switch-rule.ts";
-import { navigate, savePref, SCALE_NAMES, SCALES, setScale, setTheme, setUI, useUI, type ThemePref } from "../lib/ui.ts";
+import { navigate, savePref, SCALE_NAMES, SCALES, setScale, setTextContrast, setTheme, setUI, useUI, type TextContrast, type ThemePref } from "../lib/ui.ts";
 import { cn, fmtTokens } from "../lib/utils.ts";
 import { settingsFind } from "../lib/settings-find.macro.ts" with { type: "macro" };
 import { findSettings } from "../lib/settings-match.ts";
@@ -58,6 +58,7 @@ function TextSize() {
 
 function General() {
   const theme = useUI((s) => s.theme);
+  const textContrast = useUI((s) => s.textContrast);
   const enterSends = useUI((s) => s.enterSends);
   const scale = useUI((s) => s.scale);
   const modifier = keyLabel("mod")[0];
@@ -66,6 +67,9 @@ function General() {
     <Card>
       <SettingRow label="Theme" hint="Follow the system, or keep one.">
         <Segmented<ThemePref> label="Theme" value={theme} onChange={setTheme} options={[{ value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
+      </SettingRow>
+      <SettingRow label="Text contrast" hint="Higher makes small labels, timestamps and code comments easier to read.">
+        <Segmented<TextContrast> label="Text contrast" value={textContrast} onChange={setTextContrast} options={[{ value: "system", label: "System" }, { value: "higher", label: "Higher" }]} />
       </SettingRow>
       <SettingRow label="Text size" hint={`${SCALE_NAMES[SCALES.indexOf(scale as (typeof SCALES)[number])] ?? "Default"}, ${Math.round(scale * 100)}%.${matchMedia("(pointer: coarse)").matches ? "" : ` ${modifier} + and ${modifier} − adjust text size. ${modifier} 0 restores the default.`}`}>
         <TextSize />
