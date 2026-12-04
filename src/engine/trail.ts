@@ -18,7 +18,8 @@
 // Pure: no disk, no daemon (the read thread may load it).
 import { gptShellStatus } from "../core/tool-line.ts";
 import type { StoredEvent } from "../core/types.ts";
-import { fileReads, resultText, segments } from "./work-calls.ts";
+import type { TaskEnd } from "../tools/jobs.ts";
+import { fileReads, resultText, segments, SHELLS } from "./work-calls.ts";
 
 // The most UTF-8 bytes of the trail's text: 15% of the median compacted
 // context measured on real sessions (summary, kept messages and fixed
@@ -32,8 +33,8 @@ const KEEP = { files: 120, commands: 40, commits: 30, branches: 20, ids: 250 };
 
 export type TrailFile = { path: string; created?: boolean; edits?: number; writes?: number; reads?: number; deleted?: boolean; moved_to?: string };
 // `stopped`: killed or cut before it ended (a timeout, a stop, a steer): it has no exit code.
-// A running GPT terminal's session_id links its final poll across compactions.
-export type TrailCommand = { cmd: string; exit: number | null; runs: number; stopped?: boolean; session_id?: string };
+// A terminal handle links its finish to its latest run across compactions.
+export type TrailCommand = { cmd: string; exit: number | null; runs: number; stopped?: boolean; ended?: boolean; session_id?: string; task_id?: string };
 export type Trail = { files: TrailFile[]; commands: TrailCommand[]; commits: { sha: string; branch?: string; subject: string }[]; branches: string[]; ids: string[] };
 export type Probe = {
   files: number; files_summary: number; files_kept: number;
@@ -55,8 +56,7 @@ export const anchorsOf = (text: string): Set<string> => new Set((text.replace(/\
 // An anchor recurs when this many messages of the span hold it.
 const RECURS = 3;
 
-const WRITERS: Record<string, string> = { Write: "file_path", Edit: "file_path", MultiEdit: "file_path", NotebookEdit: "notebook_path", write_file: "file_path", replace: "file_path" };
-const SHELLS: Record<string, string> = { Bash: "command", run_shell_command: "command", exec_command: "cmd" };
+const WRITERS: Record<string, string> = { Write: "file_path", Edit: "file_path", MultiEdit: "file_path", NotebookEdit: "notebook_path", write_file: "file_path", replace: "file_path", write: "file_path", search_replace: "file_path" };
 const PATCH = /^\*\*\* (Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm;
 
 // The strings of a call's input as they were written (JSON would turn a line end into `\n`, read as part of a word).
@@ -154,11 +154,36 @@ export function trailOf(span: readonly StoredEvent[] | Span, prior?: Trail): Tra
 // How a shell command ended, from its result: its exit code, null while it
 // runs on, "stopped" when it was killed or cut (a timeout, a stop, a steer),
 // "not run" when it was cut before it ran.
-function endOf(name: string, text: string, isError: boolean, status: ReturnType<typeof gptShellStatus>): number | null | "stopped" | "not run" {
+function endOf(name: string, text: string, isError: boolean, status?: { exit?: number; task?: string; stopped?: boolean }): TaskEnd | null | "not run" {
   if (/^Interrupted\b[^\n]*before this tool ran/.test(text)) return "not run";
   if (/^(Interrupted\b|Command was (killed|interrupted|stopped)|Command timed out|Error: Command timed out|Killed by )/.test(text.trimStart())) return "stopped";
   if (name === "exec_command") return status?.exit ?? (isError ? 1 : null);
+  if (name === "run_terminal_command") return status?.stopped ? "stopped" : status?.task ? null : status?.exit ?? "unknown";
   return exitOf(text, isError);
+}
+
+// Grok puts the terminal status on the first line. A task listing with no IDs
+// contains headers alone. A request for particular IDs also returns arbitrary
+// log text, so only the first header is unambiguous in older, unstructured results.
+const grokStatus = (text: string) => {
+  const header = /^(?:Exit code (-?\d+)|Signal (\w+)|Task (\S+) is running\. Output file: [^\r\n]+)(?=\r?\n|$)/.exec(text);
+  return { exit: header?.[1] === undefined ? undefined : Number(header[1]), stopped: !!header?.[2], task: header?.[3] };
+};
+function legacyTaskEnds(text: string, ids: unknown): Record<string, TaskEnd> {
+  const explicit = Array.isArray(ids) && ids.length > 0;
+  const rows = explicit ? [text] : text.split(/\r?\n\r?\n/);
+  const ends: Record<string, TaskEnd> = {};
+  for (const row of rows) {
+    const m = /^Task (\S+): (?:exit (-?\d+|null)|signal (\w+))\r?\nOutput file: /.exec(row);
+    if (m && (!explicit || m[1] === ids[0])) ends[m[1]!] = m[3] ? "stopped" : m[2] === "null" ? "unknown" : Number(m[2]);
+  }
+  return ends;
+}
+const handleOf = (c: TrailCommand) => c.task_id ? `task:${c.task_id}` : c.session_id;
+function setEnd(c: TrailCommand, end: TaskEnd | null) {
+  c.exit = typeof end === "number" ? end : null;
+  if (end === "stopped") c.stopped = true;
+  if (end === "unknown") c.ended = true;
 }
 
 // A command as the trail shows it: its first line, cut at a word's end.
@@ -177,7 +202,18 @@ function walk(span: readonly StoredEvent[], seed?: Omit<Trail, "ids">): Omit<Tra
   const files = new Map<string, TrailFile>((seed?.files ?? []).map((f) => [f.path, { ...f }]));
   const commands = new Map<string, TrailCommand>((seed?.commands ?? []).map((c) => [c.cmd, { ...c }]));
   const terminals = new Map<string, TrailCommand>();
-  for (const c of commands.values()) if (c.session_id) terminals.set(c.session_id, c);
+  for (const c of commands.values()) {
+    const key = handleOf(c);
+    if (key) terminals.set(key, c);
+  }
+  const finish = (handle: string, end: unknown) => {
+    const c = terminals.get(handle);
+    if (!c || !(typeof end === "number" && Number.isSafeInteger(end) || end === "stopped" || end === "unknown")) return;
+    setEnd(c, end);
+    delete c.session_id;
+    delete c.task_id;
+    terminals.delete(handle);
+  };
   let commits: Trail["commits"] = [...(seed?.commits ?? [])];
   const branches: string[] = [...(seed?.branches ?? [])];
   let current: string | undefined = commits.at(-1)?.branch;
@@ -193,32 +229,44 @@ function walk(span: readonly StoredEvent[], seed?: Omit<Trail, "ids">): Omit<Tra
   // some in a later event), so a result is read where its call was made.
   // (A server that sends no call ids can give two steps' calls one id: they take its results in turn.)
   const results = new Map<string, any[]>();
-  for (const e of span) if (e.kind === "tool_result") for (const r of e.data.results ?? []) results.set(r.tool_use_id, [...(results.get(r.tool_use_id) ?? []), r]);
-  const made: { call: { name: string; input: any }; r: any }[] = [];
-  for (const e of span) if (e.kind === "assistant") for (const b of e.data.blocks ?? []) {
-    const r = b.type === "tool_use" ? results.get(b.id)?.shift() : undefined;
-    if (r) made.push({ call: { name: b.name, input: b.input }, r });
+  for (const e of span) if (e.kind === "tool_result") for (const r of e.data.results ?? []) {
+    const record = { r, ends: e.data.shown?.[r.tool_use_id]?.task_ends, verdict: e.data.verdict === "denied" ? "denied" : r.verdict };
+    results.set(r.tool_use_id, [...(results.get(r.tool_use_id) ?? []), record]);
   }
-  for (const { call, r } of made) {
+  const made: ({ call: { name: string; input: any }; r: any; ends?: Record<string, TaskEnd>; verdict?: string } | { notice: Record<string, TaskEnd> })[] = [];
+  for (const e of span) {
+    if (e.kind === "assistant") for (const b of e.data.blocks ?? []) {
+      const result = b.type === "tool_use" ? results.get(b.id)?.shift() : undefined;
+      if (result) made.push({ call: { name: result.r.resolved_as ?? b.name, input: b.input }, ...result });
+    }
+    if (e.kind === "note" && e.data.task_ends) made.push({ notice: e.data.task_ends });
+    if (e.kind === "user") for (const part of Array.isArray(e.data.parts) ? e.data.parts : [e.data]) {
+      if (part?.kind === "harness" && part.task_ends) made.push({ notice: part.task_ends });
+    }
+  }
+  for (const action of made) {
+    if ("notice" in action) {
+      for (const [id, end] of Object.entries(action.notice)) finish(`task:${id}`, end);
+      continue;
+    }
+    const { call, r, ends, verdict } = action;
     const text = resultText(r.content);
     const { name, input } = call;
-    if (r.verdict === "denied" || r.verdict === "none") continue; // it did not run
+    if (verdict === "denied" || verdict === "none") continue; // it did not run
     if (name === "write_stdin") {
       const session = String(input?.session_id);
-      const command = terminals.get(session);
-      const exit = command && !r.is_error ? gptShellStatus(text)?.exit : undefined;
-      if (command && exit !== undefined) {
-        command.exit = exit;
-        delete command.session_id;
-        terminals.delete(session);
-      }
+      if (!r.is_error) finish(session, gptShellStatus(text)?.exit);
+      continue;
+    }
+    if (name === "get_command_or_subagent_output") {
+      if (!r.is_error) for (const [id, end] of Object.entries(ends ?? legacyTaskEnds(text, input?.task_ids))) finish(`task:${id}`, end);
       continue;
     }
     for (const p of fileReads(name, input)) if (!r.is_error) { const f = file(p); f.reads = (f.reads ?? 0) + 1; }
     const key = WRITERS[name];
     if (key && typeof input?.[key] === "string" && !r.is_error) {
       const f = file(input[key]);
-      if (/^(File created successfully|Created new file)/.test(text)) { f.created = true; delete f.deleted; }
+      if (/^(File created successfully|Created new file)/.test(text) || name === "search_replace" && input.old_string === "" && text.startsWith("Created ")) { f.created = true; delete f.deleted; }
       else f.edits = (f.edits ?? 0) + 1;
       continue;
     }
@@ -238,19 +286,24 @@ function walk(span: readonly StoredEvent[], seed?: Omit<Trail, "ids">): Omit<Tra
       continue;
     }
     if (!shell) continue;
-    const status = name === "exec_command" ? gptShellStatus(text) : undefined;
+    const status = name === "exec_command" ? gptShellStatus(text) : name === "run_terminal_command" ? grokStatus(text) : undefined;
     const end = endOf(name, text, !!r.is_error, status);
     if (end === "not run") continue;
     const cmd = commandLine(shell);
     const c = commands.get(cmd);
-    if (c?.session_id) terminals.delete(c.session_id);
-    const latest: TrailCommand = { cmd, exit: end === "stopped" ? null : end, runs: (c?.runs ?? 0) + 1 };
-    if (end === "stopped") latest.stopped = true;
-    if (end === null && status?.session) {
-      const previous = terminals.get(status.session);
-      if (previous) delete previous.session_id;
-      latest.session_id = status.session;
-      terminals.set(status.session, latest);
+    const old = c && handleOf(c);
+    if (old) terminals.delete(old);
+    const latest: TrailCommand = { cmd, exit: null, runs: (c?.runs ?? 0) + 1 };
+    setEnd(latest, end);
+    if (end === null && status) {
+      if ("task" in status) latest.task_id = status.task;
+      if ("session" in status) latest.session_id = status.session;
+      const key = handleOf(latest);
+      if (key) {
+        const previous = terminals.get(key);
+        if (previous) { delete previous.session_id; delete previous.task_id; }
+        terminals.set(key, latest);
+      }
     }
     commands.delete(cmd);
     commands.set(cmd, latest);
@@ -317,7 +370,7 @@ export function trailText(t: Trail, named = "", budget = TRAIL_BYTES): string {
     { head: "Files written (newest first):", items: written.slice().reverse().map(fileLine), share: 0.3 },
     { head: "Commits (newest first):", items: t.commits.slice().reverse().map((c) => `${c.sha.slice(0, 12)} ${c.subject}${c.branch ? ` (${c.branch})` : ""}`), share: 0.05 },
     { head: "Branches:", items: t.branches.slice().reverse(), share: 0.02 },
-    { head: "Commands run (newest first, exit code):", items: t.commands.slice().reverse().map((c) => `${c.cmd} -> ${c.stopped ? "stopped" : c.exit === null ? "still running when last seen" : c.exit}${c.runs > 1 ? ` (${c.runs} runs)` : ""}`), share: 0.18 },
+    { head: "Commands run (newest first, exit code):", items: t.commands.slice().reverse().map((c) => `${c.cmd} -> ${c.stopped ? "stopped" : c.ended ? "ended, exit code unknown" : c.exit === null ? "still running when last seen" : c.exit}${c.runs > 1 ? ` (${c.runs} runs)` : ""}`), share: 0.18 },
     { head: "Files read (newest first):", items: read.slice().reverse().map((f) => `${f.path}${(f.reads ?? 0) > 1 ? ` (${f.reads} reads)` : ""}`), share: 0.12 },
     { head: "Identifiers that recur in the work and nothing above names:", items: t.ids.filter((a) => !named.includes(a)), share: 0.33, join: ", ", ids: true },
   ].filter((p) => p.items.length);

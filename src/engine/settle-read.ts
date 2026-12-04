@@ -23,7 +23,7 @@ export function settleStored(db: Database, a: SettleAsk): Settled {
   let want: string | null = a.upto.id;
   for (const r of rows) {
     if (r.id !== want) continue;
-    if (r.kind === "user" || r.kind === "assistant" || r.kind === "tool_result") on.add(r.seq);
+    if (r.kind === "user" || r.kind === "assistant" || r.kind === "tool_result" || r.kind === "note") on.add(r.seq);
     branch.push(r);
     want = r.parent;
     if (!want) break;
@@ -48,17 +48,19 @@ export function settleStored(db: Database, a: SettleAsk): Settled {
   const quotes = quotesOf(a.text);
   const holds = holdsQuote(quotes);
   const reads = fileReader(holds);
-  const bodies = db.prepare<{ seq: number; kind: string; data: string }, [string, number]>(
-    "SELECT seq, kind, data FROM events WHERE session_id = ? AND seq <= ? AND kind IN ('user', 'assistant', 'tool_result') ORDER BY seq");
+  const bodies = db.prepare<{ seq: number; kind: string; data: string }, [string, number, number]>(
+    `SELECT seq, kind, CASE WHEN kind = 'note' THEN json_object('task_ends', json_extract(data, '$.task_ends')) ELSE data END AS data
+     FROM events WHERE session_id = ? AND seq <= ? AND (kind IN ('user', 'assistant', 'tool_result')
+       OR (kind = 'note' AND seq >= ? AND json_type(data, '$.task_ends') = 'object')) ORDER BY seq`);
   try {
-    for (const r of bodies.iterate(a.session, a.upto.seq)) {
+    for (const r of bodies.iterate(a.session, a.upto.seq, spanFrom)) {
       if (!on.has(r.seq)) continue;
       const inSpan = r.seq >= spanFrom;
       // (A tool's output before the span is read only for a quote.)
       if (r.kind === "tool_result" && !inSpan && !quotes.length) continue;
       const e = { kind: r.kind, data: JSON.parse(r.data) } as StoredEvent;
       if (inSpan) span.push(e);
-      if (r.kind !== "tool_result") said.push(e);
+      if (r.kind === "user" || r.kind === "assistant") said.push(e);
       if (quotes.length && (r.kind === "assistant" || r.kind === "tool_result")) reads.add(e);
     }
   } finally {

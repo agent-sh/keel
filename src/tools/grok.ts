@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import { claudeTools } from "./claude.ts";
 import { fileOf, readFile, ripgrep, writeFile } from "./files.ts";
 import { headTail, runShell, shellCwd, syntaxBash } from "./shell.ts";
-import { findJob, jobsOf, running, waitJob } from "./jobs.ts";
+import { findJob, jobsOf, running, taskEnd, waitJob, type TaskEnd } from "./jobs.ts";
 import { readJobLog } from "./terminal.ts";
 import { fail, ok, type Tool } from "./types.ts";
 
@@ -86,17 +86,20 @@ const taskOutput: Tool = {
     const ids: string[] = input.task_ids ?? [];
     const jobs = ids.length ? ids.map((id) => findJob(ctx.sessionId, id)) : jobsOf(ctx.sessionId).filter((j) => j.background);
     const ms = Math.min(input.timeout_ms ?? 0, 3_600_000);
+    const ends: Record<string, TaskEnd> = {};
     const rows = await Promise.all(jobs.map(async (j, i) => {
       if (!j) return `Unknown task ${ids[i]}`;
       if (ms > 0 && running(j)) await waitJob(j, ms, ctx.signal);
-      const status = `Task ${j.id}: ${running(j) ? "running" : j.signal ? `signal ${j.signal}` : `exit ${j.exitCode}`}\nOutput file: ${j.log}`;
+      const live = running(j);
+      if (!live) ends[j.id] = taskEnd(j);
+      const status = `Task ${j.id}: ${live ? "running" : j.signal ? `signal ${j.signal}` : `exit ${j.exitCode}`}\nOutput file: ${j.log}`;
       if (!ids.length) return status;
       const first = readJobLog(ctx.spillDir, ctx.sessionId, j.id, 0);
       if (!first || first.missing) return `${status}\nOutput log unavailable.`;
       const tail = first.to < first.size ? readJobLog(ctx.spillDir, ctx.sessionId, j.id, 0, first.size) : null;
       return `${status}\n${headTail(tail ? `${first.text}\n…\n${tail.text}` : first.text, 20_000)}`;
     }));
-    return ok(rows.join("\n\n") || "No shell tasks.");
+    return { ...ok(rows.join("\n\n") || "No shell tasks."), shown: { task_ends: ends } };
   },
 };
 

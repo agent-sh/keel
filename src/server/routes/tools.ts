@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { registerHooks } from "../../engine/hooks.ts";
 import { answer, askedOf, decline, pendingQuestions, type Answers } from "../../tools/interact.ts";
 import { conceal } from "../../core/conceal.ts";
-import { ackNotices, adoptJobs, cutCommand, drainNotices, endedHow, jobEnded, findJob, hasNotice, jobsChanged, jobsOf, jobView, jobWhat, running, stopJob, type Job } from "../../tools/jobs.ts";
+import { ackNotices, adoptJobs, cutCommand, drainNotices, endedHow, jobEnded, findJob, hasNotice, jobsChanged, jobsOf, jobView, jobWhat, running, stopJob, taskEnd, type Job } from "../../tools/jobs.ts";
 import { commandEndedQuietly } from "../../automation/alerts.ts";
 import { renderForOwnerIn, skillRun } from "../../tools/skills.ts";
 import { dropChoice } from "../../tools/skill-turn.ts";
@@ -44,6 +44,7 @@ export const toolRoutes: RouteModule = (deps) => {
   // It starts no turn where nobody waits for one: a command someone stopped (the owner, an archive,
   // a delete: that is no result the turn waited for) and a session the owner stopped are told with
   // the session's next request, whatever starts it, as a background command's end is.
+  const endMeta = (job: Job) => ({ kind: "harness", job: job.id, task_ends: { [job.id]: taskEnd(job) } });
   jobEnded.tell = (job, text, { sent, note, riding, key }) => {
     setTimeout(async () => {
       try {
@@ -57,7 +58,7 @@ export const toolRoutes: RouteModule = (deps) => {
         // hears of the command with its next input.
         const heir = heirOf(job.sessionId);
         if (heir) {
-          deliver(heir, `[harness] A command an earlier context of your task started has ended: ${text.replace(/^\[harness\] /, "")}`, { kind: "harness", job: job.id }, { ride: true });
+          deliver(heir, `[harness] A command an earlier context of your task started has ended: ${text.replace(/^\[harness\] /, "")}`, endMeta(job), { ride: true });
           return riding ? note() : sent();
         }
         // An agent that has ended (it reported, or it was a goal's check or a review that answered at its
@@ -75,7 +76,7 @@ export const toolRoutes: RouteModule = (deps) => {
         // A turn at work read its note already (between the end and this moment): nothing is left to tell.
         if (key && !hasNotice(job.sessionId, key)) return;
         // (A turn at work reads the note at its next step; the input lined up here then never starts a turn.)
-        const meta = { kind: "harness", job: job.id };
+        const meta = endMeta(job);
         const refresh = key ? () => hasNotice(job.sessionId, key) ? { text, meta, onSent: () => sent() } : undefined : undefined;
         if (!deliver(job.sessionId, text, meta, { ...(cut ? { hold: true } : {}), onSent: () => sent(), ...(refresh ? { refresh } : {}) })) sent();
       } catch (e) { deps.errors.capture("tool", e, { at: "a command's end", session: job.sessionId }); }
@@ -95,7 +96,7 @@ export const toolRoutes: RouteModule = (deps) => {
     if (!hasNotice(job.sessionId, key) || (job.stopReason && !parked) || deps.engine.isHeld(job.sessionId)) return (note(), quiet(job));
     // Told before a restart, and its record did not say so yet.
     if (deps.engine.hasInput(job.sessionId, key)) return sent();
-    const meta = { kind: "harness", job: job.id };
+    const meta = endMeta(job);
     deliver(job.sessionId, text, meta, {
       coalesceMs: 300,
       // A background command the model left running may wait for the session's pace (a call waiting on it does not).
@@ -163,7 +164,8 @@ export const toolRoutes: RouteModule = (deps) => {
       if (!n.length) { ackNotices(drained); return req; }
       const text = `<system-reminder>\n${n.map((x) => x.text).join("\n")}\n</system-reminder>`;
       const jobs = n.flatMap((x) => (x.job ? [x.job] : []));
-      deps.bus.emit({ t: "event", event: deps.store.append(s.id, "note", { text, model: true, ...(jobs.length ? { jobs } : {}) }) });
+      const task_ends = Object.fromEntries(n.flatMap((x) => x.job && x.end !== undefined ? [[x.job, x.end]] : []));
+      deps.bus.emit({ t: "event", event: deps.store.append(s.id, "note", { text, model: true, ...(jobs.length ? { jobs, task_ends } : {}) }) });
       for (const job of jobs) deps.store.db.query("INSERT OR IGNORE INTO told_jobs (session_id, job) VALUES (?, ?)").run(s.id, job);
       ackNotices(drained);
       stored(n);

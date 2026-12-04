@@ -198,7 +198,9 @@ const MAX_ENDED = 200;
 // `fresh`: the note's text as things stand when it is sent (nothing: it no longer holds and is dropped).
 // `stored`: called once the note is in the session's history. `key`: what the note is about, so the
 // same thing is not lined up twice.
-export type Notice = { text: string; job?: string; log?: string; key?: string; fresh?: () => string | undefined; stored?: () => void };
+export type TaskEnd = number | "stopped" | "unknown";
+export const taskEnd = (job: Job): TaskEnd => job.signal ? "stopped" : job.exitCode ?? "unknown";
+export type Notice = { text: string; job?: string; end?: TaskEnd; log?: string; key?: string; fresh?: () => string | undefined; stored?: () => void };
 const notices = new Map<string, Notice[]>();
 let counter = 0;
 
@@ -843,7 +845,7 @@ function reportEnd(job: Job, at?: number) {
   const when = down ? ` It ended ${down}.` : "";
   const note = (o: Pick<Notice, "key" | "stored"> = {}) => {
     const list = notices.get(job.sessionId) ?? [];
-    list.push({ text: `Background ${noun} ${what} (ID ${job.id}) ${how}.${when} Output: ${job.log}${carried}`, job: job.id, log: job.log, ...o });
+    list.push({ text: `Background ${noun} ${what} (ID ${job.id}) ${how}.${when} Output: ${job.log}${carried}`, job: job.id, end: taskEnd(job), log: job.log, ...o });
     notices.set(job.sessionId, list);
   };
   // Named by words of its own that cannot read as a tag or a line of the harness inside an input.
@@ -858,7 +860,7 @@ function reportEnd(job: Job, at?: number) {
     const key = endKey(job);
     job.owes = true;
     const list = notices.get(job.sessionId) ?? [];
-    list.push({ text: text.replace(/^\[harness\] /, ""), job: job.id, log: job.log, key, stored: () => { if (!job.owes) return; job.owes = false; try { jobEnded.read?.(job); } catch {} } });
+    list.push({ text: text.replace(/^\[harness\] /, ""), job: job.id, end: taskEnd(job), log: job.log, key, stored: () => { if (!job.owes) return; job.owes = false; try { jobEnded.read?.(job); } catch {} } });
     notices.set(job.sessionId, list);
     jobEnded.tell(job, text, {
       key,

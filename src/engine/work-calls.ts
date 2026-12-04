@@ -9,7 +9,7 @@ import type { StoredEvent } from "../core/types.ts";
 // The built-in file readers use file_path or target_file.
 const READERS = new Set(["Read", "read_file"]);
 // The shell tools of each family, and where the command is in their input.
-const SHELLS: Record<string, string> = { Bash: "command", run_shell_command: "command", run_terminal_command: "command", exec_command: "cmd" };
+export const SHELLS: Record<string, string> = { Bash: "command", run_shell_command: "command", run_terminal_command: "command", exec_command: "cmd" };
 // Programs that print a file they are given.
 const PRINTERS = new Set(["cat", "head", "tail", "nl", "bat", "batcat", "less", "more", "sed"]);
 // What else a command that reads a file may run: it moves to a folder or

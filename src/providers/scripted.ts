@@ -1060,7 +1060,16 @@ function schemaRefusal(req: ProviderRequest, wire: Wire, only?: string): Provide
 // What a block carries besides the owner's typed prompts: text that names no
 // scenario, the text inside a PDF, a tool result.
 function carried(b: any): string[] {
-  if (b.type === "text") return /script:[a-z-]+/.test(b.text) ? [] : [b.text];
+  if (b.type === "text") {
+    if (!/script:[a-z-]+/.test(b.text)) return [b.text];
+    // A compacted block can quote the scripted prompts after its artifact trail.
+    // The stand-in can read the harness's part without finding words in the test's instructions.
+    if (b.text.startsWith("[harness] This conversation was compacted.")) {
+      const quoted = b.text.indexOf("\n\n[The owner's messages before the compaction,");
+      if (quoted >= 0) return [b.text.slice(0, quoted)];
+    }
+    return [];
+  }
   if (b.type === "document") return [Buffer.from(b.data, "base64").toString("latin1")];
   if (b.type === "tool_result") return typeof b.content === "string" ? [b.content] : (b.content as any[]).map((c) => c.text ?? "");
   return [];

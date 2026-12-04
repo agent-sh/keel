@@ -1,5 +1,7 @@
 import { expect, test } from "./isolate.ts";
-import { boxTools, HAIKU, openPanel, SCRIPTED, shoot } from "./shots.ts";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ask, boxTools, HAIKU, openPanel, SCRIPTED, shoot } from "./shots.ts";
 
 // Feature: a compaction keeps the artifact trail of the work. Beside the
 // model's summary it stores a block made from the events by the harness: the
@@ -135,5 +137,61 @@ test("a compaction keeps the work's artifact trail and says what it kept", async
     await page.getByTestId("composer").fill("script:find package-export-check");
     await page.getByTestId("composer").press("Enter");
     await expect(page.getByTestId("assistant-text").last()).toContainText("make package-export-check -> 23");
+  }
+});
+
+test("Grok compaction keeps native file changes and the outcomes of polled and unattended commands", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "needs the scripted Grok tool family to start and inspect real background commands");
+  const workspace = info.outputPath("grok-release");
+  mkdirSync(workspace, { recursive: true });
+  const scripts = ["poll-release", "notify-release", "verify-release"];
+  for (const [i, script] of scripts.entries()) {
+    writeFileSync(join(workspace, script + ".sh"), `while [ ! -f '${script}.ready' ]; do sleep 0.05; done\nprintf 'Exit code 0\\n'\nexit ${21 + i}\n`);
+  }
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:grok-stand-in", workspace, title: "Release checks" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  const composer = page.getByTestId("composer");
+  const events = async () => (await (await request.get(`${base}/events`)).json()).events as any[];
+  const jobs = async () => (await (await request.get(`${base}/jobs`)).json()).jobs as any[];
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`/s/${session.id}`);
+    const start = [
+      { name: "search_replace", input: { file_path: "release.txt", old_string: "", new_string: "Pending release." } },
+      ...scripts.map(script => ({ name: "run_terminal_command", input: { command: `sh ${script}.sh`, description: `Check ${script}`, block_until_ms: 0 } })),
+    ];
+    await composer.fill(ask("Prepare the release note and run the release checks in the background.", `script:calls ${JSON.stringify(start)}`));
+    await composer.press("Enter");
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
+    const running = await jobs();
+    const ids = scripts.map(script => running.find(j => j.command === `sh ${script}.sh` && j.running)?.id);
+    expect(ids.every(Boolean)).toBe(true);
+
+    // Two explicit tasks return arbitrary logs. The other finishes without an output call.
+    const poll = { name: "get_command_or_subagent_output", input: { task_ids: [ids[0], ids[2]], timeout_ms: 30_000 } };
+    await composer.fill(ask("Check the release tasks.", `script:calls ${JSON.stringify([poll])}`));
+    await composer.press("Enter");
+    await expect(page.locator('[data-tool="get_command_or_subagent_output"]')).toBeVisible();
+    for (const script of scripts) writeFileSync(join(workspace, script + ".ready"), "");
+    await expect.poll(async () => (await events()).some(e => e.kind === "tool_result" && Object.values(e.data.shown ?? {}).some((s: any) => s.task_ends?.[ids[0]] === 21 && s.task_ends?.[ids[2]] === 23))).toBe(true);
+    await expect.poll(async () => (await events()).some(e => [e.data, ...(Array.isArray(e.data.parts) ? e.data.parts : [])].some(p => p.task_ends?.[ids[1]] === 22))).toBe(true);
+    await expect(page.getByTestId("stop")).toHaveCount(0);
+
+    await (await boxTools(page)).getByTestId("context-meter").click();
+    await page.getByTestId("compact-now").click();
+    await expect(page.getByTestId("compacted")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByTestId("compacted").locator("summary").click();
+    const trail = page.getByTestId("compacted-trail");
+    await expect(trail).toContainText("release.txt (created)");
+    for (const [i, script] of scripts.entries()) await expect(trail).toContainText(`sh ${script}.sh -> ${21 + i}`);
+    await trail.scrollIntoViewIfNeeded();
+    await shoot(page, "grok-compacted-release-checks");
+    await composer.fill(ask("Which unattended check failed?", "script:find notify-release.sh"));
+    await composer.press("Enter");
+    await expect(page.getByTestId("assistant-text").last()).toContainText("sh notify-release.sh -> 22");
+  } finally {
+    for (const script of scripts) writeFileSync(join(workspace, script + ".ready"), "");
+    await request.delete(base);
   }
 });

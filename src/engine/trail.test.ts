@@ -203,3 +203,33 @@ test("a long reply with no file extension does not keep rescanning the same text
     "./src/one.ts", "src/two.ts", "three/four.ts", "#123", "src/five.ts",
   ]);
 });
+
+test("Grok file changes, foreground exits, and background task outcomes survive compaction", () => {
+  const start = (cmd: string, task: string) => round("run_terminal_command", { command: cmd }, `Task ${task} is running. Output file: /log/${task}\nExit code 0`);
+  const first = trailOf([
+    ...round("write", { file_path: "index.ts" }, "File created successfully at: index.ts"),
+    ...round("search_replace", { file_path: "new.ts", old_string: "" }, "Created /w/new.ts"),
+    ...round("search_replace", { file_path: "index.ts" }, "The file index.ts has been updated successfully."),
+    ...round("write", { file_path: "bad.ts" }, "File has not been read yet", true),
+    ...round("run_terminal_command", { command: "make lint" }, "Exit code 19\nExit code 0", true),
+    ...round("run_terminal_command", { command: "make killed" }, "Signal SIGTERM\nExit code 0", true),
+    ...start("make build", "b1"), ...start("make docs", "b2"), ...start("make archive", "b3"),
+  ]);
+  expect(first.files).toEqual([{ path: "new.ts", created: true }, { path: "index.ts", created: true, edits: 1 }]);
+  const before = trailText(first);
+  expect(before).toContain("make lint -> 19");
+  expect(before).toContain("make killed -> stopped");
+  expect(before).toContain("make build -> still running");
+  const second = trailOf([
+    // Older single-task results: later lines may be anything the command printed.
+    ...round("get_command_or_subagent_output", { task_ids: ["b1"] }, "Task b1: exit 27\nOutput file: /log/b1\n\nTask b2: exit 8\nOutput file: /log/b2"),
+    ev("note", { jobs: ["b3"], task_ends: { b3: "unknown" }, text: "An earlier daemon did not record its exit." }),
+  ], first);
+  expect(trailText(second)).toContain("make build -> 27");
+  expect(trailText(second)).toContain("make docs -> still running");
+  expect(trailText(second)).toContain("make archive -> ended, exit code unknown");
+  const list = round("get_command_or_subagent_output", {}, "Task b1: exit 27\nOutput file: /log/b1\n\nTask b2: signal SIGTERM\nOutput file: /log/b2");
+  expect(trailText(trailOf(list, second))).toContain("make docs -> stopped");
+  const wake = ev("user", { kind: "wake", parts: [{ kind: "harness", job: "b2", task_ends: { b2: 0 } }, { kind: "task" }] });
+  expect(trailText(trailOf([wake], second))).toContain("make docs -> 0");
+});
