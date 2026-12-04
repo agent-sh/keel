@@ -1,4 +1,5 @@
 import { Collapsible } from "@base-ui/react/collapsible";
+import { ChevronRight } from "lucide-react";
 import { ToolOutputText } from "./ToolOutputText.tsx";
 import { SavedOutput } from "./SavedOutput.tsx";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -8,13 +9,52 @@ import { marksAgain, marksOf, useMarked } from "../lib/marks.ts";
 import { callHeld, callKey, letGo, useHeld, useLetGoUnseen } from "../lib/held.ts";
 import { useCallsLive } from "../lib/call-live.ts";
 import { callState } from "../lib/work.ts";
-import { setUI } from "../lib/ui.ts";
+import { api, reportUnlessGone } from "../lib/store.ts";
+import { useKept } from "../lib/kept.ts";
 import { resultText } from "../lib/tools.ts";
-import { Apart, ToolCall } from "./ToolCall.tsx";
+import { Apart, ResultAttachments, ToolCall } from "./ToolCall.tsx";
 
 type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; sessionId?: string; cwd?: string; event?: string };
 // How many of a program's calls stand under its closed line (as a step shows of its own).
 const PEEK = 3;
+
+function StructuredResponse({ row, sessionId, parent }: { row: Row; sessionId: string; parent: string }) {
+  const [picked, setOpen] = useKept(`code-response:${sessionId}:${parent}:${row.id}`);
+  const open = picked === true;
+  const [loaded, setLoaded] = useState<ToolResultBlock>();
+  const [failed, setFailed] = useState(false);
+  const result = (detailed(row) && row.result) || loaded;
+  useEffect(() => {
+    if (!open || result || failed) return;
+    const request = new AbortController();
+    const query = new URLSearchParams({ parent });
+    api<ToolResultBlock>(`/api/sessions/${sessionId}/code-calls/${encodeURIComponent(row.id)}/result?${query}`, { signal: request.signal })
+      .then(value => { if (!request.signal.aborted) setLoaded(value); })
+      .catch(error => {
+        if (request.signal.aborted) return;
+        reportUnlessGone(error);
+        setFailed(true);
+      });
+    return () => request.abort();
+  }, [open, result, failed, sessionId, parent, row.id]);
+  const text = open && result ? resultText(result) : "";
+  return <Collapsible.Root open={open} onOpenChange={value => setOpen(value)}>
+    <Collapsible.Trigger className="k-line-more-open group/response px-1.5 py-1 text-caption break-words text-muted" title="Inspect this tool response">
+      <ChevronRight aria-hidden="true" className="mr-1 inline-block size-3 transition-transform group-aria-expanded/response:rotate-90" />
+      {row.tool} · {row.structured_error}
+    </Collapsible.Trigger>
+    <Collapsible.Panel className="k-tool-panel">
+      <div className="k-tool-body" data-testid="code-response" data-call={row.id}>
+        {result ? <>
+          {text ? <ToolOutputText text={text} failed={result.is_error} /> : <p className="text-caption text-muted">No text in this response.</p>}
+          {text && <SavedOutput sessionId={sessionId} tool={row.tool ?? ""} text={text} />}
+          <ResultAttachments result={result} sessionId={sessionId} />
+        </> : failed ? <button type="button" className="k-line-more k-line-more-open" onClick={() => setFailed(false)}>Couldn’t load this response. Retry</button>
+          : <p role="status" className="text-caption text-muted">Loading response…</p>}
+      </div>
+    </Collapsible.Panel>
+  </Collapsible.Root>;
+}
 
 // A run_code program: a line of the rail as every call is. Its calls are part of what happened: the
 // ones that must be seen (failed, denied, refused) stand under its closed line, each a line
@@ -72,11 +112,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
   if (refused) ends.push(["warn", `${refused} refused`]);
   if (unavailable) ends.push(["warn", `${unavailable} result${unavailable === 1 ? "" : "s"} unavailable`]);
   const inner = (c: Row, peek: boolean) => {
-    if (peek && c.structured_error) return (
-      <button key={c.id} type="button" className="k-line-more-open px-1.5 py-1 text-caption break-words text-muted" title="Inspect this tool response" onClick={() => { setUI({ focusCall: { id: c.id } }); setOpen(true); }}>
-        {c.tool} · {c.structured_error}
-      </button>
-    );
+    if (peek && c.structured_error && sessionId) return <StructuredResponse key={`${sessionId}:${use.id}:${c.id}`} row={c} sessionId={sessionId} parent={use.id} />;
     if (!detailed(c)) return null;
     return <Fragment key={c.id}>
       <ToolCall use={{ type: "tool_use", id: c.id, name: c.tool, input: c.input }} result={ended(c)} backgroundRunning={jobState === "running"} sessionId={sessionId} cwd={cwd} peek={peek || undefined} auto={peek || undefined} />

@@ -488,7 +488,8 @@ test("a caught missing field stays visible alongside the successful server respo
     expect((await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--observations", "--survey-note"] } })).ok()).toBe(true);
     await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
     await page.goto(`/s/${session.id}`);
-    const code = `const fields = await Promise.allSettled(["/rows/0/station", "/rows/0/elevation"].map(pointer =>
+    const code = `const paths = Array.from({length: 7}, (_, i) => "/rows/" + i + "/station").concat("/rows/0/elevation");
+const fields = await Promise.allSettled(paths.map(pointer =>
       tools.call(${JSON.stringify(tool)}, {count:1000}, {result:"structured", pointer})));
 return fields.map(r => r.status === "fulfilled" ? r.value : r.reason.message).join("\\n");`;
     await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
@@ -499,7 +500,9 @@ return fields.map(r => r.status === "fulfilled" ? r.value : r.reason.message).jo
     const calls = `${base}/code-calls?parent=${parent}`;
     const full = await (await request.get(calls)).text();
     const summary = await (await request.get(`${calls}&view=summary`)).text();
-    const [available, unavailable] = JSON.parse(full).calls;
+    const history = JSON.parse(full).calls;
+    const [available] = history;
+    const unavailable = history.find((row: any) => row.structured_error);
     expect(available.structured_error).toBeUndefined();
     expect(unavailable.result.is_error).toBeFalsy();
     expect(unavailable.structured_error).toContain("/rows/0/elevation");
@@ -507,23 +510,48 @@ return fields.map(r => r.status === "fulfilled" ? r.value : r.reason.message).jo
     expect(Buffer.byteLength(summary)).toBeLessThan(1000);
     const result = (await (await request.get(base)).json()).events.find((e: any) => e.kind === "tool_result").data.results[0];
     expect(result.is_error).toBeFalsy();
-    expect(result.content).toBe(`1\n${unavailable.structured_error}`);
-    console.log(`Parallel field reads: ${Buffer.byteLength(full)} bytes of call history, ${Buffer.byteLength(summary)} bytes folded, ${Buffer.byteLength(result.content)} bytes returned.`);
+    expect(result.content).toBe(`1\n2\n3\n4\n5\n6\n7\n${unavailable.structured_error}`);
     const trigger = outer.getByRole("button").first();
     if ((await trigger.getAttribute("aria-expanded")) === "true") await trigger.click();
     const check = async () => {
-      await expect(outer.getByTestId("code-call-count")).toHaveText("2 calls, 1 result unavailable");
+      await expect(outer.getByTestId("code-call-count")).toHaveText("8 calls, 1 result unavailable");
       await expect(outer.getByTestId("code-peek")).toContainText(unavailable.structured_error);
     };
     await check();
     await page.reload();
     await check();
     await shoot(page, "code-mode-missing-field");
-    await outer.getByTestId("code-peek").getByRole("button").click();
-    const nested = outer.getByTestId("code-calls").locator(`[data-call="${unavailable.id}"]`);
-    await expect(nested).toHaveAttribute("data-state", "ok");
-    await expect(nested).toContainText("Readings include provisional stations.");
-    await expect(outer.getByTestId("code-calls").locator(`[data-call="${available.id}"]`).getByRole("button").first()).toHaveAttribute("aria-expanded", "false");
+    const peek = outer.getByTestId("code-peek");
+    const inspect = peek.getByRole("button", { name: /elevation/ });
+    const historyReads: string[] = [];
+    page.on("request", r => {
+      const url = new URL(r.url());
+      if (url.pathname.startsWith(`${base}/code-calls`)) historyReads.push(url.pathname + url.search);
+    });
+    const detailPath = `${base}/code-calls/${unavailable.id}/result`;
+    const selected = page.waitForResponse(r => new URL(r.url()).pathname.startsWith(`${base}/code-calls`));
+    await inspect.focus();
+    await page.keyboard.press("Enter");
+    const response = await selected;
+    expect(new URL(response.url()).pathname).toBe(detailPath);
+    const detail = await response.body();
+    expect(JSON.parse(detail.toString())).toEqual(unavailable.result);
+    expect(detail.length).toBeLessThan(Buffer.byteLength(full) / 6);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(inspect).toHaveAttribute("aria-expanded", "true");
+    await expect(peek.getByTestId("code-response")).toContainText("Readings include provisional stations.");
+    await shoot(page, "code-mode-selected-response");
+    await inspect.press("Space");
+    await expect(peek.getByTestId("code-response")).toBeHidden();
+    await inspect.press("Enter");
+    await expect(peek.getByTestId("code-response")).toBeVisible();
+    expect(historyReads).toEqual([`${detailPath}?parent=${parent}`]);
+    expect((await request.get(`${detailPath}?parent=other-program`)).status()).toBe(404);
+    expect((await request.get(`/api/sessions/other-session/code-calls/${unavailable.id}/result?parent=${parent}`)).status()).toBe(404);
+    const all = await openProgram(page);
+    await expect(all.getByTestId("tool-call")).toHaveCount(history.length);
+    await expect(all.locator(`[data-call="${available.id}"]`).getByRole("button").first()).toHaveAttribute("aria-expanded", "false");
+    console.log(`Parallel field reads: ${Buffer.byteLength(full)} bytes of call history, ${Buffer.byteLength(summary)} bytes folded, ${detail.length} bytes to inspect one response, ${Buffer.byteLength(result.content)} bytes returned to the model.`);
     // A program-computed field name can itself contain private data. Conceal the whole path before clipping it.
     const privateField = `const pointer = "/ghp_" + "a1B2c3".repeat(6) + "/" + "x".repeat(2000) + "/elevation";
 try { return await tools.call(${JSON.stringify(tool)}, {count:1}, {result:"structured", pointer}); }
@@ -537,6 +565,17 @@ catch (error) { return error.message; }`;
     expect(latest.content.length).toBeLessThan(230);
     const stored = await (await request.get(`${base}/code-calls?parent=${latest.tool_use_id}&view=summary`)).json();
     expect(stored.calls[0].structured_error).toBe(latest.content);
+    const second = page.locator(`[data-tool="run_code"][data-call="${latest.tool_use_id}"]`);
+    await page.reload();
+    const line = second.getByRole("button").first();
+    if ((await line.getAttribute("aria-expanded")) === "true") await line.click();
+    const secondPeek = second.getByTestId("code-peek");
+    await page.route(`**${base}/code-calls/${stored.calls[0].id}/result?*`, route =>
+      route.fulfill({ status: 404, json: { error: "No recorded response for this call." } }), { times: 1 });
+    await secondPeek.getByRole("button", { name: /elevation/ }).click();
+    await secondPeek.getByRole("button", { name: /Retry/ }).click();
+    await expect(secondPeek.getByTestId("code-response")).toContainText("Readings include provisional stations.");
+    await expect(line).toHaveAttribute("aria-expanded", "false");
   } finally {
     await request.delete(base);
     await request.delete(`/api/mcp/servers/${server}`);

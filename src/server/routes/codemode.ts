@@ -67,6 +67,16 @@ CREATE INDEX IF NOT EXISTS code_calls_parent ON code_calls(session_id, parent, s
         return Response.json({ state: await codeJobState(join(store.stateDir, "spill"), req.params.id, parent, req.params.job) });
       },
     },
+    "/api/sessions/:id/code-calls/:call/result": {
+      GET: async (req: any) => {
+        const parent = new URL(req.url).searchParams.get("parent");
+        const [row] = await readsOf(store).sql<{ result: string | null }>(
+          "SELECT data -> '$.result' AS result FROM code_calls WHERE id = ? AND session_id = ? AND parent = ?",
+          [req.params.call, req.params.id, parent]);
+        return row?.result ? new Response(row.result, { headers: { "content-type": "application/json" } })
+          : Response.json({ error: "No recorded response for this call." }, { status: 404 });
+      },
+    },
     "/api/sessions/:id/code-calls": {
       GET: async (req: any) => {
         const query = new URL(req.url).searchParams;

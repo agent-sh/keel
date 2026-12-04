@@ -334,8 +334,9 @@ import WebKit
     }
     try await wait("the original server response after selecting the missing field") {
         try await session.evaluateJavaScript("""
-          Array.from(document.querySelectorAll('[data-testid=code-calls] [data-tool=mcp_call]')).some(el =>
-            el.querySelector('button')?.getAttribute('aria-expanded') === 'true' && el.textContent.includes('blue has'))
+          Array.from(document.querySelectorAll('[data-testid=code-peek] [data-testid=code-response]')).some(el =>
+            el.closest('[data-tool=run_code]')?.querySelector(':scope > button')?.getAttribute('aria-expanded') === 'false' &&
+            el.textContent.includes('blue has'))
           """) as? Bool == true
     }
     let release = workspace.appendingPathComponent("finish-station-check")

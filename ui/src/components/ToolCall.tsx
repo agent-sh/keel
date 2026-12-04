@@ -207,8 +207,6 @@ const INSTRUCTION_SCOPE = { owner: "Owner", parent: "Ancestor folder", folder: "
 
 function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kind, input, lead, auto, peek, quiet, named, hook, asked }: Props & { kind: ToolKind; input: any; hook?: HookMark; asked?: any }) {
   const { text: out, nested, memory, diagnostics } = useMemo(() => { const m = splitMemory(resultText(result)); const d = EDITS.has(kind) ? splitDiagnostics(m.text) : { text: m.text, diagnostics: [] }; return { ...splitNested(d.text), memory: m.memory, diagnostics: d.diagnostics }; }, [result, kind]);
-  const images = resultImages(result);
-  const saved = (result as (ToolResultBlock & { shown?: { files?: SavedFile[] } }) | undefined)?.shown?.files;
   const instructionEdits = instructionEditsOf(result);
   const refused = useBlocked(sessionId).find((b) => b.calls?.includes(use.id));
   // With no result it runs only while its session works, and waits while its approval card is open.
@@ -422,31 +420,39 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
               <pre className="max-h-64 overflow-auto border-t border-line p-2.5 font-mono text-caption leading-relaxed whitespace-pre-wrap break-words text-muted">{m.body}</pre>
             </details>
           ))}
-          {images.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {images.map((im, i) => <img key={i} src={`data:${im.media_type};base64,${im.data}`} className="max-h-64 rounded-lg border border-line" alt="" />)}
-            </div>
-          )}
-          {saved && sessionId && saved.length > 0 && (
-            // The binary parts of the result, saved as files the model can open (src/tools/blob.ts).
-            <div className="flex flex-wrap gap-2" data-testid="result-files">
-              {saved.map((f) => {
-                const dot = f.name.lastIndexOf(".");
-                const stem = dot > 0 ? f.name.slice(0, dot) : f.name;
-                const extension = f.name.slice(stem.length);
-                return <a key={f.path} href={`/api/sessions/${sessionId}/saved/${encodeURIComponent(f.path.split("/").pop()!)}`} download={f.name} data-testid="result-file" title={`${f.path}, ${f.media_type}`}
-                  aria-label={`Download ${f.name} (${fmtSize(f.size)})`} className="flex h-10 min-w-0 max-w-64 items-center gap-2 rounded-lg border border-line bg-raised px-3 text-ui shadow-1 hover:border-line-strong">
-                  <FileText className="size-4 shrink-0 text-muted" />
-                  <span className="flex min-w-0"><span className="truncate">{stem}</span><span className="shrink-0">{extension}</span></span>
-                  <span className="shrink-0 text-micro tabular-nums text-faint">{fmtSize(f.size)}</span>
-                </a>;
-              })}
-            </div>
-          )}
+          <ResultAttachments result={result} sessionId={sessionId} />
         </div>
       </Collapsible.Panel>
     </Collapsible.Root>
   );
+}
+
+export function ResultAttachments({ result, sessionId }: { result?: ToolResultBlock; sessionId?: string }) {
+  const images = resultImages(result);
+  const saved = (result as (ToolResultBlock & { shown?: { files?: SavedFile[] } }) | undefined)?.shown?.files;
+  return <>
+    {images.length > 0 && (
+      <div className="flex flex-wrap gap-2">
+        {images.map((im, i) => <img key={i} src={`data:${im.media_type};base64,${im.data}`} className="max-h-64 rounded-lg border border-line" alt="" />)}
+      </div>
+    )}
+    {saved && sessionId && saved.length > 0 && (
+      // The binary parts of the result, saved as files the model can open (src/tools/blob.ts).
+      <div className="flex flex-wrap gap-2" data-testid="result-files">
+        {saved.map((f) => {
+          const dot = f.name.lastIndexOf(".");
+          const stem = dot > 0 ? f.name.slice(0, dot) : f.name;
+          const extension = f.name.slice(stem.length);
+          return <a key={f.path} href={`/api/sessions/${sessionId}/saved/${encodeURIComponent(f.path.split("/").pop()!)}`} download={f.name} data-testid="result-file" title={`${f.path}, ${f.media_type}`}
+            aria-label={`Download ${f.name} (${fmtSize(f.size)})`} className="flex h-10 min-w-0 max-w-64 items-center gap-2 rounded-lg border border-line bg-raised px-3 text-ui shadow-1 hover:border-line-strong">
+            <FileText className="size-4 shrink-0 text-muted" />
+            <span className="flex min-w-0"><span className="truncate">{stem}</span><span className="shrink-0">{extension}</span></span>
+            <span className="shrink-0 text-micro tabular-nums text-faint">{fmtSize(f.size)}</span>
+          </a>;
+        })}
+      </div>
+    )}
+  </>;
 }
 
 // Paths in a line of output as the call's own line names them: under the session's folder, else from the home folder.
