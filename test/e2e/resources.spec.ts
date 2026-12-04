@@ -44,6 +44,17 @@ test("resources view", async ({ page, request }) => {
   await shoot(page, "resources-01");
   await panel.getByTestId("resources-processes").scrollIntoViewIfNeeded();
   await shoot(page, "resources-02-processes");
+  // In a compact desktop window the numbers retain their units and every line below them fits.
+  await page.setViewportSize({ width: 772, height: 781 });
+  await panel.getByTestId("tile-memory").scrollIntoViewIfNeeded();
+  const captions = panel.locator("[data-stat] > :nth-child(3)");
+  expect(await captions.count()).toBeGreaterThanOrEqual(2);
+  expect(await captions.evaluateAll((lines) => lines.flatMap((line) => {
+    const text = document.createRange();
+    text.selectNodeContents(line);
+    const box = line.getBoundingClientRect();
+    return [...text.getClientRects()].some((r) => r.right > box.right + 1 || r.bottom > box.bottom + 1) ? [line.textContent] : [];
+  }))).toEqual([]);
   // A phone: the tables fit their boxes, and what they dropped is listed under each row.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(panel.getByTestId("resources-processes").locator("dl").first()).toContainText("Threads");

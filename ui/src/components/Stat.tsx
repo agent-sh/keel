@@ -19,8 +19,7 @@ export function Stat({ label, value, sub, tone, testid }: { label: string; value
       <div className="k-truncate text-caption text-muted">{label}</div>
       {/* A figure cut short reads as another figure: the whole one is its tooltip. */}
       <div className={cn("mt-1 k-truncate text-title font-semibold tabular-nums", tone === "danger" && "text-danger")} title={typeof value === "string" || typeof value === "number" ? String(value) : undefined}>{value}</div>
-      {/* On the page itself the line under a figure is read whole; in a framed strip it keeps to one line. */}
-      {sub && <div className="mt-0.5 k-truncate text-caption text-faint group-data-[plain]/stats:whitespace-normal" title={typeof sub === "string" ? sub : undefined}>{sub}</div>}
+      {sub && <div className="mt-0.5 wrap-anywhere text-caption text-faint">{sub}</div>}
     </div>
   );
 }
