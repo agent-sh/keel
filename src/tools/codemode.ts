@@ -29,9 +29,8 @@ import { timed } from "../admin/stall.ts";
 
 export const RUN_CODE = "run_code";
 
-// What the program printed, its return value, its output streams and its error are each held
-// to the head a running command's unread output keeps; the result the model
-// gets is bounded again by spill().
+// Each output channel has the same capture budget as a running command.
+// A return value or diagnosis keeps both ends. The model-facing result is bounded again by spill().
 const KEPT = UNREAD_CAP;
 // How long after a program's exit its output streams are still read to their end.
 const STREAMS_GRACE_MS = 500;
@@ -43,12 +42,27 @@ const PRELUDE = `
 const KEPT = ${KEPT};
 const enc = new TextEncoder();
 // encodeInto stops before a partial UTF-8 character. Count the bytes actually kept.
-const clip = (s, limit) => {
-  const size = Buffer.byteLength(s);
+const clip = (s, limit, size = Buffer.byteLength(s)) => {
   if (size <= limit) return { text: s, bytes: size, dropped: 0 };
   if (!limit) return { text: "", bytes: 0, dropped: size };
   const { read, written } = enc.encodeInto(s, new Uint8Array(limit));
   return { text: s.slice(0, read), bytes: written, dropped: size - written };
+};
+// The return or error can finish with the only verdict or recovery instruction.
+// Encoding just the last half-budget of UTF-16 units bounds the temporary buffer.
+let endingGap;
+const captureEnding = (s, label) => {
+  const size = Buffer.byteLength(s);
+  if (size <= KEPT) return s;
+  const half = Math.floor(KEPT / 2);
+  const head = clip(s, half, size);
+  const tailBudget = KEPT - half;
+  const tail = Buffer.from(s.slice(-tailBudget));
+  let start = Math.max(0, tail.length - tailBudget);
+  while ((tail[start] & 0xc0) === 0x80) start++;
+  const omitted = size - head.bytes - (tail.length - start);
+  endingGap = "[" + omitted + " bytes of " + label + " omitted at the capture limit]";
+  return head.text + "\\n" + endingGap + "\\n" + tail.toString("utf8", start);
 };
 let printed = "", held = 0, dropped = 0;
 const keep = (s) => {
@@ -93,7 +107,7 @@ const flush = () => {
   process.send({ print: printed.slice(liveAt), from: liveAt, to: printed.length });
   liveAt = printed.length;
 };
-const finish = (error, returned) => { clearTimeout(liveTimer); flush(); process.send({ done: true, printed, dropped, error, returned }); };
+const finish = (error, returned) => { clearTimeout(liveTimer); flush(); process.send({ done: true, printed, dropped, error, returned, endingGap }); };
 process.on("message", async (m) => {
   if (m?.snap) { process.send({ snap: true, printed, dropped }); return; }
   if (typeof m?.live === "number") { liveAt = m.live; liveTimer ??= setTimeout(flush, 250); return; }
@@ -103,15 +117,11 @@ process.on("message", async (m) => {
       const AsyncFunction = (async () => {}).constructor;
       const fn = new AsyncFunction("tools", "ToolError", "require", m.code);
       const r = await fn(globalThis.tools, ToolError, require);
-      if (r !== undefined) {
-        const part = clip(show(r), KEPT);
-        returned = part.text + (part.dropped ? "\\n[" + part.dropped + " more bytes of the return value were not kept]" : "");
-      }
+      if (r !== undefined) returned = captureEnding(show(r), "the return value");
     } catch (e) {
       error = e instanceof ToolError && e.tool ? "ToolError: " + e.tool + ": " + e.message
         : e instanceof Error ? (e.name + ": " + e.message) : "Thrown: " + show(e);
-      const part = clip(error, KEPT);
-      error = part.text + (part.dropped ? " [cut]" : "");
+      error = captureEnding(error, "the error");
     }
     finish(error, returned);
     return;
@@ -141,7 +151,7 @@ export type CodeCall = { id: string; parent: string; seq: number; tool: string; 
 
 export type CodeRecorder = { start(sessionId: string, c: CodeCall): void; end(sessionId: string, c: CodeCall): void };
 
-type ProgramEnd = { printed: string; dropped: number; returned: string; error: string | null };
+type ProgramEnd = { endingGap?: string; printed: string; dropped: number; returned: string; error: string | null };
 type Outcome = ProgramEnd & { output: string; outputDropped: number; calls: number; finished: boolean; exit: number | null };
 // A program that outlived its wait: the job it goes on as, and what it had printed when the call returned.
 export type Moved = Outcome & { moved?: Job };
@@ -251,7 +261,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
     const d = done as ProgramEnd | null;
     const output = [out.text(from.out), err.text(from.err)].filter((t) => t.trim()).join("\n");
     return {
-      printed: d?.printed.slice(from.printed) ?? "", dropped: Math.max(0, (d?.dropped ?? 0) - from.dropped), returned: d?.returned ?? "", error: d?.error ?? null,
+      endingGap: d?.endingGap, printed: d?.printed.slice(from.printed) ?? "", dropped: Math.max(0, (d?.dropped ?? 0) - from.dropped), returned: d?.returned ?? "", error: d?.error ?? null,
       output, outputDropped: out.dropped() - from.outDropped + err.dropped() - from.errDropped, calls, finished: !!d, exit: d ? 0 : exit,
     };
   };
@@ -339,19 +349,25 @@ export function render(o: Outcome): string {
   return parts.join("\n\n");
 }
 
-// Keep the diagnosis or explicit return whole when it fits. When a diagnosis alone exceeds the
-// budget, the two excerpts come from the diagnosis itself. The log still holds the whole capture.
+// Keep a fitting return or diagnosis whole. If it exceeds the inline budget,
+// spend both excerpts on it. The log holds the entire capture, including progress.
 function programEdges(text: string, ending: string, failed: boolean, cap: number, sessionId: string | null = null) {
   const value = failed ? ending : ending.trimEnd();
-  if (!value || (!failed && value.length > cap)) return;
+  if (!value) return;
   const last = conceal(value, sessionId);
   if (last.length > cap) {
-    if (!failed || !text.endsWith(last)) return;
+    if (!text.endsWith(last)) return;
     const head = Math.floor(cap / 2);
     return { head, tail: cap - head, from: text.length - last.length, complete: false };
   }
   const head = Math.min(OUTPUT_EDGE, Math.floor((cap - last.length) / 2));
   return { head, tail: last.length + head, from: 0, complete: true };
+}
+
+// An inline excerpt can skip the marker in the file. Tell the model which bytes
+// were discarded before saving so it knows what a read of the log can recover.
+function withCaptureGap(o: Outcome, preview: string) {
+  return o.endingGap && !preview.includes(o.endingGap) ? `${o.endingGap}\n${preview}` : preview;
 }
 
 // The session learns a background program's outcome in its next input. Its job log holds the full capture.
@@ -362,7 +378,7 @@ function backgroundOutput(o: Outcome, sessionId: string) {
   const error = programError(o);
   const edges = programEdges(text, error?.trimEnd() ?? o.returned, !!error, CODE_CARRY, sessionId);
   const { beginning, end, omitted } = outputExcerpt(text, edges?.head ?? CODE_CARRY / 2, edges?.tail ?? CODE_CARRY / 2, edges?.from);
-  return `${beginning}\n[... ${omitted} characters cut; the whole is in the log ...]\n${end}`;
+  return withCaptureGap(o, `${beginning}\n[... ${omitted} characters cut; see the saved log ...]\n${end}`);
 }
 
 async function completedOutput(o: Outcome, ctx: ToolContext): Promise<ToolOutput> {
@@ -375,10 +391,10 @@ async function completedOutput(o: Outcome, ctx: ToolContext): Promise<ToolOutput
   const saved = await saveSpill(text, ctx.spillDir, RUN_CODE);
   const edges = programEdges(saved.text, error ?? o.returned, !!error, cap);
   if (edges) {
-    return { ...result(spillPreview(saved, edges.head, edges.tail, edges.from)),
-      shown: error ? { error_at_end: edges.complete } : { return_at_end: true } };
+    return { ...result(withCaptureGap(o, spillPreview(saved, edges.head, edges.tail, edges.from))),
+      shown: error ? { error_at_end: edges.complete } : { return_at_end: edges.complete } };
   }
-  return result(spillPreview(saved, ...spillEdges(cap, ctx.inline?.head)));
+  return result(withCaptureGap(o, spillPreview(saved, ...spillEdges(cap, ctx.inline?.head))));
 }
 
 export function runCodeTool(rec: CodeRecorder): Tool {

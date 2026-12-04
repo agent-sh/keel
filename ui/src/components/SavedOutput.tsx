@@ -34,10 +34,11 @@ export function SavedOutput({ sessionId, tool, text }: { sessionId?: string; too
   }, [sessionId, paths]);
   if (!status || status.sessionId !== sessionId || status.paths !== paths) return null;
   const outputs = status.data.outputs ?? [];
+  const label = tool === "run_code" ? "Save program output" : "Save full output";
   return <>
     {outputs.map(({ name, download }) => <a key={name} href={`/api/sessions/${sessionId}/output/${encodeURIComponent(name)}`} download={download}
       className="k-btn inline-flex w-fit items-center gap-1.5" aria-label={outputs.length > 1 ? `Save ${download}` : undefined}>
-      <Download className="size-3.5" aria-hidden="true" /> {outputs.length > 1 ? `Save ${download}` : "Save full output"}
+      <Download className="size-3.5" aria-hidden="true" /> {outputs.length > 1 ? `Save ${download}` : label}
     </a>)}
     {status.data.removed.length > 0 && <p className="text-caption text-faint" data-testid="spill-removed">The full output this result names was removed by the storage retention. Run the command again to get it.</p>}
   </>;

@@ -720,7 +720,7 @@ test("a noisy Code Mode program delivers its return value within the session's o
       page.on("request", req => { if (new URL(req.url()).pathname.startsWith(`${base}/output/`)) transfers.push(req.url()); });
       await page.reload();
       await openProgram(page);
-      const download = page.getByRole("link", { name: "Save full output" });
+      const download = page.getByRole("link", { name: "Save program output" });
       await expect(download).toHaveAttribute("download", "run_code-output.txt");
       expect(transfers).toHaveLength(0);
       await download.focus();
@@ -758,6 +758,59 @@ test("a noisy Code Mode program delivers its return value within the session's o
       expect(preview.endsWith(report)).toBe(true);
       expect(preview.length - report.length).toBeLessThan(3000);
       expect(readFileSync(savedAt(preview)!, "utf8")).toBe(logs + report);
+    } finally { await request.delete(base); }
+  } finally { rmSync(workspace, { recursive: true, force: true }); }
+});
+
+test("a large Code Mode return carries the report header and verdict into the next model request", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "inspects the actual input of the scripted provider");
+  const workspace = mkdtempSync(info.outputPath() + "-report-");
+  const header = "Cedar survey, revision 73", verdict = "Willow station passed.";
+  try {
+    writeFileSync(join(workspace, "labels.txt"), `${header}\n${verdict}`);
+    const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Survey report" } })).json();
+    const base = `/api/sessions/${session.id}`;
+    try {
+      await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+      await page.goto(`/s/${session.id}`);
+      const code = [
+        `const [header, verdict] = (await Bun.file("labels.txt").text()).split("\\n");`,
+        `console.log("Calibrating readings.\\n".repeat(2500));`,
+        `return header + "\\n" + "🌲北\\n".repeat(155000) + verdict;`,
+      ].join("\n");
+      const composer = page.getByTestId("composer");
+      await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+      await composer.press("Enter");
+      await endsAre(page, 1);
+      const { events } = await (await request.get(base)).json();
+      const preview = events.find((e: any) => e.kind === "tool_result").data.results[0].content as string;
+      const capture = readFileSync(savedAt(preview)!, "utf8");
+      console.log(`Large return: header=${preview.includes(header)}, verdict=${preview.includes(verdict)}, progress lines carried=${preview.split("Calibrating readings.").length - 1}, saved verdict=${capture.endsWith(verdict)}, inline characters=${preview.length}.`);
+      expect(preview).toContain(header);
+      expect(preview.endsWith(verdict)).toBe(true);
+      expect(preview).not.toContain("Calibrating readings.");
+      expect(preview.length).toBeLessThan(32_000);
+      expect(capture).toContain("Calibrating readings.");
+      expect(capture).toContain(header);
+      expect(capture.endsWith(verdict)).toBe(true);
+      expect(capture).not.toContain("\uFFFD");
+      const gap = capture.match(/\n\[(\d+) bytes of the return value omitted at the capture limit\]\n/)!;
+      expect(preview).toContain(gap[0].trim());
+      const kept = capture.slice(capture.indexOf(header)).replace(gap[0], "");
+      const generated = `${header}\n${"🌲北\n".repeat(155000)}${verdict}`;
+      expect(Buffer.byteLength(kept)).toBeLessThanOrEqual(1 << 20);
+      expect(Buffer.byteLength(kept) + Number(gap[1])).toBe(Buffer.byteLength(generated));
+      await openProgram(page);
+      const row = page.locator('[data-tool="run_code"]');
+      await expect(row.getByRole("button", { name: "Beginning of output" })).toHaveAttribute("aria-current", "location");
+      await expect(row.getByRole("link", { name: "Save program output" })).toBeVisible();
+      await shoot(page, "large-program-return");
+      await composer.fill("script:find Cedar Willow");
+      await composer.press("Enter");
+      await endsAre(page, 2);
+      const reply = page.getByTestId("assistant-text").last();
+      await expect(reply).toContainText(header);
+      await expect(reply).toContainText(verdict);
     } finally { await request.delete(base); }
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });

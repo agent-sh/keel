@@ -109,6 +109,26 @@ test("a noisy background failure carries the whole recovery message and keeps th
   expect(readFileSync(job!.log, "utf8")).toContain("progress\n\nToolError: Read: " + failure);
 });
 
+test("a background diagnosis over the capture limit keeps the cause and remedy in its completion", async () => {
+  const { moved } = await runProgram(`
+    await Bun.sleep(350);
+    console.log("progress\\n".repeat(5000));
+    throw new Error("Gauge offline.\\n" + "🧭北\\n".repeat(160000) + "Reconnect gauge 19.");
+  `, ctx(), rec, 50);
+  expect(moved).toBeDefined();
+  await moved!.exited;
+  const result = moved!.result!;
+  expect(moved!.exitCode).toBe(1);
+  expect(result).toContain("Error: Gauge offline.");
+  expect(result).toEndWith("Reconnect gauge 19.");
+  expect(result).toContain("bytes of the error omitted at the capture limit");
+  expect(result).not.toContain("progress");
+  const log = readFileSync(moved!.log, "utf8");
+  expect(log).toContain("progress");
+  expect(log.trimEnd()).toEndWith("Reconnect gauge 19.");
+  expect(log).not.toContain("\uFFFD");
+});
+
 test("a program that went on in the background writes what it prints to the job's log as it prints", async () => {
   const o = await runProgram(`
     console.log("first");
