@@ -454,16 +454,21 @@ export function render(o: Outcome): string {
 // A program can print progress, print its answer, then return it. Fold only an
 // exact copy of the whole printed channel or its last print, never a substring
 // of a message. Larger captures keep both copies in their downloadable log.
-function contextOutput(o: Outcome, cap: number): string {
+function foldedEcho(o: Outcome, cap: number, sessionId: string | null, concealed?: string) {
   const note = "[Printed and returned]\n";
-  if (o.finished && o.error === null && !o.dropped && !o.output && !o.endingGap
-    && o.printed.length + o.returned.length <= cap && o.returned.trimEnd().length > note.length) {
-    const echo = o.returned + "\n";
-    if ((o.printed.length === echo.length || o.lastPrintLength === echo.length) && o.printed.endsWith(echo)) {
-      return o.printed.slice(0, -echo.length) + note + o.returned;
-    }
-  }
-  return render(o);
+  // The print already includes one copy of the report and its final newline.
+  if (!o.finished || o.error !== null || o.dropped || o.printedTail || o.output || o.endingGap
+    || o.printed.length - 1 + note.length > cap || o.returned.trimEnd().length <= note.length) return;
+  const echo = o.returned + "\n";
+  if ((o.printed.length !== echo.length && o.lastPrintLength !== echo.length) || !o.printed.endsWith(echo)) return;
+  // A secret can span two messages. Fold only if the concealed capture still
+  // ends with both complete copies, so the preview agrees with the saved log.
+  const text = concealed ?? conceal(render(o), sessionId);
+  const report = conceal(o.returned, sessionId);
+  const copies = report + "\n" + report.trimEnd();
+  if (!text.endsWith(copies)) return;
+  const folded = text.slice(0, -copies.length) + note + report;
+  if (folded.length <= cap) return folded;
 }
 
 // Keep a fitting return or diagnosis whole. If it exceeds the inline budget,
@@ -549,7 +554,8 @@ function withCaptureGap(o: Outcome, preview: string) {
 // The session learns a background program's outcome in its next input. Its job log holds the full capture.
 const CODE_CARRY = 8_000;
 function backgroundOutput(o: Outcome, sessionId: string) {
-  const text = conceal(contextOutput(o, CODE_CARRY).trim(), sessionId);
+  const capture = conceal(render(o), sessionId);
+  const text = (foldedEcho(o, CODE_CARRY, sessionId, capture) ?? capture).trim();
   if (text.length <= CODE_CARRY) return text;
   const mixed = mixedPreview(o, text, CODE_CARRY, "See the saved job log for the full capture.", sessionId);
   if (mixed) return withCaptureGap(o, mixed);
@@ -563,14 +569,16 @@ async function completedOutput(o: Outcome, ctx: ToolContext): Promise<ToolOutput
   const error = programError(o);
   // Failed tools can carry a larger diagnosis than the session's ordinary log allowance.
   const cap = Math.max(ctx.inline?.cap ?? OUTPUT_CAP, Math.min(error?.length ?? 0, OUTPUT_CAP));
-  const text = contextOutput(o, cap);
+  const text = render(o);
   const result = error ? fail : ok;
-  if (text.length <= cap) {
+  const saved = text.length > cap ? await saveSpill(text, ctx.spillDir, RUN_CODE) : undefined;
+  const echo = foldedEcho(o, cap, saved ? null : ctx.sessionId, saved?.text);
+  if (!saved || echo) {
     if (error) return { ...fail(text), shown: { error_at_end: true } };
-    const line = inlineReportLine(o, text, ctx.sessionId);
-    return line ? { ...ok(text), shown: { result_line: line } } : ok(text);
+    const preview = (saved ? `Full output saved to: ${saved.path}\n\n` : "") + (echo ?? text);
+    const line = inlineReportLine(o, preview, ctx.sessionId);
+    return line ? { ...ok(preview), shown: { result_line: line } } : ok(preview);
   }
-  const saved = await saveSpill(text, ctx.spillDir, RUN_CODE);
   const mixed = mixedPreview(o, saved.text, cap, `Full output saved to: ${saved.path}`);
   if (mixed) return { ...ok(withCaptureGap(o, mixed)), shown: { return_at_end: true } };
   const [head, tail] = spillEdges(cap, ctx.inline?.head);

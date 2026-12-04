@@ -781,6 +781,45 @@ test("a noisy Code Mode program delivers its return value within the session's o
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
+test("a spilled echoed report keeps its progress in the next model request", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "inspects the next scripted model request");
+  const workspace = mkdtempSync(info.outputPath() + "-survey-");
+  const checkpoint = "Maple checkpoint passed.", verdict = "Willow readings confirmed.";
+  const progress = "Checking station.\n".repeat(63) + checkpoint;
+  const report = "Survey report\n" + "Stable pressure.\n".repeat(385) + verdict;
+  writeFileSync(join(workspace, "survey.json"), JSON.stringify({ progress, report }));
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Station survey" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`/s/${session.id}`);
+    const code = 'const { progress, report } = await Bun.file("survey.json").json(); console.log(progress); console.log(report); return report;';
+    const composer = page.getByTestId("composer");
+    await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+    await composer.press("Enter");
+    await endsAre(page, 1);
+    const { events } = await (await request.get(base)).json();
+    const preview = events.find((e: any) => e.kind === "tool_result").data.results[0].content as string;
+    const saved = readFileSync(savedAt(preview)!, "utf8");
+    console.log(`Echoed survey: ${Buffer.byteLength(saved)} bytes on disk, ${Buffer.byteLength(preview)} bytes inline, checkpoint present: ${preview.includes(checkpoint)}.`);
+    expect(saved).toBe(progress + "\n" + report + "\n" + report);
+    expect(preview.endsWith(progress + "\n[Printed and returned]\n" + report)).toBe(true);
+    expect(preview.split(verdict)).toHaveLength(2);
+    await openProgram(page);
+    const link = page.getByRole("link", { name: "Save program output" });
+    await expect(link).toBeVisible();
+    expect(await (await request.get((await link.getAttribute("href"))!)).text()).toBe(saved);
+    await shoot(page, "echoed-survey-report");
+    await composer.fill("script:find Maple Willow");
+    await composer.press("Enter");
+    await endsAre(page, 2);
+    await expect(page.getByTestId("assistant-text").last()).toHaveText(checkpoint + "\n" + verdict);
+  } finally {
+    await request.delete(base);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("opening an inline Code Mode report shows the result after the progress", async ({ page, request }) => {
   test.skip(!SCRIPTED, "uses a scripted program with a distinct report after its progress");
   const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", title: "Station inspection" } })).json();

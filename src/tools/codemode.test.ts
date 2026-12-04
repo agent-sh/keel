@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { getConcealer, setConcealer } from "../core/conceal.ts";
 import { running, stopJob } from "./jobs.ts";
 import { render, runCodeTool, runProgram } from "./codemode.ts";
 import { savedAt } from "./spill-note.ts";
@@ -109,17 +110,29 @@ test("an inline report printed and returned is carried once only when the channe
   const c = ctx();
   c.inline = { cap: report.length + 100, head: 0.25 };
   const preview = String((await run(both, c)).content);
-  expect(preview).toEndWith(report);
+  expect(preview).toEndWith("[Printed and returned]\n" + report);
   expect(readFileSync(savedAt(preview)!, "utf8")).toBe(report + "\n" + report);
+  // Redaction across the print/return boundary makes the two visible copies differ.
+  const previous = getConcealer();
+  try {
+    setConcealer({ text: s => s.replaceAll("Review complete.\nStation 🧭", "[hidden]"), pairs: () => [] });
+    const concealed = String((await run(both, c)).content);
+    expect(concealed).not.toContain("[Printed and returned]");
+    expect(readFileSync(savedAt(concealed)!, "utf8")).toBe((report + "\n" + report).replace("Review complete.\nStation 🧭", "[hidden]"));
+  } finally { setConcealer(previous); }
 });
 
 test("a background program carries one copy of its echoed answer and logs both channels", async () => {
-  const report = "Station 37\n" + "Gauge accepted.\n".repeat(40) + "Review complete.";
-  const { moved } = await runProgram(`await Bun.sleep(350); console.log("Station ready"); const report = ${JSON.stringify(report)}; console.log(report); return report;`, ctx(), rec, 50);
+  const c = ctx();
+  const report = "Station 37\n" + "Gauge accepted.\n".repeat(390) + "Review complete.";
+  const gate = join(c.cwd, "continue");
+  const { moved } = await runProgram(`while (!await Bun.file(${JSON.stringify(gate)}).exists()) await Bun.sleep(10);
+    console.log("Station ready"); const report = ${JSON.stringify(report)}; console.log(report); return report;`, c, rec, 50);
+  await Bun.write(gate, "ready");
   expect(moved).toBeDefined();
   await moved!.exited;
   expect(moved!.result).toBe("Station ready\n[Printed and returned]\n" + report);
-  expect(readFileSync(moved!.log, "utf8")).toContain(report + "\n" + report);
+  expect(readFileSync(moved!.log, "utf8")).toBe("Station ready\n" + report + "\n" + report + "\n");
 });
 
 test("a background completion includes a fitting final print and keeps the earlier progress in its log", async () => {
