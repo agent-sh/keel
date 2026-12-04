@@ -2,12 +2,12 @@
 // every family, and the verb a line starts with. The page (ui/src/lib/tools.ts) and the daemon's
 // "now" line of an agent (src/automation/now.ts) say a call in the same words.
 
-export type ToolKind = "shell" | "stdin" | "read" | "edit" | "write" | "patch" | "notebook" | "search" | "glob" | "list"
+export type ToolKind = "shell" | "stdin" | "task-output" | "read" | "edit" | "write" | "patch" | "notebook" | "search" | "glob" | "list"
   | "web" | "fetch" | "plan" | "ask" | "skill" | "mcp" | "stop" | "other";
 
 export const KINDS: Record<string, ToolKind> = {
   // (Codex's shell tools by their names in its transcript: shell, shell_command, local_shell, container.exec.)
-  run_terminal_command: "shell", kill_command_or_subagent: "stop", grep: "search", search_replace: "edit", write: "write",
+  run_terminal_command: "shell", get_command_or_subagent_output: "task-output", kill_command_or_subagent: "stop", grep: "search", search_replace: "edit", write: "write",
   Bash: "shell", exec_command: "shell", run_shell_command: "shell", shell: "shell", shell_command: "shell", local_shell: "shell", "container.exec": "shell", write_stdin: "stdin", TaskStop: "stop",
   Read: "read", read_file: "read", Edit: "edit", replace: "edit", Write: "write", write_file: "write",
   apply_patch: "patch", NotebookEdit: "notebook", Grep: "search", grep_search: "search", Glob: "glob", glob: "glob",
@@ -26,7 +26,13 @@ const VERB: Partial<Record<ToolKind, string>> = {
 };
 
 export const isTerminalPoll = (name: string, input: unknown): boolean =>
-  name === "write_stdin" && !(input as { chars?: string } | null)?.chars;
+  toolKind(name) === "task-output" || (name === "write_stdin" && !(input as { chars?: string } | null)?.chars);
+
+export function taskOutputTarget(ids: unknown): string {
+  const tasks = Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === "string" && id))] : [];
+  if (!tasks.length) return "background tasks";
+  return tasks.length === 1 ? `task ${tasks[0]}` : `${tasks.length} tasks`;
+}
 
 export const isGptShell = (name?: string) => name === "exec_command" || name === "write_stdin";
 
@@ -43,6 +49,7 @@ export function gptShellStatus(text: string): { exit?: number; session?: string 
 
 export function toolLine(name: string, input: any, cwd?: string): string {
   const k = toolKind(name);
+  if (k === "task-output") return `Checking output from ${taskOutputTarget(input?.task_ids)}`;
   if (k === "stdin") {
     const action = isTerminalPoll(name, input) ? "Checking output from" : "Typing into";
     return input?.session_id == null ? `${action} terminal` : `${action} session ${input.session_id}`;

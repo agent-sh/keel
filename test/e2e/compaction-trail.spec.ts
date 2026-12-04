@@ -156,26 +156,56 @@ test("Grok compaction keeps native file changes and the outcomes of polled and u
   try {
     await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
     await page.goto(`/s/${session.id}`);
+    const check = page.locator('[data-tool="get_command_or_subagent_output"]');
+    const listTasks = 'script:calls [{"name":"get_command_or_subagent_output","input":{}}]';
+    await composer.fill(ask("Are there any background tasks?", listTasks));
+    await composer.press("Enter");
+    await expect(check.last().getByRole("button").first()).toHaveAccessibleName("Checked output from background tasks · no tasks");
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
     const start = [
       { name: "search_replace", input: { file_path: "release.txt", old_string: "", new_string: "Pending release." } },
       ...scripts.map(script => ({ name: "run_terminal_command", input: { command: `sh ${script}.sh`, description: `Check ${script}`, block_until_ms: 0 } })),
     ];
     await composer.fill(ask("Prepare the release note and run the release checks in the background.", `script:calls ${JSON.stringify(start)}`));
     await composer.press("Enter");
-    await expect(page.getByTestId("turn-end")).toHaveCount(1);
+    await expect(page.getByTestId("turn-end")).toHaveCount(2);
     const running = await jobs();
     const ids = scripts.map(script => running.find(j => j.command === `sh ${script}.sh` && j.running)?.id);
     expect(ids.every(Boolean)).toBe(true);
+
+    await composer.fill(ask("Check which tasks are still running.", listTasks));
+    await composer.press("Enter");
+    await expect(check.last().getByRole("button").first()).toHaveAccessibleName("Checked output from background tasks · 3 running");
+    await expect(page.getByTestId("stop")).toHaveCount(0);
+
+    const mixed = { name: "get_command_or_subagent_output", input: { task_ids: [ids[0], ids[0], "absent"] } };
+    await composer.fill(ask("Look for these two tasks.", `script:calls ${JSON.stringify([mixed])}`));
+    await composer.press("Enter");
+    await expect(check.last().getByRole("button").first()).toHaveAccessibleName("Checked output from 2 tasks · 1 running, 1 not found");
+    await expect(page.getByTestId("stop")).toHaveCount(0);
 
     // Two explicit tasks return arbitrary logs. The other finishes without an output call.
     const poll = { name: "get_command_or_subagent_output", input: { task_ids: [ids[0], ids[2]], timeout_ms: 30_000 } };
     await composer.fill(ask("Check the release tasks.", `script:calls ${JSON.stringify([poll])}`));
     await composer.press("Enter");
-    await expect(page.locator('[data-tool="get_command_or_subagent_output"]')).toBeVisible();
+    const checked = check.last();
+    const line = checked.getByRole("button").first();
+    await expect(line).toHaveAccessibleName(/Checking output from 2 tasks/);
     for (const script of scripts) writeFileSync(join(workspace, script + ".ready"), "");
     await expect.poll(async () => (await events()).some(e => e.kind === "tool_result" && Object.values(e.data.shown ?? {}).some((s: any) => s.task_ends?.[ids[0]] === 21 && s.task_ends?.[ids[2]] === 23))).toBe(true);
     await expect.poll(async () => (await events()).some(e => [e.data, ...(Array.isArray(e.data.parts) ? e.data.parts : [])].some(p => p.task_ends?.[ids[1]] === 22))).toBe(true);
     await expect(page.getByTestId("stop")).toHaveCount(0);
+    await expect(line).toHaveAccessibleName("Checked output from 2 tasks · 2 failed");
+    await expect(checked).toHaveAttribute("data-state", "ok");
+    await expect(line).toHaveAttribute("aria-expanded", "false");
+    await line.click();
+    for (const i of [0, 2]) await expect(checked).toContainText(`Task ${ids[i]}: exit ${21 + i}`);
+    await expect(checked).toContainText("Exit code 0");
+    await line.click();
+    await page.reload();
+    await expect(line).toHaveAccessibleName("Checked output from 2 tasks · 2 failed");
+    await line.scrollIntoViewIfNeeded();
+    await shoot(page, "grok-background-task-output");
 
     await (await boxTools(page)).getByTestId("context-meter").click();
     await page.getByTestId("compact-now").click();

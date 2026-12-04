@@ -29,7 +29,7 @@ export type Step = { key: string; family: Family; items: WorkItem[] };
 const FAMILY: Partial<Record<ToolKind, Family>> = {
   read: "explore", search: "explore", glob: "explore", list: "explore", web: "explore", fetch: "explore",
   edit: "change", write: "change", patch: "change", notebook: "change",
-  shell: "run", stdin: "run", stop: "run",
+  shell: "run", stdin: "run", "task-output": "run", stop: "run",
   ask: "card", plan: "plan",
 };
 const CARDS = new Set(["run_code", "AskReaders", "ask_readers"]);

@@ -87,11 +87,20 @@ const taskOutput: Tool = {
     const jobs = ids.length ? ids.map((id) => findJob(ctx.sessionId, id)) : jobsOf(ctx.sessionId).filter((j) => j.background);
     const ms = Math.min(input.timeout_ms ?? 0, 3_600_000);
     const ends: Record<string, TaskEnd> = {};
+    const liveIds = new Set<string>();
+    const missingIds = new Set<string>();
     const rows = await Promise.all(jobs.map(async (j, i) => {
-      if (!j) return `Unknown task ${ids[i]}`;
+      if (!j) {
+        missingIds.add(ids[i]!);
+        return `Unknown task ${ids[i]}`;
+      }
       if (ms > 0 && running(j)) await waitJob(j, ms, ctx.signal);
       const live = running(j);
-      if (!live) ends[j.id] = taskEnd(j);
+      if (live) liveIds.add(j.id);
+      else {
+        liveIds.delete(j.id);
+        ends[j.id] = taskEnd(j);
+      }
       const status = `Task ${j.id}: ${live ? "running" : j.signal ? `signal ${j.signal}` : `exit ${j.exitCode}`}\nOutput file: ${j.log}`;
       if (!ids.length) return status;
       const first = readJobLog(ctx.spillDir, ctx.sessionId, j.id, 0);
@@ -99,7 +108,7 @@ const taskOutput: Tool = {
       const tail = first.to < first.size ? readJobLog(ctx.spillDir, ctx.sessionId, j.id, 0, first.size) : null;
       return `${status}\n${headTail(tail ? `${first.text}\n…\n${tail.text}` : first.text, 20_000)}`;
     }));
-    return { ...ok(rows.join("\n\n") || "No shell tasks."), shown: { task_ends: ends } };
+    return { ...ok(rows.join("\n\n") || "No shell tasks."), shown: { task_ends: ends, task_running: liveIds.size, task_missing: missingIds.size } };
   },
 };
 

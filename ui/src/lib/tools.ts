@@ -5,6 +5,27 @@ import type { Asked, ToolResultBlock } from "../../../src/core/types.ts";
 import { gptShellStatus, isGptShell, shortPath, toolKind, toolLine, KINDS, type ToolKind } from "../../../src/core/tool-line.ts";
 export { isGptShell, shortPath, toolKind, toolLine, type ToolKind };
 export { isTerminalPoll } from "../../../src/core/tool-line.ts";
+export { taskOutputTarget } from "../../../src/core/tool-line.ts";
+
+// The check itself succeeded. Its subjects may have exited, stopped, still be running,
+// or be missing from this session. Only the daemon's observation supplies those counts.
+export function taskOutputOutcome(result?: ToolResultBlock): string {
+  const shown = (result as { shown?: { task_ends?: Record<string, unknown>; task_running?: number; task_missing?: number } } | undefined)?.shown;
+  if (!shown?.task_ends || result?.is_error) return "";
+  const ends = Object.values(shown.task_ends);
+  const running = shown.task_running ?? 0;
+  const missing = shown.task_missing ?? 0;
+  const passed = ends.filter(end => end === 0).length;
+  const failures = ends.filter(end => typeof end === "number" && end !== 0);
+  const stopped = ends.filter(end => end === "stopped").length;
+  const unknown = ends.filter(end => end === "unknown").length;
+  if (shown.task_running === 0 && shown.task_missing === 0 && !ends.length) return "no tasks";
+  return [
+    failures.length === 1 ? `exit ${failures[0]}` : failures.length && `${failures.length} failed`,
+    stopped && `${stopped} stopped`, running && `${running} running`, passed && `${passed} passed`,
+    unknown && `${unknown} ended without an exit code`, missing && `${missing} not found`,
+  ].filter(Boolean).join(", ");
+}
 
 export const PLAN_TOOLS = Object.keys(KINDS).filter((n) => KINDS[n] === "plan");
 

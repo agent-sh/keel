@@ -30,7 +30,7 @@ import { CallDiff, type CallFile } from "./DiffView.tsx";
 import { RESTART_RAN, denialReason, notRun, quietEnd, stopKind, stoppedByUser } from "../../../src/core/stops.ts";
 import { allowRetry, useBlocked } from "../lib/blocked.ts";
 import {
-  isTerminalPoll, patchFiles, planItems, resultImages, resultText, shellBody, splitMemory, splitNested, shellStatus, shortPath, toolKind, type PlanItem,
+  isTerminalPoll, patchFiles, planItems, resultImages, resultText, shellBody, splitMemory, splitNested, shellStatus, shortPath, taskOutputOutcome, taskOutputTarget, toolKind, type PlanItem,
   type ToolKind,
 } from "../lib/tools.ts";
 import { FLEET_LABEL, fleetSummary, MachineBadge } from "./Fleet.tsx";
@@ -77,6 +77,7 @@ function summary(kind: ToolKind, name: string, input: any, cwd?: string, shown?:
     // The command itself: what the model calls it is the model's word for it (the line's tooltip).
     case "shell": return (commandOf(input) ?? "").split("\n").find((l) => l.trim())?.trim() ?? "";
     case "stdin": return input.chars ? JSON.stringify(input.chars) : input.session_id == null ? "" : `session ${input.session_id}`;
+    case "task-output": return `from ${taskOutputTarget(input.task_ids)}`;
     case "stop": return input.task_id ?? input.shell_id ?? "";
     case "read": {
       const p = shortPath(pathOf(input) ?? "", cwd);
@@ -229,6 +230,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
   const isShell = kind === "shell" || kind === "stdin";
   const shell = isShell ? shellStatus(use.name, out) : {};
   const poll = isTerminalPoll(use.name, input);
+  const taskOutcome = kind === "task-output" && state === "ok" ? taskOutputOutcome(result) : "";
   const showSession = shell.session && (!poll || shell.session !== String(input.session_id));
   const plan = kind === "plan" ? planItems(use.name, input) : null;
   // Closed until asked for: its line says what it does or did, a command that runs too (its output
@@ -277,7 +279,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
   const more = kind === "shell" ? moreLines(use) : 0;
   // The command's start under the model's words: cut by the row's end, and said to go on when it has more lines.
   const head = note && (state !== "waiting" || named) ? `${what}${more ? " …" : ""}` : "";
-  const words = kind === "plan" || kind === "skill" || kind === "other" || kind === "mcp" || kind === "stop";
+  const words = kind === "plan" || kind === "skill" || kind === "other" || kind === "mcp" || kind === "stop" || kind === "task-output";
   // (A command of another harness's that the owner denied on its card did not run: its record says only what it returned.)
   const labels = poll ? ["Checking output", "Checked output", "Check output"] : LABEL[kind];
   const verb = answered?.state === "denied" && isShell ? "Asked to run" : rejected ? "Plan update not applied" : state === "unrun" ? NOT_RUN : waits ? (state === "running" || state === "live" ? STATE_WORD.wait : ran ? "Waited" : "Wait") : labels?.[state === "running" || state === "live" ? 0 : ran ? 1 : 2] ?? FLEET_LABEL[use.name] ?? use.name;
@@ -324,6 +326,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
           {/* (When more than one call of its step waits, each line names its call, trimmed: it matches its card.) */}
           {/* (A change's line keeps its path while its card is open: the card shows the lines, not where they go.) */}
           {!note && (state !== "waiting" || named || change) && <span className="k-line-what" data-words={words ? "" : undefined}>{state === "waiting" && !change && what.length > NAMED_CHARS ? `${what.slice(0, NAMED_CHARS).trimEnd()}…` : what}</span>}
+          {taskOutcome && <span className="k-line-what" data-words=""> · {taskOutcome}</span>}
           {/* Why it failed, short, at the end of the line: the whole output is under the line when it opens. */}
           {why && <>{" "}<span className="k-line-why" data-tone={soft ? "note" : "fail"} data-testid="tool-why" title={why}>{why}</span></>}
           {head && <span className="k-line-cmd" data-testid="call-command">{state === "waiting" && head.length > NAMED_CHARS ? `${head.slice(0, NAMED_CHARS).trimEnd()}…` : head}</span>}
@@ -394,7 +397,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
               <span className="block truncate py-0.5 pr-9 font-mono text-caption text-faint" title={pathOf(input)}>{shortPath(pathOf(input)!, cwd)}</span>
             </Copyable>
           )}
-          {!files && !isShell && !plan && !live && kind === "other" && (
+          {!files && !isShell && !plan && !live && (kind === "other" || kind === "task-output") && (
             <Copyable text={JSON.stringify(input, null, 2)} label="Copy the input" testid="copy-input">
               <pre className="k-out max-h-64 text-faint">{JSON.stringify(input, null, 2).slice(0, 4000)}</pre>
             </Copyable>
