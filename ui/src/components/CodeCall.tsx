@@ -2,6 +2,7 @@ import { Collapsible } from "@base-ui/react/collapsible";
 import { ChevronRight } from "lucide-react";
 import { ToolOutputText } from "./ToolOutputText.tsx";
 import { SavedOutput } from "./SavedOutput.tsx";
+import { Copyable } from "./CopyButton.tsx";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ToolResultBlock, ToolUseBlock } from "../../../src/core/types.ts";
 import { detailed, taskNoticeOf, useCodeCalls, useCodeJob, type CodeCall, type Row } from "../lib/codemode.ts";
@@ -18,6 +19,14 @@ import { Apart, ResultAttachments, ToolCall } from "./ToolCall.tsx";
 type Props = { use: ToolUseBlock; result?: ToolResultBlock; live?: boolean; sessionId?: string; cwd?: string; event?: string; peek?: boolean };
 // How many of a program's calls stand under its closed line (as a step shows of its own).
 const PEEK = 3;
+
+function ProgramResultLabel({ text, atTimeout }: { text: string; atTimeout: boolean }) {
+  const bytes = useMemo(() => new TextEncoder().encode(text).byteLength, [text]);
+  return <div className="text-caption text-fg" data-testid="code-result-label">
+    {atTimeout ? "Returned to the model at timeout" : "Returned to the model"}{" · "}
+    <span title="Size of the recorded result text in UTF-8">{bytes.toLocaleString()} {bytes === 1 ? "byte" : "bytes"}</span>
+  </div>;
+}
 
 function useRecordedResponse(open: boolean, sessionId: string, parent: string, id: string, known?: ToolResultBlock) {
   const [loaded, setLoaded] = useState<ToolResultBlock>();
@@ -177,7 +186,9 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
         </div>
       )}
       <Collapsible.Panel className="k-tool-panel overflow-hidden">
-        <pre className="m-2.5 max-h-72 overflow-auto rounded-md border border-line bg-code p-2.5 font-mono text-caption leading-[1.55] whitespace-pre-wrap break-all text-fg" data-testid="code-source">{code}</pre>
+        <Copyable text={code} className="m-2.5" label="Copy program source" testid="copy-program">
+          <pre className="k-out max-h-72 text-fg" data-testid="code-source">{code}</pre>
+        </Copyable>
         {historyFailed && <button type="button" className="k-line-more k-line-more-open" onClick={retry}>Couldn’t load tool calls. Retry</button>}
         {!historyFailed && rows.length > calls.length && <div role="status" className="mx-2.5 text-caption text-muted">Loading tool calls…</div>}
         {calls.length > 0 && (
@@ -187,7 +198,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
         )}
         {out && (
           <div className="m-2.5 flex flex-col gap-1.5">
-            <div className="text-micro text-faint">{job ? "Returned to the model at timeout" : "Returned to the model"}</div>
+            <ProgramResultLabel text={out} atTimeout={!!job} />
             <ToolOutputText text={out} failed={result?.is_error} programReport startLine={shown?.result_line} startAtEnd={shown?.error_at_end ?? shown?.return_at_end} testid="code-output" />
             <SavedOutput sessionId={sessionId} tool={use.name} text={out} />
           </div>

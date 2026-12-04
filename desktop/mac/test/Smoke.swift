@@ -524,6 +524,42 @@ import WebKit
             el.textContent.includes('blue has'))
           """) as? Bool == true
     }
+    _ = try await session.callAsyncJavaScript("""
+      const fixtureResponse = await fetch('/api/mcp/servers', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({name:'station', command:'bun', args:[fixture, '--observations', '--survey-note']})});
+      if (!fixtureResponse.ok) throw Error(await fixtureResponse.text());
+      performance.clearResourceTimings();
+      const code = `const stations = await Promise.all([0, 1].map(i => tools.call("station__observations", {count:200}, {result:"structured", pointer:"/rows/" + i + "/station"})));
+        return "☁北 " + stations.join("/");`;
+      const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code',input:{code}}])})});
+      if (!response.ok) throw Error(await response.text());
+      """, arguments: ["id": id, "fixture": fixture.deletingLastPathComponent().appendingPathComponent("echo-mcp.ts").path], in: nil, contentWorld: .page)
+    try await wait("the ten-byte station report and its two tool calls in WebKit") {
+        try await session.evaluateJavaScript("""
+          (() => {
+            document.querySelectorAll('[data-testid=work-fold][aria-expanded=false]').forEach(el => el.click());
+            const program = Array.from(document.querySelectorAll('[data-tool=run_code]')).find(el => el.querySelector(':scope > button')?.textContent.includes('const stations'));
+            program?.querySelector(':scope > button[aria-expanded=false]')?.click();
+            const calls = program?.querySelectorAll('[data-testid=code-calls] [data-testid=tool-call]');
+            if (calls?.length !== 2 || program.querySelector('[data-testid=code-output]')?.textContent !== '☁北 1/2' ||
+                !program.querySelector('[data-testid=code-result-label]')?.textContent.includes('10 bytes')) return false;
+            calls[0].querySelector(':scope > button[aria-expanded=false]')?.click();
+            return true;
+          })()
+          """) as? Bool == true
+    }
+    try await wait("only the selected survey response to arrive in WebKit") {
+        try await session.evaluateJavaScript("""
+          (() => {
+            const program = Array.from(document.querySelectorAll('[data-tool=run_code]')).find(el => el.querySelector('[data-testid=code-output]')?.textContent === '☁北 1/2');
+            const calls = program?.querySelectorAll('[data-testid=code-calls] [data-testid=tool-call]');
+            const reads = performance.getEntriesByType('resource').map(e => new URL(e.name)).filter(u => u.pathname.endsWith('/result') && u.searchParams.get('parent') === program?.dataset.call);
+            return calls?.[0].textContent.includes('Readings include provisional stations.') && calls[1].querySelector(':scope > button')?.getAttribute('aria-expanded') === 'false' &&
+              reads.length === 1 && reads[0].pathname.endsWith('/' + calls[0].dataset.call + '/result');
+          })()
+          """) as? Bool == true
+    }
     let release = workspace.appendingPathComponent("finish-station-check")
     _ = try await session.callAsyncJavaScript("""
       const wait = `while (!await Bun.file(${JSON.stringify(gate)}).exists()) await Bun.sleep(20);`;
