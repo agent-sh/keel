@@ -1229,6 +1229,7 @@ test("code mode reads through each native workspace tool profile", async ({ page
           ] : []),
           `const text = await tools.${tool}(${JSON.stringify(input)});`,
           'const report = "Validated release marker: " + text.match(/release marker: (\\w+)/)?.[1];',
+          'console.log("Read notes.txt");',
           'console.log(report); return report;',
         ].join("\n");
         await page.goto(`/s/${session.id}`);
@@ -1242,10 +1243,12 @@ test("code mode reads through each native workspace tool profile", async ({ page
         const events = (await (await request.get(`/api/sessions/${session.id}`)).json()).events;
         const results = events.filter((e: any) => e.kind === "tool_result").flatMap((e: any) => e.data.results);
         expect(results).toHaveLength(1);
-        expect(results[0].content).toBe("[Printed and returned]\nValidated release marker: cedar");
+        expect(results[0].content).toBe("Read notes.txt\n[Printed and returned]\nValidated release marker: cedar");
         expect(results[0].content).not.toContain("detail kept in the program");
         if (family === "grok") {
           await expect((await openProgram(page)).locator('[data-tool="read_file"]')).toContainText("notes.txt");
+          await expect(page.getByTestId("code-output")).toHaveText(results[0].content);
+          await shoot(page, "code-mode-progress-report");
           await openPanel(page, "profile");
           const panel = page.getByTestId("profile-tools");
           await expect(panel).toContainText("Grok Build tools");

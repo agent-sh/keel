@@ -64,8 +64,9 @@ const captureEnding = (s, label) => {
   endingGap = "[" + omitted + " bytes of " + label + " omitted at the capture limit]";
   return head.text + "\\n" + endingGap + "\\n" + tail.toString("utf8", start);
 };
-let printed = "", held = 0, dropped = 0;
+let printed = "", held = 0, dropped = 0, lastPrintLength = 0;
 const keep = (s) => {
+  lastPrintLength = s.length;
   const part = clip(s, dropped ? 0 : KEPT - held);
   printed += part.text;
   held += part.bytes;
@@ -107,7 +108,7 @@ const flush = () => {
   process.send({ print: printed.slice(liveAt), from: liveAt, to: printed.length });
   liveAt = printed.length;
 };
-const finish = (error, returned) => { clearTimeout(liveTimer); flush(); process.send({ done: true, printed, dropped, error, returned, endingGap }); };
+const finish = (error, returned) => { clearTimeout(liveTimer); flush(); process.send({ done: true, printed, lastPrintLength, dropped, error, returned, endingGap }); };
 process.on("message", async (m) => {
   if (m?.snap) { process.send({ snap: true, printed, dropped }); return; }
   if (typeof m?.live === "number") { liveAt = m.live; liveTimer ??= setTimeout(flush, 250); return; }
@@ -151,7 +152,7 @@ export type CodeCall = { id: string; parent: string; seq: number; tool: string; 
 
 export type CodeRecorder = { start(sessionId: string, c: CodeCall): void; end(sessionId: string, c: CodeCall): void };
 
-type ProgramEnd = { endingGap?: string; printed: string; dropped: number; returned: string; error: string | null };
+type ProgramEnd = { endingGap?: string; printed: string; lastPrintLength?: number; dropped: number; returned: string; error: string | null };
 type Outcome = ProgramEnd & { output: string; outputDropped: number; calls: number; finished: boolean; exit: number | null };
 // A program that outlived its wait: the job it goes on as, and what it had printed when the call returned.
 export type Moved = Outcome & { moved?: Job };
@@ -262,6 +263,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
     const output = [out.text(from.out), err.text(from.err)].filter((t) => t.trim()).join("\n");
     return {
       endingGap: d?.endingGap, printed: d?.printed.slice(from.printed) ?? "", dropped: Math.max(0, (d?.dropped ?? 0) - from.dropped), returned: d?.returned ?? "", error: d?.error ?? null,
+      lastPrintLength: d?.lastPrintLength,
       output, outputDropped: out.dropped() - from.outDropped + err.dropped() - from.errDropped, calls, finished: !!d, exit: d ? 0 : exit,
     };
   };
@@ -349,15 +351,17 @@ export function render(o: Outcome): string {
   return parts.join("\n\n");
 }
 
-// A program can print its answer and then return it. When both copies fit
-// inline, identify the two channels and carry the exact answer once. Larger
-// captures still use the ordinary spill so its downloadable log stays whole.
+// A program can print progress, print its answer, then return it. Fold only an
+// exact copy of the whole printed channel or its last print, never a substring
+// of a message. Larger captures keep both copies in their downloadable log.
 function contextOutput(o: Outcome, cap: number): string {
   const note = "[Printed and returned]\n";
   if (o.finished && o.error === null && !o.dropped && !o.output && !o.outputDropped && !o.endingGap
-    && o.printed.length + o.returned.length <= cap && o.returned.trimEnd().length > note.length
-    && o.printed === o.returned + "\n") {
-    return note + o.returned;
+    && o.printed.length + o.returned.length <= cap && o.returned.trimEnd().length > note.length) {
+    const echo = o.returned + "\n";
+    if ((o.printed.length === echo.length || o.lastPrintLength === echo.length) && o.printed.endsWith(echo)) {
+      return o.printed.slice(0, -echo.length) + note + o.returned;
+    }
   }
   return render(o);
 }

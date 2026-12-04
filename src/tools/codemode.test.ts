@@ -84,6 +84,8 @@ test("an inline report printed and returned is carried once only when the channe
   const run = (body: string, c = ctx()) => runCodeTool(rec).run({ code: code + body }, c);
   const both = "console.log(report); return report;";
   expect((await run(both)).content).toBe("[Printed and returned]\n" + report);
+  expect((await run("console.log('Reading 🧭');" + both)).content).toBe("Reading 🧭\n[Printed and returned]\n" + report);
+  expect((await run("console.log('Reading 🧭\\n' + report); return report;")).content).toBe("Reading 🧭\n" + report + "\n" + report);
   expect((await run("console.log(report + ' '); return report;")).content).toBe(report + " \n" + report);
   expect((await run("console.log(report); process.stdout.write('command note'); return report;")).content)
     .toBe(report + "\n\n[output of commands]\ncommand note\n" + report);
@@ -96,10 +98,10 @@ test("an inline report printed and returned is carried once only when the channe
 
 test("a background program carries one copy of its echoed answer and logs both channels", async () => {
   const report = "Station 37\n" + "Gauge accepted.\n".repeat(40) + "Review complete.";
-  const { moved } = await runProgram(`await Bun.sleep(350); const report = ${JSON.stringify(report)}; console.log(report); return report;`, ctx(), rec, 50);
+  const { moved } = await runProgram(`await Bun.sleep(350); console.log("Station ready"); const report = ${JSON.stringify(report)}; console.log(report); return report;`, ctx(), rec, 50);
   expect(moved).toBeDefined();
   await moved!.exited;
-  expect(moved!.result).toBe("[Printed and returned]\n" + report);
+  expect(moved!.result).toBe("Station ready\n[Printed and returned]\n" + report);
   expect(readFileSync(moved!.log, "utf8")).toContain(report + "\n" + report);
 });
 
