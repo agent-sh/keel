@@ -333,7 +333,7 @@ import WebKit
         body:JSON.stringify({mode:'full-auto', sandbox:'off'})});
       if (!permissions.ok) throw Error(await permissions.text());
       const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code',input:{code:"console.log(Array(4000).fill('Station reading').join(String.fromCharCode(10))); return 'end';"}}])})});
+        body:JSON.stringify({text:'script:calls ' + JSON.stringify([{name:'run_code',input:{code:"console.log(Array(4000).fill('Station reading').join(String.fromCharCode(10))); const esc = String.fromCharCode(27); return esc + '[32mend' + esc + '[0m';"}}])})});
       if (!response.ok) throw Error(await response.text());
       """, arguments: ["id": id], in: nil, contentWorld: .page)
     try await wait("the program's saved output to appear") {
@@ -346,7 +346,8 @@ import WebKit
     try await wait("the return value in view after the noisy program") {
         try await session.evaluateJavaScript("""
           (() => { const pre = document.querySelector('[data-testid=code-output]');
-            return !!pre && pre.clientHeight > 0 && pre.scrollTop > 0 && pre.scrollHeight - pre.scrollTop - pre.clientHeight <= 1 && pre.textContent.endsWith('end'); })()
+            return !!pre && pre.clientHeight > 0 && pre.scrollTop > 0 && pre.scrollHeight - pre.scrollTop - pre.clientHeight <= 1 &&
+              pre.textContent.endsWith('end') && pre.querySelector('.k-ansi')?.textContent === 'end'; })()
           """) as? Bool == true
     }
     func clickOutput() async throws {
@@ -360,7 +361,7 @@ import WebKit
     outputPanel.cancel(nil)
     try await wait("the output Save sheet to close") { sessionWindow.attachedSheet == nil }
     let resultURL = workspace.appendingPathComponent("Station readings.txt")
-    let expected = Data((String(repeating: "Station reading\n", count: 4000) + "end").utf8)
+    let expected = Data((String(repeating: "Station reading\n", count: 4000) + "\u{1b}[32mend\u{1b}[0m").utf8)
     delegate.nextDownloadDestination = resultURL
     try await clickOutput()
     try await wait("all the saved program output on disk") { (try? Data(contentsOf: resultURL)) == expected }
@@ -415,7 +416,7 @@ import WebKit
       const wait = `while (!await Bun.file(${JSON.stringify(gate)}).exists()) await Bun.sleep(20);`;
       const calls = [
         `// West station\\n${wait}\\nconsole.log("Checking station\\\\n".repeat(4000)); throw Error("Station unavailable");`,
-        `// East station\\n${wait}\\nreturn "East station ready.";`
+        `// East station\\n${wait}\\nconst esc = String.fromCharCode(27); return esc + "[32mEast station ready." + esc + "[0m";`
       ].map(code => ({name:'run_code', input:{code, timeout:1000}}));
       const response = await fetch('/api/sessions/' + id + '/messages', {method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({text:'script:calls ' + JSON.stringify(calls)})});
@@ -453,7 +454,8 @@ import WebKit
               if (button.getAttribute('aria-expanded') === 'false') button.click();
             }
             const result = station => rows.find(r => r.querySelector('button').textContent.includes(station))?.querySelector('[data-testid=code-completion]');
-            if (result('East station')?.textContent !== 'East station ready.') return false;
+            const east = result('East station');
+            if (east?.textContent !== 'East station ready.' || east.querySelector('.k-ansi')?.textContent !== east.textContent) return false;
             const output = result('West station');
             return !!output?.textContent.endsWith('Error: Station unavailable') && output.clientHeight > 0
               && output.scrollTop > 0 && output.scrollHeight - output.clientHeight - output.scrollTop <= 1;

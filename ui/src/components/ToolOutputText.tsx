@@ -1,9 +1,12 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
+import { hasSgr, stripSgr } from "../../../src/core/ansi.ts";
+import { Ansi } from "./Ansi.tsx";
 import { Copyable } from "./CopyButton.tsx";
 
-export function ToolOutputText({ text, failed, startAtEnd = false, testid }: { text: string; failed?: boolean; startAtEnd?: boolean; testid?: string }) {
+export function ToolOutputText({ text, failed, programReport, startAtEnd = false, testid }: { text: string; failed?: boolean; programReport?: boolean; startAtEnd?: boolean; testid?: string }) {
   const box = useRef<HTMLPreElement>(null);
   const id = useId();
+  const styled = programReport && hasSgr(text);
   const [position, setPosition] = useState<"beginning" | "middle" | "end" | null>(null);
   useLayoutEffect(() => {
     const el = box.current!;
@@ -31,10 +34,10 @@ export function ToolOutputText({ text, failed, startAtEnd = false, testid }: { t
   }, [text, startAtEnd]);
   return (
     <div className="k-tool-output overflow-hidden rounded-sm border border-line bg-code">
-      <Copyable text={text} label="Copy the output" testid="copy-output">
+      <Copyable text={styled ? () => stripSgr(text) : text} label="Copy the output" testid="copy-output">
         <pre ref={box} id={id} data-testid={testid} tabIndex={position ? 0 : undefined}
           role={position ? "region" : undefined} aria-label={position ? "Tool output" : undefined}
-          className={`k-out max-h-80 ${failed ? "text-danger" : "text-muted"}`}>{text}</pre>
+          className={`k-out max-h-80 ${failed ? "text-danger" : "text-muted"}`}>{styled ? <Ansi text={text} mode="report" /> : text}</pre>
       </Copyable>
       {position && <div className="k-out-more">
         <div className="k-out-edges" role="group" aria-label="Navigate output">

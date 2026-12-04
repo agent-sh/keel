@@ -186,6 +186,53 @@ test("higher text contrast keeps terminal output readable with dim and custom AN
   } finally { await request.delete(base); }
 });
 
+test("Code Mode reports display and copy colored shell readings", async ({ page, request, context }) => {
+  test.skip(!(process.env.KEEL_TEST_MODEL ?? "scripted:stand-in").startsWith("scripted:"), "the stand-in returns known shell readings from a program");
+  const workspace = test.info().outputPath("code-stations");
+  mkdirSync(workspace, { recursive: true });
+  writeFileSync(join(workspace, "report.sh"), "printf '\\033[2;38;2;153;153;153;48;2;153;153;153mPressure stable\\033[0m\\nInternal diagnostic\\n'\n");
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Pressure readings" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`/s/${session.id}`);
+    const code = [
+      'const readings = await tools.Bash({command: "sh report.sh"});',
+      'return readings.split("\\n")[0] + "\\nLiteral notation: \\\\x1b[32m";',
+    ].join("\n");
+    await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+    await page.getByTestId("composer").press("Enter");
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
+    const { events } = await (await request.get(base)).json();
+    const report = "Pressure stable\nLiteral notation: \\x1b[32m";
+    const raw = "\x1b[2;38;2;153;153;153;48;2;153;153;153mPressure stable\x1b[0m\nLiteral notation: \\x1b[32m";
+    expect(events.find((e: any) => e.kind === "tool_result").data.results[0].content).toBe(raw);
+    expect(events.findLast((e: any) => e.kind === "assistant").data.blocks.find((b: any) => b.type === "text").text).toContain(raw);
+    const program = page.locator('[data-tool="run_code"]');
+    const toggle = program.getByRole("button").first();
+    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+    const output = program.getByTestId("code-output");
+    expect(await output.textContent()).toBe(report);
+    const reading = output.getByText("Pressure stable", { exact: true });
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html[data-high-text-contrast]")).toHaveCount(1);
+    for (const dark of [false, true]) {
+      await page.evaluate(dark => {
+        document.documentElement.classList.add("theme-switch");
+        document.documentElement.classList.toggle("dark", dark);
+      }, dark);
+      const ratio = await reading.evaluate(contrast);
+      console.log(`Code Mode reading contrast in ${dark ? "dark" : "light"} theme: ${ratio.toFixed(2)}:1`);
+      expect(ratio).toBeGreaterThanOrEqual(7);
+    }
+    await output.hover();
+    await program.getByTestId("copy-output").last().click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(report);
+    await shoot(page, "code-mode-reading-contrast");
+  } finally { await request.delete(base); }
+});
+
 test("warn text reads on every surface in both themes", async ({ page }) => {
   await page.goto("/settings/general");
   await page.getByTestId("text-size").waitFor();

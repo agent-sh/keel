@@ -63,21 +63,26 @@ function lastFrames(s: string): string {
   }).join("\n");
 }
 
-export function parseAnsi(input: string): Seg[] {
-  const s = lastFrames(input)
+// Program reports can contain literal control data. Interpret only color and style there.
+const SGR = /\x1b\[([0-9;:]*)(m)/g;
+export const hasSgr = (text: string) => text.search(SGR) >= 0;
+export const stripSgr = (text: string) => text.replace(SGR, "");
+
+export function parseAnsi(input: string, mode: "terminal" | "report" = "terminal"): Seg[] {
+  const s = mode === "report" ? input : lastFrames(input)
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "") // OSC (titles, links)
     .replace(/\x1b[()][0-9A-Za-z]|\x1b[=>78DEHMNOc]/g, "");
   const out: Seg[] = [];
   let st: Style = {};
   const push = (text: string) => {
     if (!text) return;
-    const clean = text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g, "");
+    const clean = mode === "report" ? text : text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g, "");
     if (!clean) return;
     const last = out[out.length - 1];
     if (last && same(last, st)) last.text += clean;
     else out.push({ text: clean, ...st });
   };
-  const re = /\x1b\[([0-?]*)[ -/]*([@-~])/g;
+  const re = mode === "report" ? SGR : /\x1b\[([0-?]*)[ -/]*([@-~])/g;
   let at = 0;
   for (let m = re.exec(s); m; m = re.exec(s)) {
     push(s.slice(at, m.index));

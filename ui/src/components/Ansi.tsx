@@ -3,8 +3,8 @@ import { parseAnsi } from "../../../src/core/ansi.ts";
 import { cn } from "../lib/utils.ts";
 
 // Terminal output with the program's colors (see src/core/ansi.ts).
-export function Ansi({ text }: { text: string }) {
-  const segs = useMemo(() => parseAnsi(text), [text]);
+export function Ansi({ text, mode = "terminal" }: { text: string; mode?: "terminal" | "report" }) {
+  const segs = useMemo(() => parseAnsi(text, mode), [text, mode]);
   return (
     <>
       {segs.map((s, i) =>

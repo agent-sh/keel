@@ -158,7 +158,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event }: Props) {
         {out && (
           <div className="m-2.5 flex flex-col gap-1.5">
             <div className="text-micro text-faint">{job ? "Returned to the model at timeout" : "Returned to the model"}</div>
-            <ToolOutputText text={out} failed={result?.is_error} startAtEnd={shown?.error_at_end ?? shown?.return_at_end} testid="code-output" />
+            <ToolOutputText text={out} failed={result?.is_error} programReport startAtEnd={shown?.error_at_end ?? shown?.return_at_end} testid="code-output" />
             <SavedOutput sessionId={sessionId} tool={use.name} text={out} />
           </div>
         )}

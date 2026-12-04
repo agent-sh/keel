@@ -432,7 +432,7 @@ function Notice({ e }: { e: StoredEvent }) {
         {output && (
           <div className="mt-2 flex flex-col gap-1.5">
             <div className="text-micro text-faint">Sent to the model on completion</div>
-            <ToolOutputText text={body.slice(output.index + output[0].length)} startAtEnd testid="code-completion" />
+            <ToolOutputText text={body.slice(output.index + output[0].length)} programReport startAtEnd testid="code-completion" />
           </div>
         )}
       </Shell>
