@@ -346,7 +346,7 @@ test("memory panel: what a session was told, the store's search, a correction th
   await page.goto("/settings/usage");
   await expect(page.getByTestId("usage-panel")).toBeVisible();
   await expect(page.getByTestId("memory-given")).toHaveCount(0);
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill("Memory: what was given");
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("memory-given")).toBeVisible();
