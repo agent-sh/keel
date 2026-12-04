@@ -391,9 +391,8 @@ test("on a phone at a large text size, the find, the list and the names at its f
         expect(room).toBeGreaterThanOrEqual(2);
         // What is out of view is named on one row, the rest counted, and the row is on the screen.
         await expect(strip).toBeInViewport({ ratio: 1 });
-        const tops = await strip.locator(".k-need-name[data-session], [data-testid='need-strip-more']").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
-        expect(tops.length).toBeGreaterThan(0);
-        expect(new Set(tops).size).toBe(1);
+        const names = strip.locator(".k-need-name[data-session], [data-testid='need-strip-more']");
+        await expect.poll(() => names.evaluateAll(els => new Set(els.map(el => Math.round(el.getBoundingClientRect().top))).size)).toBe(1);
         await shoot(page, `session-rows-large-text-${scale}-${height - keyboard}`);
       } finally {
         await ctx.close();
