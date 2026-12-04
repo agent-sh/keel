@@ -6,7 +6,7 @@
 // key goes to the system keyring; the endpoint file only names it.
 import { Dialog } from "@base-ui/react/dialog";
 import { Check, CircleAlert, KeyRound, Loader2, Plus, Radar, Search, Server, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { actions, api, failed } from "../lib/store.ts";
 import { cn } from "../lib/utils.ts";
 import { Segmented } from "./Settings.tsx";
@@ -198,6 +198,7 @@ function Steps({ r, onUse }: { r: TestResult; onUse: (url: string) => void }) {
 function AddProvider({ initialId, focusCredential }: { initialId?: string; focusCredential: boolean }) {
   const [edit, setEdit] = useState(initialId);
   const [listingError, setListingError] = useState("");
+  const [unsavedAfterSave, setUnsavedAfterSave] = useState(false);
   const credential = useRef<HTMLInputElement>(null);
   const entryName = useRef<HTMLInputElement>(null);
   const focusedRepair = useRef(false);
@@ -205,6 +206,8 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
   const keySection = useRef<HTMLDivElement>(null);
   const [setup, setSetup] = useState<Setup | null>(null);
   const [form, setForm] = useState<Form | null>(null);
+  const currentForm = useRef(form);
+  useLayoutEffect(() => { currentForm.current = form; }, [form]);
   const [kept, setKept] = useState<any>(null); // fields of an edited endpoint the form does not show (model overrides, extra_body)
   const [chosen, setChosen] = useState<string>();
   const [test, setTest] = useState<TestResult | null>(null);
@@ -244,7 +247,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
     cancelCheck();
     setChosen(t === "blank" ? "blank" : t.id);
     setForm(t === "blank" ? { ...BLANK } : fromTemplate(t, setup?.taken ?? []));
-    setTest(null); setError(""); setModel("");
+    setTest(null); setError(""); setModel(""); setListingError(""); setUnsavedAfterSave(false);
   };
 
   const chooseModel = (next: string) => {
@@ -288,19 +291,33 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
   const needsEntry = form?.key === "keyring" && !form.secret.trim() && !form.key_cred.trim();
   const save = async () => {
     if (!form || temporaryKey || needsEntry) return;
-    setBusy("save"); setError(""); setListingError("");
+    setBusy("save"); setError(""); setListingError(""); setUnsavedAfterSave(false);
     const opened = openState;
     try {
       const saved = await api<{ config: { id: string; key_cred?: string }; key_store?: string; listing: { state: string; error?: string } }>(
         `/api/providers/endpoints/${encodeURIComponent(form.id)}`, { method: "PUT", body: JSON.stringify({ config: toConfig(form, kept), key: form.key === "keyring" ? form.secret || undefined : undefined }) },
       );
+      let refreshError = "";
+      try { await Promise.all([actions.loadProviders(), actions.loadModels()]); }
+      catch (e) { refreshError = failed(e, { at: "refreshing saved provider" }); }
+      const latest = currentForm.current;
+      if (openState !== opened || latest?.id !== saved.config.id) return;
       setEdit(saved.config.id);
       setHelperEntry(saved.key_store === "credential helper" ? saved.config.key_cred : undefined);
-      setForm((f) => f && { ...f, key_cred: saved.config.key_cred ?? f.key_cred, secret: f.secret === form.secret ? "" : f.secret });
-      if (saved.listing.state === "failed") setListingError(saved.listing.error || "The provider did not return a model list.");
-      await Promise.all([actions.loadProviders(), actions.loadModels()]);
-      if (saved.listing.state !== "failed" && openState === opened) closeAdd();
-    } catch (e) { setError(failed(e, { at: "saving a provider" })); } finally { setBusy(""); }
+      if (latest.key === form.key && latest.key_cred === form.key_cred) {
+        setForm({ ...latest, key_cred: saved.config.key_cred ?? latest.key_cred, secret: latest.secret === form.secret ? "" : latest.secret });
+      }
+      if (refreshError) setError(`Settings saved. Could not refresh providers. ${refreshError}`);
+      if (latest !== form) setUnsavedAfterSave(true);
+      else if (saved.listing.state === "failed") setListingError(saved.listing.error || "The provider did not return a model list.");
+      else if (!refreshError) closeAdd();
+    } catch (e) {
+      const message = failed(e, { at: "saving a provider" });
+      const latest = currentForm.current;
+      if (openState === opened && latest?.id === form.id) {
+        setError(latest === form ? message : `Earlier changes could not be saved. ${message}`);
+      }
+    } finally { setBusy(""); }
   };
 
   const remove = async () => {
@@ -328,6 +345,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
         {setup && <span className="hidden min-w-0 truncate text-caption text-faint sm:block">Saved to {setup.dir}/{form?.id || "<id>"}.toml</span>}
         <Dialog.Close className="ml-auto grid size-7 shrink-0 place-items-center rounded-md text-faint hover:bg-hover hover:text-fg" aria-label="Close"><X className="size-4" /></Dialog.Close>
       </div>
+      {unsavedAfterSave && <div role="status" className="shrink-0 border-b border-line bg-raised px-4 py-2 text-ui text-fg">Earlier changes saved. Your latest edits are unsaved.</div>}
       {listingError && (
         <div role="alert" className="flex shrink-0 items-start gap-2 border-b border-danger/40 bg-danger/5 px-4 py-2 text-caption">
           <CircleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-danger" />
@@ -352,8 +370,8 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
             <form className="mx-auto max-w-2xl space-y-4" data-testid="provider-form" onSubmit={(e) => { e.preventDefault(); runTest("test"); }}>
               {form.note && <p className="rounded-md border border-line bg-sunken px-3 py-2 text-caption text-muted">{form.note}</p>}
               <div className="grid grid-cols-2 gap-3">
-                <Label text="Name"><input className={field} data-testid="provider-label" value={form.label} onChange={(e) => set({ label: e.target.value, ...(edit || chosen !== "blank" ? {} : { id: slug(e.target.value) }) })} placeholder="My server" /></Label>
-                <Label text="Id" hint="Models are named id:model."><input className={cn(field, "font-mono")} data-testid="provider-id" value={form.id} disabled={!!edit} onChange={(e) => set({ id: slug(e.target.value) })} placeholder="my-server" /></Label>
+                <Label text="Name"><input className={field} data-testid="provider-label" value={form.label} onChange={(e) => set({ label: e.target.value, ...(edit || busy === "save" || chosen !== "blank" ? {} : { id: slug(e.target.value) }) })} placeholder="My server" /></Label>
+                <Label text="Id" hint="Models are named id:model."><input className={cn(field, "font-mono")} data-testid="provider-id" value={form.id} disabled={!!edit || busy === "save"} onChange={(e) => set({ id: slug(e.target.value) })} placeholder="my-server" /></Label>
               </div>
               <div>
                 <span className={label}>Speaks</span>

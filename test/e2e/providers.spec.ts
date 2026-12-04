@@ -216,6 +216,64 @@ key_cred = "unused-fallback"
   } finally { target.server.close(); other.server.close(); }
 });
 
+test("edits made during a provider save survive its listing result", async ({ page, request }, info) => {
+  const root = info.outputPath("pending-save");
+  mkdirSync(root, { recursive: true });
+  const helper = join(root, "read-test-key");
+  writeFileSync(helper, '#!/bin/sh\ncase "$1" in lab-first|lab-final) echo "$KEEL_TEST_VALID_KEY";; lab-denied) echo denied;; esac\n', { mode: 0o755 });
+  const daemon = await ownDaemon(root, 0, { KEEL_CRED_GET: helper, KEEL_TEST_VALID_KEY: FAKE_KEY });
+  const endpoint = `${daemon.url}/api/providers/endpoints/lab-pending`;
+  let listings = 0;
+  let release = () => {};
+  let gate: Promise<void> | undefined;
+  const fake = await startFake(async path => {
+    if (path === "/v1/models") { listings++; await gate; }
+  });
+  try {
+    await page.goto(`${daemon.url}/settings/providers`);
+    await page.getByTestId("providers-add").click();
+    const dialog = page.getByTestId("add-provider");
+    await dialog.locator('[data-start="blank"]').click();
+    await dialog.getByTestId("provider-label").fill("Lab pending");
+    await dialog.getByTestId("provider-base-url").fill(`${fake.url}/v1`);
+    await dialog.getByRole("radio", { name: "Keyring" }).click();
+    const entry = dialog.getByTestId("provider-key-cred");
+    const save = dialog.getByTestId("provider-save");
+    await entry.fill("lab-first");
+    for (const [submitted, next] of [["lab-first", "lab-denied"], ["lab-denied", "lab-final"]] as const) {
+      gate = new Promise(resolve => { release = resolve; });
+      const before = listings;
+      await save.click();
+      await expect.poll(() => listings).toBeGreaterThan(before);
+      if (submitted === "lab-first") {
+        await dialog.getByTestId("provider-label").fill("Lab renamed");
+        await expect(dialog.getByTestId("provider-id")).toHaveValue("lab-pending");
+      }
+      await entry.fill(next);
+      const response = page.waitForResponse(res => res.url() === endpoint && res.request().method() === "PUT");
+      release();
+      const saved = await (await response).json();
+      expect(saved.config.key_cred).toBe(submitted);
+      expect(saved.listing.state === "failed").toBe(submitted === "lab-denied");
+      await expect(save).toBeEnabled();
+      await expect(entry).toHaveValue(next);
+      await expect(dialog.getByRole("status")).toContainText("unsaved");
+      await expect(dialog.getByRole("alert")).toHaveCount(0);
+    }
+    await shoot(page, "providers-pending-save-edits");
+    await save.click();
+    await expect(dialog).toHaveCount(0);
+    expect((await (await request.get(endpoint)).json()).config).toMatchObject({ key_cred: "lab-final", label: "Lab renamed" });
+    expect(fake.requests).toEqual([]);
+  } finally {
+    release();
+    await request.delete(endpoint);
+    fake.server.close();
+    daemon.proc.kill("SIGTERM");
+    await exited(daemon.proc);
+  }
+});
+
 for (const source of ["Variable", "Keyring"] as const) {
   test(`repair a refused ${source} credential in provider settings`, async ({ page, request }, info) => {
     const root = info.outputPath("credential-repair");
