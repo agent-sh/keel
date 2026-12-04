@@ -49,7 +49,67 @@ test("a session at work reads its background commands when they change, not per 
   await page.evaluate(() => new Promise((r) => setTimeout(r, 2500)));
   expect(reads.jobs).toBe(after);
   expect(reads.origin).toBe(1);
+
+  // Reopening a session with a command history reads only what the dock can show.
+  const path = `/api/sessions/${session.id}/jobs`;
+  const history = await (await request.get(path)).json() as { jobs: { id: string; ended: number; background: boolean }[] };
+  const recent = history.jobs.filter((j) => j.background);
+  expect(recent).toHaveLength(1);
+  expect(history.jobs.length).toBeGreaterThan(recent.length);
+  const reopened = page.waitForResponse((r) => new URL(r.url()).pathname === path);
+  await page.reload();
+  const listed = await (await reopened).json();
+  expect(listed.jobs.map((j: { id: string }) => j.id), `dock received ${listed.jobs.length} of ${history.jobs.length} retained commands`).toEqual(recent.map((j) => j.id));
+  // At the end of its display window the command drops out of this list but its log stays in history.
+  expect((await (await request.get(`${path}?background_since=${recent[0]!.ended}`)).json()).jobs).toEqual([]);
+  expect((await request.get(`${path}/${recent[0]!.id}/log`)).ok()).toBe(true);
+  await page.getByTestId("dock-jobs").click();
+  await expect(page.getByTestId("dock-job-last")).toHaveText("job-finished");
+  await shoot(page, "page-reads-session-background-command");
   await request.delete(`/api/sessions/${session.id}`);
+});
+
+test("a burst of background commands refreshes a busy dock once", async ({ page, request }) => {
+  const models = (await (await request.get("/api/models")).json()).models as { id: string }[];
+  test.skip(!models.some((m) => m.id === STAND_IN), "needs the scripted provider to start three background commands");
+  const { session } = await (await request.post("/api/sessions", { data: { model: STAND_IN, title: "Background checks" } })).json();
+  const path = `/api/sessions/${session.id}/jobs`;
+  const captured = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let reads = 0, changes = 0;
+  try {
+    await expect(await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto", sandbox: "off" } })).toBeOK();
+    page.on("websocket", (ws) => {
+      if (new URL(ws.url()).pathname !== "/ws") return;
+      ws.on("framereceived", ({ payload }) => {
+        const f = JSON.parse(String(payload));
+        if (f.t === "feature" && f.name === "jobs" && f.session_id === session.id) changes++;
+      });
+    });
+    await page.route((url) => url.pathname === path, async (route) => {
+      if (++reads !== 1) return route.fallback();
+      const response = await route.fetch();
+      captured.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    await page.goto(`/s/${session.id}`);
+    await captured.promise;
+    const labels = ["North", "South", "West"];
+    const calls = labels.map((s) => ({ name: "Bash", input: { command: `echo '${s} ready'`, description: `${s} check`, run_in_background: true } }));
+    const composer = page.getByTestId("composer");
+    await composer.fill(ask("Run the three station checks in the background.", `script:calls ${JSON.stringify(calls)}`));
+    await composer.press("Enter");
+    await expect.poll(() => changes).toBeGreaterThanOrEqual(2 * labels.length);
+    await expect.poll(async () => (await (await request.get(path)).json()).jobs.filter((j: { running: boolean }) => !j.running).length).toBe(labels.length);
+    release.resolve();
+    await page.getByTestId("dock-jobs").click();
+    await expect.poll(async () => (await page.getByTestId("dock-job-last").allTextContents()).sort()).toEqual(labels.map((s) => `${s} ready`).sort());
+    expect(reads, `${changes} live changes during the first dock read`).toBe(2);
+    await shoot(page, "page-reads-background-burst");
+  } finally {
+    release.resolve();
+    await request.delete(`/api/sessions/${session.id}`);
+  }
 });
 
 // W2RE-S23. A feature reads its state as the page loads and again when the

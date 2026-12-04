@@ -39,6 +39,8 @@ const since = (t: number) => {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 };
 
+const recentJobsSince = () => Date.now() - 60_000;
+
 // The session's background commands. For a session of this daemon the list
 // is read when the session is shown, when the daemon says it changed (a
 // command started, went on in the background or ended: the "jobs" frame) and
@@ -53,24 +55,40 @@ function useJobs(sessionId: string, working: boolean) {
   useEffect(() => {
     let stop = false;
     let timer: Timer | undefined;
-    let asked = 0;
+    let reading = false;
+    let changed = false;
     const load = async () => {
+      if (stop) return;
       clearTimeout(timer);
-      const mine = ++asked;
+      if (reading) {
+        changed = true;
+        return;
+      }
+      reading = true;
+      changed = false;
       try {
-        const r = await actions.jobs(sessionId);
-        if (stop || mine !== asked) return; // a newer read is out
+        const r = await actions.jobs(sessionId, recentJobsSince());
+        if (stop) return;
         // A session placed on another machine answers from there, perhaps without the list.
+        // Snapshots arrive in order, so an active session can show progress even as more changes arrive.
         const list = r.jobs ?? [];
         setJobs(list);
-        if (list.some((j) => j.running && j.background)) timer = setTimeout(load, 2000);
-      } catch (e) { reportError(e, { at: "jobs" }); }
+        if (!changed && list.some((j) => j.running && j.background)) timer = setTimeout(load, 2000);
+      } catch (e) {
+        if (!stop) reportError(e, { at: "jobs" });
+      } finally {
+        reading = false;
+        // A burst of starts and finishes during the read takes one fresh snapshot.
+        if (changed && !stop) void load();
+      }
     };
     const again = readAtOpen(load);
     const off = onFeature({ frame: (f) => { if (f.name === "jobs" && f.session_id === sessionId) void load(); }, reconnect: again });
     return () => { stop = true; clearTimeout(timer); off(); };
   }, [sessionId, turn]);
-  return jobs.filter((j) => j.background && (j.running || (j.ended ?? 0) > Date.now() - 60_000));
+  // Age completed commands out between reads, including on older daemons that send the full list.
+  const since = recentJobsSince();
+  return jobs.filter((j) => j.background && (j.running || (j.ended ?? 0) > since));
 }
 
 

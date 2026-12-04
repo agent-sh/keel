@@ -210,7 +210,18 @@ export const toolRoutes: RouteModule = (deps) => {
       },
     },
     "/api/sessions/:id/jobs": {
-      GET: (req: any) => json({ jobs: [...jobsOf(req.params.id).map(jobView), ...acpJobs.list(req.params.id).map((v) => agentJob(v, req.params.id))] }),
+      GET: (req: any) => {
+        const id = req.params.id;
+        const since = new URL(req.url).searchParams.get("background_since");
+        let jobs = jobsOf(id);
+        if (since !== null) {
+          const cutoff = Number(since);
+          if (!/^\d+$/.test(since) || !Number.isSafeInteger(cutoff)) return json({ error: "background_since must be a timestamp in milliseconds" }, 400);
+          // Only these commands can appear in the dock. Building a jobView opens its log to read the last line.
+          jobs = jobs.filter((j) => j.background && ((j.ended ?? 0) > cutoff || running(j)));
+        }
+        return json({ jobs: [...jobs.map(jobView), ...acpJobs.list(id).map((v) => agentJob(v, id))] });
+      },
     },
     "/api/sessions/:id/jobs/:job/stop": {
       POST: async (req: any) => {

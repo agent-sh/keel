@@ -495,7 +495,7 @@ export const actions = {
   // Says no to a question a server asked on the call's card.
   declineQuestion: (id: string, callId: string, question?: string) =>
     api(`/api/sessions/${id}/questions/${callId}`, { method: "POST", body: JSON.stringify({ decline: true, ...(question ? { question } : {}) }) }),
-  jobs: (id: string) => api<{ jobs: JobView[] }>(`/api/sessions/${id}/jobs`),
+  jobs: (id: string, backgroundSince?: number) => api<{ jobs: JobView[] }>(`/api/sessions/${id}/jobs${backgroundSince === undefined ? "" : `?background_since=${backgroundSince}`}`),
   stopJob: (id: string, job: string) => api(`/api/sessions/${id}/jobs/${job}/stop`, { method: "POST" }),
   interrupt: (id: string) => api(`/api/sessions/${id}/interrupt`, { method: "POST", body: JSON.stringify({ by: "owner" }) }),
   patch: async (id: string, body: Partial<Omit<Session, "settings">> & { settings?: Record<string, unknown> }) => {
