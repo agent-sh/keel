@@ -3,7 +3,7 @@ import type { Page } from "./isolate.ts";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { boxTools, openPanel, shoot } from "./shots.ts";
+import { ask, boxTools, openPanel, shoot } from "./shots.ts";
 
 // Feature: the color tokens read on every surface they are used on, in both
 // themes. Warn text (a caption, or a chip on its own tint) has 4.5:1 against
@@ -179,6 +179,45 @@ test("earlier side questions keep their readable text and identify the follow-up
     await expect(threads.last().getByText("Current thread", { exact: true })).toBeVisible();
     await expect(input).toHaveAttribute("placeholder", "Ask a follow-up");
     await shoot(page, "side-thread-text-contrast");
+  } finally { await request.delete(`/api/sessions/${session.id}`); }
+});
+
+test("a rejected plan keeps its explanation and proposed steps readable", async ({ page, request }) => {
+  const model = "scripted:gpt-stand-in";
+  const models = (await (await request.get("/api/models")).json()).models as { id: string }[];
+  test.skip(!models.some(m => m.id === model), "needs the GPT stand-in to submit a rejected plan");
+  const { session } = await (await request.post("/api/sessions", { data: { model, title: "Desktop build checks" } })).json();
+  try {
+    const plan = [
+      { step: "Build the app", status: "completed" },
+      { step: "Check the signature", status: "in_progress" },
+      { step: "Open the app", status: "in_progress" },
+      { step: "Record the result", status: "pending" },
+    ];
+    const calls = [{ name: "update_plan", input: { explanation: "Verify the desktop build before release.", plan } }];
+    await page.goto(`/s/${session.id}`);
+    const composer = page.getByTestId("composer");
+    await composer.fill(ask("Show the proposed desktop verification steps.", `script:calls ${JSON.stringify(calls)}`));
+    await composer.press("Enter");
+    const call = page.locator('[data-testid="tool-call"][data-tool="update_plan"]');
+    await expect(call.getByTestId("plan-rejected")).toContainText("At most one step can be in_progress");
+    const trigger = call.getByRole("button", { name: /Plan update not applied/ });
+    if (await trigger.getAttribute("aria-expanded") === "false") await trigger.click();
+    const card = call.getByTestId("plan");
+    await expect(card.getByRole("listitem")).toHaveCount(plan.length);
+    const labels = [card.locator("p"), ...plan.map(item => card.getByText(item.step, { exact: true }))];
+    const minima: number[] = [];
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(theme => {
+        document.documentElement.classList.add("theme-switch");
+        document.documentElement.classList.toggle("dark", theme === "dark");
+      }, theme);
+      const ratios = await Promise.all(labels.map(label => label.evaluate(contrast)));
+      console.log(`${theme} rejected plan explanation and steps: ${ratios.map(r => r.toFixed(2)).join(", ")}`);
+      minima.push(Math.min(...ratios));
+    }
+    await shoot(page, "rejected-plan-text");
+    expect(Math.min(...minima)).toBeGreaterThanOrEqual(7);
   } finally { await request.delete(`/api/sessions/${session.id}`); }
 });
 
