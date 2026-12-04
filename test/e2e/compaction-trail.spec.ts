@@ -204,6 +204,7 @@ test("Grok compaction keeps native file changes and the outcomes of polled and u
     await line.click();
     await page.reload();
     await expect(line).toHaveAccessibleName("Checked output from 2 tasks · 2 failed");
+    await expect(page.getByTestId("work-fold").filter({ hasText: "Checked output from 2 tasks · 1 running, 1 not found" })).toBeVisible();
     await line.scrollIntoViewIfNeeded();
     await shoot(page, "grok-background-task-output");
 

@@ -10,6 +10,7 @@
 // past it: what needs a look stays in view.
 import type { Family, Step } from "./work.ts";
 import { callState, callsOf } from "./work.ts";
+import { isTerminalPoll, taskOutputOutcome, taskOutputTarget, toolKind } from "./tools.ts";
 
 const SAID: Record<Family, string> = {
   explore: "looked around", change: "edited files", run: "ran commands", use: "used tools",
@@ -37,7 +38,20 @@ export const folds = (steps: Step[], calm: boolean, passed: boolean): boolean =>
 // "Planned, started agents and ran commands": each kind of work once, in the order done.
 export function foldWords(steps: Step[]): string {
   const seen: string[] = [];
-  for (const s of steps) { const w = SAID[s.family]; if (w && !seen.includes(w)) seen.push(w); }
+  for (const s of steps) {
+    let w = SAID[s.family];
+    if (s.family === "run") {
+      const calls = callsOf(s);
+      const only = calls.length === 1 ? calls[0] : undefined;
+      if (steps.length === 1 && only && toolKind(only.use.name) === "task-output" && callState(only.result, only.use.name) === "ok") {
+        const outcome = taskOutputOutcome(only.result);
+        const target = taskOutputTarget((only.use.input as { task_ids?: unknown } | null)?.task_ids);
+        return `Checked output from ${target}${outcome ? ` · ${outcome}` : ""}`;
+      }
+      if (calls.length && calls.every(c => isTerminalPoll(c.use.name, c.use.input))) w = "checked output";
+    }
+    if (w && !seen.includes(w)) seen.push(w);
+  }
   if (!seen.length) return "Worked";
   const all = seen.length > 1 ? `${seen.slice(0, -1).join(", ")} and ${seen.at(-1)}` : seen[0]!;
   return all[0]!.toUpperCase() + all.slice(1);
