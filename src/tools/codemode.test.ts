@@ -122,6 +122,22 @@ test("a background program carries one copy of its echoed answer and logs both c
   expect(readFileSync(moved!.log, "utf8")).toContain(report + "\n" + report);
 });
 
+test("a background completion includes a fitting final print and keeps the earlier progress in its log", async () => {
+  const c = ctx();
+  const report = "Survey 37\n" + "Gauge accepted.\n".repeat(390) + "Review complete.";
+  const progress = "Calibrating.\n".repeat(1100);
+  const gate = join(c.cwd, "continue");
+  const code = `while (!await Bun.file(${JSON.stringify(gate)}).exists()) await Bun.sleep(10);
+    console.log(${JSON.stringify(progress)}); console.log(${JSON.stringify(report)});`;
+  const { moved } = await runProgram(code, c, rec, 50);
+  await Bun.write(gate, "ready");
+  expect(moved).toBeDefined();
+  await moved!.exited;
+  expect(moved!.result).toEndWith(report);
+  expect(moved!.result!.length).toBeLessThan(8_100);
+  expect(readFileSync(moved!.log, "utf8")).toContain(progress + "\n" + report);
+});
+
 test("a noisy failure keeps a fitting diagnostic whole and shows both ends of an oversized diagnostic", async () => {
   for (const size of [16_000, 40_000]) {
     const c = ctx();

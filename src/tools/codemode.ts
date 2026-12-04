@@ -490,10 +490,12 @@ function lastPrint(o: Outcome) {
   return (o.printedTail || o.printed).slice(-length);
 }
 
-// When console was the program's only output, give the recovered last print
-// the same space as an explicit return. A short verdict needs little context.
-function reportEnding(o: Outcome) {
-  if (o.returned || !o.printedTail || o.output.trim()) return o.returned;
+// When earlier console messages push the last print out of the ordinary
+// tail, excerpt the report itself. A single print already has both edges.
+function reportEnding(o: Outcome, ordinaryTail: number) {
+  if (o.returned || o.output.trim()) return o.returned;
+  const length = o.lastPrintLength ?? 0;
+  if (!o.printedTail && (length === o.printed.length || length <= ordinaryTail + 1)) return "";
   return lastPrint(o);
 }
 
@@ -536,7 +538,7 @@ function backgroundOutput(o: Outcome, sessionId: string) {
   const mixed = mixedPreview(o, text, CODE_CARRY, "See the saved job log for the full capture.", sessionId);
   if (mixed) return withCaptureGap(o, mixed);
   const error = programError(o);
-  const edges = programEdges(text, error?.trimEnd() ?? reportEnding(o), !!error, CODE_CARRY, sessionId);
+  const edges = programEdges(text, error?.trimEnd() ?? reportEnding(o, CODE_CARRY / 2), !!error, CODE_CARRY, sessionId);
   const { beginning, end, omitted } = outputExcerpt(text, edges?.head ?? CODE_CARRY / 2, edges?.tail ?? CODE_CARRY / 2, edges?.from);
   return withCaptureGap(o, `${beginning}\n[... ${omitted} characters cut; see the saved log ...]\n${end}`);
 }
@@ -551,12 +553,13 @@ async function completedOutput(o: Outcome, ctx: ToolContext): Promise<ToolOutput
   const saved = await saveSpill(text, ctx.spillDir, RUN_CODE);
   const mixed = mixedPreview(o, saved.text, cap, `Full output saved to: ${saved.path}`);
   if (mixed) return { ...ok(withCaptureGap(o, mixed)), shown: { return_at_end: true } };
-  const edges = programEdges(saved.text, error ?? reportEnding(o), !!error, cap);
+  const [head, tail] = spillEdges(cap, ctx.inline?.head);
+  const edges = programEdges(saved.text, error ?? reportEnding(o, tail), !!error, cap);
   if (edges) {
     return { ...result(withCaptureGap(o, spillPreview(saved, edges.head, edges.tail, edges.from))),
       shown: error ? { error_at_end: edges.complete } : { return_at_end: edges.complete } };
   }
-  return result(withCaptureGap(o, spillPreview(saved, ...spillEdges(cap, ctx.inline?.head))));
+  return result(withCaptureGap(o, spillPreview(saved, head, tail)));
 }
 
 export function runCodeTool(rec: CodeRecorder): Tool {

@@ -888,10 +888,11 @@ test("a noisy command and a printed report both reach the next model request", a
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
-test("a large Code Mode return carries the report header and verdict into the next model request", async ({ page, request }, info) => {
+for (const channel of ["return", "print"] as const) test(`a large Code Mode ${channel} carries the report header and verdict into the next model request`, async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "inspects the actual input of the scripted provider");
   const workspace = mkdtempSync(info.outputPath() + "-report-");
   const header = "Cedar survey, revision 73", verdict = "Willow station passed.";
+  const rows = channel === "return" ? 155000 : 10000;
   try {
     writeFileSync(join(workspace, "labels.txt"), `${header}\n${verdict}`);
     const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:claude-stand-in", workspace, title: "Survey report" } })).json();
@@ -902,7 +903,8 @@ test("a large Code Mode return carries the report header and verdict into the ne
       const code = [
         `const [header, verdict] = (await Bun.file("labels.txt").text()).split("\\n");`,
         `console.log("Calibrating readings.\\n".repeat(2500));`,
-        `return header + "\\n" + "🌲北\\n".repeat(155000) + verdict;`,
+        `const report = header + "\\n" + "🌲北\\n".repeat(${rows}) + verdict;`,
+        channel === "return" ? "return report;" : "console.log(report);",
       ].join("\n");
       const composer = page.getByTestId("composer");
       await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
@@ -911,7 +913,7 @@ test("a large Code Mode return carries the report header and verdict into the ne
       const { events } = await (await request.get(base)).json();
       const preview = events.find((e: any) => e.kind === "tool_result").data.results[0].content as string;
       const capture = readFileSync(savedAt(preview)!, "utf8");
-      console.log(`Large return: header=${preview.includes(header)}, verdict=${preview.includes(verdict)}, progress lines carried=${preview.split("Calibrating readings.").length - 1}, saved verdict=${capture.endsWith(verdict)}, inline characters=${preview.length}.`);
+      console.log(`Large ${channel}: header=${preview.includes(header)}, verdict=${preview.includes(verdict)}, progress lines carried=${preview.split("Calibrating readings.").length - 1}, saved verdict=${capture.endsWith(verdict)}, inline characters=${preview.length}.`);
       expect(preview).toContain(header);
       expect(preview.endsWith(verdict)).toBe(true);
       expect(preview).not.toContain("Calibrating readings.");
@@ -920,17 +922,22 @@ test("a large Code Mode return carries the report header and verdict into the ne
       expect(capture).toContain(header);
       expect(capture.endsWith(verdict)).toBe(true);
       expect(capture).not.toContain("\uFFFD");
-      const gap = capture.match(/\n\[(\d+) bytes of the return value omitted at the capture limit\]\n/)!;
-      expect(preview).toContain(gap[0].trim());
-      const kept = capture.slice(capture.indexOf(header)).replace(gap[0], "");
-      const generated = `${header}\n${"🌲北\n".repeat(155000)}${verdict}`;
-      expect(Buffer.byteLength(kept)).toBeLessThanOrEqual(1 << 20);
-      expect(Buffer.byteLength(kept) + Number(gap[1])).toBe(Buffer.byteLength(generated));
+      const generated = `${header}\n${"🌲北\n".repeat(rows)}${verdict}`;
+      expect(preview).not.toContain("\uFFFD");
+      if (channel === "return") {
+        const gap = capture.match(/\n\[(\d+) bytes of the return value omitted at the capture limit\]\n/)!;
+        expect(preview).toContain(gap[0].trim());
+        const kept = capture.slice(capture.indexOf(header)).replace(gap[0], "");
+        expect(Buffer.byteLength(kept)).toBeLessThanOrEqual(1 << 20);
+        expect(Buffer.byteLength(kept) + Number(gap[1])).toBe(Buffer.byteLength(generated));
+      } else {
+        expect(capture).toBe("Calibrating readings.\n".repeat(2500) + "\n" + generated);
+      }
       await openProgram(page);
       const row = page.locator('[data-tool="run_code"]');
       await expect(row.getByRole("button", { name: "Beginning of output" })).toHaveAttribute("aria-current", "location");
       await expect(row.getByRole("link", { name: "Save program output" })).toBeVisible();
-      await shoot(page, "large-program-return");
+      await shoot(page, `large-program-${channel}`);
       await composer.fill("script:find Cedar Willow");
       await composer.press("Enter");
       await endsAre(page, 2);
