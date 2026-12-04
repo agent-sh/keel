@@ -974,7 +974,11 @@ export class ScriptedProvider implements Provider {
         // request does not carry is not repeated in the reply.
         const words = (owner.match(/script:find[ \t]+([^\n]+)/)?.[1] ?? "").split(/\s+/).filter(Boolean);
         const lines = [req.system, ...msgs.flatMap((m) => (m.content as any[]).flatMap(carried))].flatMap((t) => t.split("\n"));
-        return reply(words.map((w: string) => lines.find((l) => l.includes(w))?.trim().slice(0, 240) ?? "Not in the request.").join("\n"));
+        // Prefer the scalar result itself over an incidental substring in a workspace path.
+        return reply(words.map((w: string) => {
+          const match = lines.find(l => l.trim() === w) ?? lines.find(l => l.includes(w));
+          return match?.trim().slice(0, 240) ?? "Not in the request.";
+        }).join("\n"));
       }
       case "color": {
         // The color of the newest picture the request carries, by the

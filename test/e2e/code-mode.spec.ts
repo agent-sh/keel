@@ -633,7 +633,8 @@ test("Code Mode filters complete MCP surveys while the transcript keeps a previe
 
 test("Code Mode selects one field from a text-only JSON survey", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses scripted model profiles and a local MCP server");
-  const workspace = mkdtempSync(info.outputPath() + "-text-survey-");
+  // The scalar also occurs in the workspace path. The follow-up must identify the tool result.
+  const workspace = mkdtempSync(info.outputPath() + "-text-survey-6001-");
   const server = `textsurvey${Date.now()}`, tool = `${server}__observations`;
   try {
     const added = await request.post("/api/mcp/servers", { data: { name: server, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--observations", "--text-survey"] } });
