@@ -327,6 +327,8 @@ test("a pane read far up keeps its place under a look while its session works on
   const p = pane(page, reader);
   const prompt = (n: number) => p.locator(`[data-testid="user-message"][data-event-id="${ids[n - 1]}"]`);
   await expect(p.getByTestId("load-earlier")).toBeAttached();
+  // Start in the session's header. Option–Up inside a Mac text field moves the caret.
+  await p.getByTestId("session-menu").focus();
   for (const n of [3, 2, 1]) {
     await page.keyboard.press("Alt+ArrowUp");
     await expect(p.getByTestId("prompt-place")).toHaveText(`Prompt ${n} of 3`, { timeout: 15_000 });
