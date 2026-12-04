@@ -35,7 +35,7 @@ export function ContextPartsView({ parts, measured, status, hideValues }: { part
   const live = tools.groups.filter((g) => g.kind === "builtin" || g.carried > 0);
   return (
     <div className="group/parts mt-3 flex flex-col gap-1" data-testid="context-parts" data-hide-values={hideValues || undefined}>
-      {status && <p className="text-caption font-medium text-muted" data-testid="context-read-status">{status}</p>}
+      {status && <p className="text-caption text-muted" data-testid="context-read-status">{status}</p>}
       <Section id="system" title="System prompt" tokens={system.tokens}>
         {system.blocks.map((b) => <Row key={b.key} id={`system:${b.key}`} label={b.label} tokens={b.tokens} />)}
       </Section>
