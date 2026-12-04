@@ -119,7 +119,7 @@ test("caught ToolErrors identify the call and preserve its original message", as
     return JSON.stringify(results.map(({ reason }) => [reason instanceof ToolError, reason.tool, reason.message]));
   `, c, rec);
   expect(JSON.parse(result.returned)).toEqual([
-    [true, "Read", "unavailable"], [true, "Probe", "result must be 'text', 'plain', or 'structured'."],
+    [true, "Read", "unavailable"], [true, "Probe", "result must be 'text', 'plain', 'structured', or 'document'."],
     [true, "Rows", "The structured result could not be read as JSON."], [true, "Lookup", expect.stringContaining("pointer requires")],
     [true, "Station", "Tool failed: station offline"], [true, "Report", "Tool failed: null"],
   ]);
@@ -142,6 +142,35 @@ test("only an unchanged oversized structured result exposes its recorded spill p
       [reason.savedPath ?? null, reason.readSavedJson ? (await reason.readSavedJson()).length : null])));
   `, c, rec);
   expect(JSON.parse(result.returned)).toEqual([[path, 350_000], [null, null], [null, null], [null, null], [null, null]]);
+});
+
+test("document mode reads an authorized saved JSON range once and reports unavailable files", async () => {
+  const c = ctx();
+  const path = join(c.spillDir, "report.txt");
+  const document = JSON.stringify({ text: "界".repeat(350_000), station: 42 });
+  await Bun.write(path, `${document}\nSurvey notes`);
+  const calls: string[] = [];
+  c.callTool = async (name, _input, id, _signal, program) => {
+    calls.push(name);
+    program!.capture("recorded preview", name === "Small" ? "null" : document,
+      name === "Removed" ? path + ".gone" : path, () => Buffer.byteLength(document));
+    return { type: "tool_result", tool_use_id: id, is_error: name === "Denied", content: name === "Changed" ? "replacement" : "recorded preview" };
+  };
+  const result = await runProgram(`
+    const outcomes = [];
+    for (const name of ["Small", "Saved", "Changed", "Denied", "Removed"]) {
+      try { const value = await tools[name]({}, {result:"document"}); outcomes.push(value?.station ?? value); }
+      catch (e) { outcomes.push([e instanceof ToolError, e.tool, e.message]); }
+    }
+    try { await tools.Invalid({}, {result:"document",pointer:"/station"}); }
+    catch (e) { outcomes.push(e.message); }
+    return JSON.stringify(outcomes);
+  `, c, rec);
+  expect(JSON.parse(result.returned)).toEqual([null, 42,
+    [true, "Changed", expect.stringContaining("changed after the call")],
+    [true, "Denied", "recorded preview"], [true, "Removed", expect.stringContaining("saved JSON")],
+    expect.stringContaining("pointer requires")]);
+  expect(calls).toEqual(["Small", "Saved", "Changed", "Denied", "Removed"]);
 });
 
 test("an inline report printed and returned is carried once only when the channels match exactly", async () => {

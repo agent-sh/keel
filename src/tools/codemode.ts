@@ -110,6 +110,7 @@ const show = (v) => typeof v === "string" ? v : Bun.inspect(v, { depth: 6 });
 const log = (...a) => keep(a.map(show).join(" ") + "\\n");
 console.log = console.info = console.debug = console.warn = console.error = console.trace = log;
 globalThis.print = log;
+const readSavedJson = (path, bytes) => Bun.file(path).slice(0, bytes).json();
 class ToolError extends Error {
   constructor(message, tool, savedPath, savedJsonBytes) {
     super(message);
@@ -117,7 +118,7 @@ class ToolError extends Error {
     this.tool = tool;
     if (savedPath !== undefined) this.savedPath = savedPath;
     if (savedPath !== undefined && savedJsonBytes !== undefined) {
-      this.readSavedJson = () => Bun.file(savedPath).slice(0, savedJsonBytes).json();
+      this.readSavedJson = () => readSavedJson(savedPath, savedJsonBytes);
     }
   }
 }
@@ -127,7 +128,7 @@ let seq = 0;
 const call = (tool, input, options) => new Promise((resolve, reject) => {
   const name = String(tool);
   const format = options?.result ?? "text";
-  if (format !== "text" && format !== "plain" && format !== "structured") return reject(new ToolError("result must be 'text', 'plain', or 'structured'.", name));
+  if (!["text", "plain", "structured", "document"].includes(format)) return reject(new ToolError("result must be 'text', 'plain', 'structured', or 'document'.", name));
   const id = ++seq;
   pending.set(id, { resolve, reject, format, name });
   process.send({ call: id, tool: name, input: input ?? {}, format, pointer: options?.pointer });
@@ -178,7 +179,10 @@ process.on("message", async (m) => {
   if (!p) return;
   pending.delete(m.id);
   if (!m.ok) return p.reject(new ToolError(m.output, p.name, m.savedPath, m.savedJsonBytes));
-  if (p.format === "structured") {
+  if (p.format === "document" && m.savedJsonBytes !== undefined) {
+    readSavedJson(m.savedPath, m.savedJsonBytes).then(p.resolve,
+      () => p.reject(new ToolError("The saved JSON document could not be read from " + m.savedPath + ".", p.name)));
+  } else if (p.format === "structured" || p.format === "document") {
     try { p.resolve(JSON.parse(m.output)); }
     catch { p.reject(new ToolError("The structured result could not be read as JSON.", p.name)); }
   } else p.resolve(m.output);
@@ -297,7 +301,7 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         const c: CodeCall = { id: Bun.randomUUIDv7(), parent: ctx.callId ?? "", seq: n, tool: String(m.tool), input: m.input ?? {}, started: Date.now() };
         timed(() => `run_code: storing a call of the program (${c.tool})`, () => rec.start(ctx.sessionId, c));
         let r: RecordedToolResult;
-        const format = m.format === "structured" ? "structured" : "text";
+        const format = m.format === "structured" || m.format === "document" ? "structured" : "text";
         let saved: { visible: string; missing: boolean; value?: string; stripped: boolean; path?: string; jsonBytes?: number } | undefined;
         if (c.tool === RUN_CODE) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "A program cannot start another program." };
         else if (!ctx.callTool) r = { type: "tool_result", tool_use_id: c.id, is_error: true, content: "Tools cannot be called from here." };
@@ -335,7 +339,13 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
         let ok = !r.is_error;
         let savedPath: string | undefined;
         let savedJsonBytes: number | undefined;
-        if (ok && format === "structured" && matched?.value === undefined) {
+        if (m.format === "document" && matched?.path && matched.jsonBytes !== undefined) {
+          // Only a verified result supplies a file. Send its JSON byte range
+          // instead of moving the oversized document through IPC again.
+          savedPath = matched.path;
+          savedJsonBytes = matched.jsonBytes;
+          output = "";
+        } else if (ok && format === "structured" && matched?.value === undefined) {
           ok = false;
           const path = pointer ? conceal(pointer, ctx.sessionId) : "";
           const where = path ? ` at JSON Pointer ${JSON.stringify(path.length <= 160 ? path : path.slice(0, 78) + "…" + path.slice(-78))}` : "";
@@ -621,7 +631,7 @@ export function runCodeTool(rec: CodeRecorder): Tool {
       "Batch workspace tool calls or filter large results in Bun JavaScript. Make simple single calls directly. " +
       "Call `await tools[name](input)` or `tools.call(name, input)`. Results are text. Pass `{result:\"plain\"}` as the options argument to remove ANSI styling before matching lines. Catch `ToolError` for failed or refused calls (`.tool`, `.message`). Use `Promise.all` for independent calls. " +
       "The program uses the session's shell sandbox. Each nested call is permission-checked and recorded. Only console logs, command output and your return enter context. Above 1 MiB each output stream, return or error keeps both ends. Write to a workspace file to keep every byte. " +
-      "For MCP structured content or a single JSON text block, use `await tools[name](input, {result:\"structured\", pointer:\"/rows/0\"})`. Omit `pointer` for the root. Missing or oversized selections throw ToolError (1 MiB limit). If `error.readSavedJson` exists, `await error.readSavedJson()` reads the saved root inside the program. Discover fields with `await tools.mcp__get_output_schema({tool:name}, {result:\"structured\"})`. " +
+      "For MCP JSON, select a field with `{result:\"structured\", pointer:\"/rows/0\"}`. Omit `pointer` for the root. Missing or oversized selections throw ToolError (1 MiB). Use `{result:\"document\"}` to process the whole JSON inside the program, including large saved results. Inspect fields with `await tools.mcp__get_output_schema({tool:name}, {result:\"structured\"})`. " +
       "At timeout you get a background job ID and output so far. Completion delivers subsequent output and the return value automatically. Do not wait or rerun.",
     input_schema: {
       type: "object",

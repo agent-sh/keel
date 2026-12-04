@@ -831,6 +831,54 @@ test("Code Mode selects one field from a text-only JSON survey", async ({ page, 
   }
 });
 
+test("Code Mode filters a whole saved JSON document with one MCP call", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "uses four scripted model profiles and a local survey MCP server");
+  const workspace = mkdtempSync(info.outputPath() + "-document-");
+  const name = `docsurvey${Date.now()}`, tool = `${name}__observations`;
+  const sandbox = (await (await request.get("/api/permissions/settings")).json()).sandbox.available ? "workspace-write" : "off";
+  try {
+    expect((await request.post("/api/mcp/servers", { data: { name, command: "bun", args: [join(import.meta.dirname, "fixtures/echo-mcp.ts"), "--observations", "--survey-note"] } })).ok()).toBe(true);
+    for (const family of ["claude", "gpt", "gemini", "grok"]) {
+      const { session } = await (await request.post("/api/sessions", { data: { model: `scripted:${family}-stand-in`, workspace, title: "Find a survey exception" } })).json();
+      const base = `/api/sessions/${session.id}`;
+      try {
+        expect((await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox } })).ok()).toBe(true);
+        await page.goto(`/s/${session.id}`);
+        const code = [
+          `const {rows} = await tools[${JSON.stringify(tool)}]({count:12000}, {result:"document"});`,
+          'return `${rows.length} stations, exception at ${rows.find(r => r.note.startsWith("field-note")).station}`;',
+        ].join("\n");
+        const composer = page.getByTestId("composer");
+        await composer.fill(`script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`);
+        await composer.press("Enter");
+        await endsAre(page, 1);
+        const result = (await (await request.get(base)).json()).events.find((e: any) => e.kind === "tool_result").data.results[0];
+        expect(result.is_error, result.content).toBeFalsy();
+        expect(result.content).toBe("12000 stations, exception at 6001");
+        const { calls } = await (await request.get(`${base}/code-calls`)).json();
+        expect(calls).toHaveLength(1);
+        expect(calls[0].structured_error).toBeUndefined();
+        const file = readFileSync(savedAt(calls[0].result.content)!, "utf8");
+        expect(file).toContain("\nReadings include provisional stations.");
+        expect(Buffer.byteLength(file)).toBeGreaterThan(1 << 20);
+        console.log(`${family}, ${sandbox}: one MCP call, ${Buffer.byteLength(file)} saved bytes, ${Buffer.byteLength(result.content)} returned bytes.`);
+        if (family === "gpt") {
+          await openProgram(page);
+          await expect(page.getByTestId("code-output")).toHaveText(result.content);
+          await shoot(page, "code-mode-saved-document");
+        }
+        await composer.fill("script:find 6001 field-note-cedar-482");
+        await composer.press("Enter");
+        await endsAre(page, 2);
+        await expect(page.getByTestId("assistant-text").last()).toContainText(/12000 stations, exception at 6001\s+Not in the request\./);
+      } finally { await request.delete(base); }
+    }
+  } finally {
+    await request.delete(`/api/mcp/servers/${name}`);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("Code Mode looks up the output schema before reading a single survey field", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "needs scripted model profiles and a local MCP server declaring its output fields");
   const workspace = mkdtempSync(info.outputPath() + "-schema-");
