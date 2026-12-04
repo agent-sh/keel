@@ -7,7 +7,7 @@ import type { AuthStyle, EndpointConfig } from "./config.ts";
 import { configured, fingerprint, forget, key, look, recheck, shown, sourceIdentity, unread, type KeySource } from "./creds.ts";
 import { ctxFor, httpEvents, runEvents } from "./drive.ts";
 import { familyOf, notChat } from "./family.ts";
-import { allPages, getJson, NoKey, ProviderError } from "./http.ts";
+import { allPages, getJson, NoKey, ProviderError, requestDeadline } from "./http.ts";
 import { fromOpenRouterKey, type WindowReading } from "./limits.ts";
 import { several, viaChat, viaGemini, viaImages } from "./images.ts";
 import type { Billing, Delta, ImageRequest, ImageRow, ListedModel, MadeImage, Price, Provider, ProviderRequest, ProviderResult, ProviderStatus, SpeechAccess, Wire } from "./types.ts";
@@ -172,8 +172,8 @@ export class EndpointProvider implements Provider {
       : `${this.base}/models`;
   }
 
-  private async listingPage(url: string, auth: { headers: Record<string, string>; secrets: string[] }, until?: number) {
-    try { return await getJson(this.label, url, auth.headers, auth.secrets, until); }
+  private async listingPage(url: string, auth: { headers: Record<string, string>; secrets: string[] }, until?: number, signal?: AbortSignal) {
+    try { return await getJson(this.label, url, auth.headers, auth.secrets, until, undefined, signal); }
     catch (e) {
       if (e instanceof ProviderError && e.kind === "auth") this.forgetCredentials();
       throw e;
@@ -184,10 +184,10 @@ export class EndpointProvider implements Provider {
   // pages name the next one with `last_id` while `has_more`, Gemini-style ones
   // with `nextPageToken`; the OpenAI-style listing is one page. A listing that
   // does not end fails and says so (allPages).
-  private rows(first: any, a: { headers: Record<string, string>; secrets: string[] }): Promise<any[]> {
+  private rows(first: any, a: { headers: Record<string, string>; secrets: string[] }, signal?: AbortSignal): Promise<any[]> {
     const paged = this.wire === "anthropic_messages" ? "after_id" : this.wire === "gemini_generate_content" ? "pageToken" : "";
     return allPages(this.label, async (cursor, until) => {
-      const d = cursor ? await this.listingPage(`${this.listUrl}&${paged}=${encodeURIComponent(cursor)}`, a, until) : first;
+      const d = cursor ? await this.listingPage(`${this.listUrl}&${paged}=${encodeURIComponent(cursor)}`, a, until, signal) : first;
       return {
         rows: this.wire === "gemini_generate_content" ? d.models ?? [] : d.data ?? d.models ?? [],
         next: !paged ? "" : this.wire === "anthropic_messages" ? (d.has_more && d.last_id ? d.last_id : "") : d.nextPageToken,
@@ -205,19 +205,20 @@ export class EndpointProvider implements Provider {
 
   // `first`: the listing's first page when the caller read it already (the
   // connection test keeps what a failed read says), so it is not asked for twice.
-  async list(first?: any): Promise<ListedModel[]> {
+  async list(first?: any, signal?: AbortSignal): Promise<ListedModel[]> {
     const a = await this.auth();
     if (first === undefined) {
       try {
-        first = await this.listingPage(this.listUrl, a);
+        first = await this.listingPage(this.listUrl, a, undefined, signal);
       } catch (e) {
+        signal?.throwIfAborted();
         if (e instanceof ProviderError && e.kind === "auth") throw e;
         // An endpoint with no listing offers the models its configuration names.
         if (this.cfg.models?.length) return this.cfg.models.map((model) => ({ model, family: familyOf(model), billing: this.billing }));
         throw e;
       }
     }
-    const rows = await this.rows(first, a);
+    const rows = await this.rows(first, a, signal);
     if (this.wire === "gemini_generate_content") {
       return rows
         .filter((m: any) => (m.supportedGenerationMethods ?? ["generateContent"]).includes("generateContent"))
@@ -225,7 +226,7 @@ export class EndpointProvider implements Provider {
         .filter((x: any) => x.id && !notChat(x.id))
         .map(({ id, m }: any): ListedModel => (thinks.set(`${this.base} ${id}`, !!m.thinking), { model: id, name: m.displayName, context: m.inputTokenLimit, output: m.outputTokenLimit, family: familyOf(id), billing: this.billing }));
     }
-    const meta = await this.meta(rows);
+    const meta = await this.meta(rows, signal);
     return rows
       .filter((m) => (m?.id ?? m?.name) && !notChat(String(m.id ?? m.name)))
       // OpenRouter says which models take tools; the agent loop needs them.
@@ -284,7 +285,7 @@ export class EndpointProvider implements Provider {
 
   // Per model, what the server's own routes say. Asked once per ten minutes;
   // a server that has none of these routes costs one failed call each.
-  private async meta(rows: any[]): Promise<Map<string, Meta>> {
+  private async meta(rows: any[], signal?: AbortSignal): Promise<Map<string, Meta>> {
     const owner = String(rows[0]?.owned_by ?? "");
     const host = new URL(this.base).hostname;
     const local = /^(127\.|localhost$|\[::1\]$|0\.0\.0\.0$|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)|\.(local|lan|internal)$/.test(host);
@@ -296,8 +297,8 @@ export class EndpointProvider implements Provider {
     const out = new Map<string, Meta>();
     const a = await this.auth();
     const get = (path: string, init?: RequestInit) =>
-      fetch(`${this.root}${path}`, { ...init, headers: { accept: "application/json", "content-type": "application/json", ...a.headers }, signal: AbortSignal.timeout(5_000) })
-        .then((r) => (r.ok ? r.json() : null)).catch(() => null) as Promise<any>;
+      fetch(`${this.root}${path}`, { ...init, headers: { accept: "application/json", "content-type": "application/json", ...a.headers }, signal: requestDeadline(5_000, signal) })
+        .then((r) => (r.ok ? r.json() : null)).catch(() => { signal?.throwIfAborted(); return null; }) as Promise<any>;
     const all = (m: Meta) => { for (const r of rows) out.set(String(r.id), { ...m }); };
     if (owner === "vllm") all({ server: "vLLM" }); // vLLM's flags for tools and reasoning are not visible: the probe tells
     else if (owner === "sglang") {
@@ -342,6 +343,7 @@ export class EndpointProvider implements Provider {
         });
       }
     }
+    signal?.throwIfAborted();
     metaCache.set(this.base, { at: Date.now(), ids, meta: out });
     return out;
   }

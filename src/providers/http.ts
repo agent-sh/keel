@@ -321,20 +321,27 @@ export async function allPages<T>(label: string, read: (cursor: string, until: n
 
 const listingTimeout = (message: string) => Object.assign(new ProviderError("server", message), { listingTimeout: true });
 
+export function requestDeadline(ms: number, cancel?: AbortSignal) {
+  const timeout = AbortSignal.timeout(ms);
+  return cancel ? AbortSignal.any([cancel, timeout]) : timeout;
+}
+
 // A GET that returns JSON, for listings. `until`: the time the whole listing
 // this page belongs to must be done by; the request is cut then at the latest.
-export async function getJson(label: string, url: string, headers: Record<string, string>, secrets: string[] = [], until?: number, sign?: (url: string) => Record<string, string> | undefined): Promise<any> {
+export async function getJson(label: string, url: string, headers: Record<string, string>, secrets: string[] = [], until?: number, sign?: (url: string) => Record<string, string> | undefined, cancel?: AbortSignal): Promise<any> {
   let r: Response;
-  const signal = AbortSignal.timeout(until === undefined ? 30_000 : Math.max(1, Math.min(30_000, until - Date.now())));
+  const signal = requestDeadline(until === undefined ? 30_000 : Math.max(1, Math.min(30_000, until - Date.now())), cancel);
   try {
     r = await apiFetch(url, { headers: { accept: "application/json", ...headers }, signal }, sign);
   } catch (e) {
+    cancel?.throwIfAborted();
     if (signal.aborted) throw listingTimeout(`${label}: the listing timed out`);
     if (e instanceof ProviderError) throw e;
     throw fetchFailure(label, e, secrets, url);
   }
   if (intercepted(r)) { void r.body?.cancel().catch(() => {}); throw portal(label, r); }
   const text = await r.text().catch((e) => {
+    cancel?.throwIfAborted();
     if (signal.aborted) throw listingTimeout(`${label}: the listing timed out`);
     throw new ProviderError("network", `${label}: the listing response broke: ${scrub(String((e as Error)?.message ?? e), secrets)}`);
   });
@@ -352,7 +359,7 @@ export async function getJson(label: string, url: string, headers: Record<string
 // A POST that returns JSON, for one request that is not a stream (an image made by a provider's images
 // route). `ms`: the most it may take; `signal` stops it sooner.
 export async function postJson(label: string, url: string, headers: Record<string, string>, body: unknown, secrets: string[] = [], signal?: AbortSignal, ms = 240_000): Promise<any> {
-  const limit = signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
+  const limit = requestDeadline(ms, signal);
   let r: Response;
   try {
     r = await apiFetch(url, { method: "POST", headers: { accept: "application/json", "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal: limit });

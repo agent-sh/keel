@@ -170,8 +170,10 @@ function Starts({ setup, pick, chosen }: { setup: Setup | null; pick: (t: Templa
 }
 
 function Steps({ r, onUse }: { r: TestResult; onUse: (url: string) => void }) {
+  const result = useRef<HTMLDivElement>(null);
+  useEffect(() => { result.current?.lastElementChild?.scrollIntoView({ block: "nearest" }); }, [r]);
   return (
-    <div className="mt-4 rounded-lg border border-line bg-raised" data-testid="provider-test">
+    <div ref={result} className="mt-4 rounded-lg border border-line bg-raised" data-testid="provider-test">
       {r.steps.map((s) => (
         <div key={s.id} className="flex gap-2.5 border-b border-line px-3 py-2 last:border-0" data-testid="provider-test-step" data-step={s.id} data-ok={s.ok}>
           {s.ok ? <Check className="mt-0.5 size-3.5 shrink-0 text-ok" /> : <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-danger" />}
@@ -206,6 +208,8 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState<"" | "test" | "model" | "save" | "remove">("");
   const [error, setError] = useState("");
+  const checking = useRef<AbortController | null>(null);
+  useEffect(() => () => checking.current?.abort(), []);
 
   useEffect(() => {
     api<Setup>("/api/providers/setup").then(setSetup).catch((e) => setError(failed(e, { at: "providers setup" })));
@@ -223,35 +227,54 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
     }
   }, [focusCredential, formReady]);
 
-  const set = (p: Partial<Form>) => { setForm((f) => (f ? { ...f, ...p } : f)); setTest(null); setListingError(""); };
+  const cancelCheck = () => {
+    if (!checking.current) return;
+    checking.current.abort();
+    checking.current = null;
+    setBusy("");
+  };
+  const set = (p: Partial<Form>) => { cancelCheck(); setForm((f) => (f ? { ...f, ...p } : f)); setTest(null); setError(""); setListingError(""); };
   const pick = (t: Template | "blank") => {
+    cancelCheck();
     setChosen(t === "blank" ? "blank" : t.id);
     setForm(t === "blank" ? { ...BLANK } : fromTemplate(t, setup?.taken ?? []));
     setTest(null); setError(""); setModel("");
   };
 
-  const runTest = async () => {
-    if (!form) return;
-    setBusy("test"); setError("");
-    try {
-      const r = await api<TestResult>("/api/providers/test", { method: "POST", body: JSON.stringify({ config: toConfig(form, kept), key: form.key === "keyring" ? form.secret || undefined : undefined }) });
-      setTest(r);
-      if (r.models[0] && !r.models.some((m) => m.model === model)) setModel(r.models[0].model);
-    } catch (e) { setError(failed(e, { at: "testing a provider" })); } finally { setBusy(""); }
+  const chooseModel = (next: string) => {
+    cancelCheck();
+    setModel(next); setError("");
+    if (test?.steps.some(s => s.id === "model")) {
+      const steps = test.steps.filter(s => s.id !== "model");
+      setTest({ ...test, steps, ok: steps.every(s => s.ok) });
+    }
   };
 
-  // One short request to the model picked: its step joins the steps the connection test left.
-  // It goes to the address the connection test answered at (the /v1 it found), where the listing came from.
-  const testModel = async () => {
-    if (!form || !test || !model) return;
-    setBusy("model"); setError("");
+  const runTest = async (kind: "test" | "model") => {
+    if (!form || busy || (kind === "model" && (!test || !model))) return;
+    const request = new AbortController();
+    checking.current = request;
+    setBusy(kind); setError("");
+    const config = toConfig(form, kept);
+    if (kind === "model" && test?.suggest) config.base_url = test.suggest.base_url;
     try {
-      const r = await api<TestResult>("/api/providers/test", { method: "POST", body: JSON.stringify({ config: { ...toConfig(form, kept), ...(test.suggest ? { base_url: test.suggest.base_url } : {}) }, key: form.key === "keyring" ? form.secret || undefined : undefined, model, only: "model" }) });
-      const asked = r.steps.filter((s) => s.id === "model");
-      // The address or the key failed this time: what it said replaces the earlier steps.
-      const steps = asked.length ? [...test.steps.filter((s) => s.id !== "model"), ...asked] : r.steps;
-      setTest({ ...test, steps, ok: steps.every((s) => s.ok) });
-    } catch (e) { setError(failed(e, { at: "testing a model" })); } finally { setBusy(""); }
+      const r = await api<TestResult>("/api/providers/test", { method: "POST", signal: request.signal, body: JSON.stringify({
+        config, key: form.key === "keyring" ? form.secret || undefined : undefined, ...(kind === "model" ? { model, only: "model" } : {}),
+      }) });
+      if (request.signal.aborted) return;
+      if (kind === "model" && test) {
+        const asked = r.steps.filter(s => s.id === "model");
+        const steps = asked.length ? [...test.steps.filter(s => s.id !== "model"), ...asked] : r.steps;
+        setTest({ ...test, steps, ok: steps.every(s => s.ok) });
+      } else {
+        setTest(r);
+        if (r.models[0] && !r.models.some(m => m.model === model)) setModel(r.models[0].model);
+      }
+    } catch (e) {
+      if (!request.signal.aborted) setError(failed(e, { at: kind === "model" ? "testing a model" : "testing a provider" }));
+    } finally {
+      if (checking.current === request) { checking.current = null; setBusy(""); }
+    }
   };
 
   const save = async () => {
@@ -304,7 +327,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
       )}
       <div className={cn("grid min-h-0 flex-1", edit ? "grid-cols-1" : "grid-cols-[19rem_minmax(0,1fr)]")}>
         {!edit && <Starts setup={setup} pick={pick} chosen={chosen} />}
-        <div className="min-h-0 overflow-y-auto px-6 pt-5">
+        <div className="min-h-0 overflow-y-auto scroll-pb-16 px-6 pt-5">
           {!form && (
             <div className="k-empty p-6">
               <div>
@@ -314,7 +337,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
             </div>
           )}
           {form && (
-            <form className="mx-auto max-w-2xl space-y-4" data-testid="provider-form" onSubmit={(e) => { e.preventDefault(); runTest(); }}>
+            <form className="mx-auto max-w-2xl space-y-4" data-testid="provider-form" onSubmit={(e) => { e.preventDefault(); runTest("test"); }}>
               {form.note && <p className="rounded-md border border-line bg-sunken px-3 py-2 text-caption text-muted">{form.note}</p>}
               <div className="grid grid-cols-2 gap-3">
                 <Label text="Name"><input className={field} data-testid="provider-label" value={form.label} onChange={(e) => set({ label: e.target.value, ...(edit || chosen !== "blank" ? {} : { id: slug(e.target.value) }) })} placeholder="My server" /></Label>
@@ -385,10 +408,10 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
                 </button>
                 {test?.models.length ? (
                   <div className="flex items-center" data-testid="provider-test-model-group">
-                    <Select className="w-56 rounded-r-none" data-testid="provider-test-model" value={model} onChange={(e) => setModel(e.target.value)} aria-label="Model to ask">
+                    <Select className="w-56 rounded-r-none" data-testid="provider-test-model" value={model} onChange={(e) => chooseModel(e.target.value)} aria-label="Model to ask">
                       {test.models.slice(0, 500).map((m) => <option key={m.model} value={m.model}>{m.name ?? m.model}</option>)}
                     </Select>
-                    <button type="button" data-testid="provider-test-model-run" onClick={testModel} disabled={!!busy || !model} title="Sends one short request to this model" className="k-btn k-btn-lg -ml-px shrink-0 rounded-r-md">
+                    <button type="button" data-testid="provider-test-model-run" onClick={() => runTest("model")} disabled={!!busy || !model} title="Sends one short request to this model" className="k-btn k-btn-lg -ml-px shrink-0 rounded-r-md">
                       {busy === "model" && <Loader2 className="size-3.5 animate-spin" />} Ask it
                     </button>
                   </div>

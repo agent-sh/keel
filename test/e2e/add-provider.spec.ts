@@ -6,6 +6,63 @@ import { FAKE_KEY, FAKE_MODEL, FAKE_TEXT_MODEL, startFake } from "./fixtures/fak
 import { PAGE_ONE, PAGE_TWO, startPaged } from "./fixtures/paged-endpoint.ts";
 import { shoot, choose } from "./shots.ts";
 
+test("editing the credential or model cancels its pending provider check", async ({ page }) => {
+  let hold = true;
+  const held: string[] = [], closed: string[] = [];
+  const fake = await startFake(async (path, res) => {
+    if (!hold) return;
+    held.push(path);
+    await new Promise<void>(resolve => res.once("close", () => { closed.push(path); resolve(); }));
+  });
+  try {
+    await page.setViewportSize({ width: 1920, height: 1040 });
+    await page.goto("/settings/providers");
+    await page.getByTestId("providers-add").click();
+    const dialog = page.getByTestId("add-provider");
+    await dialog.locator('[data-start="blank"]').click();
+    await dialog.getByTestId("provider-label").fill("Lab connection");
+    await dialog.getByTestId("provider-base-url").fill(`${fake.url}/v1`);
+    await dialog.getByRole("radio", { name: "Keyring" }).click();
+    const key = dialog.getByTestId("provider-key-secret");
+    await key.fill("old-lab-test-key");
+    const check = dialog.getByTestId("provider-test-run");
+    await check.click();
+    await expect.poll(() => held).toEqual(["/v1/models"]);
+    await key.fill(FAKE_KEY);
+    await expect(check).toBeEnabled();
+    hold = false;
+    await check.click();
+    const listing = dialog.locator('[data-step="listing"]');
+    await expect(listing).toContainText("2 chat models");
+    await expect.poll(() => closed).toEqual(["/v1/models"]);
+    expect(fake.requests).toEqual([]);
+
+    const select = dialog.getByTestId("provider-test-model"), ask = dialog.getByTestId("provider-test-model-run");
+    hold = true;
+    await ask.click();
+    await expect.poll(() => held).toEqual(["/v1/models", "/v1/chat/completions"]);
+    await choose(select, FAKE_TEXT_MODEL);
+    await expect(ask).toBeEnabled();
+    await expect.poll(() => closed).toEqual(held);
+    hold = false;
+    await ask.click();
+    const answer = dialog.locator('[data-step="model"]');
+    await expect(answer).toContainText(`${FAKE_TEXT_MODEL} answered "OK"`);
+    await expect.poll(() => answer.evaluate(el => {
+      const footer = document.querySelector('[data-testid=provider-test-run]')!.parentElement!;
+      return el.getBoundingClientRect().bottom <= footer.getBoundingClientRect().top + 1;
+    })).toBe(true);
+    await shoot(page, "provider-current-connection-check");
+    await choose(select, FAKE_MODEL);
+    await expect(answer).toHaveCount(0);
+    await expect(listing).toHaveAttribute("data-ok", "true");
+    expect(fake.requests).toEqual([{ model: FAKE_TEXT_MODEL, tools: 0 }]);
+  } finally {
+    fake.server.close();
+    fake.server.closeAllConnections();
+  }
+});
+
 // Feature: adding a provider by hand in Settings > Providers. A stand-in
 // OpenAI-compatible server that wants a key and keeps its API under /v1: the
 // test says what to fix at each step (a key, then the /v1), finding the models

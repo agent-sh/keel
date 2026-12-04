@@ -5,22 +5,26 @@
 // cached tokens when a long prompt comes again. A second model takes no tools
 // (it answers in text when given some); every chat request is recorded, and
 // every listing it answered is counted.
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 
 export const FAKE_KEY = "lab-e2e-key-not-real";
 export const FAKE_MODEL = "lab-coder";
 export const FAKE_TEXT_MODEL = "lab-chat";
 export type FakeRequest = { model: string; tools: number };
 
-export function startFake(): Promise<{ url: string; server: Server; requests: FakeRequest[]; listings: { n: number } }> {
+export function startFake(beforeReply?: (path: string, res: ServerResponse) => Promise<void>): Promise<{ url: string; server: Server; requests: FakeRequest[]; listings: { n: number } }> {
   const seen = new Set<string>();
   const requests: FakeRequest[] = [];
   const listings = { n: 0 };
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
-    req.on("end", () => {
+    req.on("end", async () => {
       const path = (req.url ?? "").split("?")[0] ?? "";
+      if (beforeReply) {
+        await beforeReply(path, res);
+        if (res.destroyed) return;
+      }
       if (!path.startsWith("/v1/")) {
         res.writeHead(200, { "content-type": "text/html" });
         return res.end("<!doctype html><title>Lab dashboard</title>");

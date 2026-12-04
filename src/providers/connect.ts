@@ -6,7 +6,7 @@ import type { CatalogProvider } from "./catalog.ts";
 import { ID_RE, type EndpointConfig } from "./config.ts";
 import { shown } from "./creds.ts";
 import { EndpointProvider, wireBase } from "./endpoint.ts";
-import { ProviderError } from "./http.ts";
+import { ProviderError, requestDeadline } from "./http.ts";
 import type { ListedModel, Wire } from "./types.ts";
 
 export type Template = {
@@ -134,11 +134,11 @@ const keyWhere = (c: EndpointConfig) => [c.key_env && `$${c.key_env}`, c.key_cre
 
 // A raw GET of the listing's first page, keeping what explain() reads (status,
 // code, content type) and the page itself, which is read once.
-async function getListing(p: EndpointProvider): Promise<{ ok: true; first: any } | { ok: false; f: Failure }> {
+async function getListing(p: EndpointProvider, signal?: AbortSignal): Promise<{ ok: true; first: any } | { ok: false; f: Failure }> {
   let a: Awaited<ReturnType<EndpointProvider["auth"]>>;
   try { a = await p.auth(); } catch (e) { return { ok: false, f: failureOf(e) }; }
   try {
-    const r = await fetch(p.listUrl, { headers: { accept: "application/json", ...a.headers }, signal: AbortSignal.timeout(10_000) });
+    const r = await fetch(p.listUrl, { headers: { accept: "application/json", ...a.headers }, signal: requestDeadline(10_000, signal) });
     const body = await r.text();
     const ct = r.headers.get("content-type") ?? "";
     if (!r.ok) {
@@ -149,6 +149,7 @@ async function getListing(p: EndpointProvider): Promise<{ ok: true; first: any }
     }
     try { return { ok: true, first: JSON.parse(body) }; } catch { return { ok: false, f: { status: r.status, message: "not JSON", contentType: ct, body: body.slice(0, 200) } }; }
   } catch (e) {
+    signal?.throwIfAborted();
     return { ok: false, f: failureOf(e) };
   }
 }
@@ -158,7 +159,8 @@ async function getListing(p: EndpointProvider): Promise<{ ok: true; first: any }
 // the owner's own action. `only: "model"` asks the model without listing again.
 // `section`: the catalog section's models, for an endpoint that has no listing
 // (listing = false), the same list the saved endpoint offers.
-export async function testEndpoint(cfg: EndpointConfig, o: { pastedKey?: string; model?: string; only?: "model"; section?: (cfg: EndpointConfig) => ListedModel[] } = {}): Promise<TestResult> {
+export async function testEndpoint(cfg: EndpointConfig, o: { pastedKey?: string; model?: string; only?: "model"; section?: (cfg: EndpointConfig) => ListedModel[]; signal?: AbortSignal } = {}): Promise<TestResult> {
+  o.signal?.throwIfAborted();
   const steps: TestStep[] = [];
   const done = (extra: Partial<TestResult> = {}): TestResult => ({ ok: steps.every((s) => s.ok), steps, models: [], ...extra });
   const wire = cfg.wire ?? "chat_completions";
@@ -181,7 +183,7 @@ export async function testEndpoint(cfg: EndpointConfig, o: { pastedKey?: string;
   // The key.
   const p = new EndpointProvider({ ...cfg, id: cfg.id || "draft" }, o.pastedKey);
   if (p.keyless) steps.push({ id: "key", ok: true, detail: "no key is sent" });
-  else if (o.pastedKey) steps.push({ id: "key", ok: true, detail: "the key typed here (saved only to the keyring)" });
+  else if (o.pastedKey) steps.push({ id: "key", ok: true, detail: "using the key entered for this check" });
   else {
     try {
       await p.auth();
@@ -209,16 +211,16 @@ export async function testEndpoint(cfg: EndpointConfig, o: { pastedKey?: string;
     });
   } else {
     // The listing, with /v1 tried when the base URL lacks a version.
-    let got = await getListing(p);
+    let got = await getListing(p, o.signal);
     const wrongPath = (f: Failure) => f.status === 404 || /html/.test(f.contentType ?? "") || f.message === "not JSON";
     if (!got.ok && (wire === "chat_completions" || wire === "openai_responses") && !versioned(p.base) && wrongPath(got.f)) {
       // The API under /v1: what it answers there (a listing, or a refused key) is the real state.
       const alt = new EndpointProvider({ ...cfg, id: cfg.id || "draft", base_url: `${p.base}/v1` }, o.pastedKey);
-      const again = await getListing(alt);
+      const again = await getListing(alt, o.signal);
       if (again.ok || !wrongPath(again.f)) { got = again; provider = alt; suggest = { base_url: alt.base }; ctx.url = alt.listUrl; }
     }
     if (got.ok) {
-      try { models = await provider.list(got.first); } catch (e) { got = { ok: false, f: failureOf(e) }; }
+      try { models = await provider.list(got.first, o.signal); } catch (e) { o.signal?.throwIfAborted(); got = { ok: false, f: failureOf(e) }; }
     }
     if (!got.ok) {
       if (cfg.models?.length) {
@@ -244,7 +246,7 @@ export async function testEndpoint(cfg: EndpointConfig, o: { pastedKey?: string;
     // A few tokens prove the address, the key and the model; a thinking
     // model may spend them all thinking, which still counts as an answer.
     t = Date.now();
-    const limit = AbortSignal.timeout(60_000);
+    const limit = requestDeadline(60_000, o.signal);
     try {
       const res = await provider.stream({
         model, system: "You are a connection check.", messages: [{ role: "user", content: [{ type: "text", text: "Reply with the single word OK." }] }],
@@ -254,6 +256,7 @@ export async function testEndpoint(cfg: EndpointConfig, o: { pastedKey?: string;
       const how = said ? ` "${said.slice(0, 40)}"` : res.blocks.some((b) => b.type === "thinking") ? " (thinking)" : "";
       steps.push({ id: "model", ok: true, detail: `${model} answered${how} in ${((Date.now() - t) / 1000).toFixed(1)} s`, ms: Date.now() - t });
     } catch (e) {
+      o.signal?.throwIfAborted();
       const f = limit.aborted ? { code: "Timeout", message: "timed out" } : failureOf(e);
       steps.push({ id: "model", ok: false, detail: model, ...explain(f, { ...ctx, url: provider.base, step: "model", model }), ms: Date.now() - t });
     }

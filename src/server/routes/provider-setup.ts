@@ -75,8 +75,9 @@ export const providerSetupRoutes: RouteModule = ({ providers, errors }) => {
         if (b.only === "model" && !model) return bad("name the model to ask");
         try {
           if (cfg.listing === false) await providers.catalog.load();
-          return json(await testEndpoint(cfg, { pastedKey: key, model, only: b.only, section: (c) => providers.sectionModels(new EndpointProvider({ ...c, id: c.id || "draft" })) }));
+          return json(await testEndpoint(cfg, { pastedKey: key, model, only: b.only, signal: req.signal, section: (c) => providers.sectionModels(new EndpointProvider({ ...c, id: c.id || "draft" })) }));
         } catch (e) {
+          if (req.signal.aborted) return new Response(null, { status: 499 });
           capture(e, { at: "testing an endpoint", provider: cfg.id });
           return bad(`the test itself failed: ${(e as Error).message}`, 500);
         }
