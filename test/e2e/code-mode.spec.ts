@@ -1474,6 +1474,68 @@ test("a noisy failed program carries the nested tool and its recovery hint", asy
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
+test("each session can reopen its own program read when the provider repeats a call ID", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "uses ordinary first turns from the scripted Claude profile and a saved database");
+  test.setTimeout(90_000);
+  mkdirSync(ROOT, { recursive: true });
+  const state = mkdtempSync(join(ROOT, "program-history-"));
+  const workspace = sessionsFolder(state);
+  await page.addInitScript(() => localStorage.setItem("keel.workbench", "true"));
+  let d = await daemon(state);
+  const shutdown = async () => {
+    const stopped = exited(d.proc);
+    d.proc.kill("SIGTERM");
+    await stopped;
+  };
+  const readStation = async (station: string) => {
+    const file = join(workspace, `${station}.txt`);
+    writeFileSync(file, Array.from({ length: 120 }, (_, i) => `${station} reading ${i}`).join("\n"));
+    const { session } = await (await request.post(`${d.url}/api/sessions`, { data: { workspace, model: "scripted:claude-stand-in", title: `${station} readings` } })).json();
+    await request.put(`${d.url}/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`${d.url}/s/${session.id}`);
+    const code = `await tools.Read({file_path: ${JSON.stringify(file)}}); return "Recorded the readings.";`;
+    await page.getByTestId("composer").fill(ask(`Read the ${station} station file.`, `script:calls ${JSON.stringify([{ name: "run_code", input: { code } }])}`));
+    await page.keyboard.press("Enter");
+    await endsAre(page, 1);
+    await expect(page.getByTestId("assistant-text").last()).toContainText("Recorded the readings.");
+    writeFileSync(file, "Replaced after the turn.\n");
+    return { session: session.id, station, parent: (await page.locator('[data-testid="tool-call"][data-tool="run_code"]').getAttribute("data-call"))! };
+  };
+  try {
+    const north = await readStation("North");
+    await shutdown();
+    // A pre-upgrade recording used the provider's parent ID and position for its saved link.
+    const db = new DatabaseSync(join(state, "keel.db"));
+    try {
+      const oldId = `${north.parent}~1`;
+      expect(db.prepare("UPDATE code_calls SET id = ?, data = json_set(data, '$.id', ?, '$.result.tool_use_id', ?) WHERE session_id = ?")
+        .run(oldId, oldId, oldId, north.session).changes).toBe(1);
+    } finally { db.close(); }
+    d = await daemon(state);
+    const south = await readStation("South");
+    const east = await readStation("East");
+    expect(south.parent).toBe(north.parent);
+    expect(east.parent).toBe(north.parent);
+    await shutdown();
+    d = await daemon(state);
+    for (const { session, station, parent } of [north, south, east]) {
+      const history = `${d.url}/api/sessions/${session}/code-calls`;
+      const { calls } = await (await request.get(history, { params: { parent, view: "summary" } })).json();
+      expect(calls).toHaveLength(1);
+      const response = await request.get(`${history}/${encodeURIComponent(calls[0].id)}/result`, { params: { parent } });
+      expect((await response.json()).content).toContain(`${station} reading 119`);
+      await page.goto(`${d.url}/s/${session}`);
+      const file = (await openProgram(page, parent)).getByTestId("tool-call");
+      await file.getByRole("button").first().click();
+      await expect(file).toContainText(`${station} reading 119`);
+      if (station === "South") await shoot(page, "code-mode-session-read");
+    }
+  } finally {
+    if (d.proc.exitCode === null && d.proc.signalCode === null) await shutdown();
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
 test("opening a saved program lists its files and fetches only the read the owner selects", async ({ page, request }, info) => {
   test.skip(!SCRIPTED, "uses the scripted Claude profile to read eight instrument files");
   const workspace = mkdtempSync(info.outputPath() + "-history-");

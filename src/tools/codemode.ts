@@ -291,7 +291,8 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
       }
       const n = ++calls;
       void (async () => {
-        const c: CodeCall = { id: `${ctx.callId}~${n}`, parent: ctx.callId ?? "", seq: n, tool: String(m.tool), input: m.input ?? {}, started: Date.now() };
+        // This ID keys the saved result across sessions. Providers may reuse the parent's ID.
+        const c: CodeCall = { id: Bun.randomUUIDv7(), parent: ctx.callId ?? "", seq: n, tool: String(m.tool), input: m.input ?? {}, started: Date.now() };
         timed(() => `run_code: storing a call of the program (${c.tool})`, () => rec.start(ctx.sessionId, c));
         let r: RecordedToolResult;
         const format = m.format === "structured" ? "structured" : "text";
