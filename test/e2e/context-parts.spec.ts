@@ -8,6 +8,45 @@ import { boxTools, SCRIPTED, shoot } from "./shots.ts";
 const FIXTURE = `${import.meta.dirname}/fixtures/bulk-mcp.ts`;
 const STAND_IN = "scripted:claude-stand-in";
 
+test("a slow context inspection catches up once after a burst of tool results", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "needs the isolated scripted provider for a multi-step turn");
+  const { session } = await (await request.post("/api/sessions", { data: { model: STAND_IN, title: "Inspect a live turn" } })).json();
+  const path = `/api/sessions/${session.id}`;
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let reads = 0;
+  try {
+    await page.route(`**${path}/context`, async (route) => {
+      if (++reads !== 1) return route.continue();
+      const response = await route.fetch();
+      held.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    await page.goto(`/s/${session.id}`);
+    await (await boxTools(page)).getByTestId("context-meter").click();
+    await held.promise;
+    const tools = ["Glob", "Grep", "NotebookEdit"];
+    const calls = tools.map((tool) => ({ name: "ToolSearch", input: { query: `select:${tool}` } }));
+    expect((await request.post(`${path}/messages`, { data: { text: `script:calls ${JSON.stringify(calls)}` } })).ok()).toBe(true);
+    await expect(page.getByTestId("turn-end")).toHaveCount(1, { timeout: 60_000 });
+    const { events } = await (await request.get(path)).json();
+    const results = events.filter((e: { kind: string }) => e.kind === "tool_result").flatMap((e: any) => e.data.results);
+    expect(results.map((r: any) => r.content)).toEqual(tools.map((tool_name) => [{ type: "tool_reference", tool_name }]));
+    expect(reads).toBe(1);
+
+    release.resolve();
+    const info = await (await request.get(`${path}/context`)).json();
+    await expect(page.getByTestId("context-parts")).toBeVisible();
+    await expect(page.getByTestId("context-summary")).toHaveAttribute("title", `${info.parts.total_tokens.toLocaleString()} tokens`);
+    expect(reads).toBe(2);
+    await shoot(page, "context-live-turn");
+  } finally {
+    release.resolve();
+    await request.delete(path);
+  }
+});
+
 test("a tool search near the context limit counts newly loaded definitions before sending", async ({ page, request }) => {
   const model = (await (await request.get("/api/models")).json()).models.find((m: any) => m.id === STAND_IN);
   test.skip(!SCRIPTED || !model, "needs the isolated Claude stand-in");

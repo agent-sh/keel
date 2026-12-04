@@ -314,21 +314,35 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
   }, [short, session?.head, session?.model, sessionId]);
   const count = short && counted?.id === sessionId && counted.head === session?.head && counted.model === session.model ? counted : est;
   const used = count?.used ?? 0;
-  // The breakdown follows the conversation while the popup is open: it loads
-  // again on each committed event (not on streaming text); only the latest
-  // answer is kept.
+  // One breakdown at a time for this session and model. If events arrive while
+  // it loads, only the newest head needs another read.
+  const reads = useMemo(() => ({ busy: false, next: null as (() => void) | null }), [sessionId, session?.model]);
   useEffect(() => {
     if (!open || !session) return;
     const { head, model } = session;
     let active = true;
-    // A daemon from before sessions were pinned to a build has no such route: the popup shows the rest.
-    Promise.all([actions.context(sessionId), actions.buildState(sessionId).catch(() => null)]).then(([info, build]) => {
-      if (!active) return;
-      if (info.bytes_per_token) setRatio(model, info.bytes_per_token);
-      setInspection({ id: sessionId, head, model, info, build });
-    }).catch(reportError);
-    return () => { active = false; };
-  }, [open, sessionId, session?.head, session?.model, refresh]);
+    const read = async () => {
+      reads.busy = true;
+      try {
+        // A daemon from before sessions were pinned to a build has no such route: the popup shows the rest.
+        const [info, build] = await Promise.all([actions.context(sessionId), actions.buildState(sessionId).catch(() => null)]);
+        if (active) {
+          if (info.bytes_per_token) setRatio(model, info.bytes_per_token);
+          setInspection({ id: sessionId, head, model, info, build });
+        }
+      } catch (error) {
+        reportError(error);
+      } finally {
+        reads.busy = false;
+        const next = reads.next;
+        reads.next = null;
+        next?.();
+      }
+    };
+    if (reads.busy) reads.next = read;
+    else void read();
+    return () => { active = false; reads.next = null; };
+  }, [reads, open, sessionId, session?.head, session?.model, refresh]);
   if (!session) return null;
   // No model row (the listing lacks it): counts and actions stay, without a share.
   const share = window_ ? Math.min(1, used / window_) : 0;
