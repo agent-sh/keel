@@ -8,6 +8,9 @@ import { endsAre, HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
 async function openProgram(page: Page, id?: string) {
   const row = page.locator(`[data-testid="tool-call"][data-tool="run_code"]${id ? `[data-call=${JSON.stringify(id)}]` : ""}`).last();
   const trigger = row.getByRole("button").first();
+  // A finished program can fold when it leaves the reading area. Bring its
+  // own row into view before deciding whether its nested controls are open.
+  await trigger.scrollIntoViewIfNeeded();
   if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
   return row.getByTestId("code-calls");
 }
