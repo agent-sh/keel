@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { expect, test, type APIRequestContext, type Locator } from "./isolate.ts";
 import { boxTools, shoot } from "./shots.ts";
+import { open as openPanes } from "./answering.ts";
 
 // Feature: the model picker over hundreds of listed models. With no query it
 // shows favorites, recent models and one folded group per provider (the
@@ -388,6 +389,7 @@ async function openPicker(page: import("@playwright/test").Page, id: string) {
 test("model picker: resizing keeps the search, highlighted model and keyboard", async ({ page, request }) => {
   const narrow = { width: 700, height: 700 }, wide = { width: 1920, height: 1040 };
   const { session } = await (await request.post("/api/sessions", { data: { title: "Resize the chooser" } })).json();
+  const { session: neighbor } = await (await request.post("/api/sessions", { data: { title: "Beside the chooser" } })).json();
   const pane = page.locator(`[data-station="${session.id}"]`);
   const search = page.getByPlaceholder("Search models");
   const highlighted = page.getByTestId("model-popup").locator('[role="option"][data-highlighted]');
@@ -443,9 +445,47 @@ test("model picker: resizing keeps the search, highlighted model and keyboard", 
       await page.setViewportSize(wide);
       await stillChoosing(start);
       await search.press("Escape");
+
+      await openPanes(page, [session.id, neighbor.id], { [session.id]: "Keep this draft in the first pane" });
+      await page.getByRole("button", { name: "New session", exact: true }).first().click();
+      const home = page.getByTestId("new-composer");
+      const trigger = home.getByTestId("model-picker");
+      await expect(page.locator('[data-slot="0"]')).toHaveAttribute("data-holds", session.id);
+      await home.getByTestId("composer").fill("Start here after choosing the model");
+      await trigger.click();
+      const over = await prepare();
+      const label = await highlighted.getByTestId("model-name").textContent();
+      await page.setViewportSize(narrow);
+      await stillChoosing(over);
+      await page.setViewportSize(wide);
+      await stillChoosing(over);
+      await shoot(page, "picker-over-session-resized");
+      await search.press("Enter");
+      await expect(trigger).toBeFocused();
+      await expect(trigger).toContainText(label!);
+      const draft = home.getByTestId("composer");
+      await expect(draft).toHaveValue("Start here after choosing the model");
+      await draft.focus();
+      await draft.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(6, 10));
+      for (const size of [narrow, wide]) {
+        await page.setViewportSize(size);
+        await expect(draft).toBeFocused();
+        expect(await draft.evaluate((el: HTMLTextAreaElement) => el.value.slice(el.selectionStart, el.selectionEnd))).toBe("here");
+      }
+      const slot = page.locator('[data-slot="0"]');
+      const drag = await page.evaluateHandle((id) => { const data = new DataTransfer(); data.setData("application/x-keel-session", id); return data; }, neighbor.id);
+      const box = (await slot.boundingBox())!;
+      await home.dispatchEvent("dragover", { dataTransfer: drag, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 });
+      await expect(slot).toHaveAttribute("data-drop", "in");
+      await home.dispatchEvent("dragleave", { dataTransfer: drag });
+      await drag.dispose();
+      await slot.getByTestId("look-back").click();
+      await expect(pane.getByTestId("composer")).toHaveValue("Keep this draft in the first pane");
+      await expect(page.locator('[data-slot="1"]')).toHaveAttribute("data-station", neighbor.id);
     });
   } finally {
     await request.delete(`/api/sessions/${session.id}`);
+    await request.delete(`/api/sessions/${neighbor.id}`);
   }
 });
 

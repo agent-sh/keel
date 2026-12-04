@@ -16,7 +16,8 @@
 // width. On a phone the sessions are pages you swipe between, with a dock of
 // their marks along the bottom.
 import { ArrowLeft, ArrowRight, Bug, ChevronLeft, ChevronRight, ListTree, Maximize2, Minimize2, PanelsTopLeft, Pin, Plus, X } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, Fragment, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, Fragment, type RefCallback, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import type { Session } from "../../../src/core/types.ts";
 import { composing, isMac, registerCommand } from "../lib/keys.ts";
 import { offerUndo } from "../lib/undo.ts";
@@ -267,30 +268,46 @@ function MissingHead({ id }: { id: string }) {
 type Over = "in" | "left" | "right";
 export const EDGE = 0.2;
 function useDrop(slot: number | undefined) {
-  const [over, setOver] = useState<Over | null>(null);
-  if (slot === undefined) return {};
-  const mine = (e: DragEvent) => e.dataTransfer.types.includes(DRAG);
-  const where = (e: DragEvent<HTMLElement>): Over => {
-    if (getStations().count >= panesMax()) return "in";
-    const r = e.currentTarget.getBoundingClientRect();
-    const x = (e.clientX - r.left) / Math.max(1, r.width);
-    return x < EDGE ? "left" : x > 1 - EDGE ? "right" : "in";
-  };
-  return {
-    "data-drop": over ?? undefined,
-    onDragOver: (e: DragEvent<HTMLElement>) => { if (!mine(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "move"; const w = where(e); if (w !== over) setOver(w); },
-    onDragLeave: (e: DragEvent<HTMLElement>) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(null); },
-    onDrop: (e: DragEvent<HTMLElement>) => {
-      const id = e.dataTransfer.getData(DRAG);
-      const w = where(e);
-      setOver(null);
+  const ref = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const pane = ref.current;
+    if (!pane || slot === undefined) return;
+    // A drop belongs to the physical pane, including when its form is drawn through a portal.
+    const where = (e: DragEvent): Over => {
+      if (getStations().count >= panesMax()) return "in";
+      const r = pane.getBoundingClientRect();
+      const x = (e.clientX - r.left) / Math.max(1, r.width);
+      return x < EDGE ? "left" : x > 1 - EDGE ? "right" : "in";
+    };
+    const over = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes(DRAG)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      const side = where(e);
+      if (pane.dataset.drop !== side) pane.dataset.drop = side;
+    };
+    const leave = (e: DragEvent) => { if (!pane.contains(e.relatedTarget as Node | null)) delete pane.dataset.drop; };
+    const drop = (e: DragEvent) => {
+      const id = e.dataTransfer?.getData(DRAG);
+      delete pane.dataset.drop;
       if (!id) return;
       e.preventDefault();
+      const w = where(e);
       if (w === "in") stations.place(id, slot);
       else stations.beside(id, panesMax(), slot, w);
       navigate({ name: "session", id });
-    },
-  };
+    };
+    pane.addEventListener("dragover", over);
+    pane.addEventListener("dragleave", leave);
+    pane.addEventListener("drop", drop);
+    return () => {
+      pane.removeEventListener("dragover", over);
+      pane.removeEventListener("dragleave", leave);
+      pane.removeEventListener("drop", drop);
+      delete pane.dataset.drop;
+    };
+  }, [slot]);
+  return ref;
 }
 
 // What a click on the row the pointer or the keys are on will do to a pane: said on that pane, in a
@@ -426,11 +443,36 @@ function useLate(late: Late | undefined): boolean {
 const LATE_STEP_MS = 150;
 const LATE_MAX_MS = 5000;
 
+// A start form covering a desk session becomes a separate page beside that session
+// when narrow. Move the form with its live controls, including a picker opened in a portal.
+function useStartForm(pane: string | undefined) {
+  return useMemo(() => {
+    if (!pane) return;
+    const root = document.createElement("div");
+    root.className = "contents";
+    let focused: HTMLElement | null = null;
+    const mount = (host: HTMLDivElement | null) => {
+      if (!host) return;
+      host.appendChild(root);
+      if (focused && document.activeElement === document.body) focused.focus({ preventScroll: true });
+      focused = null;
+      return () => {
+        const active = document.activeElement;
+        focused = active instanceof HTMLElement && root.contains(active) ? active : null;
+        if (root.parentNode === host) root.remove();
+      };
+    };
+    return { root, mount };
+  }, [pane]);
+}
+type StartMount = RefCallback<HTMLDivElement>;
+
 // A pane and the session it holds (`s`). What lies over it for now is drawn on
 // top, first in the pane so that whoever asks the pane for its message box or
-// its cards finds the ones on top: the start page (`fresh`), a look (`look`).
+// its cards finds the ones on top: the start page (`mountStart`), a look (`look`).
 // The pane's own session stays drawn under them, out of reach, as it was.
-function Station({ s, helm, slot, grow, look, fresh, late }: { s: Session; helm: boolean; slot?: number; grow?: number; look?: { id: string; s?: Session }; fresh?: boolean; late?: Late }) {
+function Station({ s, helm, slot, grow, look, mountStart, late }: { s: Session; helm: boolean; slot?: number; grow?: number; look?: { id: string; s?: Session }; mountStart?: StartMount; late?: Late }) {
+  const fresh = !!mountStart;
   // What the pane shows on top: nothing of a session under the start page, the look, else its own.
   const top = fresh ? null : look ? look.s ?? null : s;
   const face = top ?? s;
@@ -439,8 +481,7 @@ function Station({ s, helm, slot, grow, look, fresh, late }: { s: Session; helm:
   // A pane of a desk is on screen; of a phone's pages (which have no slot) only the helm is.
   useSeenFailure(face, w, !!top && (slot !== undefined || helm));
   const label = useStateLabel();
-  const ref = useRef<HTMLElement>(null);
-  const drop = useDrop(slot);
+  const ref = useDrop(slot);
   // The helm scrolls into view when it changes (keyboard moves, the rail).
   useEffect(() => { if (helm) ref.current?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: scrollMotion() }); }, [helm]);
   const covered = !!fresh || !!look;
@@ -477,7 +518,6 @@ function Station({ s, helm, slot, grow, look, fresh, late }: { s: Session; helm:
       // Keyboard: tabbing into a pane takes the helm. Focus moved by code (an
       // approval card taking the keys in another pane) does not.
       onKeyUpCapture={(e) => { if (!helm && shownId && e.key === "Tab") { paneMove(shownId); navigate({ name: "session", id: shownId }); } }}
-      {...drop}
     >
       <div className="k-band" aria-hidden="true" />
       {!covered && <AimTag slot={slot} />}
@@ -486,7 +526,7 @@ function Station({ s, helm, slot, grow, look, fresh, late }: { s: Session; helm:
         <div key="new" className="k-view k-view-over" data-view="new">
           <div key="band" className="k-band" aria-hidden="true" />
           <LookBar key="bar" under={look?.s ?? s} slot={slot} onBack={() => void leaveHome()} />
-          <StartBox key="view" beside onBack={() => void leaveHome()} />
+          <div key="view" ref={mountStart} className="contents" />
         </div>
       )}
       {look && (
@@ -516,21 +556,20 @@ function Station({ s, helm, slot, grow, look, fresh, late }: { s: Session; helm:
 }
 
 // `beside`: other panes stand next to it: what needs the owner comes before the start box.
-function NewStation({ slot, grow, beside }: { slot?: number; grow?: number; beside?: boolean }) {
-  const drop = useDrop(slot);
+function NewStation({ slot, grow, beside, mountStart }: { slot?: number; grow?: number; beside?: boolean; mountStart?: StartMount }) {
   // A phone's new-session page stands after the sessions' pages: it comes into view as the
   // page the route names, at once, before the pages are read for the one in view. (Its box
   // taking the keyboard did that alone, so with a drawer or a dialog holding the keyboard
   // the first session's page was read as the helm and its alerts as seen.)
-  const ref = useRef<HTMLElement>(null);
+  const ref = useDrop(slot);
   const aimed = !!useAim(slot);
   useLayoutEffect(() => { if (slot === undefined) ref.current?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" }); }, [slot]);
   return (
-    <section ref={ref} className="k-station k-station-new" data-slot={slot} data-helm data-aimed={aimed || undefined} style={grow === undefined ? undefined : { flexGrow: grow }} aria-label="New session" {...drop}>
+    <section ref={ref} className="k-station k-station-new" data-slot={slot} data-helm data-aimed={aimed || undefined} style={grow === undefined ? undefined : { flexGrow: grow }} aria-label="New session">
       <div className="k-band" aria-hidden="true" />
       <AimTag slot={slot} />
       <PaneNote slot={slot} />
-      <StartBox beside={beside} />
+      {mountStart ? <div ref={mountStart} className="contents" /> : <StartBox beside={beside} />}
     </section>
   );
 }
@@ -550,11 +589,11 @@ function EmptyPane({ slot, grow, next, listsIn }: { slot: number; grow: number; 
   // (Another empty pane points to the rows only while there are rows to point to.)
   const waits = useHome().attention.length;
   const offer = useMemo(() => byAttention(list, watches).filter((s) => !shown.includes(s.id) && !attended.has(s.id)).slice(0, 7), [list, watches, shown, attended]);
-  const drop = useDrop(slot);
+  const ref = useDrop(slot);
   const aimed = !!useAim(slot);
   const put = (id: string) => { stations.place(id, slot); navigate({ name: "session", id }); };
   return (
-    <section className="k-station k-pane-empty" data-slot={slot} data-aimed={aimed || undefined} data-next={next || undefined} data-testid="pane-empty" style={{ flexGrow: grow }} aria-label={`Empty pane ${slot + 1}`} onPointerDown={() => stations.setActive(slot)} {...drop}>
+    <section ref={ref} className="k-station k-pane-empty" data-slot={slot} data-aimed={aimed || undefined} data-next={next || undefined} data-testid="pane-empty" style={{ flexGrow: grow }} aria-label={`Empty pane ${slot + 1}`} onPointerDown={() => stations.setActive(slot)}>
       <div className="k-band" aria-hidden="true" />
       <AimTag slot={slot} />
       <PaneNote slot={slot} />
@@ -955,6 +994,8 @@ export function Bridge() {
   const desktop = phone && helm ? opened(kept, helm) : kept;
   const pageKey = (id: string) => desktop.keys[desktop.slots.indexOf(id)] ?? id;
   const stack = st.slots.length > 1;
+  const coversSession = stack && fresh && [st.slots[startAt], st.over[startAt]].some((id) => id && sessions[id] && !gone(id));
+  const startForm = useStartForm(coversSession ? st.keys[startAt] : undefined);
   // The empty panes, the one the next session opens in first: that one lists what needs the owner.
   const empties = (() => {
     if (phone) return [] as number[];
@@ -973,7 +1014,7 @@ export function Bridge() {
         {/* Of several empty panes, one lists what needs the owner (the one the next session opens in, else the first); the others point to it. */}
         {phone ? [
           ...pages.map((s, n) => <Station key={pageKey(s.id)} s={s} helm={s.id === helm} late={helm && s.id !== helm ? { rank: n, behind: helm } : undefined} />),
-          (fresh || (!helm && pages.length === 0)) && <NewStation key={`new-${st.keys[target(st)]}`} />,
+          (fresh || (!helm && pages.length === 0)) && <NewStation key={`new-${st.keys[target(st)]}`} mountStart={startForm?.mount} />,
         ] : slots.flatMap(({ id, i }, n) => {
           const grow = focus ? 1 : weights[i]!;
           const key = st.keys[i]!;
@@ -983,15 +1024,16 @@ export function Bridge() {
           const on = isNew || (!!helm && (over ?? id) === helm);
           // Beside other panes the start page lies over the pane's session, which stays drawn; one pane is a page that is turned.
           const pane = isNew && !stack ? <NewStation key={`new-${key}`} slot={i} grow={grow} />
-            : own ? <Station key={key} s={own} helm={on} slot={i} grow={grow} fresh={isNew} look={over ? { id: over, s: sessions[over] } : undefined} />
+            : own ? <Station key={key} s={own} helm={on} slot={i} grow={grow} mountStart={isNew ? startForm?.mount : undefined} look={over ? { id: over, s: sessions[over] } : undefined} />
             // Its own session is gone and a look lies over it: the look is its session (stations.drop says so next).
-            : over && sessions[over] ? <Station key={key} s={sessions[over]!} helm={on} slot={i} grow={grow} fresh={isNew} />
+            : over && sessions[over] ? <Station key={key} s={sessions[over]!} helm={on} slot={i} grow={grow} mountStart={isNew ? startForm?.mount : undefined} />
             : isNew ? <NewStation key={`new-${key}`} slot={i} grow={grow} beside={stack} />
             : id && id === helm ? missing(id, `gone-${key}`, i, grow)
             : <EmptyPane key={`empty-${key}`} slot={i} grow={grow} next={!fresh && target(st) === i} listsIn={empties[0] ?? i} />;
           const before = slots[n - 1];
           return before ? [<Grip key={`grip-${i}`} className="k-split" testid="pane-grip" label={`Width of panes ${before.i + 1} and ${i + 1}`} now={(100 * weights[before.i]!) / (weights[before.i]! + weights[i]!)} {...grip(before.i)} />, pane] : [pane];
         })}
+        {startForm && createPortal(<StartBox beside={!phone} onBack={phone ? undefined : () => void leaveHome()} />, startForm.root)}
       </main>
       {!phone && !calm && <PaneMap track={track} />}
       {/* (Not on a phone, in a window of one session, or with the helm alone: no empty pane stands beside the one worked in.) */}
