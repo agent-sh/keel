@@ -26,6 +26,7 @@ held() {
 # Sixty more facts, given with a prompt that holds standin:many (a session with a long list) and opened by name.
 many() { for i in $(seq -w 1 60); do row "many-$i" user_standard user observed false 2026-01-04 "filler fact $i for a long list"; done; }
 esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 case "$1" in
   # `search [--json] [--limit N] [--inbox] [--] query`: the facts holding a
   # word, the most words first; a note only with --inbox. A search for
@@ -33,14 +34,22 @@ case "$1" in
   search)
     shift; json=0; inbox=0; limit=10; words=()
     while [ $# -gt 0 ]; do
-      case "$1" in --json) json=1 ;; --inbox) inbox=1 ;; --limit) limit=$2; shift ;; --) ;; *) for w in ${1,,}; do words+=("$w"); done ;; esac
+      case "$1" in
+        --json) json=1 ;;
+        --inbox) inbox=1 ;;
+        --limit) limit=$2; shift ;;
+        --) ;;
+        *) for w in $(lower "$1"); do words+=("$w"); done ;;
+      esac
       shift
     done
     case " ${words[*]} " in *" standin:slow "*) exec sleep 20 ;; esac
     rows=$(held | while IFS=$'\t' read -r name type scope kind note created desc; do
       [ "$note" = true ] && [ "$inbox" = 0 ] && continue
-      text=" ${name,,} ${desc,,} "; n=0
-      for w in "${words[@]}"; do case "$text" in *"$w"*) n=$((n + 1)) ;; esac; done
+      text=$(lower " $name $desc "); n=0
+      for w in "${words[@]}"; do
+        [[ "$text" == *"$w"* ]] && n=$((n + 1))
+      done
       [ "$n" -gt 0 ] && printf '%s\t' "$n" && row "$name" "$type" "$scope" "$kind" "$note" "$created" "$desc"
     done | sort -s -t$'\t' -k1,1nr | head -n "$limit")
     if [ "$json" = 1 ]; then
@@ -61,7 +70,7 @@ case "$1" in
   # store holds the seconds a read takes (a store busy syncing).
   fact)
     if [ -n "$store" ] && [ -f "$store/fact-delay" ]; then sleep "$(cat "$store/fact-delay")"; fi
-    found=$({ held; case "$2" in many-*) many ;; esac; } | awk -F'\t' -v n="$2" '$1 == n' | tail -n 1)
+    found=$({ held; if [[ "$2" == many-* ]]; then many; fi; } | awk -F'\t' -v n="$2" '$1 == n' | tail -n 1)
     [ -z "$found" ] && { echo "fact: not found: $2" >&2; exit 1; }
     IFS=$'\t' read -r name type scope kind note created desc <<< "$found"
     whose="agent note"; [ "$kind" = user ] && whose="your words"
@@ -92,13 +101,13 @@ case "$2" in
     case "$input" in *standin:many*) many | while IFS=$'\t' read -r name type scope kind note created desc; do echo "- $name: $desc"; done ;; esac
     # A note comes with a prompt that holds one of its longer words (seven letters or more).
     if [ -n "$store" ] && [ -d "$store" ]; then
-      low=${input,,}
+      low=$(lower "$input")
       for f in "$store"/*.note; do
         [ -f "$f" ] || continue
         IFS=$'\t' read -r name type scope kind note created desc < "$f"
         for w in $desc; do
           w=${w//[^[:alnum:]]/}
-          if [ "${#w}" -ge 7 ]; then case "$low" in *"${w,,}"*) echo "- $name: $desc"; break ;; esac; fi
+          if [ "${#w}" -ge 7 ] && [[ "$low" == *"$(lower "$w")"* ]]; then echo "- $name: $desc"; break; fi
         done
       done
     fi ;;
