@@ -11,12 +11,12 @@ const tok = (n: number) => (n ? `~${fmtTokens(n)}` : "0");
 function Section({ id, title, tokens, open, children }: { id: string; title: string; tokens: number; open?: boolean; children: React.ReactNode }) {
   return (
     <details open={open} className="group" data-testid="context-part" data-part={id}>
-      <summary className="flex cursor-default list-none items-center gap-1 rounded-md py-0.5 text-caption [&::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-default list-none items-center gap-1 rounded-md py-0.5 text-caption focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
         <ChevronRight className="size-3 shrink-0 text-faint transition-transform group-open:rotate-90" />
         <span className="min-w-0 flex-1 truncate font-medium text-fg max-md:whitespace-normal">{title}</span>
-        <span className="tabular-nums text-fg" data-testid="context-part-tokens">{tok(tokens)}</span>
+        <span className="tabular-nums text-fg group-data-[hide-values]/parts:invisible" data-testid="context-part-tokens">{tok(tokens)}</span>
       </summary>
-      <div className="ml-4 mt-0.5 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 text-caption tabular-nums">{children}</div>
+      <div className="ml-4 mt-0.5 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 text-caption tabular-nums group-data-[hide-values]/parts:invisible">{children}</div>
     </details>
   );
 }
@@ -28,13 +28,14 @@ const Row = ({ label, tokens, id }: { label: string; tokens: number; id: string 
   </div>
 );
 
-export function ContextPartsView({ parts, measured }: { parts: ContextParts; measured: number }) {
+export function ContextPartsView({ parts, measured, status, hideValues }: { parts: ContextParts; measured: number; status: React.ReactNode; hideValues: boolean }) {
   const estimated = Math.max(0, parts.total_tokens - measured);
   const { system, tools, messages } = parts;
   const deferred = tools.groups.filter((g) => g.kind !== "builtin" && !g.carried);
   const live = tools.groups.filter((g) => g.kind === "builtin" || g.carried > 0);
   return (
-    <div className="mt-3 flex flex-col gap-1" data-testid="context-parts">
+    <div className="group/parts mt-3 flex flex-col gap-1" data-testid="context-parts" data-hide-values={hideValues || undefined}>
+      {status && <p className="text-caption font-medium text-muted" data-testid="context-read-status">{status}</p>}
       <Section id="system" title="System prompt" tokens={system.tokens}>
         {system.blocks.map((b) => <Row key={b.key} id={`system:${b.key}`} label={b.label} tokens={b.tokens} />)}
       </Section>
@@ -58,7 +59,7 @@ export function ContextPartsView({ parts, measured }: { parts: ContextParts; mea
       <Section id="messages" title="Messages" tokens={messages.tokens} open>
         {messages.rows.map((r) => <Row key={r.key} id={`message:${r.key}`} label={r.label} tokens={r.tokens} />)}
       </Section>
-      <p className="mt-1 text-caption text-faint" data-testid="context-parts-note">
+      <p className="mt-1 text-caption text-faint group-data-[hide-values]/parts:invisible" data-testid="context-parts-note">
         {parts.measured
           ? estimated
             ? `Estimates per part include ${fmtTokens(measured)} measured tokens and about ${fmtTokens(estimated)} added since the last measurement.`

@@ -17,7 +17,7 @@ test("a slow context inspection catches up once after a burst of tool results", 
   let reads = 0;
   try {
     await page.route(`**${path}/context`, async (route) => {
-      if (++reads !== 1) return route.continue();
+      if (++reads !== 2) return route.continue();
       const response = await route.fetch();
       held.resolve();
       await release.promise;
@@ -25,22 +25,58 @@ test("a slow context inspection catches up once after a burst of tool results", 
     });
     await page.goto(`/s/${session.id}`);
     await (await boxTools(page)).getByTestId("context-meter").click();
-    await held.promise;
+    const parts = page.getByTestId("context-parts");
+    const system = parts.locator('[data-part="system"]');
+    const messages = parts.locator('[data-part="messages"]');
+    await system.locator("summary").click();
+    await messages.locator("summary").click();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(system.locator("summary")).toBeFocused();
+    await expect(system).toHaveAttribute("open", "");
+    await expect(messages).not.toHaveAttribute("open");
     const tools = ["Glob", "Grep", "NotebookEdit"];
     const calls = tools.map((tool) => ({ name: "ToolSearch", input: { query: `select:${tool}` } }));
     expect((await request.post(`${path}/messages`, { data: { text: `script:calls ${JSON.stringify(calls)}` } })).ok()).toBe(true);
+    await held.promise;
     await expect(page.getByTestId("turn-end")).toHaveCount(1, { timeout: 60_000 });
     const { events } = await (await request.get(path)).json();
     const results = events.filter((e: { kind: string }) => e.kind === "tool_result").flatMap((e: any) => e.data.results);
     expect(results.map((r: any) => r.content)).toEqual(tools.map((tool_name) => [{ type: "tool_reference", tool_name }]));
-    expect(reads).toBe(1);
+    expect(reads).toBe(2);
+    await expect(system.locator("summary")).toBeFocused();
+    await expect(system).toHaveAttribute("open", "");
+    await expect(messages).not.toHaveAttribute("open");
+    await expect(parts.getByTestId("context-read-status")).toContainText("previous breakdown");
+    await expect(system.getByTestId("context-part-tokens")).toBeVisible();
+    await shoot(page, "context-refresh-in-progress");
 
     release.resolve();
     const info = await (await request.get(`${path}/context`)).json();
     await expect(page.getByTestId("context-parts")).toBeVisible();
     await expect(page.getByTestId("context-summary")).toHaveAttribute("title", `${info.parts.total_tokens.toLocaleString()} tokens`);
-    expect(reads).toBe(2);
+    expect(reads).toBe(3);
+    await expect(system.locator("summary")).toBeFocused();
+    await expect(system).toHaveAttribute("open", "");
+    await expect(messages).not.toHaveAttribute("open");
+    await expect(system.getByTestId("context-part-tokens")).toBeVisible();
+    await expect(parts.getByTestId("context-read-status")).toHaveCount(0);
     await shoot(page, "context-live-turn");
+
+    // A cleared conversation has no use for the former branch's figures.
+    // Keep the disclosure keyboard-accessible even if its new breakdown fails.
+    await page.route(`**${path}/context`, (route) => route.fulfill({ status: 503, json: { error: "Temporarily unavailable" } }), { times: 1 });
+    expect((await request.post(`${path}/clear`)).ok()).toBe(true);
+    const retry = parts.getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible();
+    await expect(system.locator("summary")).toBeFocused();
+    await expect(system.getByTestId("context-part-tokens")).toBeHidden();
+    await retry.click();
+    await expect(retry).toHaveCount(0);
+    await expect(page.getByTestId("context-popup").getByRole("heading", { name: "Context" })).toBeFocused();
+    await expect(system.getByTestId("context-part-tokens")).toBeVisible();
+    await expect(system).toHaveAttribute("open", "");
+    await expect(messages).not.toHaveAttribute("open");
   } finally {
     release.resolve();
     await request.delete(path);

@@ -10,7 +10,7 @@ import { withoutImages } from "../../../src/engine/images.ts";
 import type { ModelInfo } from "../../../src/providers/types.ts";
 import { toBlock, type Attachment } from "../lib/images.ts";
 import { decision, decisionBlocks, nextBlocked } from "../../../src/engine/queue-first.ts";
-import type { QueueItem, UserBlock } from "../../../src/core/types.ts";
+import type { QueueItem, StoredEvent, UserBlock } from "../../../src/core/types.ts";
 import { bodyOf } from "../../../src/mcp/channel-text.ts";
 import { isLive, useAuto } from "../lib/automation.ts";
 import { heldWords } from "../../../src/core/state-words.ts";
@@ -275,6 +275,19 @@ function DraftEstimate({ draft, modelId, model, info }: { draft: ComposerDraft; 
   );
 }
 
+// A previous breakdown is readable during a refresh only if it covers an earlier
+// point on this branch and no clear or compaction replaced its contents.
+function continuesContext(line: readonly StoredEvent[], previous: string | null, head: string | null) {
+  if (previous === head) return true;
+  if (line.at(-1)?.id !== head) return false;
+  for (let i = line.length - 1; i >= 0; i--) {
+    const event = line[i]!;
+    if (event.id === previous) return true;
+    if (event.kind === "compaction") return false;
+  }
+  return previous === null && line[0]?.parent === null;
+}
+
 // Tokens the next request carries against the model's listed window.
 // `above`: shown only once the context is that full (a phone's resting box keeps it out of the way until it matters).
 export const ContextMeter = memo(function ContextMeter({ sessionId, above, readDraft }: { sessionId: string; above?: number; readDraft?: () => ComposerDraft }) {
@@ -283,9 +296,13 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
   const models = useStore((s) => s.models);
   // MCP switches and the compaction threshold can change without a new conversation event.
   const settings = session?.settings;
-  const inspectionKey = useMemo(() => JSON.stringify([sessionId, session?.head, session?.model, settings?.mcp_off ?? [], settings?.compact_at, settings?.compact_share]),
-    [sessionId, session?.head, session?.model, settings?.mcp_off, settings?.compact_at, settings?.compact_share]);
-  const [inspection, setInspection] = useState<{ key: string; info: ContextInfo; build: BuildState | null } | null>(null);
+  const contextSettings = useMemo(() => JSON.stringify([settings?.mcp_off ?? [], settings?.compact_at, settings?.compact_share]),
+    [settings?.mcp_off, settings?.compact_at, settings?.compact_share]);
+  const inspectionKey = useMemo(() => ({ sessionId, head: session?.head ?? null, model: session?.model, settings: contextSettings }),
+    [sessionId, session?.head, session?.model, contextSettings]);
+  const [inspection, setInspection] = useState<{ key: typeof inspectionKey; info: ContextInfo; build: BuildState | null } | null>(null);
+  const [failedRead, setFailedRead] = useState<typeof inspectionKey | null>(null);
+  const popupTitle = useRef<HTMLHeadingElement>(null);
   const current = inspection?.key === inspectionKey ? inspection : null;
   const info = current?.info;
   const build = current?.build;
@@ -327,6 +344,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
     let active = true;
     const read = async () => {
       reads.busy = true;
+      setFailedRead(null);
       try {
         // A daemon from before sessions were pinned to a build has no such route: the popup shows the rest.
         const [info, build] = await Promise.all([actions.context(sessionId), actions.buildState(sessionId).catch(() => null)]);
@@ -336,6 +354,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
         }
       } catch (error) {
         reportError(error);
+        if (active) setFailedRead(inspectionKey);
       } finally {
         reads.busy = false;
         const next = reads.next;
@@ -348,6 +367,14 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
     return () => { active = false; reads.next = null; };
   }, [reads, open, sessionId, inspectionKey, refresh]);
   if (!session) return null;
+  const breakdown = inspection?.key.sessionId === sessionId && inspection.key.model === session.model ? inspection : null;
+  const showPrevious = !!(open && !current && breakdown && breakdown.key.settings === contextSettings && continuesContext(line ?? [], breakdown.key.head, session.head));
+  const readStatus = failedRead === inspectionKey
+    ? <>{showPrevious ? "Refresh failed. Showing the previous breakdown." : "Couldn't refresh the breakdown."} <button type="button" className="text-accent underline" onClick={() => {
+      popupTitle.current?.focus({ preventScroll: true });
+      setRefresh((n) => n + 1);
+    }}>Retry</button></>
+    : !info && (showPrevious ? "Showing the previous breakdown while updating…" : "Loading context breakdown…");
   // No model row (the listing lacks it): counts and actions stay, without a share.
   const share = window_ ? Math.min(1, used / window_) : 0;
   // (An agent's window share may be a trial's or the owner's default for agents: the daemon says where it compacts once it was asked.)
@@ -393,6 +420,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
   return (
     <Popover.Root onOpenChange={(next) => {
       setOpen(next);
+      if (next && !current) setInspection(null);
       setPreview(next ? readDraft?.() ?? null : null);
     }}>
       <Popover.Trigger
@@ -408,7 +436,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
       <Popover.Portal>
         <Popover.Positioner side="top" align="end" sideOffset={8} className="z-50">
           <Popover.Popup className={cn(popupClass, "w-[min(22rem,calc(100vw-1.5rem))] overflow-y-auto p-3.5 max-h-[calc(100dvh-1.5rem)]")} data-testid="context-popup">
-            <Popover.Title className="text-ui font-semibold">Context</Popover.Title>
+            <Popover.Title ref={popupTitle} tabIndex={-1} className="text-ui font-semibold">Context</Popover.Title>
             <p className="mt-0.5 text-caption text-muted tabular-nums" data-testid="context-summary" title={`${estimatedRequest ? "About " : ""}${requestSize.toLocaleString()} tokens`}>
               {info?.parts || count?.measured ? "Next request" : "Conversation"} · {estimatedRequest ? "~" : ""}{fmtTokens(requestSize)}{window_ && !model?.context_assumed ? ` of ${fmtTokens(window_)}` : ""} tokens
             </p>
@@ -421,7 +449,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
             {preview && info && (preview.text.trim() || preview.images.length > 0) && (
               <DraftEstimate draft={preview} modelId={session.model} model={model} info={info} />
             )}
-            {info?.parts && <ContextPartsView parts={info.parts} measured={info.measured_tokens} />}
+            {breakdown?.info.parts && <ContextPartsView parts={breakdown.info.parts} measured={breakdown.info.measured_tokens} status={readStatus} hideValues={!current && !showPrevious} />}
             {!!info?.native_pdfs && <p className="mt-1 text-caption text-muted">Only provider-reported totals include PDF contents.</p>}
             {info && !info.parts && (
               <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-caption tabular-nums">
@@ -445,7 +473,7 @@ export const ContextMeter = memo(function ContextMeter({ sessionId, above, readD
                 <span data-testid="cache-read">{fmtTokens(info.last_usage.cache_read)}</span>
               </div>
             )}
-            {!info?.parts && <p className="mt-3 text-caption text-faint">System prompt and tools are counted in the measured total; they stay cached.</p>}
+            {!breakdown?.info.parts && <p className="mt-3 text-caption text-faint">{readStatus || "System prompt and tools are counted in the measured total; they stay cached."}</p>}
             {build && <BuildPin build={build} used={used} busy={busy === "build"} disabled={!!busy} onAdopt={() => run("build")} />}
             <div className="mt-3 border-t border-line pt-3">
               <input
