@@ -99,7 +99,7 @@ export function CodeCall({ use, result, live, sessionId, cwd, event, peek }: Pro
   const must = rows.filter((c) => {
     if (c.structured_error) unavailable++;
     else if (detailed(c)) {
-      switch (callState(ended(c))) {
+      switch (callState(ended(c), c.tool)) {
         case "error": failed++; break;
         case "denied": denied++; break;
         case "refused": refused++; break;

@@ -9,7 +9,7 @@ import type { InstructionEdit } from "../../../src/engine/instruction-marks.ts";
 import { commandOf } from "../../../src/core/command.ts";
 import { diffLines, splitLines } from "../../../src/tools/diff.ts";
 import { HOOK_BLOCKED, RESTART_CUT, notRun, stopKind, stoppedRunning, turnedAway } from "../../../src/core/stops.ts";
-import { isTerminalPoll, patchFiles, resultText, shellStatus, toolKind, type ToolKind, splitDiagnostics, splitMemory, splitNested } from "./tools.ts";
+import { isGptShell, isTerminalPoll, patchFiles, resultText, shellBody, shellStatus, toolKind, type ToolKind, splitDiagnostics, splitMemory, splitNested } from "./tools.ts";
 import { NEEDS, STATE_WORD, countWord } from "../../../src/core/state-words.ts";
 import { agentTitle } from "../../../src/automation/agent-title.ts";
 import { errorLine } from "./error-line.ts";
@@ -161,8 +161,13 @@ export const sameStep = (a: Step, b: Step) =>
 // restart. Only the first of these is a failure. Without a result it still runs.
 // `unrun`: the turn did not run it for a reason of its own (its reply was cut at the output limit inside it).
 export type CallState = "running" | "ok" | "error" | "denied" | "refused" | "stopped" | "cut" | "unrun";
-export const callState = (result?: ToolResultBlock): CallState =>
-  !result ? "running" : result.is_error ? (stopKind(result.content) ?? turnedAway(resultText(result)) ?? (notRun(result.content) ? "unrun" : "error")) : "ok";
+export function callState(result?: ToolResultBlock, name?: string): CallState {
+  if (!result) return "running";
+  if (result.is_error) return stopKind(result.content) ?? turnedAway(resultText(result)) ?? (notRun(result.content) ? "unrun" : "error");
+  // GPT returns a successful tool result even when the process exits unsuccessfully.
+  if (name && isGptShell(name) && shellStatus(name, resultText(result)).exit) return "error";
+  return "ok";
+}
 
 // How a call looks, with what the page knows beyond the record: a call with no
 // result runs only while its session works; it waits when its approval card is
@@ -185,8 +190,8 @@ export function agentStands(calls: readonly { id: string; result?: ToolResultBlo
     return [c.id, look === "running" || look === "waiting" || look === "ok" ? "started" : "unstarted"] as const;
   }));
 }
-export const lookOf = (c: { id: string; result?: ToolResultBlock }, live: Live): Look =>
-  c.result ? (live.refused?.has(c.id) ? "refused" : callState(c.result)) : live.waiting?.has(c.id) ? "waiting" : live.working ? "running" : "unfinished";
+export const lookOf = (c: { id: string; use?: ToolUseBlock; result?: ToolResultBlock }, live: Live): Look =>
+  c.result ? (live.refused?.has(c.id) ? "refused" : callState(c.result, c.use?.name)) : live.waiting?.has(c.id) ? "waiting" : live.working ? "running" : "unfinished";
 // A call to a tool the session does not have: it did not run.
 export const noSuchTool = (result?: ToolResultBlock): boolean => !!result?.is_error && (result.missing_tool ?? /^No tool named /.test(resultText(result)));
 // Whether the call was carried out, in whole or in part: it ran, runs, or was ended while it ran.
@@ -293,11 +298,12 @@ const LINE_MAX = 200;
 export const shortPaths = (line: string, cwd?: string) => (cwd ? line.replaceAll(`${cwd}/`, "") : line).replace(/\/home\/[^/\s]+\//g, "~/");
 // `cwd`: the session's folder. Paths are shortened before the line is cut: a long folder (a deep checkout,
 // a test machine's scratch folder) would otherwise cut the name of the file the line is about.
-export function failureLine(result?: ToolResultBlock, cwd?: string): string {
+export function failureLine(result?: ToolResultBlock, cwd?: string, name?: string): string {
   // The tool's own output: not what a hook or the harness put into the result for the model (memory,
   // instructions that were loaded, what a language server found).
   const own = splitNested(splitDiagnostics(splitMemory(resultText(result)).text).text).text.replace(/<memory [^>]*>[\s\S]*?(<\/memory>|$)/g, "");
-  const lines = own.replace(/\u001b\[[0-9;]*m/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const output = name && isGptShell(name) ? shellBody(name, own) : own;
+  const lines = output.replace(/\u001b\[[0-9;]*m/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
   const body = lines.filter((l) => !/^(Exit code|Exit Code:|Process exited with code) ?-?\d+$/.test(l));
   const line = shortPaths(body[errorLine(body)] ?? body[0] ?? lines[0] ?? "", cwd);
   if (line.length <= LINE_MAX) return line;
@@ -391,7 +397,7 @@ export function summarize(step: Step, live: Live = { working: true }): StepSumma
     if (commands.length > 1) s.counts = plural(commands.length, "command", "commands");
     // A command of several lines is named by its first, with how many follow.
     name(named.filter((c) => toolKind(c.use.name) === "shell").map((c) => { const more = moreLines(c.use); return more ? `${targetOf(c.use)} (+${more} ${more === 1 ? "line" : "lines"})` : targetOf(c.use); }));
-    if (commands.length === 1 && work.length === 1 && looks.error) s.exit = shellStatus(resultText(commands[0]!.result)).exit;
+    if (work.length === 1 && looks.error && (kinds[0] === "shell" || kinds[0] === "stdin")) s.exit = shellStatus(work[0]!.use.name, resultText(work[0]!.result)).exit;
   } else if (step.family === "agents") {
     // Named by their tasks' titles: what each was started for. Only the ones that started are counted
     // and named: the ones that wait for a slot and the ones refused are said beside it, each on a line.

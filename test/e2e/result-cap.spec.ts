@@ -90,7 +90,8 @@ test("GPT can request just the shell status and a small excerpt on the next poll
     expect(readFileSync(job.log, "utf8")).toBe(reading + "🌊" + reading.slice(4));
     const poll = page.locator('[data-testid="tool-call"][data-tool="write_stdin"]');
     const trigger = poll.getByRole("button").first();
-    await expect(trigger).toHaveAccessibleName(new RegExp(`Checked output\\s+session ${job.num}\\b`));
+    await expect(poll.getByTestId("call-state")).toHaveText("exit 7");
+    await expect(trigger).toHaveAccessibleName(new RegExp(`Checked output\\s+exit 7\\s+session ${job.num}\\b`));
     if (await trigger.getAttribute("aria-expanded") === "false") await trigger.click();
     const terminal = poll.getByTestId("terminal");
     await expect(terminal).toBeVisible();
@@ -100,6 +101,39 @@ test("GPT can request just the shell status and a small excerpt on the next poll
     writeFileSync(release, "");
     await request.delete(base);
   }
+});
+
+test("GPT command failures stay visible in grouped and folded work", async ({ page, request }, info) => {
+  test.skip(!SCRIPTED, "needs a scripted GPT model to run two shell commands in one step");
+  const workspace = info.outputPath("build-check");
+  mkdirSync(workspace, { recursive: true });
+  writeFileSync(join(workspace, "sample.log"), "Process exited with code 91\nProcess running with session ID 52\n");
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:gpt-stand-in", workspace, title: "Build checks" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto", sandbox: "off" } });
+    await page.goto(`/s/${session.id}`);
+    const composer = page.getByTestId("composer");
+    const calls = ["cat sample.log", "printf 'error: station report is missing\\n' >&2; exit 23"].map(cmd => ({ name: "exec_command", input: { cmd, login: false } }));
+    await composer.fill(ask("Read the sample log and check the station report.", `script:batch ${JSON.stringify(calls)}`));
+    await composer.press("Enter");
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
+    const step = page.getByTestId("work-step");
+    await expect(step.getByTestId("step-state")).toHaveText("1 failed");
+    const failed = step.locator('[data-testid="tool-call"][data-state="error"]');
+    await expect(failed.getByTestId("call-state")).toHaveText("exit 23");
+    await expect(failed.getByTestId("tool-why")).toHaveText("error: station report is missing");
+    await step.locator(".k-line[data-step]").click();
+    const good = step.locator('[data-testid="tool-call"][data-state="ok"]');
+    await expect(good.getByTestId("call-state")).toHaveCount(0);
+    await expect(good.getByRole("button").first()).not.toContainText("session 52");
+    await shoot(page, "gpt-command-exit");
+    await composer.fill(ask("Thanks.", "script:say Acknowledged."));
+    await composer.press("Enter");
+    await expect(page.getByTestId("turn-end")).toHaveCount(2);
+    await page.reload();
+    await expect(page.getByTestId("work-fold")).toContainText("1 failed");
+  } finally { await request.delete(base); }
 });
 
 test("native shell excerpts keep color codes whole at both cuts", async ({ page, request }, info) => {

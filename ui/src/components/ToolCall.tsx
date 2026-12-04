@@ -219,15 +219,15 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
   // How it stands: a call the owner's stop or a restart ended did not fail, and neither did one that was
   // turned away before it ran, by the owner on its card or by the policy, the reviewer or the judge.
   const ended = result?.is_error ? stopKind(result.content) : undefined;
-  const said = callState(result);
+  const said = callState(result, use.name);
   const state = live ? "live" : !result ? (waiting ? "waiting" : backgroundRunning || working || !sessionId ? "running" : "unfinished")
-    : refused ? "refused" : said === "error" && marks.some((m) => m.kind === "denied") ? "denied" : said;
+    : refused ? "refused" : result.is_error && said === "error" && marks.some((m) => m.kind === "denied") ? "denied" : said;
   // Whether it was carried out, in whole or in part: its verb says it ran only then.
   const ran = state === "live" || ranOf(state, result, familyOf(use.name) === "change");
   // A call that only looks around and failed (a file that is not there) is a note, not an alarm.
   const soft = LOOKS.has(kind);
   const isShell = kind === "shell" || kind === "stdin";
-  const shell = isShell ? shellStatus(out) : {};
+  const shell = isShell ? shellStatus(use.name, out) : {};
   const poll = isTerminalPoll(use.name, input);
   const showSession = shell.session && (!poll || shell.session !== String(input.session_id));
   const plan = kind === "plan" ? planItems(use.name, input) : null;
@@ -248,7 +248,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
   const rejected = plan && result?.is_error && !ended ? resultText(result) : undefined;
   // Why it failed, in a line of its own output, while the call is closed. A call that was turned away says
   // who turned it away and why: the words written for the model are not the reason.
-  const why = state === "error" && !open && !rejected ? failureLine(result, cwd) : "";
+  const why = state === "error" && !open && !rejected ? failureLine(result, cwd, use.name) : "";
   const ownReason = state === "denied" ? denialReason(resultText(result)) : "";
   const turned = state === "refused" && !refused ? refusalOf(result) : null;
   // A plan update says where the plan stands: the step in progress, and how many are done.

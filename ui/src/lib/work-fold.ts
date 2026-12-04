@@ -19,7 +19,7 @@ const SAID: Record<Family, string> = {
 // Every call of the run has its result, and none failed.
 export function settled(steps: Step[]): boolean {
   const calls = steps.flatMap(callsOf);
-  return calls.length > 0 && calls.every((c) => c.t === "call" && !!c.result && !c.result.is_error);
+  return calls.length > 0 && calls.every((c) => callState(c.result, c.use.name) === "ok");
 }
 
 // Every call of the run has its result: nothing in it runs or waits on the owner.
@@ -29,7 +29,7 @@ export function over(steps: Step[]): boolean {
 }
 
 // The calls of the run that ran and failed (not the ones the owner denied or stopped).
-export const failedIn = (steps: Step[]): number => steps.flatMap(callsOf).filter((c) => c.t === "call" && callState(c.result) === "error").length;
+export const failedIn = (steps: Step[]): number => steps.flatMap(callsOf).filter((c) => callState(c.result, c.use.name) === "error").length;
 
 // Whether the run is one line: finished and clean in Focus; over, in a turn the owner moved past, anywhere.
 export const folds = (steps: Step[], calm: boolean, passed: boolean): boolean => (calm && settled(steps)) || (passed && over(steps));
