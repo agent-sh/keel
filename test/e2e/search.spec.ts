@@ -12,7 +12,7 @@ test("search conversations", async ({ page, request }) => {
   await expect.poll(async () => (await (await request.get(`/api/sessions/${session.id}`)).json()).session.phase, { timeout: 60_000 }).toBe("idle");
 
   await page.goto("/");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill(word.slice(0, -2));
   const hit = page.getByRole("option").filter({ hasText: word });
   await expect(hit.first()).toBeVisible();
@@ -23,21 +23,20 @@ test("search conversations", async ({ page, request }) => {
   await expect(page.locator(".flash")).toBeVisible();
   await shoot(page, "search-02-opened");
   // Opened from the keyboard, the message is where the keyboard is too.
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill(word);
   await expect(page.getByRole("option").filter({ has: page.locator("mark") })).toHaveCount(1);
   await page.keyboard.press("ArrowDown"); // from the session row to the hit
   await page.keyboard.press("Enter");
   await expect(page.locator(".flash")).toBeVisible();
-  const focused = await page.evaluate(() => document.activeElement?.getAttribute("data-event-id"));
   const hitEvent = (await (await request.get(`/api/search?q=${word}`)).json()).hits.find((h: any) => h.event_id).event_id;
-  expect(focused).toBe(hitEvent);
+  await expect(page.locator(`#e-${hitEvent}`)).toBeFocused();
 
   const errorsAfter = (await (await request.get("/api/errors")).json()).errors.length;
   expect(errorsAfter).toBe(errorsBefore);
 
   // A failed search says so and offers Retry; it is not "Nothing matches".
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   const input = page.getByTestId("palette-input");
   await page.route(/\/api\/search\?/, (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "the index is rebuilding" }) }));
   await input.fill(word);
@@ -97,7 +96,7 @@ test("search commands, outputs, files and archived titles", async ({ page, reque
   await request.patch(`/api/sessions/${twin.id}`, { data: { title: `École ${tag}` } });
 
   await page.goto("/");
-  const find = async (q: string) => { await page.keyboard.press("Control+k"); await page.getByTestId("palette-input").fill(q); };
+  const find = async (q: string) => { await page.keyboard.press("ControlOrMeta+k"); await page.getByTestId("palette-input").fill(q); };
   // The output of the command: its tool card opens.
   await find(`shout-${tag}`);
   const out = page.getByRole("option").filter({ hasText: "Tool output" });
@@ -173,7 +172,7 @@ test("search: limits alone list what they allow", async ({ page, request }) => {
   expect(day.map((h) => h.ts)).toEqual([...day.map((h) => h.ts)].sort((a, b) => b - a));
 
   await page.goto("/");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByTestId("palette-input").fill("state:declined");
   await expect(page.getByTestId("palette").getByRole("option").filter({ hasText: `Declined ${tag}` })).not.toHaveCount(0);
   await expect(page.getByTestId("palette")).not.toContainText("Nothing matches");
@@ -210,7 +209,7 @@ test("search: other forms of the words, partial matches and date words", async (
     await page.setViewportSize(size);
     const narrow = size.width < 600 ? "-phone" : "";
     await page.goto("/");
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     await input.fill(`compressed exports zebra ${tag}`);
     const hit = page.getByTestId("palette").getByRole("option").filter({ hasText: "Plan the compression export" });
     await expect(hit.first()).toContainText('missing "zebra"');
@@ -262,6 +261,8 @@ test("previous and next prompt walk the conversation by keyboard", async ({ page
     const writes: string[] = [];
     // What would change the conversation: a message, or a move to another branch.
     page.on("request", (r) => { if (r.method() !== "GET" && /\/api\/sessions\/[^/]+\/(messages|head)$/.test(r.url())) writes.push(`${r.method()} ${r.url()}`); });
+    // Exercise the non-Mac binding here. The separate Mac page below checks Option in a text field.
+    await page.addInitScript(() => Object.defineProperty(navigator, "platform", { get: () => "Linux x86_64" }));
     await page.goto(`/s/${id}`);
     const box = page.getByTestId("composer");
     await box.fill("A draft that stays where it is.");
@@ -371,9 +372,11 @@ test("previous and next prompt walk the conversation by keyboard", async ({ page
     await mac.waitForTimeout(300);
     await expect(macBox).toBeFocused();
     await expect(mac.getByTestId("prompt-place")).toHaveCount(0);
-    await mac.getByTestId("assistant-text").last().click();
+    // Start on a known prompt. The new tab can restore a reading position anywhere in the transcript.
+    const newest = mac.getByTestId("user-message").filter({ hasText: "script:long-tool" });
+    await newest.getByTestId("copy-message").focus();
     await mac.keyboard.press("Alt+ArrowUp");
-    await expect(mac.getByTestId("user-message").last()).toBeFocused();
+    await expect(mac.locator(`#e-${prompts.at(-1)}`)).toBeFocused();
     await mac.close();
     expect(await errors()).toBe(errorsBefore);
   } finally { await request.delete(`/api/sessions/${id}`); }
