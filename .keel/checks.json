@@ -57,8 +57,13 @@
         "node_modules/.bin"
       ]
     },
-    "remote-scripts": {
-      "run": "scripts/remote-verify.sh --only scripts"
+    "scripts": {
+      "run": "bun test ./scripts",
+      "inputs": [
+        "node_modules",
+        "node_modules/../bun.lock",
+        "node_modules/.bin"
+      ]
     }
   },
   "wait": [
@@ -79,7 +84,7 @@
       "typecheck",
       "unit --timeout 60000 ./src/conventions.test.ts ./src/ui-conventions.test.ts",
       "touched",
-      "remote-scripts"
+      "scripts"
     ],
     "push": "origin",
     "after": "bash .keel/land-install.sh"
