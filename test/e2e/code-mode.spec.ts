@@ -448,12 +448,18 @@ test("a GPT program reads successful shell output on demand and shows a failed c
       'const check = await tools.exec_command({cmd: "sh verify.sh", login: false, yield_time_ms: 30000, max_output_tokens: 10000});',
       'return sample.includes("station ready") && check.includes("Process exited with code 23") ? "Report needs attention." : "Report ready.";',
     ].join("\n");
-    const collect = (frames: string[]) => page.once("websocket", ws => {
-      ws.on("framereceived", ({ payload }) => {
-        const frame = JSON.parse(String(payload));
-        if (frame.name === "code_call" && frame.session_id === session.id && typeof frame.data.process_exit === "number") frames.push(String(payload));
-      });
-    });
+    // The next socket to the daemon (a dev daemon's page opens its reload socket too, often first).
+    const collect = (frames: string[]) => {
+      const take = (ws: import("playwright-core").WebSocket) => {
+        if (new URL(ws.url()).pathname !== "/ws") return;
+        page.off("websocket", take);
+        ws.on("framereceived", ({ payload }) => {
+          const frame = JSON.parse(String(payload));
+          if (frame.name === "code_call" && frame.session_id === session.id && typeof frame.data.process_exit === "number") frames.push(String(payload));
+        });
+      };
+      page.on("websocket", take);
+    };
     const frames: string[] = [];
     const legacy: string[] = [];
     collect(frames);
@@ -943,6 +949,7 @@ test("a caught missing field stays visible alongside the successful server respo
   const base = `/api/sessions/${session.id}`;
   const live: any[] = [];
   page.on("websocket", socket => socket.on("framereceived", ({ payload }) => {
+    if (!String(payload).startsWith("{")) return; // a dev daemon's page also has a reload socket
     const frame = JSON.parse(String(payload));
     if (frame.t === "feature" && frame.name === "code_call" && frame.session_id === session.id && frame.data.result) live.push(frame.data);
   }));
@@ -1735,6 +1742,7 @@ test("opening a saved program lists its files and fetches only the read the owne
       });
       const live: any[] = [];
       page.on("websocket", socket => socket.on("framereceived", ({ payload }) => {
+        if (!String(payload).startsWith("{")) return; // a dev daemon's page also has a reload socket
         const f = JSON.parse(String(payload));
         if (f.t === "feature" && f.name === "code_call" && f.session_id === session.id && f.data.result) live.push(f.data);
       }));
