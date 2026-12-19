@@ -19,7 +19,7 @@ test("callsigns are given again, the same object, for the same sessions", async 
 });
 
 test("a session's branch grows with its events and is the same list while its head stands", async () => {
-  const { branchLine } = await import("./rows.ts");
+  const { branchLine } = await import("./branch.ts");
   const ev = (id: string, parent: string | null, seq: number) => ({ id, parent, seq, kind: "note", session_id: "s", ts: seq, data: {} }) as unknown as StoredEvent;
   let all = [ev("a", null, 1), ev("b", "a", 2), ev("x", "a", 3)];
   const first = branchLine("s", all, "b");

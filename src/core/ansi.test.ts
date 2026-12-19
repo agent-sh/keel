@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { parseAnsi, stripAnsiText, stripSgr } from "./ansi.ts";
+import { parseAnsi, stripAnsiText } from "./ansi.ts";
+import { stripSgr } from "./sgr.ts";
 
 test("colors, weight and reset become runs", () => {
   expect(parseAnsi("a\x1b[1;31mred\x1b[0m b")).toEqual([

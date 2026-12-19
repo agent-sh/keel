@@ -16,7 +16,7 @@
 // result text; not on Bedrock) and Cloudflare's Code Mode (tools as a typed
 // API, results by console.log).
 import type { ToolResultBlock } from "../core/types.ts";
-import { stripSgr } from "../core/ansi.ts";
+import { stripSgr } from "../core/sgr.ts";
 import { logDir, shq } from "./shell.ts";
 import { codeJob, endCodeJob, sessionScope, sessionVars, toolEnv, UNREAD_CAP, type Job } from "./jobs.ts";
 import { incompleteUTF8 } from "../core/text.ts";

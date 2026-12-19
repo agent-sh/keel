@@ -1,4 +1,4 @@
-import { hasSgr, stripSgr } from "../core/ansi.ts";
+import { hasSgr, stripSgr } from "../core/sgr.ts";
 import { derived } from "../core/message-facts.ts";
 import { toolKind } from "../core/tool-line.ts";
 import type { ToolResultBlock } from "../core/types.ts";

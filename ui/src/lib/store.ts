@@ -9,7 +9,7 @@ import { apiPath, localize, splitId } from "./fleet-ids.ts";
 import { seedComposer } from "./ui.ts";
 import { servedUi } from "./hotui.ts";
 import { dropOrphans, dropSendDrafts } from "./send-drafts.ts";
-import { setRatio } from "../../../src/engine/compact.ts";
+import { setRatio } from "../../../src/engine/token-ratio.ts";
 import { answerMakesTry, askGap, askLife, ASKS, BEAT_MS, GRACE_MS, HIDDEN_RESYNC_MS, look, PING, rttOf, SLEPT_MS, SLOW_BEAT_MS, socketBound, step, tripped, type Beat, type Trips } from "./heartbeat.ts";
 import { Scope } from "./scope.ts";
 import { dropPlace } from "./place.ts";

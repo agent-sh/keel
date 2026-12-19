@@ -4,7 +4,7 @@ import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { ArrowUp, ArrowUpCircle, ArrowUpToLine, Check, ChevronDown, CircleAlert, CornerDownRight, Gauge, GitBranch, Image as ImageIcon, Layers, ListPlus, Pencil, Play, RotateCcw, Send, Undo2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, memo } from "react";
-import { branchLine } from "../lib/rows.ts";
+import { branchLine } from "../lib/branch.ts";
 import { COMPACT_SHARE, contextTokens, messagesBytes, bytesPerToken, setRatio } from "../../../src/engine/compact.ts";
 import { withoutImages } from "../../../src/engine/images.ts";
 import type { ModelInfo } from "../../../src/providers/types.ts";

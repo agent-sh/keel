@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { hasSgr, stripSgr } from "../../../src/core/ansi.ts";
+import { hasSgr, stripSgr } from "../../../src/core/sgr.ts";
 import { outputLineTop } from "../lib/error-scroll.ts";
 import { Ansi } from "./Ansi.tsx";
 import { Copyable } from "./CopyButton.tsx";

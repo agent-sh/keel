@@ -1,6 +1,7 @@
 // The page's Find: the places a conversation holds a text, in its order, and the key that opens it.
 import { expect, test } from "bun:test";
-import { count, findKey, fold, placeAgain, placeAt, placesOf, rangesOf, selectedRange, tally, unitsOf } from "./find.ts";
+import { count, fold, placeAgain, placeAt, placesOf, rangesOf, selectedRange, tally, unitsOf } from "./find.ts";
+import { findKey } from "./find-key.ts";
 
 const expand = (list: ReturnType<typeof placesOf>) => Array.from({ length: list.total }, (_, i) => placeAt(list, i)!);
 

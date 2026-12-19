@@ -3,7 +3,8 @@
 import { expect, test } from "bun:test";
 import { lineage } from "../../../src/core/tree.ts";
 import type { StoredEvent } from "../../../src/core/types.ts";
-import { BLOCK_BITS, buildRows, nextLineage, nextSiblings, type Built, type LineageOf, type Row, type SiblingsOf } from "./rows.ts";
+import { nextLineage, type LineageOf } from "./branch.ts";
+import { BLOCK_BITS, buildRows, nextSiblings, type Built, type Row, type SiblingsOf } from "./rows.ts";
 
 let seq = 0;
 const all: StoredEvent[] = [];

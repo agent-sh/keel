@@ -12,7 +12,8 @@
 import { ChevronDown, ChevronUp, LoaderCircle, Search, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import type { StoredEvent } from "../../../src/core/types.ts";
-import { findKey, fold, placeAgain, placeAt, placesOf, rangesOf, selectedRange, tally, unitsOf, type Outside, type Place } from "../lib/find.ts";
+import { fold, placeAgain, placeAt, placesOf, rangesOf, selectedRange, tally, unitsOf, type Outside, type Place } from "../lib/find.ts";
+import { findKey } from "../lib/find-key.ts";
 import { paneHasFindKeys } from "../lib/find-ask.ts";
 import { composing, isMac } from "../lib/keys.ts";
 import { api, reportError } from "../lib/store.ts";

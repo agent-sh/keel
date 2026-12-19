@@ -5,7 +5,7 @@
 // anywhere but a text field: in the message box it is the conversation's too, and any other field
 // (a terminal's, a panel's, a menu's) keeps its own.
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { findKey } from "./find.ts";
+import { findKey } from "./find-key.ts";
 import { isMac } from "./keys.ts";
 import { setUI, useUI } from "./ui.ts";
 import { focusBox } from "./utils.ts";

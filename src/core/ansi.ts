@@ -3,6 +3,8 @@
 // their last frame. The 16 named colors map to the theme's tokens; 256-color
 // and true-color codes keep the color the program asked for.
 
+import { SGR } from "./sgr.ts";
+
 export type Seg = { text: string; fg?: string; bg?: string; bold?: boolean; dim?: boolean; italic?: boolean; underline?: boolean };
 
 // Black, red, green, yellow, blue, magenta, cyan, white; bright ones share them.
@@ -105,11 +107,6 @@ function lastFrames(s: string): string {
     return i < 0 ? t : t.slice(i + 1);
   }).join("\n");
 }
-
-// Program reports can contain literal control data. Interpret only color and style there.
-const SGR = /\x1b\[([0-9;:]*)(m)/g;
-export const hasSgr = (text: string) => text.search(SGR) >= 0;
-export const stripSgr = (text: string) => text.replace(SGR, "");
 
 function terminalText(input: string): string {
   return lastFrames(input)

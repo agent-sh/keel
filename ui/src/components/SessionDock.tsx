@@ -11,7 +11,7 @@ import { readyToLand, toLand } from "../../../src/board/rules.ts";
 import { rootOf } from "../lib/agent-tree.ts";
 import { useBoard, useTreeMark } from "../lib/board.ts";
 import { useChanged, type Changed } from "../lib/session-changes.ts";
-import { branchLine } from "../lib/rows.ts";
+import { branchLine } from "../lib/branch.ts";
 import { actions, api, liveNow, onFeature, readAtOpen, reportError, reportUnlessGone, useStore, whileLinked, type JobView } from "../lib/store.ts";
 import { every } from "../lib/clock.ts";
 import { splitId } from "../lib/fleet-ids.ts";

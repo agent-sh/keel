@@ -1,7 +1,7 @@
 import { announce } from "../lib/announce.ts";
 import { COPY_FAILED, copyText } from "../lib/copy.ts";
 import { Marked, type Token } from "marked";
-import { stripSgr } from "../../../src/core/ansi.ts";
+import { stripSgr } from "../../../src/core/sgr.ts";
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { mathExtensions, mathHtml } from "../lib/mdmath.ts";
 import { finishedLength, mend } from "../lib/mdstream.ts";

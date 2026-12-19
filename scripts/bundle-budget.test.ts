@@ -27,8 +27,15 @@ const NOT_AT_START = [
   "ui/src/lib/talk-run.ts",
   // The home row needs a text check, not the daemon's command analysis.
   "src/safety/risk-words.ts",
+  // The transcript's rows and calls, the find bar's matching and the terminal colors come with their views:
+  // what the start takes of each is in a module of its own (branch.ts, find-key.ts, sgr.ts).
+  "ui/src/lib/rows.ts",
+  "ui/src/lib/work.ts",
+  "ui/src/lib/find.ts",
+  "src/core/ansi.ts",
 ];
-const NOT_IN_ENTRY = ["ui/src/components/Sidebar.tsx", "ui/src/components/SidePanel.tsx"];
+// The store sets a model's bytes per token (token-ratio.ts); the context estimate comes with the context ring.
+const NOT_IN_ENTRY = ["ui/src/components/Sidebar.tsx", "ui/src/components/SidePanel.tsx", "src/engine/compact.ts"];
 
 test("the page's start stays within its size budget and leaves out what is drawn on demand", async () => {
   requireBuildBun();
