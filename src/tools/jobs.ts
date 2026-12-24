@@ -244,6 +244,14 @@ export const setCallEnv = (sessionId: string, callId: string, env: Record<string
 export const dropCallEnv = (sessionId: string, callId: string) => void callEnvs.delete(callKey(sessionId, callId));
 export const hasCallEnv = (sessionId: string, callId: string) => callEnvs.has(callKey(sessionId, callId));
 
+// The variables set for a call, taken by the process it starts.
+export function takeCallEnv(sessionId: string, callId: string | undefined): Record<string, string> | undefined {
+  if (!callId) return undefined;
+  const env = callEnvs.get(callKey(sessionId, callId));
+  dropCallEnv(sessionId, callId);
+  return env;
+}
+
 export function toolEnv(sessionId: string, extra: Record<string, string> = {}): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !SECRET_ENV.test(k) && !OWN_ENV.test(k)) env[k] = v;
@@ -319,8 +327,7 @@ export function startJob(o: StartOpts): Job {
   // A confinement's own scope is taken into the job's (its limits with it).
   const { props, argv } = splitScope(o.wrap ? o.wrap(bare) : bare);
   const box = jobScope();
-  const extra = o.callId ? callEnvs.get(callKey(o.sessionId, o.callId)) : undefined;
-  if (o.callId) callEnvs.delete(callKey(o.sessionId, o.callId));
+  const extra = takeCallEnv(o.sessionId, o.callId);
   const started = Date.now();
   // Every process of the job carries its mark: one that left the job's group and session (setsid, a
   // double fork) is still found where there is no cgroup to hold it (see members).

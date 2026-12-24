@@ -13,7 +13,7 @@ import { localTime, zonedClock } from "../core/clock.ts";
 import { waitsFor } from "../core/state-words.ts";
 import { addressBytes, carried as mappedV4 } from "../core/hosts.ts";
 import { conceal } from "../core/conceal.ts";
-import { endNoticeOwed, findJob, jobHasProcesses, jobLive, jobPidsOf, jobsOf, running, sessionVars, toolEnv, type Job } from "../tools/jobs.ts";
+import { endNoticeOwed, findJob, jobHasProcesses, jobLive, jobPidsOf, jobsOf, running, sessionScope, sessionVars, takeCallEnv, toolEnv, type Job } from "../tools/jobs.ts";
 import { CARRY_MAX, carryText, HELD_ON_FILE, jobLine, opensForWrite, othersText, spentAtTurnEnd, stalled, waitingProc, WRITER_GRACE_MS, writerGone, writesPath, type ProcLook, type ThreadLook } from "./wait-carry.ts";
 import type { Session } from "../core/types.ts";
 import { shownTo } from "../safety/sandbox-view.ts";
@@ -725,7 +725,7 @@ export function twin(sessionId: string, spec: WaitSpec, opts: { timeout_seconds?
   return get(w.id);
 }
 
-export function create(sessionId: string, spec: WaitSpec, opts: { timeout_seconds?: number; note?: string; by?: "owner" } = {}): WaitRecord {
+export function create(sessionId: string, spec: WaitSpec, opts: { timeout_seconds?: number; note?: string; by?: "owner"; run?: MonitorRun } = {}): WaitRecord {
   const s = D().store.session(sessionId);
   if (!s) throw new Error("no such session");
   if (s.archived) throw new Error("the session is archived");
@@ -768,7 +768,7 @@ export function create(sessionId: string, spec: WaitSpec, opts: { timeout_second
     linkJob(get(rec.id)!);
   }
   live.set(rec.id, st);
-  if (spec.kind === "monitor") startMonitor(rec);
+  if (spec.kind === "monitor") startMonitor(rec, opts.run);
   if (spec.kind === "websocket") startSocket(rec);
   emit("wait", get(rec.id));
   activity.record("wait", "set", sessionId, `Wait ${rec.kind}${rec.note ? ` "${rec.note}"` : ""} set`, { wait_id: rec.id });
@@ -1123,7 +1123,12 @@ export function prChecksVerdict(v: any, repo: string, n: number, graceOver: bool
   return `PR #${n} in ${repo} checks completed: ${passed} passed, ${failed.length} failed, ${skipped} skipped${failed.length ? ` (failed: ${failed.slice(0, 8).join(", ")}${failed.length > 8 ? ", ..." : ""})` : ""}.`;
 }
 
-function startMonitor(w: WaitRecord) {
+// How the gate let the monitor's call run: its confinement, and the call the features' variables were set for.
+export type MonitorRun = { wrap?: (argv: string[]) => string[]; callId?: string };
+
+// The command runs as a Bash call of the session does: in the confinement its call was let through with, with the
+// session's environment (toolEnv), in a scope that has the session's authority only.
+function startMonitor(w: WaitRecord, run: MonitorRun = {}) {
   const s = w.spec as Extract<WaitSpec, { kind: "monitor" }>;
   const session = D().store.session(w.session_id)!;
   const st = live.get(w.id) ?? {};
@@ -1131,17 +1136,21 @@ function startMonitor(w: WaitRecord) {
   st.batch = [];
   st.tail = [];
   st.dropped = 0;
-  const proc = Bun.spawn(["bash", "-c", s.command], {
+  const argv = ["bash", "-c", s.command];
+  const scope = sessionScope("monitor", run.wrap ? run.wrap(argv) : argv, w.session_id);
+  const proc = Bun.spawn(scope.argv, {
     cwd: session.workspace, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true,
-    env: { ...toolEnv(w.session_id, { TERM: "dumb" }), ...sessionVars(w.session_id) },
+    env: { ...toolEnv(w.session_id, { TERM: "dumb" }), ...sessionVars(w.session_id), ...takeCallEnv(w.session_id, run.callId), ...scope.env },
   });
+  void proc.exited.then(scope.hold(proc.pid));
   st.proc = proc;
   D().store.db.query("UPDATE waits SET state = ? WHERE id = ?").run(JSON.stringify({ pgid: proc.pid, start: startTime(proc.pid) }), w.id);
   const sink = lineSink(w.id, s);
   st.seen = 0; st.errs = 0; st.recent = [];
   // What a monitor that ends with no event says of its command's output: how much, how much on stderr, the last lines.
   const read = async (stream: ReadableStream<Uint8Array>, err: boolean) => {
-    const onLine = (line: string, cut = false) => {
+    const onLine = (raw: string, cut = false) => {
+      const line = conceal(raw, w.session_id); // (the call may have been given a secret's value: takeCallEnv)
       if (line.trim()) {
         st.seen!++;
         if (err) st.errs!++;
