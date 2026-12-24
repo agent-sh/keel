@@ -591,6 +591,8 @@ const SessionComposer = memo(function SessionComposer({
     if (!seed || !newFilesReady) return;
     setUI({ composerSeed: null }); // consumed: another message box mounted later must not take it
     if (seed.replacing !== undefined) { setText((cur) => (cur === seed.replacing ? "" : cur)); return; }
+    // Words the owner has not sent are not replaced: they are set aside.
+    if (!seed.append && draft.current.text.trim() && draft.current.text !== seed.text) setAside();
     setText((cur) => seed.append ? appendDraftText(cur, seed.text, seed.append === "inline") : seed.text);
     if (seed.notice) setNotice(seed.notice);
     if (seed.blocks?.length) {

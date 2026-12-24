@@ -57,6 +57,21 @@ test("chat and files go back together from a prompt, and one Undo brings both ba
   await expect(page.getByTestId("undo-rewind")).toHaveCount(0);
 });
 
+test("a prompt that comes back to a box with words sets them aside above it", async ({ page, request }) => {
+  await twoTurns(request, page, { files: false });
+  const box = page.getByTestId("composer");
+  await box.fill("my unsent words");
+  await page.getByTestId("user-message").nth(1).hover();
+  await page.getByRole("button", { name: "Rewind to before this prompt" }).nth(1).click();
+  await page.getByTestId("rewind-dialog").getByTestId("rewind-prompt-go").click();
+  await expect(box).toHaveValue("script:say second");
+  const kept = page.getByTestId("saved-draft");
+  await expect(kept).toHaveAttribute("data-state", "parked");
+  await expect(kept).toContainText("my unsent words");
+  await kept.getByRole("button", { name: "Restore draft" }).click();
+  await expect(box).toHaveValue("my unsent words");
+});
+
 test("Undo takes back the chat and the files", async ({ page, request }) => {
   const { id, ws } = await twoTurns(request, page);
   await page.getByTestId("composer").fill("/rewind");
