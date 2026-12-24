@@ -42,7 +42,7 @@ test("Auto reviews uncovered work while Full auto runs everything unreviewed", a
   await send(shell(clean));
   await turnsDone(1);
   const { items } = await (await request.get(`/api/activity?kind=approval&session_id=${session.id}&limit=50`)).json();
-  // Full auto checks nothing: the flagged call ran, and the activity list says so.
+  // Full auto reviews nothing: the flagged call ran, and the activity list says so.
   expect(items.map((a: any) => a.sub)).toContain("ran unreviewed (Full auto)");
   expect(await blocked()).toEqual([]);
   expect(await cards()).toEqual([]);
@@ -50,7 +50,7 @@ test("Auto reviews uncovered work while Full auto runs everything unreviewed", a
   await choose("auto", "Auto");
   await (await boxTools(page)).getByTestId("permission-menu").click();
   // Each mode says what it does in one line; the mode in use says the whole of it.
-  await expect(page.getByTestId("mode-full-auto")).toContainText("Runs everything; nothing is checked");
+  await expect(page.getByTestId("mode-full-auto")).toContainText("Runs without review; a few sends still stop for you");
   await expect(page.getByTestId("mode-description")).toBeVisible();
   await shoot(page, "permission-review-01-modes");
   await page.keyboard.press("Escape");
