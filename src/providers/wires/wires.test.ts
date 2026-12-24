@@ -371,3 +371,41 @@ test("an in-stream Gemini 429 is a spent quota or a rate, with its wait", () => 
   expect(fail("GenerateRequestsPerDayPerProjectPerModel")).toEqual(["quota", undefined]);
   expect(fail("GenerateRequestsPerMinutePerProjectPerModel")).toEqual(["rate", 22_900]);
 });
+
+// A failure inside a stream fails the request with its kind and what the stream had counted, whether it comes
+// first or after text and half a tool call; nothing of the reply is returned.
+test("a failure inside a chat stream is thrown, typed, with the usage it reported", async () => {
+  const chat = (...chunks: unknown[]) => [...chunks.map((c) => JSON.stringify(c)), "[DONE]"];
+  const half = { choices: [{ delta: { content: "half", tool_calls: [{ index: 0, id: "c1", function: { name: "Bash", arguments: '{"comm' } }] } }] };
+  const usage = { prompt_tokens: 10, completion_tokens: 2 };
+  const end = (finish_reason: string, more = {}) => ({ choices: [{ delta: {}, finish_reason }], ...more });
+  const cases: [string, WireCodec, unknown, string[], string, number | undefined][] = [
+    ["an error chunk", chatWire(), half, chat({ error: { code: 502, message: "boom" } }), "server", undefined],
+    ["an error chunk with its usage", chatWire(), half, chat({ error: { code: "server_error", message: "boom" }, usage }), "server", 10],
+    ["an error chunk after the usage", chatWire(), half, chat({ choices: [], usage }, { error: { code: "context_length_exceeded", message: "boom" } }), "context", 10],
+    ["a refused request, as the provider test reads it", chatWire(), half, chat({ error: { code: 400, message: "tools are not supported" } }), "invalid", undefined],
+    ["a finish that is an error", chatWire(), half, chat(end("error")), "server", undefined],
+    ["the same with the usage beside it", chatWire(), half, chat(end("error", { usage })), "server", 10],
+    ["the same with the usage after it", chatWire(), half, chat(end("network_error"), { choices: [], usage }), "network", 10],
+    ["the same with no last event", chatWire(), half, chat(end("network_error")).slice(0, 1), "network", undefined],
+    ["the same with the host's own error", chatWire(), half, chat({ choices: [{ delta: {}, finish_reason: "error", error: { code: 429, message: "boom" } }] }), "rate", undefined],
+  ];
+  const run = async (codec: WireCodec, data: string[]) => {
+    const e: any = await runEvents(codec, req, ctx, () => {}, async function* () { for (const d of data) yield { data: d } as any; }).catch((x) => x);
+    return [e.kind, reportedUsage(e)?.input];
+  };
+  const got: unknown[] = [], want: unknown[] = [];
+  for (const [name, codec, before, data, kind, input] of cases) for (const first of [[], [JSON.stringify(before)]]) {
+    got.push([name, first.length, ...await run(codec, [...first, ...data])]);
+    want.push([name, first.length, kind, input]);
+  }
+  expect(got).toEqual(want);
+});
+
+test("every other end of a chat stream is an answer, as before", async () => {
+  const stop = async (finish_reason: string) => (await runEvents(chatWire(), req, ctx, () => {}, async function* () {
+    yield { data: JSON.stringify({ choices: [{ delta: { content: "hi" }, finish_reason }] }) } as any;
+    yield { data: "[DONE]" } as any;
+  })).stop;
+  expect(await Promise.all(["stop", "length", "content_filter", "sensitive", "tool_calls", "eos"].map(stop))).toEqual(["end_turn", "max_tokens", "refusal", "refusal", "end_turn", "end_turn"]);
+});

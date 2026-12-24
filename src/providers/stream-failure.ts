@@ -1,0 +1,67 @@
+// A failure inside a chat completions or Responses stream, after an accepted request, as a typed error.
+// Hosts send it as an error's name, an HTTP status inside the event, plain words, or nothing at all. The
+// first of these that says something decides, and one that says nothing is the server's fault, within the
+// counted retries. Never `unreachable`: the request was accepted.
+import { BILLING_WORDS } from "./account.ts";
+import { CONTEXT_WORDS, ProviderError, scrub, statusKind, type ErrorKind } from "./http.ts";
+import { requestTooLarge } from "./image-limits.ts";
+import { rateLead, read429 } from "./throttle.ts";
+
+// (The numbers are Z.ai's codes: prompt too long, a plan without the model, a spent account or plan window.)
+const NAMED: [RegExp, ErrorKind][] = [
+  [/^(?:websocket_connection_limit_reached|network_error)$/, "network"],
+  [/context_(?:length|window)|^1261$/, "context"],
+  [/^(?:authentication_error|invalid_api_key|api_key_invalid)$/, "auth"],
+  // A permission is a model's, not the sign-in's: `auth` with no status would shut the whole route (accountState).
+  [/^permission_|^insufficient_permissions$|policy_violation|_policy$|^content_|moderation|^refusal$|^invalid_|^unsupported_|_not_found$|_not_enabled$|^request_too_large$|^inference_hook_denied$|^1311$/, "invalid"],
+  [/rate_limit|^slow_down$|^too_many_|^token_quota_exceeded$|^resource_exhausted$|throttl/, "rate"],
+  [/quota|usage_limit|spend_limit|insufficient|credit_balance|usage_not_included|billing|^payment_required$|^1113$|^13(?:08|09|10)$/, "quota"],
+  [/overloaded/, "overloaded"],
+  [/server_error|internal_error|^api_error$|^processing_error$|^upstream_|unavailable|timeout/, "server"],
+];
+const named = (x: unknown): ErrorKind | undefined => (typeof x === "string" || typeof x === "number" ? NAMED.find(([re]) => re.test(String(x).toLowerCase()))?.[1] : undefined);
+const statusOf = (x: unknown): number | undefined => (/^[45]\d\d$/.test(String(x)) ? Number(x) : undefined);
+const RATE_WORDS = /rate.?limit|too many requests|throttl|too many tokens(?:, please wait| per )/;
+// What the engine repairs and sends again (requestTooLarge, refusedTool): a retry of the same request would only repeat it.
+const REFUSED_SCHEMA = /invalid schema for function|input_schema|function_declarations\[/;
+
+// `status`: the event's own. `errorType`: OpenRouter's stable name for the failure where it stands beside the
+// error (Responses); on a chat stream it is in the error's metadata.
+export function streamFailure(error: unknown, at: { status?: unknown; errorType?: unknown } = {}): ProviderError {
+  const e: any = error && typeof error === "object" ? error : { message: error || undefined };
+  const type = e.metadata?.error_type ?? at.errorType;
+  const status = statusOf(e.code) ?? statusOf(at.status) ?? statusOf(e.status);
+  const said = typeof e.message === "string" && e.message ? e.message : error ? JSON.stringify(error) : "the provider reported a failure in the stream";
+  const low = [e.code, e.type, said, e.metadata?.raw].filter((x) => typeof x === "string").join(" ").toLowerCase();
+
+  const spoken = (): ErrorKind | undefined => (CONTEXT_WORDS.test(low) ? "context" : BILLING_WORDS.test(low) ? "rate" : undefined);
+  // A name that says only whose fault it was leaves the words to say more ("server_error: prompt is too long").
+  const byName = (x: unknown) => {
+    const k = named(x);
+    return k === "server" || /^invalid_request/i.test(String(x)) ? spoken() ?? k : k;
+  };
+  const decide = (): ErrorKind => {
+    const typed = byName(type);
+    if (typed) return typed;
+    // Gateways put `server_error` in place of a code they hide: a 4xx beside it says more.
+    const hidden = named(e.code) === "server" && status !== undefined && status < 500;
+    const code = hidden ? undefined : byName(e.code);
+    if (code) return code;
+    if (status) return status === 408 || status === 409 ? "server" : status === 429 ? "rate" : statusKind(status, low, true);
+    const kind = byName(e.type);
+    if (kind && kind !== "server") return kind;
+    // (A throttle counts tokens too, so its words come before an overflow's.)
+    return RATE_WORDS.test(low) ? "rate" : spoken() ?? (/overloaded|at capacity/.test(low) ? "overloaded"
+      : REFUSED_SCHEMA.test(low) || requestTooLarge({ message: low }) ? "invalid" : "server");
+  };
+  const first = decide();
+  // A limit of any kind but a named spent one: a rate that passes, or a quota that is spent, as in an HTTP answer.
+  const { kind, waitMs } = first === "rate" ? read429(JSON.stringify({ error: e }), typeof type === "string" ? type : undefined) : { kind: first, waitMs: undefined };
+
+  // A passing failure under a 4xx: the status is wrong, and the stored text would be read by it (src/admin/classes.ts).
+  const wrong = status !== undefined && status < 500 && ![408, 409, 429].includes(status) && ["server", "overloaded", "network", "rate"].includes(kind);
+  const names = [e.code, e.type === "error" ? undefined : e.type, type].filter((x) => (typeof x === "string" || typeof x === "number") && x !== "" && !statusOf(x));
+  const name = wrong || !statusOf(e.code) ? names[0] : undefined;
+  const lead = name ?? (status && !wrong ? `HTTP ${status}` : "error");
+  return new ProviderError(kind, `${lead}: ${name === undefined ? rateLead(kind, status ?? 429, said) : ""}${scrub(said).slice(0, 400)}`, wrong ? undefined : status, waitMs);
+}

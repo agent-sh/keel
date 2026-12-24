@@ -5,6 +5,8 @@ import type { AssistantBlock } from "../../core/types.ts";
 import { emptyUsage } from "../../core/types.ts";
 import { project, resultText, type WireRules } from "../project.ts";
 import type { ProviderRequest } from "../types.ts";
+import type { ProviderError } from "../http.ts";
+import { streamFailure } from "../stream-failure.ts";
 import { chatTool } from "./function-tools.ts";
 import { effortFor, parseArgs, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
 
@@ -116,14 +118,16 @@ export function chatWire(o: ChatOpts = {}, systemPrefix?: string): WireCodec {
       let stop = "end_turn";
       let finished = false;
       let sawFinish = false;
+      // A reply its host broke off (finish_reason "error"; Z.ai sends "network_error" and nothing else). Thrown once
+      // the usage is in, which comes in a later chunk, or at the stream's end.
+      let failed: ProviderError | undefined;
       return {
         get finished() { return finished; },
         usage,
         event(e) {
-          if (e.data === "[DONE]") { finished = true; return; }
+          if (e.data === "[DONE]") { if (failed) throw failed; finished = true; return; }
           const ev = parseJson(e.data);
           if (!ev) return;
-          if (ev.error) throw new Error(`${ev.error.code ?? "error"}: ${ev.error.message ?? JSON.stringify(ev.error)}`);
           if (typeof ev.service_tier === "string") served = ev.service_tier;
           const u = ev.usage;
           if (u) {
@@ -133,6 +137,8 @@ export function chatWire(o: ChatOpts = {}, systemPrefix?: string): WireCodec {
             usage.output = u.completion_tokens ?? 0;
             if (sawFinish) finished = true;
           }
+          if (ev.error) throw streamFailure(ev.error);
+          if (failed && u) throw failed;
           const ch = ev.choices?.[0];
           if (!ch) return;
           const d = ch.delta ?? ch.message ?? {};
@@ -149,10 +155,16 @@ export function chatWire(o: ChatOpts = {}, systemPrefix?: string): WireCodec {
           }
           if (ch.finish_reason) {
             sawFinish = true;
-            stop = ch.finish_reason === "length" ? "max_tokens" : ch.finish_reason === "content_filter" ? "refusal" : "end_turn";
+            if (ch.finish_reason === "error" || ch.finish_reason === "network_error") {
+              failed = streamFailure(ch.error ?? { code: ch.finish_reason, message: `the model's host ended the reply with finish_reason ${ch.finish_reason}` });
+              if (u) throw failed;
+              return;
+            }
+            stop = ch.finish_reason === "length" ? "max_tokens" : ch.finish_reason === "content_filter" || ch.finish_reason === "sensitive" ? "refusal" : "end_turn";
           }
         },
         result() {
+          if (failed) throw failed;
           const blocks: AssistantBlock[] = [];
           if (thinking) blocks.push({ type: "thinking", thinking, origin: ctx.origin });
           if (text) blocks.push({ type: "text", text });

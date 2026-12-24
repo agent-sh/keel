@@ -18,17 +18,18 @@ export async function runEvents(
   const made = timed(() => "making a model request's body from the conversation", () => codec.body(req, ctx));
   const body = req.extraBody ? { ...made, ...req.extraBody } : made;
   let shown = false;
+  let res: ProviderResult;
   const parser = codec.parser(req, ctx, (d) => { shown = true; onDelta(d); });
   try {
     for await (const ev of events(body)) {
       parser.event(ev);
       if (parser.finished && ev.data === "[DONE]") break;
     }
+    res = parser.result();
   } catch (e) {
     // A stream that broke or was stopped after it counted the prompt: the failure says what it reported.
     throw reportUsage(e, parser.usage);
   }
-  const res = parser.result();
   if (!parser.finished) {
     if (!shown && !res.blocks.length) throw reportUsage(new ProviderError("network", "the stream ended before the model answered"), parser.usage);
     res.stop = "incomplete";

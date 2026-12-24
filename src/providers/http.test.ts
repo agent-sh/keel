@@ -172,3 +172,9 @@ test("a credential that could not be read in time is a passing failure; a refuse
     expect([refused.kind, refused.retryable]).toEqual(["auth", false]);
   }
 });
+
+test("the wait a header states is kept for a failure that passes or a spent quota, and for no other", () => {
+  const of = (status: number, body = "{}") => { const e = classify("p", status, new Headers({ "retry-after": "7" }), body); return [e.kind, e.retryAfterMs]; };
+  expect([of(429), of(402), of(529), of(500), of(502, JSON.stringify({ message: "the broker could not reach api.example.invalid: EAI_AGAIN" })), of(400), of(401), of(400, "prompt is too long")])
+    .toEqual([["rate", 7000], ["quota", 7000], ["overloaded", 7000], ["server", 7000], ["unreachable", 7000], ["invalid", undefined], ["auth", undefined], ["context", undefined]]);
+});

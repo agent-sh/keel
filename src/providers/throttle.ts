@@ -27,7 +27,11 @@ export function statedWait(text: string): number | undefined {
   return Math.ceil(Math.max(0, ...said) - 1e-6) || undefined;
 }
 
-// `type`: the error's name when it came beside the body (AWS's header). `headerMs`: the wait a header states, which wins.
+// What a rate opens with when it is said in the words of a quota, or under another status: its stored text
+// then reads back as a rate (src/admin/classes.ts).
+export const rateLead = (kind: string, status: number, said: string) => (kind === "rate" && (status !== 429 || /quota|credit|balance/i.test(said)) ? "rate limit: " : "");
+
+// `type`: the error's name when it came beside the body (AWS's header, OpenRouter's error_type). `headerMs`: the wait a header states, which wins.
 export function read429(body: string, type?: string, headerMs?: number): { kind: "rate" | "quota" | "invalid"; waitMs?: number } {
   let j: any;
   try { j = JSON.parse(body); } catch {}

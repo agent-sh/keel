@@ -1,0 +1,90 @@
+// What a failure inside a stream is read as, by the first thing it says that decides. The names and bodies are
+// from the providers' documentation and other harnesses' tests; none was captured here.
+import { expect, test } from "bun:test";
+import { accountState, classOfText } from "../admin/classes.ts";
+import { errorText, overloaded, retryable } from "../engine/retry.ts";
+import { refusedTool } from "./wires/schema-fit.ts";
+import { requestTooLarge } from "./image-limits.ts";
+import { streamFailure } from "./stream-failure.ts";
+
+const said = "Provider returned error";
+const ROWS: [unknown, { status?: unknown; errorType?: unknown } | undefined, string][] = [
+  // An HTTP status, as a number or as text.
+  [{ code: 502, message: said }, undefined, "server"],
+  [{ code: "502", message: said }, undefined, "server"],
+  [{ code: 503, message: said }, undefined, "overloaded"],
+  [{ code: 429, message: said }, undefined, "rate"],
+  [{ code: 408, message: said }, undefined, "server"],
+  [{ code: 400, message: said }, undefined, "invalid"],
+  [{ code: 402, message: said }, undefined, "quota"],
+  [{ code: 401, message: said }, undefined, "auth"],
+  [{ message: "busy" }, { status: 503 }, "overloaded"],
+  // A name.
+  [{ code: "server_error", message: "boom" }, undefined, "server"],
+  [{ code: "processing_error", message: "boom" }, undefined, "server"],
+  [{ code: "upstream_error", message: "boom" }, undefined, "server"],
+  [{ code: "slow_down", message: "Slow down" }, undefined, "rate"],
+  [{ code: "server_is_overloaded", message: "boom" }, undefined, "overloaded"],
+  [{ code: "context_length_exceeded", message: "boom" }, undefined, "context"],
+  [{ code: "credit_balance_exhausted", message: "boom" }, undefined, "quota"],
+  [{ code: "usage_not_included", message: "boom" }, undefined, "quota"],
+  [{ code: "websocket_connection_limit_reached", message: "boom" }, undefined, "network"],
+  [{ code: "permission_denied", message: "boom" }, undefined, "invalid"],
+  [{ code: "content_policy_violation", message: "boom" }, undefined, "invalid"],
+  [{ type: "overloaded_error", message: "boom" }, undefined, "overloaded"],
+  // A limit is a rate or a spent quota as in an HTTP answer (throttle.ts).
+  [{ code: "rate_limit_exceeded", message: "You have reached your usage limit" }, undefined, "quota"],
+  [{ type: "usage_limit_reached", message: "boom" }, { status: 429 }, "quota"],
+  [{ code: 429, message: "You exceeded your current quota. Please retry in 9s." }, undefined, "rate"],
+  // OpenRouter's stable name wins over a status that says otherwise.
+  [{ code: 400, message: said, metadata: { error_type: "provider_unavailable" } }, undefined, "server"],
+  [{ code: "invalid_prompt", message: said }, { errorType: "context_length_exceeded" }, "context"],
+  // A gateway's cover name says less than the status or the words beside it.
+  [{ code: "server_error", message: "boom" }, { status: 400 }, "invalid"],
+  [{ code: "server_error", message: "prompt is too long: 9 tokens > 8 maximum" }, undefined, "context"],
+  [{ type: "invalid_request_error", message: "Your credit balance is too low" }, undefined, "quota"],
+  // Z.ai's codes are not statuses.
+  [{ code: "1261", message: "Prompt too long" }, undefined, "context"],
+  [{ code: "1308", message: "Limit" }, undefined, "quota"],
+  [{ code: 1310, message: "Limit" }, undefined, "quota"],
+  [{ code: "1311", message: "Plan" }, undefined, "invalid"],
+  [{ code: "1302", message: "Rate limit reached for requests" }, undefined, "rate"],
+  [{ code: "1234", message: "Network error, please try again later" }, undefined, "server"],
+  // Words alone, then nothing at all.
+  ["Too many tokens, please wait before trying again.", undefined, "rate"],
+  ["maximum context length is 8192 tokens", undefined, "context"],
+  ["the model is overloaded", undefined, "overloaded"],
+  ["something else", undefined, "server"],
+  [{}, undefined, "server"],
+  [undefined, undefined, "server"],
+  // A broker's words inside an accepted request are no proof that it was not sent.
+  [{ code: 502, message: "the broker could not reach api.example.invalid: ECONNREFUSED" }, undefined, "server"],
+];
+
+test("a failure inside a stream is typed by its name, its status or its words, and is the server's when it says nothing", () => {
+  const kinds = (of: (r: (typeof ROWS)[number]) => string) => ROWS.map((r) => `${JSON.stringify(r.slice(0, 2))} ${of(r)}`);
+  expect(kinds(([e, at]) => streamFailure(e, at).kind)).toEqual(kinds((r) => r[2]));
+  const passing = ["server", "rate", "overloaded", "network"];
+  expect(kinds(([e, at]) => `${retryable(streamFailure(e, at))} ${overloaded(streamFailure(e, at))}`)).toEqual(kinds((r) => `${passing.includes(r[2])} ${r[2] === "overloaded"}`));
+});
+
+test("a stream's failure keeps the wait, the words a repair reads, and no key", () => {
+  expect(streamFailure({ code: "rate_limit_exceeded", message: "Please try again in 11.054s." }).retryAfterMs).toBe(11_054);
+  // What the engine repairs is told from what it retries.
+  const large = streamFailure({ message: "Request entity too large" });
+  expect([large.kind, requestTooLarge(large)]).toEqual(["invalid", true]);
+  const schema = streamFailure({ message: "Invalid schema for function 'x': no" });
+  expect([schema.kind, refusedTool(schema.message, [{ name: "x" }], "chat_completions" as any)]).toEqual(["invalid", "x"]);
+  expect(streamFailure({ code: 500, message: "bad key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789" }).message).not.toContain("abcdefghijklmnop");
+  expect(accountState(streamFailure({ code: "permission_denied", message: "Your account does not have access to the model x" }))).toBe("access");
+});
+
+test("a stream's failure reads back from its stored text", () => {
+  const stored = (e: unknown, at?: { status?: unknown }) => { const t = errorText(streamFailure(e, at)); return [t, classOfText(t)]; };
+  expect(stored({ code: 502, message: "boom" })).toEqual(["HTTP 502: boom", "server"]);
+  expect(stored({ message: "boom" }, { status: 503 })).toEqual(["HTTP 503: boom", "server"]);
+  expect(stored({ code: 429, message: "You exceeded your current quota. Please retry in 9s." })).toEqual(["HTTP 429: rate limit: You exceeded your current quota. Please retry in 9s.", "rate_limit"]);
+  // The status it was contradicted on is left out: read back, it would be a bad request.
+  expect(stored({ code: 400, message: "boom", metadata: { error_type: "provider_overloaded" } })).toEqual(["provider_overloaded: boom", "overloaded"]);
+  expect(stored("boom")[0]).toBe("error: boom");
+});

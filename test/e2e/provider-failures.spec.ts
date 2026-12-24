@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./isolate.ts";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { FAKE_KEY, FAKE_MODEL, startFake } from "./fixtures/fake-endpoint.ts";
 import { exited, ownDaemon } from "./peer.ts";
 import { boxTools, closeBoxTools, endsAre, shoot } from "./shots.ts";
 
@@ -347,5 +348,43 @@ test("a failure box leads with plain words, links its address and offers what fi
     await expect(page.getByTestId("failure-actions")).toHaveCount(0);
   } finally {
     await request.delete(`/api/sessions/${session.id}`);
+  }
+});
+
+// A host that breaks off a reply inside the stream, over the real chat wire: with an error chunk, or with a
+// finish_reason and nothing else. The half reply shows while it streams, then goes; the request is sent again,
+// the whole reply is the only one kept, and the half-written command never runs.
+test("a reply its host breaks off inside the stream is asked for again and never kept as finished", async ({ page }) => {
+  test.setTimeout(120_000);
+  const state = join(process.env.HOME!, ".cache/keel-work/bun/e2e-state", `broken-off-${Date.now()}`);
+  mkdirSync(join(state, "config", "endpoints"), { recursive: true });
+  const half = { choices: [{ index: 0, delta: { content: "Half of a reply", tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "Bash", arguments: '{"command":"ec' } }] } }] };
+  const ends = [{ error: { code: 502, message: "Provider returned error" } }, { choices: [{ index: 0, delta: {}, finish_reason: "error" }] }];
+  const fake = await startFake(undefined, ends.flatMap((e) => [[half, 1500, e], undefined]));
+  writeFileSync(join(state, "config", "endpoints", "lab.toml"), `label = "Lab"\nbase_url = "${fake.url}/v1"\nkey_env = "KEEL_TEST_LAB_KEY"\n`);
+  const d = await ownDaemon(state, 0, { KEEL_TEST_LAB_KEY: FAKE_KEY });
+  const api = (path: string, body?: unknown) =>
+    fetch(d.url + path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json() as any);
+  try {
+    await api("/api/providers/refresh", {});
+    const { session } = await api("/api/sessions", { model: `lab:${FAKE_MODEL}`, title: "Broken off" });
+    await page.goto(`${d.url}/s/${session.id}`);
+    for (const [k] of ends.entries()) {
+      await page.getByTestId("composer").fill(`go ${k}`);
+      await page.getByTestId("composer").press("Enter");
+      await expect(page.getByText("Half of a reply")).toBeVisible();
+      await expect(page.getByTestId("turn-end")).toHaveCount(k + 1, { timeout: 30_000 });
+      await expect(page.getByText("Half of a reply")).toHaveCount(0);
+      const events = (await api(`/api/sessions/${session.id}`)).events as any[];
+      expect(events.filter((e) => e.kind === "assistant").map((e) => e.data.blocks)).toEqual(Array(k + 1).fill([{ type: "text", text: "Hello from the lab server." }]));
+      expect(events.filter((e) => /^tool|^error$/.test(e.kind))).toEqual([]);
+    }
+    const rows = ((await api(`/api/errors?session=${session.id}`)).errors as any[]).filter((r) => /Provider returned error|finish_reason error/.test(r.message));
+    expect(rows.map((r) => !!r.recovered_ts)).toEqual([true, true]);
+  } finally {
+    d.proc.kill("SIGKILL");
+    await exited(d.proc);
+    fake.server.close();
+    rmSync(state, { recursive: true, force: true });
   }
 });
