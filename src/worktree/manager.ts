@@ -408,9 +408,10 @@ export class Worktrees {
       }
     }
     try {
+      // Its branch's commits count with HEAD's: HEAD may have been moved off the branch.
       const [work, ahead] = await Promise.all([
         workIn(w.path),
-        git(w.path, ["rev-list", "--count", `${w.base_commit}..HEAD`]),
+        git(w.path, ["rev-list", "--count", "--ignore-missing", "HEAD", `refs/heads/${w.branch}`, "--not", w.base_commit, "--"]),
       ]);
       return {
         ...w, exists, dirty: work.dirty, commits_ahead: Number(ahead.trim()) || 0,
@@ -419,6 +420,11 @@ export class Worktrees {
     } catch (e) {
       return { ...w, exists, dirty: 0, commits_ahead: 0, unknown: (e as Error).message };
     }
+  }
+
+  // How many commits a folder's HEAD holds that no branch or tag does (made on a detached HEAD): they go with the folder.
+  private async loose(dir: string): Promise<number> {
+    return Number((await git(dir, ["rev-list", "--count", "HEAD", "--not", "--branches", "--tags", "--remotes"])).trim()) || 0;
   }
 
   // Save the working state (uncommitted and untracked files) as a commit on a
@@ -508,6 +514,8 @@ export class Worktrees {
     // The worktree's folder goes: what a snapshot does not keep would go with it.
     const work = await this.work(w.path);
     if (work.inner.length) throw new GitError(`${w.path}: ${notKept(work.inner, work.unpushed)}`);
+    const loose = await this.loose(w.path);
+    if (loose) throw new GitError(`${w.path}: its HEAD is detached and holds ${loose} commit${loose === 1 ? "" : "s"} that no branch has: put ${loose === 1 ? "it" : "them"} on ${w.branch} or a branch of ${loose === 1 ? "its" : "their"} own first`);
     const moved = work.dirty;
     const ref = `refs/keel/worktree-handoff/${s.id}`;
     if (moved) await this.saveState(w.path, ref, `keel: work moved to the main checkout from ${w.branch}`);
@@ -555,7 +563,11 @@ export class Worktrees {
     if (w.state === "active") throw new GitError("the worktree is active");
     if (!w.snapshot_ref && w.state === "removed") throw new GitError("the worktree was removed without a snapshot", 400);
     await git(w.repo_root, ["worktree", "prune"], { ok: true });
-    await git(w.repo_root, ["worktree", "add", "-q", w.path, w.branch], { fetch: gitReach(w.session_id) });
+    // The commit the work was saved on, when the branch does not hold it (HEAD was detached, or on another branch):
+    // the folder comes back there, and its HEAD keeps the commits once the snapshot's ref is gone.
+    const on = w.snapshot_ref ? (await git(w.repo_root, ["rev-parse", "--verify", "--quiet", `${w.snapshot_ref}^`], { ok: true })).trim() : "";
+    const off = !!on && (await gitCall(w.repo_root, ["merge-base", "--is-ancestor", on, `refs/heads/${w.branch}`])).code === 1;
+    await git(w.repo_root, ["worktree", "add", "-q", ...(off ? ["--detach", w.path, on] : [w.path, w.branch])], { fetch: gitReach(w.session_id) });
     if (w.snapshot_ref) {
       await this.applyState(w.path, w.snapshot_ref, w.session_id); // the saved work comes back uncommitted, as it was
       await git(w.repo_root, ["update-ref", "-d", w.snapshot_ref], { ok: true });
@@ -570,7 +582,7 @@ export class Worktrees {
 
   // Remove the directory. Work in it (changes or commits) keeps it unless
   // `snapshot`, which saves the working state first; the branch goes only when
-  // it carries nothing.
+  // it carries nothing. The snapshot also keeps the commits a detached HEAD holds.
   async remove(w: Worktree, snapshot: boolean): Promise<{ removed: boolean; reason?: string; snapshot_ref?: string | null; branch_deleted: boolean }> {
     const st = await this.status(w);
     if (st.unknown) return { removed: false, reason: `git cannot read the worktree's state: ${st.unknown}`, branch_deleted: false };
@@ -580,7 +592,7 @@ export class Worktrees {
     if (st.exists && st.inner?.length) return { removed: false, reason: notKept(st.inner, st.inner_unpushed), branch_deleted: false };
     let ref = w.snapshot_ref;
     if (st.exists) {
-      if (st.dirty) ref = await this.snapshot(w);
+      if (st.dirty || (await this.loose(w.path))) ref = await this.snapshot(w);
       await git(w.repo_root, ["worktree", "remove", "--force", w.path]);
     }
     let branchDeleted = false;

@@ -222,6 +222,50 @@ function scratch(name: string) {
   return { root, repo, g, store, wts, made, commit, heldBy };
 }
 
+test("removing a worktree whose HEAD left its branch keeps the branch's commits", async () => {
+  const t = scratch("off-branch");
+  const x = await t.made("off");
+  const sha = t.commit(x.w().path, "work");
+  t.g(x.w().path, "checkout", "-q", "--detach", "main");
+  expect((await t.wts.status(x.w())).commits_ahead).toBe(1);
+  expect(await t.wts.remove(x.w(), false)).toMatchObject({ removed: false, branch_deleted: false });
+  expect(await t.wts.remove(x.w(), true)).toMatchObject({ removed: true, branch_deleted: false });
+  expect(t.heldBy(sha)).toEqual([`refs/heads/${x.w().branch}`]);
+});
+
+test("commits made on a detached HEAD outlive the worktree's removal, its park and its restore", async () => {
+  const t = scratch("detached");
+  for (const how of ["remove", "park"] as const) {
+    const x = await t.made(how);
+    t.g(x.w().path, "checkout", "-q", "--detach");
+    const sha = t.commit(x.w().path, how);
+    writeFileSync(join(x.w().path, "loose"), "not committed\n");
+    if (how === "remove") expect((await t.wts.remove(x.w(), true)).snapshot_ref).toBeTruthy(); else await t.wts.park(x.w());
+    expect(t.heldBy(sha)).toHaveLength(1);
+    await t.wts.restore(x.w());
+    expect(t.g(x.w().path, "rev-parse", "HEAD")).toBe(sha);
+    expect(t.g(x.w().path, "status", "--porcelain")).toBe("?? loose");
+  }
+  // With nothing uncommitted there is a snapshot too.
+  const y = await t.made("clean");
+  t.g(y.w().path, "checkout", "-q", "--detach");
+  const sha = t.commit(y.w().path, "clean");
+  expect((await t.wts.remove(y.w(), true)).snapshot_ref).toBeTruthy();
+  expect(t.heldBy(sha)).toHaveLength(1);
+});
+
+test("a handoff to the main checkout is refused while a detached HEAD holds commits no branch has", async () => {
+  const t = scratch("to-main");
+  const x = await t.made("back");
+  t.g(x.w().path, "checkout", "-q", "--detach");
+  t.commit(x.w().path, "work");
+  await expect(t.wts.toMain(x.w(), x.s)).rejects.toThrow("holds 1 commit that no branch has");
+  expect(existsSync(join(x.w().path, "work"))).toBe(true);
+  t.g(x.w().path, "checkout", "-q", "-B", x.w().branch);
+  await t.wts.toMain(x.w(), x.s);
+  expect(existsSync(join(t.repo, "work"))).toBe(true);
+});
+
 test("the .worktreeinclude copy writes nothing through links the checkout holds, nor over its files", async () => {
   const t = scratch("carry");
   const out = join(t.root, "out");
