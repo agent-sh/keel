@@ -53,8 +53,8 @@ object Hub {
     @Volatile private var dirty = false
     private var saver: Job? = null
 
-    /** The kept last sync, shown at once on a cold start; the stream then opens from its cursor. */
-    fun restore() {
+    /** The kept last sync, shown at once on a cold start; the stream then opens from its cursor, so a second caller waits for the read. */
+    @Synchronized fun restore() {
         if (restored || !Prefs.paired) return
         restored = true
         levelAt.value = Prefs.levelAt

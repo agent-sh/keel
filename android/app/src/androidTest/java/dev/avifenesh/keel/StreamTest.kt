@@ -1,0 +1,46 @@
+package dev.avifenesh.keel
+
+import androidx.test.platform.app.InstrumentationRegistry
+import dev.avifenesh.keel.Daemon.Companion.hello
+import dev.avifenesh.keel.Daemon.Companion.until
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Test
+import kotlin.concurrent.thread
+
+// The connection to a daemon, against one on this phone's loopback: where the stream opens from,
+// which refusals end it, and what a request says when its connection is lost.
+class StreamTest {
+    private val daemons = mutableListOf<Daemon>()
+    private fun daemon(answer: (Got) -> Unit) = Daemon(answer).also { daemons += it }
+
+    @Before fun pairing() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        Prefs.init(ctx); Cache.init(ctx)
+        clear()
+        Keys.ensure()
+    }
+    @After fun clear() {
+        Hub.reset(); Prefs.clear(); Keys.reset()
+        daemons.forEach { it.close() }
+    }
+    private fun pairedWith(d: Daemon) { Prefs.base = d.base; Prefs.token = "t-1" }
+
+    /** The app's process is new: nothing was restored in it yet. */
+    private fun newProcess() = Hub::class.java.getDeclaredField("restored").run { isAccessible = true; setBoolean(Hub, false) }
+
+    @Test fun aColdStartOpensTheStreamFromTheKeptPlaceHoweverLongTheReadTakes() {
+        val d = daemon { if (it.path.startsWith("/v1/events")) it.stream(hello(51, "s-1")) else it.json(200, "{}") }
+        pairedWith(d)
+        Cache.save(Daemon.sync(50, "s-1"))
+        newProcess()
+        // The kept sync is still being read (its lock is held here) when the screen starts the stream.
+        val first = synchronized(Cache) {
+            thread { Hub.restore() }.also { Thread.sleep(200); Hub.start(); Thread.sleep(500) }
+        }
+        first.join()
+        until("the stream") { d.asked("/v1/events").isNotEmpty() }
+        assertEquals("50", d.asked("/v1/events").first().path.substringAfter("since=").substringBefore('&'))
+    }
+}
