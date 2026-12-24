@@ -4,9 +4,9 @@ import { expect, test } from "bun:test";
 import { closeSync, mkdtempSync, openSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pidLive } from "../core/pid.ts";
 
 const FIXTURE = join(import.meta.dir, "../../test/e2e/fixtures/ask-mcp.ts");
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 test("the ask-mcp fixture exits when its parent is killed while its stdin stays open", async () => {
   const dir = mkdtempSync(join(tmpdir(), "keel-ask-fixture-"));
@@ -26,12 +26,12 @@ test("the ask-mcp fixture exits when its parent is killed while its stdin stays 
     await daemon.exited;
     expect(pid).toBeGreaterThan(1);
     // Up first, so the check below means the fixture ended and did not just never start.
-    expect(alive(pid)).toBe(true);
+    expect(pidLive(pid)).toBe(true);
     const until = Date.now() + 8000;
-    while (alive(pid) && Date.now() < until) await Bun.sleep(100);
-    expect(alive(pid)).toBe(false);
+    while (pidLive(pid) && Date.now() < until) await Bun.sleep(100);
+    expect(pidLive(pid)).toBe(false);
   } finally {
-    if (pid > 1 && alive(pid)) process.kill(pid, "SIGKILL");
+    if (pid > 1 && pidLive(pid)) process.kill(pid, "SIGKILL");
     if (held >= 0) closeSync(held);
     rmSync(dir, { recursive: true, force: true });
   }

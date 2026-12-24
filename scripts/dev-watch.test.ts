@@ -4,6 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pidLive } from "../src/core/pid.ts";
 import { holder, poke, reloader } from "./dev-watch.ts";
 
 const made: string[] = [];
@@ -148,7 +149,6 @@ if (mode === "restart") {
 }
 setInterval(() => {}, 1000);
 `;
-const running = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const until = async (what: () => unknown, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(25)) if (what()) return true; return false; };
 
 function launcher(mode = "plain") {
@@ -170,7 +170,7 @@ test("a signal to the launcher's group reaches the daemon once, and it drains", 
   process.kill(-p.pid, "SIGINT"); // Ctrl-C: the terminal signals the whole foreground group
   expect(await p.exited).toBe(0);
   expect(l.signals()).toEqual([`${daemon} SIGTERM`, `${daemon} drained`]);
-  expect(running(daemon)).toBe(false);
+  expect(pidLive(daemon)).toBe(false);
 }, 20_000);
 
 test("a second signal stops the daemon at once, and the launcher", async () => {
@@ -182,7 +182,7 @@ test("a second signal stops the daemon at once, and the launcher", async () => {
   await until(() => l.signals().length === 1);
   process.kill(p.pid, "SIGTERM");
   expect(await p.exited).toBe(130);
-  expect(await until(() => !running(daemon), 2000)).toBe(true);
+  expect(await until(() => !pidLive(daemon), 2000)).toBe(true);
   expect(l.signals()).toEqual([`${daemon} SIGTERM`, `${daemon} SIGTERM`]);
 }, 20_000);
 
@@ -201,15 +201,15 @@ test("a daemon that restarted itself is followed, and stopped with the launcher"
   const p = l.start();
   expect(await until(l.lock)).toBe(true);
   const first = l.lock();
-  expect(await until(() => l.lock() && l.lock() !== first && !running(first))).toBe(true);
+  expect(await until(() => l.lock() && l.lock() !== first && !pidLive(first))).toBe(true);
   const second = l.lock();
   await Bun.sleep(2500); // longer than any gap the launcher waits out
   expect(p.exitCode).toBeNull();
-  expect(running(second)).toBe(true);
+  expect(pidLive(second)).toBe(true);
   process.kill(p.pid, "SIGTERM");
   expect(await p.exited).toBe(0);
   expect(l.signals()).toEqual([`${second} SIGTERM`, `${second} drained`]);
-  expect(running(second)).toBe(false);
+  expect(pidLive(second)).toBe(false);
 }, 30_000);
 
 test("a lock left by a daemon that ended is never signalled", async () => {
@@ -222,7 +222,7 @@ test("a lock left by a daemon that ended is never signalled", async () => {
     await Bun.sleep(700); // the launcher's daemon runs and has not taken the lock yet
     process.kill(p.pid, "SIGTERM");
     await p.exited;
-    expect(running(other.pid)).toBe(true);
+    expect(pidLive(other.pid)).toBe(true);
     expect(l.signals().length).toBeGreaterThan(0);
     expect(l.signals().every((s) => !s.startsWith(`${other.pid} `))).toBe(true);
   } finally {
