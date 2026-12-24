@@ -208,7 +208,8 @@ function When({ preview, zone }: { preview: ReturnType<typeof previewSchedule>; 
   );
 }
 
-function NewLoop({ onDone }: { onDone: (id: string) => void }) {
+// `onUse`: the form was entered (also when it shows by itself, with no loop to show): it stays until it is left.
+function NewLoop({ onDone, onUse }: { onDone: (id: string) => void; onUse: () => void }) {
   const [schedule, setSchedule] = useState("1h");
   const [prompt, setPrompt] = useState("");
   const [name, setName] = useState("");
@@ -247,6 +248,7 @@ function NewLoop({ onDone }: { onDone: (id: string) => void }) {
     <form
       className="k-loop-form flex flex-col gap-3 p-5"
       data-testid="new-loop"
+      onFocus={onUse}
       onSubmit={async (e) => {
         e.preventDefault();
         // The folder picker's path box is a form of its own, in a portal: its Enter is not this form's.
@@ -391,7 +393,7 @@ export function LoopsPanel({ open, onOpenChange }: { open: boolean; onOpenChange
             </div>
             <div className="flex min-w-0 flex-1 flex-col">
               {/* Keyed by the loop: the history of the loop picked before is never shown under this one. */}
-              {sel === "new" || !current ? <NewLoop onDone={setSel} /> : <History key={current.id} loop={current} />}
+              {sel === "new" || !current ? <NewLoop onDone={setSel} onUse={() => setSel("new")} /> : <History key={current.id} loop={current} />}
             </div>
           </div>
         </Dialog.Popup>

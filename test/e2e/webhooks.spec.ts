@@ -67,3 +67,27 @@ test("webhooks: signed loop, key shown once, replay window, rotation", async ({ 
   const errorsAfter = (await (await request.get("/api/errors")).json()).errors.length;
   expect(errorsAfter).toBe(errorsBefore);
 });
+
+// With no loops the form shows by itself. A loop that arrives while it is filled in, its own included, does not take
+// its place: what was typed stays, and so do the URL and the secret, which are shown once.
+test("webhooks: the first loop's URL and secret stay when the form was never asked for", async ({ page, request }) => {
+  await page.route("**/api/automation", async (r) => { const res = await r.fetch(); await r.fulfill({ response: res, json: { ...(await res.json()), loops: [] } }); });
+  const mine = ["First by webhook.", "Arrives meanwhile."];
+  try {
+    await page.goto("/");
+    await page.getByTestId("loops-button").click();
+    await expect(page.getByTestId("loop-item")).toHaveCount(0);
+    await page.getByTestId("new-loop-prompt").fill(mine[0]!);
+    expect((await request.post("/api/loops", { data: { schedule: "10h", prompt: mine[1] } })).status()).toBe(201);
+    await expect(page.getByTestId("loop-item")).toHaveCount(1);
+    await expect(page.getByTestId("new-loop-prompt")).toHaveValue(mine[0]!);
+    await page.getByTestId("new-loop-schedule").fill("webhook");
+    await page.getByTestId("new-loop-create").click();
+    await expect(page.getByTestId("loop-item")).toHaveCount(2);
+    await expect(page.getByTestId("webhook-secret")).toContainText("whsec_");
+    await page.getByTestId("loop-item").filter({ hasText: mine[0]! }).click();
+    await expect(page.getByTestId("loop-history")).toBeVisible();
+  } finally {
+    for (const l of (await (await request.get("/api/loops")).json()).loops) if (mine.includes(l.prompt)) await request.delete(`/api/loops/${l.id}`);
+  }
+});
