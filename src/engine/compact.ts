@@ -889,8 +889,9 @@ export function settleAsk(lineage: readonly StoredEvent[], text: string): Settle
 export function summarizable(lineage: readonly StoredEvent[]): readonly StoredEvent[] {
   const start = lineage.findLastIndex((e) => e.kind === "turn_start");
   if (start < 0 || lineage.slice(start + 1).some((e) => e.kind === "assistant" || e.kind === "tool_result" || e.kind === "compaction")) return lineage;
+  // (Notes stored among them, such as the cache plan's when the wait ended, part nothing.)
   let k = start;
-  while (k > 0 && lineage[k - 1]!.kind === "user") k--;
+  for (let i = start - 1; i >= 0 && (lineage[i]!.kind === "user" || lineage[i]!.kind === "note"); i--) if (lineage[i]!.kind === "user") k = i;
   return k < start ? lineage.slice(0, k) : lineage;
 }
 

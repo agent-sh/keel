@@ -94,6 +94,10 @@ test("the prompts that open a turn stay out of its first compaction", () => {
   for (const meta of [{}, { origin: "voice" }, { origin: "momentum" }, { kind: "subagent" }]) {
     const opening = [ev("user", { text: "now", ...meta }), ev("user", { text: "and this", origin: "queued" }), ev("turn_start", {}), ev("note", { text: "memory", model: true })];
     expect(summarizable([...old, ...opening])).toEqual(old);
+    // A note stored before the turn began (a wait's cache plan) keeps no prompt in the summary.
+    const plan = () => ev("note", { kind: "cache_plan", text: "The cache lapsed." });
+    expect(summarizable([...old, opening[0]!, plan(), ...opening.slice(1, 2), plan(), ...opening.slice(2)])).toEqual(old);
+    expect(summarizable([...old, plan(), ev("turn_start", {})])).toHaveLength(old.length + 2);
   }
   const mid = [...old, ev("user", { text: "now" }), ev("turn_start", {}), ev("assistant", { blocks: [], stop: "tool_use" })];
   expect(summarizable(mid)).toEqual(mid);
