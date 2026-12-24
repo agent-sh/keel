@@ -1006,10 +1006,15 @@ const SessionComposer = memo(function SessionComposer({
           // The word stays closed while the pointer is on its way: the box's own select event reads the mention again.
           closed.current = `file ${start}`;
           setMenu(null);
+          const mention = draft.current.text.slice(start, caret);
           api<{ pointer: string }>(`/api/sessions/${o.id}/pointer`).then((r) => {
-            const next = `${text.slice(0, start)}${r.pointer} ${text.slice(caret)}`;
-            setText(next);
-            const pos = start + r.pointer.length + 1;
+            // The box as it is now: words typed since stay, and a mention that is gone (sent, edited) takes no pointer.
+            const now = draft.current.text;
+            if (!mounted.current || now.slice(start, caret) !== mention) return;
+            const rest = now.slice(caret);
+            const put = /^\s/.test(rest) ? r.pointer : `${r.pointer} `;
+            const pos = Math.max(el.selectionStart, caret) + put.length - mention.length;
+            setText(now.slice(0, start) + put + rest);
             requestAnimationFrame(() => el.setSelectionRange(pos, pos));
           }, (e) => { setNotice(`The session could not be named: ${(e as Error).message}`); reportError(e, { kind: "session-mention" }); });
         },
