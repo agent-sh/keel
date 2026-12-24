@@ -14,7 +14,7 @@ import { Store } from "../core/store.ts";
 import { attachmentPath, saveAttachment, setAttachmentsRoot } from "../engine/attachments.ts";
 import { adminCommands } from "../cli/admin.ts";
 import { mobileCommands } from "../cli/mobile.ts";
-import { patchSettings } from "./settings.ts";
+import { loadSettings, patchSettings } from "./settings.ts";
 import { HASH_CHUNK, hashFile, REPORT_MAX_AGE_MS, restore, shownReport, Storage, undoCutRestore, verify } from "./storage.ts";
 
 // These tests write a database of their own to disk; under a disk stall of a
@@ -710,6 +710,36 @@ test("cleanup leaves a session the owner took up while the ones before it were d
     expect(store.session(first)).toBeUndefined();
     store.db.close();
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an archive policy edited into settings.json by hand that is not days archives and deletes nothing, and is named", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-policy-"));
+  try {
+    const store = new Store(join(root, "s"));
+    store.migrate("ALTER TABLE sessions ADD COLUMN parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE");
+    const old = store.createSession({ model: "p:m", workspace: root, title: "archived" }), idle = store.createSession({ model: "p:m", workspace: root, title: "idle" });
+    store.db.run("UPDATE sessions SET archived = 1, updated = ? WHERE id = ?", [Date.now() - 40 * 86_400_000, old.id]);
+    store.db.run("UPDATE sessions SET updated = ? WHERE id = ?", [Date.now() - 40 * 86_400_000, idle.id]);
+    const captured: string[] = [];
+    const storage = new Storage(store, { isRunning: () => false, interrupt: async () => {}, whileClosing: (_: string[], f: () => unknown) => f() } as any, new Bus(), { capture: (_s: string, e: Error) => void captured.push(e.message) } as any);
+    const policy = (v: unknown) => {
+      writeFileSync(join(store.stateDir, "settings.json"), JSON.stringify({ archive: { archive_idle_days: v, delete_archived_days: v } }));
+      loadSettings(store.stateDir, () => {});
+      return storage.applyPolicy();
+    };
+    for (const bad of [-1, 0.5, 0.01, true, "30"]) {
+      expect([bad, await policy(bad)]).toEqual([bad, { archived: 0, deleted: 0 }]);
+      expect(captured.splice(0)).toEqual(["archive_idle_days", "delete_archived_days"].map((n) => expect.stringContaining(`archive.${n} is ${JSON.stringify(bad)}`)));
+    }
+    expect(await policy(null)).toEqual({ archived: 0, deleted: 0 });
+    expect(captured).toEqual([]);
+    expect(await policy(30)).toEqual({ archived: 1, deleted: 1 });
+    store.db.close();
+  } finally {
+    loadSettings(process.env.KEEL_STATE_DIR!, () => {});
+    patchSettings({ backup: { recent: 5, days: 0 } });
     rmSync(root, { recursive: true, force: true });
   }
 });

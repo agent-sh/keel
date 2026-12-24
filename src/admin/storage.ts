@@ -22,6 +22,7 @@ import { storeFd, storePath } from "../core/store-files.ts";
 import type { Engine } from "../engine/turn.ts";
 import { jobsOf, leftText, jobLive, stopJob, stopJobs } from "../tools/jobs.ts";
 import { DEFAULT_RETENTION, retained } from "./retain.ts";
+import { daysOf } from "./retention.ts";
 import { daysOrNull, registerSettings, settings } from "./settings.ts";
 import { pumpLines, readText, outputOf } from "../core/proc.ts";
 import { readsOf } from "../server/reads.ts";
@@ -427,10 +428,17 @@ export class Storage {
 
   // The owner's policy, run at start and once a day.
   async applyPolicy() {
-    const p = settings().archive;
+    // As the retentions are read (retention.ts): what a hand-edited settings.json holds that is no whole
+    // number of days of at least 1 is never, and is said.
+    const days = (name: "archive_idle_days" | "delete_archived_days") => {
+      const v = settings().archive[name];
+      if (v && !daysOf(v)) this.errors.capture("server", new Error(`settings.json: archive.${name} is ${JSON.stringify(v)}, which is not a whole number of days of at least 1 (null is never). It is read as never.`), { at: "archive settings", setting: `archive.${name}` });
+      return daysOf(v);
+    };
+    const idleDays = days("archive_idle_days"), deleteDays = days("delete_archived_days");
     let archived = 0, deleted = 0;
-    if (p.archive_idle_days) {
-      const cut = Date.now() - p.archive_idle_days * DAY;
+    if (idleDays) {
+      const cut = Date.now() - idleDays * DAY;
       // (The owner's archive policy is over the owner's list, which holds the sessions another harness runs.)
       for (const s of this.store.sessions({ outside: true })) {
         if (s.parent_id || s.phase === "working" || this.engine.isRunning(s.id) || s.updated > cut) continue;
@@ -438,9 +446,9 @@ export class Storage {
         archived++;
       }
     }
-    if (p.delete_archived_days) {
-      const list = this.candidates(p.delete_archived_days);
-      deleted = (await this.cleanup(p.delete_archived_days, list)).deleted.length;
+    if (deleteDays) {
+      const list = this.candidates(deleteDays);
+      deleted = (await this.cleanup(deleteDays, list)).deleted.length;
     }
     return { archived, deleted };
   }
