@@ -27,6 +27,7 @@ export type Unit = {
   homepage?: string;
   source: UnitSource;
   commit?: string;
+  digest?: string; // of the files it was installed from
   dir: string;
   data: string;
   enabled: boolean;

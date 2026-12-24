@@ -55,9 +55,10 @@ export type Plan = {
 };
 
 type Staged = {
-  token: string; at: number; dir: string; pluginDir: string; plugin: Plugin; source: UnitSource; commit?: string; version: string; id: string;
+  token: string; at: number; dir: string; pluginDir: string; plugin: Plugin; source: UnitSource; commit?: string; version: string; digest: string; id: string;
   hooks: HookGroups; mcp: { name: string; label: string; config: McpServerConfig }[]; runs: Run[]; notTaken: NotTaken[]; notes: string[]; problems: string[];
-  update?: string; offeredBy?: string; fetched: string[]; bytes: number;
+  // `sameFiles`: the installed copy came from the very files this one holds.
+  update?: string; sameFiles?: boolean; offeredBy?: string; fetched: string[]; bytes: number;
 };
 
 // A prepared plugin waits this long for the owner's answer; then its copy is let go.
@@ -247,13 +248,16 @@ export class Installer {
         } else if (o.entry) throw fail(400, `${o.input} is a plugin, not a marketplace: it has no plugin named ${o.entry} to pick`);
         const plugin = readPlugin(pluginDir, entry);
         const bytes = await folderSize(pluginDir, Infinity);
-        const version = plugin.version ?? (commit ? commit.slice(0, 12) : await folderDigest(pluginDir));
+        const digest = await folderDigest(pluginDir);
+        const version = plugin.version ?? (commit ? commit.slice(0, 12) : digest);
         const source: UnitSource = { input: o.input, ...("path" in src ? { path: src.path } : { git: src.git, ...(src.ref ? { ref: src.ref } : {}) }), ...(entry ? { entry: entry.name } : {}), ...(sub ? { sub } : {}) };
         // The same plugin from the same place is an update of the one installed.
         const same = installedUnits().find((u) => u.id === o.update || (!o.update && u.name === plugin.name && u.source.input === o.input && u.source.entry === source.entry));
         const others = new Set([...installedUnits().filter((u) => u !== same).map((u) => u.id), ...carriedPlugins().map((p) => p.name)]);
         const id = same?.id ?? chooseId(plugin.name, others);
-        const s = this.plan({ token, at: Date.now(), dir, pluginDir, plugin, source, commit, version, id, update: same?.id, offeredBy: o.offeredBy ?? same?.offeredBy, fetched, bytes }, o.cwd, got.left);
+        // (A record from before the digest was kept: the installed copy itself is read.)
+        const sameFiles = !!same && digest === (same.digest ?? await folderDigest(same.dir).catch(() => ""));
+        const s = this.plan({ token, at: Date.now(), dir, pluginDir, plugin, source, commit, version, digest, id, update: same?.id, sameFiles, offeredBy: o.offeredBy ?? same?.offeredBy, fetched, bytes }, o.cwd, got.left);
         this.staged.set(token, s);
         return this.view(s);
       } catch (e) {
@@ -356,7 +360,9 @@ export class Installer {
       const u = unitOf(s.update)!;
       const next = this.summary({ version: s.version, skills: p.skills, commands: p.commands, agents: p.agents, mcp: s.mcp, notTaken: s.notTaken, consent: { at: 0, lines } });
       const c = changes(this.summary(u), next);
-      plan.update = { id: u.id, from: u.version, changes: c.lines.map(shown), runs_changed: c.runsChanged, same: !c.lines.length && u.version === s.version };
+      // A source may change its files and keep its version number.
+      if (u.version === s.version && !s.sameFiles) c.lines.push("changes files under the same version");
+      plan.update = { id: u.id, from: u.version, changes: c.lines.map(shown), runs_changed: c.runsChanged, same: !c.lines.length };
     }
     return plan;
   }
@@ -388,7 +394,7 @@ export class Installer {
       const unit: Unit = {
         id: s.id, name: s.plugin.name, version: s.version,
         ...(s.plugin.description ? { description: s.plugin.description } : {}), ...(s.plugin.author ? { author: s.plugin.author } : {}), ...(s.plugin.homepage ? { homepage: s.plugin.homepage } : {}),
-        source: s.source, ...(s.commit ? { commit: s.commit } : {}), dir, data,
+        source: s.source, ...(s.commit ? { commit: s.commit } : {}), digest: s.digest, dir, data,
         enabled: prev ? prev.enabled : true, installed: prev?.installed ?? now, updated: now,
         skills: s.plugin.skills.map((x) => ({ name: x.name, dir: at(x.dir) })),
         commands: s.plugin.commands.map((x) => ({ name: x.name, file: at(x.file) })),
@@ -429,6 +435,8 @@ export class Installer {
       }
       this.staged.delete(token);
       for (const k of dropped) await dropSecret(unit.id, k).catch(() => {});
+      // A server of the copy just replaced still runs its old files, and one named again unchanged would be kept.
+      if (trash) this.host.setServers(unit.id, []);
       await this.start(unit);
       if (prev && prev.dir !== dir) await rm(prev.dir, { recursive: true, force: true }).catch(() => {});
       if (trash) await rm(trash, { recursive: true, force: true }).catch(() => {});

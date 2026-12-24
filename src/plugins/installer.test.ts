@@ -119,3 +119,23 @@ test("a plugins.json that cannot be read whole costs no plugin its files, and is
   expect(existsSync(stray)).toBe(false);
   expect(existsSync(note)).toBe(true);
 });
+
+test("an update sees files that changed under the same version, and its server starts on them", async () => {
+  const set: number[] = [];
+  const w = world({ "skills/s1/SKILL.md": "---\nname: s1\n---\nold\n", ".mcp.json": JSON.stringify({ mcpServers: { api: { command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/x.js"] } } }) }, (_id, s) => { set.push(s.length); });
+  const first = await w.prepare();
+  const u = await w.inst.install(first.token, first.consent);
+  // What a plugin writes into its own copy is no change of its source.
+  writeFileSync(join(u.dir, "cache.txt"), "x");
+  expect((await w.prepare("kit")).update).toMatchObject({ same: true, changes: [] });
+  w.write("skills/s1/SKILL.md", "---\nname: s1\n---\nnew\n");
+  const p = await w.prepare("kit");
+  expect(p.update).toMatchObject({ same: false, runs_changed: false, changes: ["changes files under the same version"] });
+  set.length = 0;
+  const next = await w.inst.install(p.token, null);
+  expect(readFileSync(join(next.skills[0]!.dir, "SKILL.md"), "utf8")).toContain("new");
+  expect(set).toEqual([0, 1]);
+  // A record that kept no digest: the installed copy is read.
+  writeRegistry({ plugins: [{ ...next, digest: undefined }] });
+  expect((await w.prepare("kit")).update?.same).toBe(true);
+});
