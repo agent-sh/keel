@@ -3,6 +3,7 @@ import { dlopen, ptr } from "bun:ffi";
 import { darwinMarkName, darwinProcess } from "./darwin-jobs.ts";
 import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { getConcealer, setConcealer } from "../core/conceal.ts";
 import { stopKind } from "../core/stops.ts";
 import { ackNotices, adoptJobs, adoptStats, awaited, cutCommand, drainNotices, endKey, hasNotice, jobDone, jobEnded, findJob, jobsOf, procfs, running, startJob, stateIdFrom, stateIdOf, stopJob, takeUnread, toolEnv, UNREAD_CAP, waitJob, registerEnvDrop } from "./jobs.ts";
 import { listJobs, readJobLog } from "./terminal.ts";
@@ -1211,4 +1212,24 @@ test("a command that was stopped or ended before a restart is told as it was rec
   const notes = drainNotices("s-recorded");
   expect(notes.map((x) => x.text).sort()).toEqual([expect.stringContaining("`exit 4`"), expect.stringMatching(/`sleep 321\.01` \(ID \w+\) was stopped by the owner\. Output: /)]);
   expect(notes.map((x) => x.text).join()).toContain("exited with code 4");
+});
+
+test("with a secret known, a command ends when it ends: what it left running writes on, still filtered", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-filter-"));
+  const o = { sessionId: "s-filter", cwd: root, logDir: join(root, "spill/s-filter/jobs") };
+  const prior = getConcealer();
+  setConcealer({ text: (s) => s, pairs: () => [["hunter2-value", "[secret:0a1b2c3d]"]] });
+  try {
+    const j = startJob({ ...o, command: `(sleep 3; echo later hunter2-value) & echo "started hunter2-value"; exit 3` });
+    expect(await waitJob(j, 2500)).toBe(true);
+    expect(j.exitCode).toBe(3);
+    expect(takeUnread(j)).toBe("started [secret:0a1b2c3d]\n");
+    expect(await until(() => readFileSync(j.log, "utf8").includes("later"), 8000)).toBe(true);
+    expect(readFileSync(j.log, "utf8")).toBe("started [secret:0a1b2c3d]\nlater [secret:0a1b2c3d]\n");
+    // One that leaves nothing behind has all of its output written by its end, and nothing beside its log and record.
+    const long = startJob({ ...o, command: "seq 1 200000" });
+    expect(await waitJob(long, 10_000)).toBe(true);
+    expect(readFileSync(long.log, "utf8")).toEndWith("199999\n200000\n");
+    expect(readdirSync(o.logDir).filter((f) => f.startsWith(long.id)).sort()).toEqual([`${long.id}.json`, `${long.id}.log`, `${long.id}.log.exit`]);
+  } finally { setConcealer(prior); }
 });

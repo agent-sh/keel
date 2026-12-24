@@ -284,9 +284,18 @@ export function cleanTerm(s: string): string {
 // The output filter (see startJob): it outlives a stop signal to the group
 // until its input closes, so what the command printed last is written too.
 const FILTER_JS = `const sc = (${streamConcealer.toString()})(JSON.parse(process.env.KEEL_CONCEAL)); delete process.env.KEEL_CONCEAL;
+require("node:fs").writeSync(3, "\\n");
 for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => {});
 process.stdin.on("data", (c) => process.stdout.write(sc.push(c)));
 process.stdin.on("end", () => process.stdout.write(sc.end()));`;
+
+// A command run through the filter ($p, $b, $f), its exit code in $c. It ends when the command does, as one with no
+// filter: a child it left behind holds the filter's input, and the filter goes on writing what that child prints. The
+// filter says on descriptor 3 (a pipe made by name and unlinked at once) that it has started, and at its end that it
+// wrote everything: once started, it is waited for a second at most.
+const FILTERED = 'mkfifo "$0.wrote"; exec 3<>"$0.wrote"; rm -f "$0.wrote"; ' +
+  'exec 4> >(KEEL_CONCEAL="$p" BUN_BE_BUN=1 "$b" -e "$f"; echo >&3); ' +
+  '"$@" >&4 2>&1 3>&- 4>&-; c=$?; exec 4>&-; read -r -t 10 -u 3; read -r -t 1 -u 3';
 
 export type StartOpts = {
   sessionId: string;
@@ -373,7 +382,7 @@ export function startJob(o: StartOpts): Job {
       // memory, while the scope is still there (it goes with its last process), and writes the count beside the code.
       const exit = job.contain === "cgroup" ? OOM_EXIT : 'echo $c > "$0"';
       const script = pairs.length
-        ? `p=$KEEL_CONCEAL; b=$KEEL_CONCEAL_BIN; f=$KEEL_CONCEAL_JS; unset KEEL_CONCEAL KEEL_CONCEAL_BIN KEEL_CONCEAL_JS; "$@" 2>&1 | KEEL_CONCEAL="$p" BUN_BE_BUN=1 "$b" -e "$f"; c=\${PIPESTATUS[0]}; ${exit}; exit $c`
+        ? `p=$KEEL_CONCEAL; b=$KEEL_CONCEAL_BIN; f=$KEEL_CONCEAL_JS; unset KEEL_CONCEAL KEEL_CONCEAL_BIN KEEL_CONCEAL_JS; ${FILTERED}; ${exit}; exit $c`
         : `"$@"; c=$?; ${exit}; exit $c`;
       const wrapEnv = pairs.length ? { ...env, KEEL_CONCEAL: JSON.stringify(pairs), KEEL_CONCEAL_BIN: process.execPath, KEEL_CONCEAL_JS: FILTER_JS } : env;
       try {
