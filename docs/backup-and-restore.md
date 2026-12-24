@@ -68,7 +68,8 @@ another machine brings none of it:
   them: the daemon makes new keys, and what the old ones protected or the
   folders held is gone.
 - **Sign-ins and provider credentials.** The sign-in file of the config
-  folder, environment variables, the system keyring and the sign-ins of other
+  folder, the sign-ins to MCP servers (`mcp-oauth.json` of the state folder),
+  environment variables, the system keyring and the sign-ins of other
   tools.
 - **Anything written after the backup.** Sessions and events newer than it
   are not in the restored database (they stay in the files moved aside, see

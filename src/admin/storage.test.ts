@@ -372,6 +372,31 @@ test("a backup carries the config folder, and a restore puts it back where it is
 // A file that did not change shares the previous backup's copy. A copy that
 // was changed inside a backup since is not shared again: the next backup
 // holds the live file and checks out, where it used to carry the damage on.
+test("a backup holds no MCP server's sign-in, and a restore leaves the one that is there", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-backup-"));
+  try {
+    const src = new Store(join(root, "src"));
+    src.createSession({ model: "p:m", workspace: root, title: "kept" });
+    writeFileSync(join(src.stateDir, "mcp-oauth.json"), "then");
+    writeFileSync(join(src.stateDir, "mcp-pins.json"), "{}");
+    const b = await new Storage(src, {} as any, new Bus(), {} as any).backup("test");
+    src.db.close();
+    expect([existsSync(join(b.path, "mcp-oauth.json")), existsSync(join(b.path, "mcp-pins.json"))]).toEqual([false, true]);
+    expect(readFileSync(join(b.path, "manifest.json"), "utf8")).not.toContain("mcp-oauth");
+    // One an earlier keel made holds the file: it is not put back.
+    writeFileSync(join(b.path, "mcp-oauth.json"), "then");
+    const dst = join(root, "dst");
+    restore(dst, b.path);
+    expect(existsSync(join(dst, "mcp-oauth.json"))).toBe(false);
+    writeFileSync(join(dst, "mcp-oauth.json"), "now");
+    const r = restore(dst, b.path);
+    expect(readFileSync(join(dst, "mcp-oauth.json"), "utf8")).toBe("now");
+    expect(existsSync(join(r.aside, "mcp-oauth.json"))).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a config copy damaged inside one backup is not linked into the next", async () => {
   const root = mkdtempSync(join(tmpdir(), "keel-backup-"));
   const config = join(root, "config");

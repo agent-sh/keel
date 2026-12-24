@@ -10,7 +10,7 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, re
 import { rm } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeOwnFile } from "../core/ownfile.ts";
+import { GRANT_FILES, writeOwnFile } from "../core/ownfile.ts";
 import { CHECKED, checkDatabase, checkedOf, configFiles, DB_FILES, listBackups, materialize, syncPath, verify, verifyFiles, type Backup, type BackupDone, type BackupJob, type CheckDone, type CheckJob, type CheckResult, type Checked } from "./backup.ts";
 import type { Bus } from "../core/bus.ts";
 import type { ErrorTracker } from "../core/errors.ts";
@@ -939,7 +939,7 @@ export function restore(stateDir: string, backupDir: string, config?: string) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const aside = `before-restore-${stamp}`, stage = `.restore-${stamp}.partial`;
   const at = (...p: string[]) => join(stateDir, ...p);
-  const copied = readdirSync(backupDir).filter((f) => f !== "manifest.json" && f !== CHECKED && f !== "attachments" && f !== "config" && !DB_FILES.has(f));
+  const copied = readdirSync(backupDir).filter((f) => f !== "manifest.json" && f !== CHECKED && f !== "attachments" && f !== "config" && !DB_FILES.has(f) && !GRANT_FILES.has(f));
   const inBackup = held ? [...copied, "keel.db"] : copied;
   try {
     mkdirSync(at(stage), { recursive: true });
@@ -966,8 +966,8 @@ export function restore(stateDir: string, backupDir: string, config?: string) {
   if (!check?.ok) throw new Error("the backup cannot be restored"); // not reached: every path above checked it
   // The state's JSON files are what a backup holds of them: one the backup
   // does not have (a settings file written after it) moves aside too, so the
-  // restored state reads as it did then, defaults included.
-  const live = [...["keel.db", "keel.db-wal", "keel.db-shm"].filter((f) => existsSync(at(f))), ...readdirSync(stateDir).filter((f) => f.endsWith(".json"))];
+  // restored state reads as it did then, defaults included. A sign-in stays as it is (GRANT_FILES).
+  const live = [...["keel.db", "keel.db-wal", "keel.db-shm"].filter((f) => existsSync(at(f))), ...readdirSync(stateDir).filter((f) => f.endsWith(".json") && !GRANT_FILES.has(f))];
   const pending: Pending = { aside, stage, moves: [...live.map((f): [string, string] => [f, join(aside, f)]), ...inBackup.map((f): [string, string] => [join(stage, f), f])] };
   // On disk whole before it has its name: a file by that name is never half written.
   const tmp = openSync(at(`${PENDING}.tmp`), "w", 0o600);

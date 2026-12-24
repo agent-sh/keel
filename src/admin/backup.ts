@@ -520,7 +520,7 @@ export function makeBackup(job: BackupJob, snap?: Snapshot): BackupDone {
   } catch {} // nothing to share with
   for (const f of readdirSync(stateDir)) {
     // (A checked.json there came with a restore: it is what a check found of another backup.)
-    if (!f.endsWith(".json") || f === CHECKED) continue;
+    if (!f.endsWith(".json") || f === CHECKED || GRANT_FILES.has(f)) continue;
     const from = join(stateDir, f), to = join(tmp, f);
     try {
       const old = was.get(f);

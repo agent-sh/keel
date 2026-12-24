@@ -15,11 +15,11 @@ import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, open
 import { basename, dirname, join, resolve } from "node:path";
 import { pidHolds } from "./pid.ts";
 
-// A sign-in kept in the config folder: a grant whose tokens rotate. It gets
+// A sign-in kept in the config folder or the state folder: a grant whose tokens rotate. It gets
 // no .prev (a second copy of a token would outlive a sign-out), and a backup
 // neither copies it nor puts it back (an older grant no longer signs in).
 // A store that keeps such a file names it here.
-export const GRANT_FILES: ReadonlySet<string> = new Set(["xai-auth.json"]);
+export const GRANT_FILES: ReadonlySet<string> = new Set(["xai-auth.json", "mcp-oauth.json"]);
 
 export const prevOf = (path: string) => `${path}.prev`;
 
