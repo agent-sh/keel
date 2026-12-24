@@ -165,6 +165,13 @@ const reading = new Set<string>();
 // The queued prompt of each box that is on its way, by its shelf: the next one goes after it.
 const outgoing = new Map<string, Promise<void>>();
 const MAX_FILES = 20;
+// The box's text as this browser keeps it. A store with no room for it holds none, not an older text: the box
+// then takes it from the durable copy (keepText in lib/drafts.ts).
+const storeDraft = (key: string, text: string) => {
+  try { if (text) return localStorage.setItem(key, text); } catch { /* full */ }
+  try { localStorage.removeItem(key); } catch { /* storage is unavailable */ }
+};
+
 const heading = (d: SendDraft) => (d.state === "waiting" ? "Waiting for Keel" : d.state === "refused" ? (d.queue ? "Not queued" : "Not sent") : d.state === "unconfirmed" ? "Delivery unconfirmed" : "Saved draft");
 
 // What Enter does where a card above the box holds the keyboard (`at` is the focused control, `card` its card).
@@ -534,8 +541,7 @@ const SessionComposer = memo(function SessionComposer({
   const heldText = useRef(false);
   useEffect(() => {
     if (text && session?.id) typing(session.id);
-    if (text) localStorage.setItem(draftKey(session?.id), text);
-    else localStorage.removeItem(draftKey(session?.id));
+    storeDraft(draftKey(session?.id), text);
     // (An empty box takes the kept text out only when it held some in this page's life: a box
     // that starts empty has yet to ask for what was kept.)
     if (text || heldText.current) keepText(draftKey(session?.id), text);
@@ -553,7 +559,7 @@ const SessionComposer = memo(function SessionComposer({
       }
       if (live && sid) off = onPanelText(sid, (addition, inline) => {
         const next = appendDraftText(draft.current.text, addition, inline);
-        localStorage.setItem(key, next); // Keep the draft before acknowledging the addition, even if this window closes.
+        storeDraft(key, next); // Keep the draft before acknowledging the addition, even if this window closes.
         setText(next);
       });
     };

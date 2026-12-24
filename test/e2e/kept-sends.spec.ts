@@ -346,3 +346,35 @@ test("a send that arrives while an earlier question about it is out is asked abo
   expect(questions).toBe(2);
   await request.delete(`/api/sessions/${a}`);
 });
+
+// The browser's store is full: the box keeps working, and what is typed (or put in from a panel's
+// window) comes back after a reload from the copy kept beside it, never an older text.
+test("a full store leaves the message box and its text", async ({ page, request }) => {
+  const a = (await (await request.post("/api/sessions", { data: { model: HAIKU, title: "A full store" } })).json()).session.id as string;
+  await page.addInitScript((sid) => {
+    if (!sessionStorage.getItem("seeded")) {
+      localStorage.setItem(`keel.draft.${sid}`, "older words");
+      localStorage.setItem(`keel.preview.picks.${sid}`, "from a panel");
+    }
+    sessionStorage.setItem("seeded", "1");
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k: string, v: string) {
+      if (k.startsWith("keel.draft.")) throw new DOMException("full", "QuotaExceededError");
+      set.call(this, k, v);
+    };
+  }, a);
+  await page.goto(`/s/${a}`);
+  await expect(composer(page)).toHaveValue("older words\nfrom a panel");
+  await composer(page).fill("newer words");
+  await expect(composer(page)).toHaveValue("newer words");
+  await expect.poll(() => page.evaluate((key) => new Promise((res) => {
+    const open = indexedDB.open("keel-drafts", 1);
+    open.onsuccess = () => {
+      const get = open.result.transaction("text").objectStore("text").get(key);
+      get.onsuccess = () => { open.result.close(); res(get.result); };
+    };
+  }), `keel.draft.${a}`)).toBe("newer words");
+  await page.reload();
+  await expect(composer(page)).toHaveValue("newer words");
+  await request.delete(`/api/sessions/${a}`);
+});
