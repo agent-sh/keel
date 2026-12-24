@@ -460,7 +460,7 @@ under `~/.cache/keel-work/bun/research/`.
   one through a link, which would rewrite the owner's), then runs typecheck, both conventions tests, the touched tests
   (`scripts/touched-tests.ts`) and the scripts tests (`bun test ./scripts`),
   pushes to origin, and `.keel/land-install.sh` builds the landed commit from a checkout of its own, with its
-  lockfile's packages, and installs
+  lockfile's packages (the newest three finished installs keep their binaries), and installs
   over the compiled daemon that landed it what changed (`scripts/install-kind.ts`): nothing when no file the
   binary is compiled from (its import graph, `src/core/api-stamp.ts`), no file of the build and no toolchain file
   changed and the built page is the one served (by digest); the page alone through `keel ui install`, with no

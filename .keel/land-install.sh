@@ -68,6 +68,19 @@ light() {
       return 1 ;;
   esac
 }
+# The binaries of finished installs, over 100 MB each: only the newest three keep them, and the commit the daemon runs.
+# The rest of a folder (status, receipt, logs) stays: it is the record. Its caller holds the install lock.
+# Args: the folder of the installs, the commit the daemon runs.
+prune() {
+  local s at kept=0
+  while IFS= read -r s; do
+    at=$(dirname "$s")
+    case $(cat "$s") in verified|failed) ;; *) continue ;; esac
+    [ "$at" != "$1/$2" ] || continue
+    kept=$((kept + 1))
+    [ "$kept" -le 3 ] || rm -f -- "$at/keel" "$at/keel-ui.tar.gz" "$at/previous-keel"
+  done < <(ls -t -- "$1"/*/status 2> /dev/null)
+}
 here() { local d; d=$(cd "$(dirname "$0")" && pwd); printf '%s/%s\n' "$d" "$(basename "$0")"; }
 
 if [ "${1:-}" != "--install" ]; then
@@ -127,6 +140,7 @@ if [ "${1:-}" != "--install" ]; then
   # Not the engine: done here, while no other install runs (one that runs decides this one's when it is done).
   exec 9> "$root/install.lock"
   if flock -n 9; then
+    prune "$root" "$running"
     if light "$c" "$d" "$KEEL_LAND_DAEMON"; then exit 0; fi
     exec 9>&-
   else

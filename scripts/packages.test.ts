@@ -2,7 +2,7 @@
 // in a worktree, the landing queue's first check, and the after step's build. Offline: the packages are folders, and
 // the ones with a version are written by hand.
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { holds } from "./packages.ts";
@@ -79,7 +79,7 @@ test("smoke.sh tells the daemon it starts that the packages are there", () => {
 
 // The after step of a landing, whole, on a scratch repository: the build, git's remote and what the install needs are
 // stand-ins, the daemon a server that names the commit it runs.
-test("the after step builds with the landed lockfile's packages", async () => {
+test("the after step builds with the landed lockfile's packages, and keeps the binaries of the newest installs only", async () => {
   const main = checkout("2.0.0", {
     "scripts/build.ts": `import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
       const out = process.argv[2]!, page = out + ".page";
@@ -98,7 +98,10 @@ test("the after step builds with the landed lockfile's packages", async () => {
   put(main, { "node_modules/depx/package.json": pkg("depx", "1.0.0"), "node_modules/depx/i.js": 'module.exports = "1.0.0";' });
   const bin = put(join(root, "bin"), { git: `#!/bin/sh\n[ "$1" != ls-remote ] || { printf '%s\\trefs/heads/main\\n' ${sha}; exit 0; }\nexec ${Bun.which("git")} "$@"\n` });
   chmodSync(join(bin, "git"), 0o755);
-  const land = join(root, "land"), ran = "b".repeat(40);
+  // Earlier installs, oldest first: finished ones, the one the daemon runs, one that still waits.
+  const land = join(root, "land"), ran = "b".repeat(40), files = ["keel", "keel-ui.tar.gz", "previous-keel", "receipt.json"];
+  const old = [[ran, "verified"], ["1".repeat(40), "waiting"], ["2".repeat(40), "verified"], ["3".repeat(40), "failed"], ["4".repeat(40), "verified"], ["5".repeat(40), "verified"]] as const;
+  old.forEach(([c, status], i) => { put(join(land, c), { status: `${status}\n`, ...Object.fromEntries(files.map((f) => [f, "x"])) }); utimesSync(join(land, c, "status"), 1000 + i, 1000 + i); });
   const daemon = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ pid: 1, build: { revision: ran } }) });
   try {
     const p = Bun.spawn(["bash", ".keel/land-install.sh"], {
@@ -111,4 +114,8 @@ test("the after step builds with the landed lockfile's packages", async () => {
   } finally { daemon.stop(true); }
   expect(run(land, [join(land, sha, "keel")]).said).toContain("built with depx 2.0.0");
   expect(depx(main)).toBe("1.0.0");
+  const has = (c: string) => readdirSync(join(land, c)).filter((f) => files.includes(f)).length;
+  // Three newest finished ones, the running one and the waiting one whole; the older one keeps its receipt.
+  expect(old.map(([c]) => has(c))).toEqual([4, 4, 1, 4, 4, 4]);
+  expect(existsSync(join(land, "2".repeat(40), "status"))).toBe(true);
 }, 30_000);
