@@ -20,15 +20,18 @@ import { restarts } from "../../admin/life.ts";
 
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 
-// A unified diff of two texts, headed the way the diff view reads it.
+// A unified diff of two texts, headed the way the diff view reads it. It is what the owner reads before trusting, so
+// it holds every changed line: a NUL in the text does not make it "binary", and only git's own head is taken off.
 async function patchOf(rel: string, a: string, b: string): Promise<{ text: string; added: number; removed: number }> {
   const dir = mkdtempSync(join(tmpdir(), "keel-trust-"));
   try {
     writeFileSync(join(dir, "a"), a);
     writeFileSync(join(dir, "b"), b);
     // (Run in the scratch folder: no repository's config is in force there.)
-    const { out } = await git(dir, ["diff", "--no-index", "--no-color", "-U3", "--", join(dir, "a"), join(dir, "b")], { mode: "plain" });
-    const body = out.split("\n").filter((l) => !/^(diff --git|index |--- |\+\+\+ |new file|deleted file)/.test(l)).join("\n");
+    const { out, code, err } = await git(dir, ["diff", "--no-index", "--no-color", "--text", "-U3", "--", join(dir, "a"), join(dir, "b")], { mode: "plain" });
+    if (code !== 0 && code !== 1) throw new Error(`git could not compare the two versions: ${err.trim() || `exit ${code}`}`);
+    const at = out.search(/^@@ /m);
+    const body = at < 0 ? "" : out.slice(at);
     const lines = body.split("\n");
     return { text: `diff --git a/${rel} b/${rel}\n${body}`, added: lines.filter((l) => l.startsWith("+")).length, removed: lines.filter((l) => l.startsWith("-")).length };
   } finally {

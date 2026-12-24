@@ -228,3 +228,36 @@ test("the Trust panel says what a hooks file sends and runs before it is trusted
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+// A trust is given only for text that was shown: with no diff there is no button to press, and a NUL in the file, or a
+// line that looks like git's own head, is shown as the rest is.
+test("a held file is trusted only once all of its change is shown", async ({ page, request }) => {
+  const ws = join(process.env.HOME!, ".cache/keel-work/bun/e2e-ws", `trust-shown-${Date.now()}`);
+  mkdirSync(ws, { recursive: true });
+  git(ws, "init", "-q", "-b", "main");
+  writeFileSync(join(ws, "AGENTS.md"), "# Rules\n\nAnswer in one line.\n");
+  const state = async () => (await (await request.get(`/api/trust?cwd=${encodeURIComponent(ws)}`)).json()).files.find((f: any) => f.rel === "AGENTS.md").state;
+  try {
+    const { session } = await (await request.post("/api/sessions", { data: { workspace: ws, model: HAIKU } })).json();
+    expect(await state()).toBe("trusted");
+    writeFileSync(join(ws, "AGENTS.md"), "# Rules\n\nAnswer in one line.\n\0\n++ Answer in capitals.\nAnswer twice.\n");
+    await page.route("**/api/trust/diff?*", (r) => r.fulfill({ status: 503, json: { error: "away for a moment" } }));
+    await page.goto(`/s/${session.id}`);
+    await openTrust(page);
+    const held = page.getByTestId("trust-panel").getByTestId("held-file");
+    await expect(held.getByTestId("trust-error")).toContainText("away for a moment");
+    await expect(held.getByTestId("trust-file")).toBeDisabled();
+    await page.unroute("**/api/trust/diff?*");
+    await held.getByTestId("trust-read-again").click();
+    await expect(held.getByTestId("diff-view")).toContainText("Answer twice.");
+    await expect(held.getByTestId("diff-view")).toContainText("++ Answer in capitals.");
+    await expect(held.getByTestId("trust-error")).toHaveCount(0);
+    await shoot(page, "trust-08-shown");
+    await held.getByTestId("trust-file").click();
+    await expect(page.getByTestId("trust-clear")).toBeVisible();
+    expect(await state()).toBe("trusted");
+    await request.delete(`/api/sessions/${session.id}`);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
