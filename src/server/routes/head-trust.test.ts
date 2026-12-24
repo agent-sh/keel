@@ -18,7 +18,9 @@ import { headHold } from "../../safety/head-trust.ts";
 import { headHeld, SetupPins, setupHook } from "../../worktree/setup.ts";
 import { skillFilter } from "../../tools/skills.ts";
 import { usePresence } from "./permissions.ts";
+import { placesRoutes } from "./places.ts";
 import { trustRoutes } from "./trust.ts";
+import { turnRoutes } from "./turns.ts";
 import { worktreeRoutes } from "./worktrees.ts";
 
 setDefaultTimeout(30_000);
@@ -28,7 +30,7 @@ const root = tempTree("keel-head-");
 afterAll(() => {
   // (The routes register turn hooks, process-wide: taken off with the filters they set.)
   for (const h of [...allHooks()]) if (!hooksBefore.has(h)) allHooks().splice(allHooks().indexOf(h), 1);
-  instructionFilter.file = undefined; headHold.of = undefined; headHeld.of = undefined; setupHook.headTrusted = undefined; setupHook.confine = undefined; for (const k of Object.keys(skillFilter)) delete (skillFilter as any)[k];
+  instructionFilter.file = undefined; headHold.of = undefined; headHeld.of = headHeld.from = headHeld.carry = undefined; setupHook.headTrusted = undefined; setupHook.confine = undefined; for (const k of Object.keys(skillFilter)) delete (skillFilter as any)[k];
 });
 
 const run = (cwd: string, ...a: string[]) => {
@@ -92,7 +94,7 @@ function scenario(baseExtra: Record<string, string> = {}, headExtra: Record<stri
   store.db.run("CREATE TABLE IF NOT EXISTS perm_settings (key TEXT PRIMARY KEY, value TEXT)");
   const bus = new Bus();
   const providers = { defaultModel: async () => "m", resolve: async () => ({ provider: { id: "p" }, info: { id: "p:m" } }) };
-  const deps = { store, bus, errors: new ErrorTracker(store, bus), providers, workspace: repo, engine: { isRunning: () => false, send() {} } } as any;
+  const deps = { store, bus, errors: new ErrorTracker(store, bus), providers, workspace: repo, engine: { isRunning: () => false, send() {}, queued: () => [] } } as any;
   const trust = trustRoutes(deps) as any;
   const wt = worktreeRoutes(deps) as any;
   const call = (routes: any, path: string, method: string, body?: unknown, params: Record<string, string> = {}, query = "") =>
@@ -102,6 +104,15 @@ function scenario(baseExtra: Record<string, string> = {}, headExtra: Record<stri
     async start() {
       const r = await call(wt, "/api/worktrees", "POST", { workspace: repo, pr: "7" });
       expect(r.status).toBe(201);
+      return (await r.json()).session as { id: string; workspace: string };
+    },
+    // A new session in a worktree made from `s`'s folder, by each route that makes one.
+    async copy(how: "fork" | "clone" | "start", s: { id: string; workspace: string }, base?: string) {
+      const worktree = base ? { base } : {};
+      const r = how === "start" ? await call(wt, "/api/worktrees", "POST", { workspace: s.workspace, base })
+        : how === "fork" ? await call(turnRoutes(deps), "/api/sessions/:id/fork", "POST", { event_id: store.append(s.id, "user", { text: "go" }).id, worktree }, { id: s.id })
+        : await call(placesRoutes(deps), "/api/sessions/:id/clone", "POST", { worktree }, { id: s.id });
+      expect([how, r.status]).toEqual([how, 201]);
       return (await r.json()).session as { id: string; workspace: string };
     },
     head: async (id: string) => (await (await call(trust, "/api/sessions/:id/head", "GET", undefined, { id })).json()).head,
@@ -240,4 +251,42 @@ test("loading a new repository's files unasked needs the passkey from a remote d
     usePresence(undefined);
   }
   expect((await t.newFiles("auto")).status).toBe(200);
+});
+
+test("a worktree made from a held head is held as it is, and one from the base is not", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  const t = scenario({}, { ".keel/worktree.json": JSON.stringify({ setup: ["echo ran >> setup-ran.txt"] }) });
+  const s = await t.start();
+  // The owner pinned the setup as it stands.
+  t.store.db.query("INSERT INTO worktree_setup_pins (root, sha256, created) VALUES (?, ?, 1)").run(pinKey(projectRoot(s.workspace)), new SetupPins(t.store).show(s.workspace).sha256!);
+  setupHook.confine = () => ({});
+  // The session's own commit on top of the head changes nothing.
+  writeFileSync(join(s.workspace, "more.txt"), "more\n");
+  run(s.workspace, "add", "more.txt");
+  run(s.workspace, "commit", "-qm", "more");
+  const branch = run(s.workspace, "symbolic-ref", "--short", "HEAD");
+  const copies = [await t.copy("fork", s), await t.copy("clone", s), await t.copy("start", s), await t.copy("start", { id: s.id, workspace: t.repo }, branch)];
+  // A copy of a copy is held too.
+  copies.push(await t.copy("fork", copies[0]!));
+  for (const c of copies) {
+    expect(existsSync(join(c.workspace, ".keel/hooks.json"))).toBe(true);
+    expect(await t.head(c.id)).toMatchObject({ held: true, author: "stranger", number: 7 });
+    const l = loaded(c.workspace, t.store);
+    expect(l.prompt).toContain("BASE-RULE");
+    expect(l.prompt).not.toContain("HEAD-RULE");
+    expect([l.hookEvents, l.checks]).toEqual([[], []]);
+    expect(l.skill).toContain("pull request from a fork");
+    expect(existsSync(join(c.workspace, "setup-ran.txt"))).toBe(false);
+  }
+  // The base's own commit is the repository's, from the held folder too.
+  expect(await t.head((await t.copy("fork", s, "origin/main")).id)).toBeNull();
+  expect(await t.head((await t.copy("start", { id: s.id, workspace: t.repo }, "main")).id)).toBeNull();
+  // The owner's trust of one copy is of that copy; its setup runs then.
+  expect((await t.trust(copies[1]!.id)).status).toBe(200);
+  const until = Date.now() + 15_000;
+  while (!existsSync(join(copies[1]!.workspace, "setup-ran.txt")) && Date.now() < until) await Bun.sleep(50);
+  expect(existsSync(join(copies[1]!.workspace, "setup-ran.txt"))).toBe(true);
+  expect((await t.head(copies[0]!.id)).held).toBe(true);
+  // Once the head is trusted, a fork of it is any repository's tree.
+  expect(await t.head((await t.copy("fork", copies[1]!)).id)).toBeNull();
 });

@@ -10,6 +10,7 @@
 //
 // The lookup asks the code host's own tool (`gh`, `glab`) for the request's author and whether it is a fork,
 // then for the author's permission on the base repository. Pure parts are exported for the tests.
+import { existsSync } from "node:fs";
 import type { Store } from "../core/store.ts";
 import { git, gitEnv } from "../core/git.ts";
 import { outputOf } from "../core/proc.ts";
@@ -212,13 +213,43 @@ export class HeadTrust {
       path: o.path, session_id: o.sessionId, number: o.number, host: o.host, author: who.author ?? null, fork: who.fork === undefined ? null : who.fork ? 1 : 0,
       state: v.trusted ? "trusted" : "held", why: v.why, base_ref: base?.ref ?? null, merge_base: base?.commit ?? null, head_commit: o.commit, base_files: JSON.stringify(files), decided: Date.now(),
     };
+    this.put(row);
+    return row;
+  }
+
+  private put(row: HeadRow) {
     this.store.db.query(`INSERT INTO head_trust (path, session_id, number, host, author, fork, state, why, base_ref, merge_base, head_commit, base_files, decided)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET session_id = excluded.session_id, number = excluded.number, host = excluded.host, author = excluded.author, fork = excluded.fork,
       state = excluded.state, why = excluded.why, base_ref = excluded.base_ref, merge_base = excluded.merge_base, head_commit = excluded.head_commit, base_files = excluded.base_files, decided = excluded.decided`)
       .run(row.path, row.session_id, row.number, row.host, row.author, row.fork, row.state, row.why, row.base_ref, row.merge_base, row.head_commit, row.base_files, row.decided);
     this.rows.set(row.path, row);
     this.files.delete(row.path);
-    return row;
+  }
+
+  // The held tree whose head a new worktree at `commit` would carry, by its path. From inside a held tree that is any
+  // commit but one of the base's own; `named` (the owner gave the branch to start from) also looks at the held trees'
+  // branches from anywhere else.
+  async from(workspace: string, commit: string, named: boolean): Promise<string | undefined> {
+    const within = async (dir: string, a: string, b: string) => (await git(dir, ["merge-base", "--is-ancestor", a, `${b}^{commit}`], { read: true })).code === 0;
+    const own = this.held(workspace)?.root;
+    for (const r of this.rows.values()) {
+      if (r.state !== "held" || !(r.path === own || named)) continue;
+      if (r.path !== own) {
+        const tip = existsSync(r.path) ? (await git(r.path, ["rev-parse", "--verify", "HEAD"], { read: true })).out.trim() : "";
+        if (!(await within(workspace, r.head_commit, commit)) || !(await within(workspace, commit, tip || r.head_commit))) continue;
+      }
+      // (The base as it was at the start, and as it is now: what the base holds is the repository's own.)
+      let base = false;
+      for (const b of [r.merge_base, r.base_ref]) if (b && !base) base = await within(workspace, commit, b);
+      if (!base) return r.path;
+    }
+    return undefined;
+  }
+
+  // A tree made from a held one is held as it is, until the owner trusts the head from its own session.
+  carry(from: string, to: { path: string; sessionId: string; commit: string }) {
+    const r = this.rows.get(from);
+    if (r) this.put({ ...r, path: to.path, session_id: to.sessionId, state: "held", head_commit: to.commit, decided: Date.now() });
   }
 
   // The owner trusts the session's head: its files load as any repository's tree does.

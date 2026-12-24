@@ -27,6 +27,8 @@ export type Worktree = {
   // What the repository's setup for new worktrees came to (src/worktree/setup.ts); none when it names none.
   setup?: SetupOutcome | null;
 };
+// `head_from`: the held pull request head it was made from (headHeld.from), which `adopt` carries over to it; not kept in the row.
+type Made = Omit<Worktree, "session_id"> & { head_from?: string };
 // exists: the folder is on disk; branch_missing: the branch ref is gone;
 // unknown: git could not say what the branch holds (then nothing is removed);
 // inner: the repositories inside it (a submodule, a nested clone) that hold
@@ -209,7 +211,7 @@ export class Worktrees {
   // `madeFor`: the session whose reach bounds what the fill may fetch in a
   // partial clone (an agent's parent; GitOpts.fetch in src/core/git.ts); the
   // key itself when that is a session.
-  async create(sessionKey: string, workspace: string, title: string, base?: string, madeFor: string = sessionKey, o: { setup?: boolean } = {}): Promise<{ wt: Omit<Worktree, "session_id">; cwd: string }> {
+  async create(sessionKey: string, workspace: string, title: string, base?: string, madeFor: string = sessionKey, o: { setup?: boolean } = {}): Promise<{ wt: Made; cwd: string }> {
     const repo = await this.repoOf(workspace);
     if (!repo) throw new GitError(`not a git repository: ${workspace}`, 400);
     const ref = base?.trim() || (await git(repo.top, ["symbolic-ref", "--quiet", "--short", "HEAD"], { ok: true })).trim() || "HEAD";
@@ -240,12 +242,14 @@ export class Worktrees {
     }
     // The repository's own setup (.keel/worktree.json), as the session that asked for the worktree is allowed to run commands.
     // `o.setup` false: the caller runs it itself (settleSetup) once it has decided whose files these are (a pull request's head).
-    const setup = o.setup === false
+    // Made from a head that is held, it waits for the owner's trust as that one's does.
+    const from = await headHeld.from?.(workspace, baseCommit, !!base?.trim());
+    const setup = o.setup === false || from
       ? (hasSetup(path) ? { state: "held", ms: 0, steps: 0, pending: true, note: "waiting for the owner to trust the head of the pull request before its setup runs" } as SetupOutcome : null)
       : await runSetup({ path, dir: setupDir(this.root, path), madeFor, pins: this.pins }).catch((e): SetupOutcome => ({ state: "failed", ms: 0, steps: 0, note: `the setup could not start: ${(e as Error).message}` }));
     const now = Date.now();
     return {
-      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(setup ? { setup } : {}) },
+      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(setup ? { setup } : {}), ...(from ? { head_from: from } : {}) },
       cwd: join(path, relative(repo.top, workspace)),
     };
   }
@@ -254,7 +258,7 @@ export class Worktrees {
   // its head is fetched by name into a ref of Keel's own, the worktree is made on a new branch at that
   // commit (pr-N in its name), and the ref is let go (the branch holds the commits). The fetch asks for
   // nothing: no terminal, askpass or ssh prompt. The ref is the host's (src/worktree/pr-head.ts).
-  async atPr(sessionKey: string, workspace: string, pr: string | number, madeFor: string = sessionKey): Promise<{ wt: Omit<Worktree, "session_id">; cwd: string; number: number; commit: string; host: Host; origin: string; top: string }> {
+  async atPr(sessionKey: string, workspace: string, pr: string | number, madeFor: string = sessionKey): Promise<{ wt: Made; cwd: string; number: number; commit: string; host: Host; origin: string; top: string }> {
     const repo = await this.repoOf(workspace);
     if (!repo) throw new GitError(`not a git repository: ${workspace}`, 400);
     const origin = (await git(repo.top, ["config", "--get", "remote.origin.url"], { ok: true })).trim();
@@ -317,7 +321,7 @@ export class Worktrees {
 
   // A worktree of its own for an existing branch, which no checkout has out (an agent that takes over
   // the branch of one that is gone). Its base is what the workspace has out, as for a new branch.
-  async attach(sessionKey: string, workspace: string, branch: string, madeFor: string = sessionKey): Promise<{ wt: Omit<Worktree, "session_id">; cwd: string }> {
+  async attach(sessionKey: string, workspace: string, branch: string, madeFor: string = sessionKey): Promise<{ wt: Made; cwd: string }> {
     const repo = await this.repoOf(workspace);
     if (!repo) throw new GitError(`not a git repository: ${workspace}`, 400);
     if (!/^[\w./@-]+$/.test(branch) || branch.includes("..")) throw new GitError(`not a branch name: ${branch}`, 400);
@@ -339,15 +343,17 @@ export class Worktrees {
       mkdirSync(this.root, { recursive: true });
       await git(repo.root, ["worktree", "add", "-q", path, branch], { fetch: gitReach(madeFor) });
     }
+    const from = await headHeld.from?.(workspace, tip, true);
     const now = Date.now();
     return {
-      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now },
+      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(from ? { head_from: from } : {}) },
       cwd: join(path, relative(repo.top, workspace)),
     };
   }
 
-  adopt(sessionId: string, wt: Omit<Worktree, "session_id">) {
+  adopt(sessionId: string, { head_from, ...wt }: Made) {
     this.put({ ...wt, session_id: sessionId });
+    if (head_from) headHeld.carry?.(head_from, { path: wt.path, sessionId, commit: wt.base_commit });
     // A setup that did not run well is told on the session (what the owner and its model need to know first).
     if (wt.setup && wt.setup.state !== "ok" && !wt.setup.pending) try { setupHook.told?.(sessionId, wt.setup, wt.branch); } catch {}
   }
@@ -460,7 +466,7 @@ export class Worktrees {
   // branch, its uncommitted work with it (the main checkout is left at HEAD;
   // the work is also kept on refs/keel/worktree-handoff/<session>).
   // `stayed`: the submodules whose own changes were left in the main checkout.
-  async toWorktree(s: Session): Promise<{ wt: Omit<Worktree, "session_id">; cwd: string; moved: number; stayed?: string[] }> {
+  async toWorktree(s: Session): Promise<{ wt: Made; cwd: string; moved: number; stayed?: string[] }> {
     const cur = this.get(s.id);
     if (cur && cur.state === "active") throw new GitError("the session already works in a worktree");
     const repo = await this.repoOf(s.workspace);

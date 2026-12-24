@@ -74,7 +74,13 @@ export function readSetup(cwd: string): SetupFile | null {
 
 // Why a tree's files do not run: the head of a pull request from a fork that nobody the repository trusts wrote (src/safety/head-trust.ts,
 // which fills this where that is built; the same hold the hooks file is under). Nothing here until it is.
-export const headHeld: { of?: (path: string) => { why?: string } | undefined } = {};
+export const headHeld: {
+  of?: (path: string) => { why?: string } | undefined;
+  // A worktree made from a held head's commits holds the same files: `from` names the held tree a new one at `commit` is
+  // made from (the workspace's own, or the one whose branch `named` is), and `carry` holds the new tree as that one is.
+  from?: (workspace: string, commit: string, named: boolean) => Promise<string | undefined>;
+  carry?: (from: string, to: { path: string; sessionId: string; commit: string }) => void;
+} = {};
 export const HEAD_HELD = "this folder is the head of a pull request from a fork, which nobody the repository trusts wrote: the owner trusts the head on the session's chip first";
 
 export class SetupPins {
