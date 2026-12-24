@@ -195,8 +195,9 @@ const mailLabel: Tool = {
   }),
 };
 
+// The whole body: this card is all that stands before the send, and it does not say when a tool's own text is cut.
 const mailShown = (i: any) =>
-  [`To: ${i.to ?? ""}`, i.cc ? `Cc: ${i.cc}` : "", `Subject: ${i.subject ?? ""}`, i.reply_to_id ? `In reply to: ${i.reply_to_id}` : "", "", clip(String(i.body ?? ""), 4000)].filter((l, k) => l || k === 4).join("\n");
+  [`To: ${i.to ?? ""}`, i.cc ? `Cc: ${i.cc}` : "", `Subject: ${i.subject ?? ""}`, i.reply_to_id ? `In reply to: ${i.reply_to_id}` : "", "", String(i.body ?? "")].filter((l, k) => l || k === 4).join("\n");
 
 const mailSend: Tool = {
   name: "mail__send",

@@ -8,6 +8,7 @@ import { Store } from "../core/store.ts";
 import { allHooks } from "../engine/hooks.ts";
 import { Helper } from "./helper.ts";
 import { GoogleSource, type MailMsg, type MailSource } from "./mail.ts";
+import { helperTool } from "./tools.ts";
 
 const hooksAtStart = allHooks().length;
 const helpers: Helper[] = [];
@@ -42,6 +43,11 @@ test("mail whose triage a restart cut is triaged and told by the next daemon, on
   expect(await next.checkMail()).toEqual({ new: 1, important: 0 });
   expect(await next.checkMail()).toEqual({ new: 0, important: 0 });
   expect(next.events(50).filter((e) => e.kind === "mail").map((e) => e.title)).toEqual(["Dana: Mail m1"]);
+});
+
+test("the card of a mail shows the whole body that is sent", () => {
+  const body = `${"word ".repeat(1000)}THE END`;
+  expect(helperTool("mail__send")!.confirm!.shown({ to: "dana@example.com", subject: "s", body })).toEndWith(body);
 });
 
 test("a mail is sent as the account the sign-in file holds now", async () => {
