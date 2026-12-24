@@ -242,6 +242,17 @@ test("the after step runs only while the owner's pin holds it and the script it 
   expect(t.q.afterPins.show(t.repo).state).toBe("changed");
 });
 
+test("an after step whose script sits among more files than a pin covers is refused", () => {
+  const command = "sh .keel/h/1.sh";
+  const t = setup({ land: { after: command } });
+  mkdirSync(join(t.repo, ".keel/h"));
+  for (let i = 0; i < 501; i++) writeFileSync(join(t.repo, `.keel/h/${i}.sh`), "true\n");
+  const s = t.q.afterPins.show(t.repo);
+  expect([s.state, s.problems.join(" ")]).toEqual(["refused", expect.stringContaining("more than 500 files")]);
+  expect(t.q.afterPins.pin(t.repo, s.sha256!)).toContain("more than 500 files");
+  expect(t.q.afterPins.held(t.repo, command, t.repo, "")).toContain("more than 500 files");
+});
+
 // The rest of the land block is part of what the owner trusts: a landing that sends the push elsewhere holds the step.
 test("a landing that moves land.push to another remote holds the after step until it is trusted again", async () => {
   const t = setup({ origin: true, land: { push: "origin", after: "bash .keel/after.sh" }, files: { ".keel/after.sh": 'echo "to $KEEL_LANDED_PUSHED" >> "$KEEL_LAND_REPO/../after.log"\n' } });

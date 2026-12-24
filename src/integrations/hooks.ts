@@ -188,9 +188,10 @@ export function projectRoot(cwd: string): string {
 // folder of .keel/ (what it sources), and every file under a named folder.
 // A walk enters a folder once, by its device and inode, so links to a folder above them end; a link to one
 // it was in already is covered as itself (where it points). Names are taken in order, so every checkout of
-// the same tree lists the same files.
+// the same tree lists the same files. `over`: there is more than a pin covers, so nothing the commands name runs.
 const COVER_MAX = 500;
-export function coveredFiles(root: string, groups: Partial<Record<HookEvent, Group[]>>): string[] {
+export const COVER_OVER = `the folders its commands run from hold more than ${COVER_MAX} files or folders: the pin cannot hold them all`;
+export function coveredFiles(root: string, groups: Partial<Record<HookEvent, Group[]>>): { files: string[]; over: boolean } {
   const keel = join(root, ".keel");
   const out = new Set<string>();
   const roots = new Set<string>();
@@ -210,7 +211,7 @@ export function coveredFiles(root: string, groups: Partial<Record<HookEvent, Gro
         names = readdirSync(d).sort();
       } catch { return; }
       for (const n of names) {
-        if (out.size >= COVER_MAX || dirs > COVER_MAX) return;
+        if (out.size > COVER_MAX || dirs > COVER_MAX) return;
         const p = join(d, n);
         try { if (statSync(p).isDirectory()) visit(p); else out.add(p); } catch {}
       }
@@ -234,7 +235,7 @@ export function coveredFiles(root: string, groups: Partial<Record<HookEvent, Gro
     }
   }
   out.delete(join(keel, "hooks.json"));
-  return [...out].sort();
+  return { files: [...out].sort(), over: out.size > COVER_MAX || dirs > COVER_MAX };
 }
 
 // The digest a pin holds: hooks.json alone when its commands run no file of
@@ -605,9 +606,9 @@ export class Hooks {
     // Every covered file is listed, read and hashed here at each event, in
     // one piece: named, should it hold the loop (src/admin/stall.ts).
     const bodies = kept.bodies;
-    const { files, digest, links } = timed(() => "reading a repository's hooks file and the files it covers", () => {
-      const files = coveredFiles(root, groups);
-      return { files, digest: pinDigest(text, root, files, bodies), links: linksOut(root, files) };
+    const { files, over, digest, links } = timed(() => "reading a repository's hooks file and the files it covers", () => {
+      const { files, over } = coveredFiles(root, groups);
+      return { files, over, digest: pinDigest(text, root, files, bodies), links: linksOut(root, files) };
     });
     let active = true;
     if (!pin) { active = false; problems.unshift("not pinned: the owner reads the file and pins it before it runs"); }
@@ -615,6 +616,7 @@ export class Hooks {
     // The head of a pull request nobody vouched for wrote this file: it does not run, pinned or not, until the owner trusts the head.
     if (headHold.of?.(root)) { active = false; problems.unshift(HEAD_HELD); }
     if (links.length) { active = false; problems.unshift(`${links.map((f) => relative(root, f)).join(", ")} ${links.length > 1 ? "are links" : "is a link"} out of .keel/: the pin cannot hold what ${links.length > 1 ? "they run" : "it runs"}`); }
+    if (over) { active = false; problems.unshift(COVER_OVER); }
     const events = Object.fromEntries(Object.entries(groups).map(([e, g]) => [e, g!.reduce((n, x) => n + x.hooks.length, 0)]));
     return { path, scope: "project", root, text: text.slice(0, SHOWN_MAX + 1), sha256: digest, active, events, problems, covers: files.map((f) => relative(root, f)), groups };
   }
@@ -813,6 +815,7 @@ export class Hooks {
     if (!project) return "this folder has no .keel/hooks.json";
     if (headHold.of?.(project.root)) return `${HEAD_HELD}: trust the head first`;
     if (project.sha256 !== digest) return "the file is no longer the one that was shown: read it again";
+    if (project.problems.includes(COVER_OVER)) return COVER_OVER;
     if (project.text.length > SHOWN_MAX) return `the file is longer than Keel shows whole (${SHOWN_MAX} characters), so it cannot be pinned: you would pin hooks you were not shown`;
     this.store.db.query("INSERT INTO hook_pins (root, sha256, created) VALUES (?, ?, ?) ON CONFLICT(root) DO UPDATE SET sha256 = excluded.sha256, created = excluded.created").run(pinKey(projectRoot(cwd)), digest, Date.now());
     return null;

@@ -132,7 +132,7 @@ test("the owner's hooks file is read once and again when it changes", async () =
 // file's text, then each covered file's path, link target and content.
 const referenceDigest = (root: string) => {
   const text = readFileSync(join(root, ".keel/hooks.json"), "utf8");
-  const files = coveredFiles(root, parseHooks(text).groups);
+  const { files } = coveredFiles(root, parseHooks(text).groups);
   // (A file's bytes as they are: a script that is not text is no lossy decode of itself.)
   const sha = (t: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(t).digest("hex");
   if (!files.length) return sha(text);
@@ -363,11 +363,33 @@ test("links that lead back up a hook's folder are walked once, and a link that i
   // A folder of nothing but such links (no file ends the walk).
   mkdirSync(join(repo, ".keel/y"));
   for (const n of ["a", "b"]) symlinkSync(".", join(repo, ".keel/y", n));
-  expect(coveredFiles(repo, parseHooks(readFileSync(join(repo, ".keel/hooks.json"), "utf8").replace(".keel/x", ".keel/y")).groups)).toHaveLength(2);
+  expect(coveredFiles(repo, parseHooks(readFileSync(join(repo, ".keel/hooks.json"), "utf8").replace(".keel/x", ".keel/y")).groups).files).toHaveLength(2);
   expect(performance.now() - t0).toBeLessThan(1_000);
   expect(h.pin(repo, project().sha256)).toBeNull();
   expect(project().active).toBe(true);
   rmSync(join(repo, ".keel/x/use"));
   symlinkSync("two", join(repo, ".keel/x/use"));
   expect(project().active).toBe(false);
+});
+
+test("a hook whose folder holds more files than a pin covers does not run and is not pinned", () => {
+  const repo = scratch("keel-hooks-many-");
+  mkdirSync(join(repo, ".keel/h"), { recursive: true });
+  writeFileSync(join(repo, ".keel/hooks.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "sh .keel/h/a.sh" }] }] } }));
+  writeFileSync(join(repo, ".keel/h/a.sh"), "true\n");
+  for (let i = 1; i < 500; i++) writeFileSync(join(repo, `.keel/h/m${i}.sh`), "true\n");
+  const h = new Hooks(new Store(scratch("keel-hooks-state-")));
+  const project = () => h.sources(repo).find((s) => s.scope === "project")!;
+  // As many as it covers: held, every one of them.
+  expect(h.pin(repo, project().sha256)).toBeNull();
+  expect([project().active, project().covers.length]).toEqual([true, 500]);
+  writeFileSync(join(repo, ".keel/h/z.sh"), "true\n");
+  expect(project().active).toBe(false);
+  expect(project().problems[0]).toContain("more than 500 files");
+  expect(h.pin(repo, project().sha256)).toContain("more than 500 files");
+  // Folders with no file in them count too: the walk stops there.
+  rmSync(join(repo, ".keel/h/z.sh"));
+  expect(project().active).toBe(true);
+  for (let i = 0; i < 500; i++) mkdirSync(join(repo, `.keel/h/d${i}`));
+  expect(project().problems[0]).toContain("more than 500 files");
 });

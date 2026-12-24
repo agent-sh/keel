@@ -15,7 +15,7 @@ import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, 
 import { basename, dirname, join } from "node:path";
 import { registerSettings, settings } from "../admin/settings.ts";
 import type { Store } from "../core/store.ts";
-import { coveredFiles, linksOut, pinDigest, pinKey, projectRoot } from "../integrations/hooks.ts";
+import { COVER_OVER, coveredFiles, linksOut, pinDigest, pinKey, projectRoot } from "../integrations/hooks.ts";
 import { contains, realOf } from "../core/paths.ts";
 import { registerVars, sessionScope, toolEnv } from "../tools/jobs.ts";
 
@@ -57,7 +57,7 @@ export function parseSetup(text: string): SetupSpec {
 }
 
 // A repository's file as it is on disk now, with the digest a pin holds.
-export type SetupFile = SetupSpec & { path: string; root: string; text: string; sha256: string; covers: string[]; links: string[] };
+export type SetupFile = SetupSpec & { path: string; root: string; text: string; sha256: string; covers: string[]; links: string[]; over: boolean };
 export function readSetup(cwd: string): SetupFile | null {
   const root = projectRoot(cwd);
   const path = join(root, SETUP_FILE);
@@ -66,10 +66,11 @@ export function readSetup(cwd: string): SetupFile | null {
   const spec = parseSetup(text);
   // The scripts the commands run from .keel/ are part of what is pinned (as for a hook's commands).
   const groups = { setup: [{ hooks: spec.commands.map((command) => ({ type: "command" as const, command })) }] };
-  const covers = coveredFiles(root, groups as any).filter((f) => f !== path);
+  const { files, over } = coveredFiles(root, groups as any);
+  const covers = files.filter((f) => f !== path);
   // A .keel/ or a file that is a link out of the repository is not pinned by what the owner read: the target changes without the pin knowing.
   const outside = [join(root, ".keel"), path].filter((f) => { try { return lstatSync(f).isSymbolicLink() && !contains(realOf(root), realOf(f)); } catch { return false; } });
-  return { ...spec, path, root, text, sha256: pinDigest(text, root, covers), covers: covers.map((f) => f.slice(root.length + 1)), links: [...outside, ...linksOut(root, covers)].map((f) => f.slice(root.length + 1)) };
+  return { ...spec, path, root, text, sha256: pinDigest(text, root, covers), covers: covers.map((f) => f.slice(root.length + 1)), links: [...outside, ...linksOut(root, covers)].map((f) => f.slice(root.length + 1)), over };
 }
 
 // Why a tree's files do not run: the head of a pull request from a fork that nobody the repository trusts wrote (src/safety/head-trust.ts,
@@ -93,6 +94,7 @@ export class SetupPins {
     const problems = [...f.problems];
     if (headHeld.of?.(f.root)) problems.unshift(HEAD_HELD);
     if (f.links.length) problems.push(`${f.links.join(", ")} ${f.links.length > 1 ? "are links" : "is a link"} out of the repository or of .keel/: the pin cannot hold what ${f.links.length > 1 ? "they run" : "it runs"}`);
+    if (f.over) problems.push(COVER_OVER);
     if (f.text.length > SETUP_SHOWN_MAX) problems.push(`the file is longer than Keel shows whole (${SETUP_SHOWN_MAX} characters), so it cannot be pinned`);
     const refused = problems.some((p) => !p.endsWith("is not read"));
     return { path, exists: true, state: refused ? "refused" : !pin ? "new" : pin === f.sha256 ? "pinned" : "changed", text: f.text.slice(0, SETUP_SHOWN_MAX), sha256: f.sha256, commands: f.commands, covers: f.covers, problems };

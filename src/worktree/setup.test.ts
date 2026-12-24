@@ -330,3 +330,13 @@ test("a .keel/ or a worktree.json that links out of the repository is refused", 
   expect(b.state).toBe("refused");
   expect(b.problems.join(" ")).toContain(".keel is a link");
 });
+
+test("a setup whose script sits among more files than a pin covers is refused", () => {
+  const other = join(root, "many");
+  mkdirSync(join(other, ".keel", "h"), { recursive: true });
+  writeFileSync(join(other, ".keel", "worktree.json"), JSON.stringify({ setup: ["sh .keel/h/1.sh"] }));
+  for (let i = 0; i < 501; i++) writeFileSync(join(other, ".keel", "h", `${i}.sh`), "true\n");
+  const a = wts.setupPins.show(other);
+  expect([a.state, a.problems.join(" ")]).toEqual(["refused", expect.stringContaining("more than 500 files")]);
+  expect(wts.setupPins.pin(other, a.sha256!)).toContain("more than 500 files");
+});
