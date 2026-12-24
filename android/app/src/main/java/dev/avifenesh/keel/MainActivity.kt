@@ -129,8 +129,9 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         Ui.inFront = false
-        // What runs as the app goes to the back stays told: pushes (or the check) carry it on from here.
-        if (Prefs.paired) Notify.live(this, Live.of(Hub.working.value, Hub.cards.value.values, Hub.chats.value, Hub.errors.value?.unread ?: 0))
+        // What runs as the app goes to the back stays told: pushes (or the check) carry it on from here. Out of
+        // reach, what is held may be over already: nothing is put up, and the daemon tells once its stream ends.
+        if (Prefs.paired && Hub.conn.value == Conn.LIVE) Notify.live(this, Live.of(Hub.working.value, Hub.cards.value.values, Hub.chats.value, Hub.errors.value?.unread ?: 0))
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(net) }
         Hub.stop()
     }

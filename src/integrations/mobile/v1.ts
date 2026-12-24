@@ -90,7 +90,8 @@ export type MobileCtx = Deps & {
   // The search across sessions (src/server/routes/search.ts), asked as the page asks it.
   search?: (req: Request) => Promise<Response>;
   // The lasting notification's status (src/integrations/mobile/live.ts): the background check reads it in the pulse.
-  live?: () => LiveStatus;
+  // `phoneLeft`: a phone's stream ended after it carried something at work or waiting.
+  live?: () => LiveStatus; phoneLeft?: () => void;
   // The owner's helper (src/helper/), on a daemon that runs one.
   helper?: () => Helper | null;
   // Branches that wait to land, as cards the owner decides from (src/integrations/mobile/landings.ts).
@@ -852,16 +853,22 @@ export function mobileApi(ctx: MobileCtx) {
     const resumes = q.has("since");
     const enc = new TextEncoder();
     let off = () => {}, beat: Timer | undefined, lagged = 0, forget = () => {};
+    // Whether the phone was shown something its lasting notification says, and the end of its stream, told once.
+    let busy = false;
+    const left = () => { if (busy) { busy = false; ctx.phoneLeft?.(); } };
     const stream = new ReadableStream<Uint8Array>(
       {
         start(c) {
           forget = holdStream(c);
-          const close = () => { off(); clearInterval(beat); forget(); try { c.close(); } catch {} };
+          const close = () => { off(); clearInterval(beat); forget(); left(); try { c.close(); } catch {} };
           // Every stored event up to `sent` has gone out here. Branch changes
           // up to `base` are in the last sync; `marks` are the ones sent since.
           let sent = mobile.globalSeq(), base = sent;
           const marks = new Map<string, number>();
-          const put = (p: unknown) => c.enqueue(enc.encode(`data: ${JSON.stringify(p)}\n\n`));
+          const put = (p: any) => {
+            busy ||= p.working === true || p.working?.length > 0 || [p.approval, ...(p.sync?.approvals ?? [])].some((a) => a?.state === "pending");
+            c.enqueue(enc.encode(`data: ${JSON.stringify(p)}\n\n`));
+          };
           // What the phone holds (`held`, its digests per bucket of rows), said once with the stream: its
           // first hello sends only the buckets that differ. A hello after a lag sends every row (what the
           // phone holds is not known then).
@@ -992,7 +999,7 @@ export function mobileApi(ctx: MobileCtx) {
           }, 15_000);
           req.signal.addEventListener("abort", close, { once: true });
         },
-        cancel() { off(); clearInterval(beat); forget(); },
+        cancel() { off(); clearInterval(beat); forget(); left(); },
       },
       { highWaterMark: 1000, size: () => 1 },
     );

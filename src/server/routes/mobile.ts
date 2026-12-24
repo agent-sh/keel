@@ -233,7 +233,7 @@ export const mobileRoutes: RouteModule = (deps: Deps) => {
     ...mobileApi({ ...deps, mobile, gate: () => gate, changed, checkpoints: () => checkpoints, fleetMachines: () => fleetMachines?.() ?? Promise.resolve([]), startFleetSession: (b) => (startFleetSession ? startFleetSession(b) : Promise.resolve(Response.json({ error: "this daemon has no machines to start a session on" }, { status: 409 }))),
       landings: landings({ store, board: workBoard, landing: () => landing, rootOf: rootSession, report: agentReport,
         sendBack: (id, text, key) => sendToAgent(id, text, false, key, undefined, undefined, "owner_back") }),
-      live: nowLive, helper: () => helperNow?.() ?? null, away: () => awayNow?.() ?? null, awaySeen: () => awaySeen?.(), ownerSeen: (ms) => void ownerSeen(ms),
+      live: nowLive, phoneLeft: () => live.left(), helper: () => helperNow?.() ?? null, away: () => awayNow?.() ?? null, awaySeen: () => awaySeen?.(), ownerSeen: (ms) => void ownerSeen(ms),
       search: (r) => (searchSessions ? searchSessions(r) : Promise.resolve(Response.json({ error: "the search is not loaded" }, { status: 409 }))) }),
 
     // The budget of interruptions as it stands: the limit, the pushes of the last hour, what is held, when the next slot opens.

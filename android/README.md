@@ -181,8 +181,10 @@ time since the longest turn started), and goes when nothing does. No
 service holds it and no connection feeds it: the daemon sends a `live` push
 when what runs or waits changed (held 20 seconds, so a turn that starts and
 ends in that time sends nothing; the push service keeps only the newest),
-the app sets it as it goes to the back, and the background check updates it
-when push is off. On Android 16 it asks to be shown as a Live Update. The
+the app sets it as it goes to the back when it is level with the daemon, and
+the background check updates it when push is off. When a phone's stream ends
+after it showed work or a wait, the daemon sends the status once more after the
+hold, so what the app put up is taken down also when the turn ended meanwhile. On Android 16 it asks to be shown as a Live Update. The
 daemon keeps what it last told the phone, so one that restarted takes the
 notification down when nothing runs any more, and a push that did not go
 is sent again.

@@ -128,7 +128,8 @@ const landingsStub = {
   land: async (key: string, fp: string) => (landAsked.push(`land ${key} ${fp}`), fp === landNow.fp ? { entry: { id: "lq-1", state: "queued", why: null }, warnings: [], card: landNow } : { status: 409, error: "Its facts changed since it was shown. Read the card again before deciding.", card: landNow }),
   back: async (key: string, fp: string, text: string) => (landAsked.push(`back ${key} ${fp} ${text}`), fp === landNow.fp ? { sent: { waits: true, held: false }, card: landNow } : { status: 409, error: "gone", card: null }),
 };
-const routes: any = mobileApi({ store, bus, engine, providers, errors: tracker, workspace: dir, mobile, gate: () => gate, changed() {}, checkpoints: () => ckpts, landings: landingsStub,
+let phonesLeft = 0;
+const routes: any = mobileApi({ phoneLeft: () => void phonesLeft++, store, bus, engine, providers, errors: tracker, workspace: dir, mobile, gate: () => gate, changed() {}, checkpoints: () => ckpts, landings: landingsStub,
   fleetMachines: async () => fleetRows, startFleetSession: async (b: any) => fleetStart(b),
   away: () => awayDigest, awaySeen: () => { awayDigest = null; }, ownerSeen: (ms: number) => void seenAt.push(ms),
   search: (r: Request) => searchGet()(r), helper: () => helper, live: () => liveStatus([{ title: "Review", running: true, since: 1795195000500, needs: 0 }]) } as any);
@@ -1183,6 +1184,24 @@ describe("the event stream", () => {
     expect(st.frames.some((x) => x.type === "resync")).toBe(true);
     // An app that names no cursor gets no catch-up in the stream.
     expect(st.frames.filter((x) => x.type === "hello").map((x) => "sync" in x)).toEqual([false]);
+  });
+
+  test("a phone whose stream showed work or a wait is said to have left once it ends", async () => {
+    const at = phonesLeft;
+    // Nothing ran while it was open: the app has nothing to put up.
+    const idle = await openStream();
+    await idle.read((f) => f.length >= 1);
+    await idle.close();
+    expect(idle.frames[0].working).toEqual([]);
+    expect(phonesLeft).toBe(at);
+    // A turn started while it was open.
+    const s = session("Runs");
+    const st = await openStream();
+    bus.emit({ t: "session", session: { ...store.session(s.id)!, phase: "working" } } as any);
+    await st.read((f) => f.some((x) => x.type === "working" && x.working));
+    expect(phonesLeft).toBe(at);
+    await st.close();
+    expect(phonesLeft).toBe(at + 1);
   });
 
   test("a stream that fell behind catches up on the same stream once the phone reads again", async () => {
