@@ -615,8 +615,8 @@ function Terminal({ name, input, command, onLine, out, running, movable: canMove
 // The output of a call's command from its log: followed while it runs (the
 // newest part, as the Terminal pane keeps it), or read from its start a part
 // at a time. Followed only while the page is in view: a log that is not there
-// yet is asked for less and less often, and any other failure is said once and
-// ends the following (the result has the output when the command ends).
+// yet, or a link that dropped, is asked for less and less often, and any other
+// failure is said once and ends the following (the result has the output when the command ends).
 // `none`: no command of the call has started yet (a follower's answer).
 type LogPart = { text: string; from: number; to: number; size: number; running?: boolean; job?: string; none?: boolean };
 const POLL_MS = 1000, POLL_MAX_MS = 15_000;
@@ -679,8 +679,12 @@ function CallLog({ sessionId, callId, endAt, follow, ended, failed, onLeave, qui
         }
       } catch (e) {
         // No command of this call yet (it has not started, or it is not a command of this machine): asked again later, each time later.
-        if ((e as { status?: number }).status === 404) wait = Math.min(wait * 2, POLL_MAX_MS);
-        else { reportError(e, { at: "call log" }); return; }
+        // (No status: the link dropped under the read, and the log is there when it is back, after the command's end too.)
+        const { status } = e as { status?: number };
+        if (status !== 404) reportError(e, { at: "call log" });
+        if (status !== undefined && status !== 404) return;
+        if (status === undefined) more = true;
+        wait = Math.min(wait * 2, POLL_MAX_MS);
       }
       if (!stop && more) t = setTimeout(pull, wait);
     };

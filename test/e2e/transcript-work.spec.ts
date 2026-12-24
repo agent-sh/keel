@@ -413,6 +413,20 @@ test("an opened command that ends on a large output shows its end", async ({ pag
   await expect(call.getByTestId("live-output")).toContainText("299999\n300000\nthe-last-line", { timeout: 10_000 });
 });
 
+test("an opened command's output goes on after the link dropped under a read of it", async ({ page, request }) => {
+  const links: { close(): void }[] = [];
+  await page.routeWebSocket(/\/ws$/, (ws) => { ws.connectToServer(); links.push(ws); });
+  let reads = 0;
+  await page.route(/\/log\?from=/, async (route) => {
+    if (++reads !== 2) return route.continue();
+    links.at(-1)!.close();
+    await new Promise((r) => setTimeout(r, 1000));
+    await route.abort().catch(() => {});
+  });
+  const call = await openRunning(page, request, 'for i in 1 2 3 4 5 6 7 8 9; do echo "part $i of 9"; sleep 1; done');
+  await expect(call.getByTestId("live-output")).toContainText("part 9 of 9", { timeout: 40_000 });
+});
+
 test("a failed command's output opens at its first error line, and its line quotes it", async ({ page, request }) => {
   const { session } = await (await request.post("/api/sessions", { data: { model: HAIKU } })).json();
   await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto" } });
