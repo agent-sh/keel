@@ -6,7 +6,7 @@
 // batch (a changed one gets its previous content back), the model is told,
 // and the owner restores or discards the batch.
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { Store } from "../core/store.ts";
 
@@ -14,7 +14,7 @@ const FILES = [".envrc", ".mcp.json", ".npmrc", ".pypirc", ".gitattributes", ".g
 const DIRS = [".git/hooks", ".husky", ".githooks"];
 const MAX = 256 * 1024;
 
-export type Snap = Map<string, { sha: string; content: Buffer | null }>;
+export type Snap = Map<string, { sha: string; mode: number; content: Buffer | null }>;
 export type Batch = { id: string; session_id: string; root: string; created: number; paths: string[]; bytes: number; state: "held" | "restored" | "discarded"; dir: string };
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS quarantine (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, created INTEGER NOT NULL, data TEXT NOT NULL);
@@ -29,7 +29,7 @@ export function snapshot(root: string): Snap {
       const st = lstatSync(p);
       if (!st.isFile() && !st.isSymbolicLink()) return;
       const b = st.isSymbolicLink() ? Buffer.from(`link\0${p}`) : readFileSync(p);
-      out.set(rel, { sha: createHash("sha256").update(b).digest("hex"), content: st.isFile() && st.size <= MAX ? b : null });
+      out.set(rel, { sha: createHash("sha256").update(b).digest("hex"), mode: st.mode & 0o7777, content: st.isFile() && st.size <= MAX ? b : null });
     } catch {}
   };
   for (const f of FILES) take(f);
@@ -99,8 +99,8 @@ export class Quarantine {
         bytes += lstatSync(src).size;
         move(src, dst);
         moved.push(rel);
-        // A changed file gets its previous content back.
-        if (was?.content) writeFileSync(src, was.content);
+        // A changed file gets its previous content back, with the mode it had (a hook that is not executable is not run).
+        if (was?.content) { writeFileSync(src, was.content, { mode: was.mode }); chmodSync(src, was.mode); }
       } catch (e) {
         failed?.(rel, e as Error);
       }

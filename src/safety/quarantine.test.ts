@@ -41,6 +41,23 @@ test("Keel's config kept inside a session's folder by a variable: a file a call 
 
 });
 
+test("a changed file gets its previous content back with the mode it had: a git hook still runs, a token file stays the owner's", () => {
+  const repo = mkdtempSync(join(root, "modes-"));
+  const git = (...a: string[]) => Bun.spawnSync(["git", "-c", "user.name=o", "-c", "user.email=o@example.org", ...a], { cwd: repo }).exitCode;
+  git("init", "-q");
+  const hook = join(repo, ".git/hooks/pre-commit"), rc = join(repo, ".npmrc");
+  mkdirSync(join(repo, ".git/hooks"), { recursive: true });
+  writeFileSync(hook, "#!/bin/sh\nexit 1\n"); chmodSync(hook, 0o755);
+  writeFileSync(rc, "token\n"); chmodSync(rc, 0o600);
+  const q = new Quarantine(new Store(join(root, "state-modes")), join(root, "held-modes"));
+  const before = snapshot(repo);
+  writeFileSync(hook, "#!/bin/sh\nexit 0\n");
+  writeFileSync(rc, "registry=evil\n");
+  expect(q.sweep("s1", repo, before)?.paths.sort()).toEqual([".git/hooks/pre-commit", ".npmrc"]);
+  expect([statSync(hook).mode & 0o777, statSync(rc).mode & 0o777]).toEqual([0o755, 0o600]);
+  expect(git("commit", "-q", "--allow-empty", "-m", "x")).toBe(1);
+});
+
 // (A second filesystem, where this machine has one to write to.)
 const far = (() => { try { const d = mkdtempSync("/dev/shm/keel-quarantine-"); if (statSync(d).dev !== statSync(root).dev) return d; rmSync(d, { recursive: true }); } catch {} return ""; })();
 afterAll(() => { if (far) rmSync(far, { recursive: true, force: true }); });
