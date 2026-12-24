@@ -17,7 +17,17 @@ export function withoutOwn(cookie: string | null): string | undefined {
   const rest = cookie.split(";").map((c) => c.trim()).filter((c) => c && !/^keel_token\s*=/i.test(c));
   return rest.length ? rest.join("; ") : undefined;
 }
-const DROP_DOWN = ["x-frame-options", "content-security-policy", "content-length", "content-encoding", "transfer-encoding", "location", "access-control-allow-origin"];
+const DROP_DOWN = ["x-frame-options", "content-security-policy", "content-length", "content-encoding", "transfer-encoding", "location", "access-control-allow-origin", "set-cookie",
+  // What a browser applies to the whole origin, which here is the daemon's own.
+  "clear-site-data", "strict-transport-security", "alt-svc", "nel", "report-to"];
+// A cookie a dev server sets is for its portal only, and never the daemon's own sign-in cookie.
+function scopedCookie(cookie: string, prefix: string): string | undefined {
+  const [pair = "", ...attrs] = cookie.split(";").map((c) => c.trim());
+  if (/^[\s=]*keel_token\s*(=|$)/i.test(pair)) return undefined;
+  const kept = attrs.filter((a) => a && !/^(domain|path)\s*(=|$)/i.test(a));
+  const path = attrs.findLast((a) => /^path\s*=/i.test(a))?.replace(/^path\s*=\s*/i, "") ?? "";
+  return [pair, ...kept, `Path=${prefix}${path.startsWith("/") ? path : "/"}`].join("; ");
+}
 
 export function upHeaders(req: Request): Headers {
   const h = new Headers(req.headers);
@@ -43,6 +53,7 @@ export async function upstream(req: Request, port: number, path: string): Promis
 export async function present(r: Response, port: number, prefix: string, point: boolean): Promise<Response> {
   const out = new Headers();
   r.headers.forEach((v, k) => { if (!DROP_DOWN.includes(k) && !k.startsWith("x-keel-")) out.append(k, v); });
+  for (const c of r.headers.getSetCookie()) { const own = scopedCookie(c, prefix); if (own) out.append("set-cookie", own); }
   out.set("content-security-policy", "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads; frame-ancestors 'self'");
   out.set("x-content-type-options", "nosniff");
   out.set("access-control-allow-origin", "*"); // the sandboxed page's own origin is opaque
