@@ -184,7 +184,7 @@ export const refsIn = (text: string, from: string): Refs => ({ imports: importsO
 // The files bun loads before every test file (bunfig.toml's `[test] preload`), from the top. `dir`: the
 // bunfig's folder.
 export function preloadOf(bunfig: string, dir = "."): string[] {
-  const m = /^\s*preload\s*=\s*(\[[^\]]*\]|"[^"\n]*"|'[^'\n]*')/m.exec(bunfig);
+  const m = /^[ \t]*preload\s*=\s*(\[[^\]]*\]|"[^"\n]*"|'[^'\n]*')/m.exec(bunfig);
   if (!m) return [];
   return [...m[1]!.matchAll(/["']([^"'\n]+)["']/g)].map((x) => posix.normalize(posix.join(dir, x[1]!))).filter((p) => !p.startsWith(".."));
 }

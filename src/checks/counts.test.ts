@@ -49,3 +49,14 @@ test("a run got to its tests when one passed or failed, not when its files could
   expect(began(node("test failed"))).toBe(false); // a file that did not load
   expect(began("ℹ tests 1\nℹ pass 0\nℹ fail 1\n\n✖ failing tests:\n\n✖ a.test.mjs (27ms)\n  'test failed'\n")).toBe(false);
 });
+
+test("a log that ends in many blank lines is read in one pass", async () => {
+  const { failedNames } = await import("./counts.ts");
+  const blank = "\n".repeat(65_000);
+  const t0 = performance.now();
+  expect(countsOf(blank)).toBeUndefined();
+  expect(countsOf(` 5 pass\n\t1 fail\n${blank}`)).toEqual({ pass: 5, fail: 1 });
+  expect(failedNames(`--- FAIL: TestStamp (0.00s)\n${blank}`)).toEqual(["TestStamp"]);
+  // (Milliseconds; reading the rest of the run from each line took over ten seconds.)
+  expect(performance.now() - t0).toBeLessThan(1_000);
+});
