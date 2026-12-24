@@ -348,6 +348,10 @@ export function onTrees(key: string, trees: string[]): Run[] {
 
 export const run = (id: number): Run | undefined => db()?.query<Run, [number]>(`SELECT ${COLS} FROM check_runs WHERE id = ?`).get(id) ?? undefined;
 
+// The newest run of a check in a repository on any tree that ran it (one stopped too), whoever ran it.
+export const lastOf = (repo: Repo, key: string): Pick<Run, "result" | "started" | "ended"> | undefined =>
+  db()?.query<Pick<Run, "result" | "started" | "ended">, [string, string]>("SELECT result, started, ended FROM check_runs INDEXED BY check_runs_key_tree WHERE key = ? AND repo = ? AND result IN ('pass', 'fail', 'stopped') ORDER BY ended DESC LIMIT 1").get(key, repo.scope) ?? undefined;
+
 // The runs of every check on one tree, whoever ran them, the newest first (an agent's lane: src/automation/lane.ts).
 export const ofTree = (tree: string, limit = 100): Run[] =>
   db()?.query<Run, [string, number]>(`SELECT ${COLS} FROM check_runs INDEXED BY check_runs_tree WHERE tree = ? ORDER BY ended DESC LIMIT ?`).all(tree, limit) ?? [];

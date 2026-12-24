@@ -12,7 +12,7 @@
 // one harness input at its next step, and the session that started a finished
 // one in its failures notice (toWhom in beside.ts).
 import { during } from "../admin/activity.ts";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { isAbsolute, join, posix } from "node:path";
 import { settings } from "../admin/settings.ts";
@@ -47,6 +47,8 @@ type Deps = {
   tellAgent: (sessionId: string, text: string, key: string) => Promise<boolean>;
   // A red of a finished agent, to the session that started it: its failures notice, with its next input.
   tellParent: (sessionId: string, cls: string, message: string) => void;
+  // Whether the session could run the command in the folder now with nobody asked.
+  unasked: (s: Session, command: string, cwd: string) => boolean;
   // (A test's own window and gap between runs; the owner's setting otherwise.)
   windowMs?: number;
   gapMs?: number;
@@ -287,16 +289,13 @@ async function runOnTree(id: string, s: Session, { repo, checks }: { repo: Repo;
     // The agent changed its files while this waited for its slot: nothing more runs on this copy, and the lane's tree stays
     // the one checked last, so the next run checks the change since then.
     if (r === "stale") { stats.dropped++; return { tree: null }; }
-    if (!r) continue;
+    if ("why" in r) continue;
     ran.push(!tests.length ? check.name : of > tests.length ? `${check.name} (the ${tests.length} most direct of the ${of} test files the change touches)` : `${check.name} (${tests.length} test file${tests.length === 1 ? "" : "s"})`);
     if (r.where) where = r.where;
     didRun = true;
-    stats.runs++;
-    stats.ms += r.ran.ms;
-    stats.cpu_ms += r.ran.cpu_ms ?? 0;
     if (tests.length) { const f = perFile(r.ran.timedOut ? Math.max(r.ran.ms, limitMs) : r.ran.ms, tests.length); if (f) rates.set(rate, f); }
     const counts = countsOf(r.ran.out);
-    const result = r.ran.timedOut || r.ran.signal ? "stopped" : r.ran.code === 0 ? "pass" : "fail";
+    const result = resultOf(r.ran);
     // What the copy lacks (a package, a type file, a program) is the setup's, said once on the agent's timeline
     // (below): not a result of the check, not a red of the agent's, and never told to its parent.
     const missing = result === "fail" ? setupLineOf(r.ran.out, r.ran.code) : undefined;
@@ -405,11 +404,11 @@ async function readRefs(scratch: string, copy: Copy, checks: readonly Check[]) {
 }
 
 // One check on the copy: on this machine through the heavy pool (behind every other command), or on the
-// owner's host when this machine has no room and one is set. Undefined: it could not run (said nowhere:
+// owner's host when this machine has no room and one is set. `why`: it could not run (not told beside an agent:
 // the agent's own run of the check says what it says). "stale": the agent changed its files while it waited.
-async function runCheck(id: string, s: Session, check: Check, command: string, scratch: string, tool: string, limitMs: number, repo: Repo, shown: readonly string[] = [], covered: () => boolean = () => false): Promise<{ ran: Ran; log: string; where?: string } | "stale" | undefined> {
+async function runCheck(id: string, s: Session, check: Check, command: string, scratch: string, tool: string, limitMs: number, repo: Repo, shown: readonly string[] = [], covered: () => boolean = () => false, stop?: AbortSignal): Promise<{ ran: Ran; log: string; where?: string } | "stale" | { why: string }> {
   const cwd = check.dir === "." ? scratch : join(scratch, check.dir);
-  if (!existsSync(cwd)) { since.delete(id); return undefined; }
+  if (!existsSync(cwd)) { since.delete(id); return { why: `there is no folder ${check.dir}` }; }
   const cfg = setting();
   const heavy = pool.heavy(command);
   const localFree = !heavy || pool.room(heavy.cost).free > 0;
@@ -418,36 +417,92 @@ async function runCheck(id: string, s: Session, check: Check, command: string, s
   const hostLoad = askHost({ localFree, host: cfg.host, localLoad }) ? hostLoadOf(await sshOut(cfg.host!, "cat /proc/loadavg; nproc", 15_000).catch(() => "")) : undefined;
   const place = placeOf({ localFree, host: cfg.host, hostLoad, share: 0.83, localLoad });
   let ran: Ran | { error: string };
-  if (place === "host") ran = await onHost(cfg, id, scratch, check, command, limitMs, linksOf([check]));
+  if (place === "host") ran = await onHost(cfg, id, scratch, check, command, limitMs, linksOf([check]), stop);
   else {
     // In the agent's own sandbox, as its own commands run: never with more reach than they have. The places the
     // copy's links to installed packages point at are shown to it (a link into a folder it cannot see breaks).
     const confined = d!.confine(id, scratch, tool, [...linkTargets(repo, [check]), ...shown]);
-    if ("refused" in howToRun(d!.perm(id), confined)) { since.delete(id); return undefined; }
+    const how = howToRun(d!.perm(id), confined);
+    if ("refused" in how) { since.delete(id); return { why: how.refused }; }
     // A kept place is from a run that gave way for newer files; one older than half an hour belongs to a run that
     // never came (it stopped early), so it is dropped rather than put ahead of the line with a wait of hours.
     const kept = since.get(id);
     const asked = kept !== undefined && Date.now() - kept < 30 * 60_000 ? kept : Date.now();
-    const slot = await pool.take({ session: id, who: "beside", command, since: asked });
-    if (slot === "aborted") return undefined;
+    const slot = await pool.take({ session: id, who: "beside", command, since: asked, signal: stop });
+    if (slot === "aborted") return { why: STOPPED };
     // The agent changed its files while this waited (its lane holds a change no run has taken): the slot goes back
     // unused, and the run of the newer files asks in this one's place.
     // Only a run that waited gives way: one granted at once (or not heavy) runs on the files it copied.
     if (slot && slot.waitedMs > 0 && stale(id)) { slot.release(); if (lanes.has(id)) since.set(id, asked); return "stale"; }
     since.delete(id);
     // The line may have been long: the agent's own run of it may have come in the meantime.
-    if (covered()) { slot?.release(); stats.skipped++; return undefined; }
+    if (covered()) { slot?.release(); stats.skipped++; return { why: "it ran meanwhile" }; }
     mkdirSync(tool, { recursive: true });
     try {
-      ran = await runCommand({ cwd, tool, env: { ...toolEnv(id), CI: "1" }, command, limitMs, wrap: confined?.wrap, unit: `keel-beside-${process.pid}-${Date.now() % 1_000_000}-${stats.runs}`, session: s.id, mark: "beside" });
+      ran = await runCommand({ cwd, tool, env: { ...toolEnv(id), CI: "1" }, command, limitMs, wrap: confined?.wrap, unit: `keel-beside-${process.pid}-${Date.now() % 1_000_000}-${stats.runs}`, session: s.id, mark: "beside", stop });
     } finally { slot?.release(); }
   }
-  if ("error" in ran) return undefined;
+  if ("error" in ran) return { why: `it could not start: ${ran.error}` };
+  stats.runs++;
+  stats.ms += ran.ms;
+  stats.cpu_ms += ran.cpu_ms ?? 0;
   const logs = join(dir(), "..", "beside-logs");
   mkdirSync(logs, { recursive: true });
   const log = join(logs, `${scratchName(id)}-${check.name.replace(/[^\w.-]/g, "_")}-${Date.now()}.log`);
   await Bun.write(log, `$ ${command}\n${ran.out}`);
   return { ran, log, ...(place === "host" ? { where: cfg.host! } : {}) };
+}
+
+const STOPPED = "it was stopped before its end";
+const resultOf = (r: Ran) => r.timedOut || r.signal ? "stopped" as const : r.code === 0 ? "pass" as const : "fail" as const;
+
+// Checks run whole, once, on a tree of a session's files (a goal's verification, src/automation/proofs.ts): the
+// copy, the packages, the sandbox and the place in the pool are a run beside's, for a session that is no agent.
+// Each run is a row of the ledger on that tree; what comes back is why, by name, for each check that has no
+// result. `took`: how long its last run took. They end at `until`, waits included, or by `signal`.
+export const NAMED_DIR = ["checks", "verify"] as const;
+export async function runNamed(s: Session, repo: Repo, look: { tree: string; head: string | null }, checks: readonly { check: Check; inputs: string | null; took?: number }[], until: number, signal: AbortSignal): Promise<Map<string, string>> {
+  const none = new Map<string, string>();
+  const todo = checks.filter(({ check, took }) => {
+    const cwd = join(repo.top, check.dir);
+    const why = !d?.unasked(s, check.run, cwd) ? "the session's mode does not run it without asking" : took !== undefined && Date.now() + took > until ? `its last run took ${Math.round(took / 1000)} s, more than the time left` : undefined;
+    if (why) none.set(check.name, why);
+    return !why;
+  });
+  if (!todo.length) return none;
+  const stop = AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, until - Date.now()))]);
+  const parent = join(d!.store.stateDir, ...NAMED_DIR);
+  mkdirSync(parent, { recursive: true });
+  const scratch = mkdtempSync(join(parent, "run-"));
+  const tool = `${scratch}.tool`;
+  const held: string[] = [];
+  const named = todo.map((t) => t.check);
+  try {
+    if (!(await copyTree(repo, look.tree, look.head, scratch, named))) throw new Error("the copy of the files could not be made");
+    const pk = await provide(s.id, repo, scratch, tool, named, held, stop);
+    for (const { check, inputs, took } of todo) {
+      if (stop.aborted) { none.set(check.name, signal.aborted ? STOPPED : "no time was left for it"); continue; }
+      const lacks = pk.failed.get(check.dir);
+      if (lacks) { none.set(check.name, lacks); continue; }
+      const t0 = Date.now();
+      const r = await runCheck(s.id, s, check, check.run, scratch, tool, took === undefined ? until - t0 : Math.min(until - t0, limitFor([took])), repo, pk.shown, undefined, stop);
+      if (r === "stale") continue; // (only an agent's lane is)
+      if ("why" in r) { none.set(check.name, r.why); continue; }
+      const missing = r.ran.code ? setupLineOf(r.ran.out, r.ran.code) : undefined;
+      const result = missing ? "stopped" : resultOf(r.ran);
+      const counts = countsOf(r.ran.out);
+      record({ name: check.name, command: check.run, dir: check.dir, repo: repo.scope, tree: look.tree, head: look.head, session_id: s.id, call_id: null, by: "beside", result, exit: result === "stopped" ? null : r.ran.code, pass: counts?.pass ?? null, fail: counts?.fail ?? null, started: t0, ended: Date.now(), log: r.log, from_run: null, inputs, top: repo.top, note: missing, cpu_ms: r.ran.cpu_ms });
+      if (missing) none.set(check.name, `it could not start in a copy of the files: ${missing}`);
+      else if (result === "stopped") none.set(check.name, signal.aborted ? STOPPED : `it was stopped after ${Math.round(r.ran.ms / 1000)} s`);
+    }
+  } catch (e) {
+    const rest = signal.aborted ? STOPPED : (e as Error).message;
+    for (const c of named) if (!none.has(c.name)) none.set(c.name, rest);
+  } finally {
+    for (const k of held) cache.release(k);
+    for (const p of [scratch, tool]) await rm(p, { recursive: true, force: true }).catch(() => {}); // recover takes what is left
+  }
+  return none;
 }
 
 // A lane whose agent changed its files after its running run took them.
@@ -460,7 +515,7 @@ const stale = (id: string) => (lanes.get(id)?.first ?? null) !== null;
 // agent's sandbox. `shown`: the folders out of the copy the run reads them from. `failed`: by check folder, why
 // they are not there when an install failed (the check is not run: that is the setup's, not the agent's red).
 // Cache entries it holds are in `held`, released when the run ends.
-async function provide(id: string, repo: Repo, scratch: string, tool: string, checks: readonly Check[], held: string[]): Promise<{ shown: string[]; failed: Map<string, string> }> {
+async function provide(id: string, repo: Repo, scratch: string, tool: string, checks: readonly Check[], held: string[], stop?: AbortSignal): Promise<{ shown: string[]; failed: Map<string, string> }> {
   const out = { shown: [] as string[], failed: new Map<string, string>() };
   const confined = d!.confine(id, scratch, tool);
   const readable = confined ? (p: string) => readsIn(confined.wrap, p, scratch) : undefined;
@@ -468,11 +523,13 @@ async function provide(id: string, repo: Repo, scratch: string, tool: string, ch
   for (const dir of new Set(checks.map((c) => c.dir))) {
     if (dir === "*") continue;
     const got = await packagesFor({ scratch, checkDir: dir, sources: [repo.top, mainTop(repo)], path: env.PATH ?? process.env.PATH ?? "", common: repo.common, again: false, readable, how: `beside:${confined?.sandbox ?? "unconfined"}` }, async (cwd, command) => {
-      const slot = await pool.take({ session: id, who: "beside", command });
-      if (slot === "aborted") return { exit: null, why: "it was stopped" };
+      const slot = await pool.take({ session: id, who: "beside", command, signal: stop });
+      if (slot === "aborted") throw new Error(STOPPED);
       mkdirSync(tool, { recursive: true });
       try {
-        const r = await runCommand({ cwd, tool, env, command, limitMs: INSTALL_MS, wrap: confined?.wrap, unit: `keel-beside-${process.pid}-${Date.now() % 1_000_000}-${stats.runs}`, session: id, mark: "beside" });
+        const r = await runCommand({ cwd, tool, env, command, limitMs: INSTALL_MS, wrap: confined?.wrap, unit: `keel-beside-${process.pid}-${Date.now() % 1_000_000}-${stats.runs}`, session: id, mark: "beside", stop });
+        // (Thrown, so what was stopped is not kept as an install that failed.)
+        if (stop?.aborted) throw new Error(STOPPED);
         return "error" in r ? { exit: null, why: r.error } : { exit: r.timedOut ? null : r.code, why: r.timedOut ? "it ran past its limit and was stopped" : "" };
       } finally { slot?.release(); }
     });
@@ -579,12 +636,12 @@ async function sshOut(host: string, script: string, timeout: number): Promise<st
 // The copy sent to the host (its installed packages left there), the lockfile's install run there when the
 // lockfile changed, then the check, at a low priority. The host's own folder for the agent is under its
 // ~/.cache/keel-beside.
-async function onHost(cfg: Setting, id: string, scratch: string, check: Check, command: string, limitMs: number, links: string[]): Promise<Ran | { error: string }> {
+async function onHost(cfg: Setting, id: string, scratch: string, check: Check, command: string, limitMs: number, links: string[], signal?: AbortSignal): Promise<Ran | { error: string }> {
   const host = cfg.host!;
   const rdir = `.cache/keel-beside/${scratchName(id)}`;
   const started = performance.now();
   // (The links to this machine's packages are not sent: the host installs its own, and keeps them.)
-  const sync = Bun.spawn(["rsync", "-a", "--delete", "--exclude=/.git", "--exclude=/node_modules", "--exclude=/.keel-lock", ...links.map((l) => `--exclude=/${l}`), "-e", `ssh ${SSH.join(" ")}`, `${scratch}/`, `${host}:${rdir}/`], { stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 300_000, killSignal: "SIGKILL" });
+  const sync = Bun.spawn(["rsync", "-a", "--delete", "--exclude=/.git", "--exclude=/node_modules", "--exclude=/.keel-lock", ...links.map((l) => `--exclude=/${l}`), "-e", `ssh ${SSH.join(" ")}`, `${scratch}/`, `${host}:${rdir}/`], { stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 300_000, killSignal: "SIGKILL", signal });
   const { err, code: synced } = await outputOf(sync, { where: "rsync" });
   if (synced !== 0) return { error: `rsync to ${host}: ${err.trim().split("\n").at(-1) ?? ""}` };
   const lock = LOCKS.find((l) => existsSync(join(scratch, l.file)));
@@ -593,7 +650,7 @@ async function onHost(cfg: Setting, id: string, scratch: string, check: Check, c
   const install = lock ? `if [ "$(cat .keel-lock 2>/dev/null)" != ${mark} ]; then ${lock.install} >/dev/null 2>&1 && echo ${mark} > .keel-lock; fi; ` : "";
   const cd = check.dir === "." ? "" : `cd ${quote(check.dir)} && `;
   const script = `${path ? `PATH="${path}:$PATH"; ` : ""}cd ${quote(rdir)} && ${install}${cd}CI=1 nice -n 10 bash -c ${quote(command)} 2>&1`;
-  const p = Bun.spawn(["ssh", ...SSH, host, script], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: limitMs, killSignal: "SIGKILL" });
+  const p = Bun.spawn(["ssh", ...SSH, host, script], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: limitMs, killSignal: "SIGKILL", signal });
   const { out, err: errOut, code } = await outputOf(p, { where: "ssh", cap: 256 * 1024, keep: "tail" });
   const ms = Math.round(performance.now() - started);
   const timedOut = p.signalCode === "SIGKILL" && ms >= limitMs;

@@ -34,7 +34,7 @@ const told = new Set<string>();
 const captured: unknown[] = [];
 bindBeside({
   store, capture: (e) => { captured.push(e); throw e; }, perm: (id) => gate.perm(id), confine: (id, ws, tool, shown) => gate.confineFor(id, ws, tool, shown),
-  agentOf: (id) => state.get(id),
+  agentOf: (id) => state.get(id), unasked: (s, command, cwd) => gate.runsUnasked(s, command, cwd),
   tellAgent: async (id, text) => {
     if (state.get(id) !== "working") return false;
     if (told.has(id)) throw Object.assign(new Error("this send id was used for another message; send this one under a new id"), { status: 409 });

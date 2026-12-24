@@ -722,6 +722,14 @@ export class Gate {
     return "allow" in this.evaluate(session, "Read", { kind: "read", paths: [path] });
   }
 
+  // Whether a command would run for the session now, in this folder, with no card: what Keel may run of its own
+  // accord on the session's files (the checks of a goal's verification, src/checks/beside-run.ts).
+  runsUnasked(session: Session, command: string, cwd: string): boolean {
+    if (session.machine) return false;
+    const stewarded = stewards.of?.(session.id);
+    return !(stewarded && stewardCommand(command, stewarded)) && "allow" in this.evaluate(session, "Bash", { kind: "shell", command, cwd });
+  }
+
   // What a session's sandbox shows beyond the toolchains: the owner's list
   // for its repository, and of Keel's own state the session's own files:
   // what it was given by path, and its artifacts (written in the

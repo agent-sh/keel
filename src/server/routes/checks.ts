@@ -29,7 +29,7 @@ import { readsOf } from "../reads.ts";
 import { jobDone as jobDoneTell, jobStarted as jobStartedTell } from "../../tools/jobs.ts";
 import type { RouteModule } from "../app.ts";
 
-registerSettings("checks", { repos: {}, keep_runs: KEEP, beside: { window_s: 30, per_hour: PER_HOUR, host: null, host_path: [] } }, (v) => {
+registerSettings("checks", { repos: {}, keep_runs: KEEP, beside: { window_s: 30, per_hour: PER_HOUR, host: null, host_path: [] }, verify_goals: true }, (v) => {
   if (!v.repos || typeof v.repos !== "object" || Array.isArray(v.repos)) return "repos maps a repository's main checkout to its checks";
   for (const [dir, c] of Object.entries(v.repos)) {
     if (!isAbsolute(dir)) return `repos: ${dir} is not an absolute folder`;
@@ -37,6 +37,7 @@ registerSettings("checks", { repos: {}, keep_runs: KEEP, beside: { window_s: 30,
     if (got.problems.length) return `repos: ${dir}: ${got.problems[0]}`;
   }
   if (!(Number.isInteger(v.keep_runs) && v.keep_runs >= 100)) return "keep_runs is a whole number of runs, at least 100";
+  if (typeof v.verify_goals !== "boolean") return "verify_goals is true or false";
   return besideSetting(v.beside);
 });
 
@@ -57,6 +58,7 @@ export const checkRoutes: RouteModule = ({ store, errors, bus, engine }) => {
   };
   bindBeside({
     store, capture: (e, ctx) => errors.capture("server", e, ctx), perm: (id) => gate?.perm(id), confine: (id, workspace, tool, shown) => gate?.confineFor(id, workspace, tool, shown), agentOf,
+    unasked: (s, command, cwd) => !!gate?.runsUnasked(s, command, cwd),
     tellAgent: async (id, text, key) => {
       if (agentOf(id) !== "working") return false;
       await agents.send(agents.byChild(id)!.id, text, false, key, undefined, undefined, "checks_beside");

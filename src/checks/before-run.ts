@@ -446,7 +446,8 @@ const SCOPE_SLACK_S = 10;
 // left its group. Its process group goes at its end in any case, also after a normal exit.
 // `session`: whose run it is; while it runs, a request it makes to the daemon's API has that session's authority only.
 // `mark`: the kind its processes are marked with (src/tools/jobs.ts sessionMark).
-type One = { cwd: string; tool: string; env: Record<string, string>; command: string; limitMs: number; wrap?: (argv: string[]) => string[]; unit: string; session?: string; mark?: string };
+// `stop`: ends it as a kill does.
+type One = { cwd: string; tool: string; env: Record<string, string>; command: string; limitMs: number; wrap?: (argv: string[]) => string[]; unit: string; session?: string; mark?: string; stop?: AbortSignal };
 export async function runOne(o: One, base?: BasePackages): Promise<Partial<FileResult>> {
   const r = await runCommand(o);
   if ("error" in r) return { state: "unrun", why: `it could not start: ${r.error}`, exit: null };
@@ -480,6 +481,7 @@ export async function runCommand(o: One): Promise<Ran | { error: string }> {
   }
   const stop = () => { try { process.kill(-p.pid, "SIGKILL"); } catch { try { p.kill("SIGKILL"); } catch {} } };
   const timer = setTimeout(() => { timedOut = true; stop(); }, o.limitMs);
+  if (o.stop?.aborted) stop(); else o.stop?.addEventListener("abort", stop, { once: true });
   // In a scope, its processor time is its cgroup's, read every few seconds while it runs (the scope goes with
   // its last process): what bash's times sees leaves out what its children did not wait for (a browser).
   const stat = slice ? `/sys/fs/cgroup${slice}/${o.unit}.scope/cpu.stat` : undefined;
@@ -489,6 +491,7 @@ export async function runCommand(o: One): Promise<Ran | { error: string }> {
   // Its end: what is left of its group and its scope goes, and its pipes are read for DRAIN_MS more at most.
   const ended = p.exited.then(async () => {
     clearTimeout(timer);
+    o.stop?.removeEventListener("abort", stop);
     if (sampler) { clearInterval(sampler); look(); }
     stop();
     if (scoped) try { await Bun.spawn(["systemctl", "--user", "kill", "--signal=SIGKILL", `${o.unit}.scope`], { stdout: "ignore", stderr: "ignore" }).exited; } catch {} // gone with its last process

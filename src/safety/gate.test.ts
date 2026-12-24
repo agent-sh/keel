@@ -52,6 +52,17 @@ const scratchGate = () => {
 const bash: Tool = { name: "Bash", readOnly: false, kind: "shell", description: "", input_schema: { type: "object", properties: { command: {} } }, run: async () => ({ content: "" }) };
 const runCode: Tool = { ...bash, name: "run_code", kind: undefined, target: async (input) => ({ name: "run_code", readOnly: false, input, cls: { kind: "shell", command: "bun program.js", escalate: input?.sandbox_permissions === "require_escalated" || undefined } }) };
 
+test("Keel runs a check of its own accord only where the session's own call would open no card", () => {
+  const { g, session } = scratchGate();
+  const runs = (mode: Mode, sandbox: "off" | "workspace-write") => { g.setPerm(session.id, { mode, sandbox }); return g.runsUnasked(session, "bun test", session.workspace); };
+  g.setSandboxCheck(() => true);
+  expect((["read-only", "ask", "reviewer", "auto-edits", "auto", "full-auto"] as Mode[]).map((m) => [m, runs(m, "workspace-write")])).toEqual([["read-only", false], ["ask", false], ["reviewer", false], ["auto-edits", true], ["auto", true], ["full-auto", true]]);
+  g.setSandboxCheck(() => false);
+  expect(runs("auto-edits", "off")).toBe(false);
+  expect(runs("full-auto", "off")).toBe(true);
+  expect(g.runsUnasked({ ...session, machine: "m1" } as Session, "bun test", session.workspace)).toBe(false);
+});
+
 test("a version query is a read where the program on the PATH is itself, and not where it is a shim", async () => {
   const { g, session, call } = scratchGate();
   g.setSandboxCheck(() => false);
