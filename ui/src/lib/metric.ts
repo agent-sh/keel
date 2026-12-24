@@ -8,3 +8,7 @@ export function fmtMetric(unit: string, v: number | null | undefined, signed = f
   if (unit === "tokens") return `${s}${Math.abs(v) >= 10_000 ? `${(v / 1000).toFixed(1)}k` : Math.round(v)}`;
   return `${s}${v.toFixed(v % 1 ? 2 : 0)}`;
 }
+// An offline experiment's repetitions. One stopped with none stored ran with what its runner was given or its
+// build's default, which is not known here, so no number is claimed for it.
+export const fmtReps = (state: string, reps?: number) =>
+  reps ? `${reps} repetitions per task and arm` : state === "stopped" ? "the repetitions per task and arm its runner was given" : "5 repetitions per task and arm";

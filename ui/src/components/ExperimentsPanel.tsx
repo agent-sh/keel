@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, reportError } from "../lib/store.ts";
 import { ago, cn } from "../lib/utils.ts";
 import { Select } from "./Select.tsx";
-import { fmtMetric } from "../lib/metric.ts";
+import { fmtMetric, fmtReps } from "../lib/metric.ts";
 import { fmtPct, Panel } from "./UsagePanel.tsx";
 import { Empty, Group, Page, Status, type Tone } from "./settings/kit.tsx";
 
@@ -183,7 +183,7 @@ function Detail({ id, metrics, onChange }: { id: string; metrics: Record<Metric,
         <dl className="grid grid-cols-[9rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-caption">
           <dt className="text-faint">Judged by</dt><dd>{metrics[e.primary]?.label} ({metrics[e.primary]?.better} is better)</dd>
           <dt className="text-faint">Guards</dt><dd data-testid="experiment-guard-list">{e.guards.length ? `stop on evidence of any worsening of ${e.guards.map((g) => `${metrics[g.metric]?.label} (tuned to find ${g.relative ? `${Math.round(g.mde * 100)}%` : metrics[g.metric]!.unit === "share" ? `${Math.round(g.mde * 100)} points` : fmtMetric(metrics[g.metric]!.unit, g.mde)} fastest)`).join("; ")}` : "none"}</dd>
-          <dt className="text-faint">Stop rule</dt><dd data-testid="experiment-stop-rule">{e.mode === "live" ? `a guard regression (sequential evidence, at most ${Number((alpha * 100).toFixed(2))}% false stops over all guards, arms and looks)${e.stop.sessions_per_arm ? `, or ${e.stop.sessions_per_arm} session families per arm, where the winner is read` : ", or the owner (no sample size is set, so no winner is named)"}` : `${e.stop.reps ?? 5} repetitions per task and arm${margin ? `; a winner must rule out a pass-rate drop of ${Number((margin * 100).toFixed(1))} points` : ""}`}</dd>
+          <dt className="text-faint">Stop rule</dt><dd data-testid="experiment-stop-rule">{e.mode === "live" ? `a guard regression (sequential evidence, at most ${Number((alpha * 100).toFixed(2))}% false stops over all guards, arms and looks)${e.stop.sessions_per_arm ? `, or ${e.stop.sessions_per_arm} session families per arm, where the winner is read` : ", or the owner (no sample size is set, so no winner is named)"}` : `${fmtReps(e.state, e.stop.reps)}${margin ? `; a winner must rule out a pass-rate drop of ${Number((margin * 100).toFixed(1))} points` : ""}`}</dd>
           {e.mode === "offline" && <><dt className="text-faint">Run it</dt><dd><code className="block w-fit max-w-full select-all break-all rounded-sm bg-sunken px-1.5 py-0.5 font-mono text-micro" data-testid="experiment-command">{runCmd}</code></dd></>}
           {e.stop_reason && <><dt className="text-faint">Stopped</dt><dd data-testid="experiment-stop-reason">{e.stop_reason}{e.stopped_ms ? `, ${ago(e.stopped_ms)}` : ""}</dd></>}
         </dl>
