@@ -1004,7 +1004,8 @@ export function readLoopFailures(sessionId: string, loopId: string) {
 inboxCounts.get = unreadCounts;
 
 // The notifications held back while the owner attended a session: each goes to its channels once
-// they no longer attend it, if it is still unread and (an ask) its card still waits. Nothing is
+// they no longer attend it, if it is still unread and (an ask) its card still waits; a global snooze
+// holds them until it ends, as any alert's. Nothing is
 // read from the table while none is held (after a start that is not known, so the first look reads).
 let withheldMaybe = true;
 let withheldAt = 0;
@@ -1014,6 +1015,7 @@ export function tickWithheld(now = Date.now()) {
   if (!withheldMaybe || now - withheldAt < 3000) return;
   withheldAt = now;
   try {
+    if (snooze.activeGlobal()) return;
     const db = D().store.db;
     // Told in the order of the next-look queue: the costliest wait first (src/core/wait-rank.ts).
     const held = rankWaiting(db.query<Row, []>("SELECT * FROM alerts WHERE read = 0 AND json_extract(data, '$.withheld') IS NOT NULL").all().map(toAlert), (a) => ({ id: a.id, ts: a.ts, wait: a.data?.wait }));
@@ -1038,8 +1040,7 @@ export function tickWithheld(now = Date.now()) {
 // waits, none held back (attended, not yet sent) and none while alerts are snoozed. The reminders'
 // candidates (src/automation/reminders.ts).
 export function openAsks(): Alert[] {
-  const g = snooze.global();
-  if (g && g.until_ms && g.until_ms > Date.now()) return [];
+  if (snooze.activeGlobal()) return [];
   const rows = D().store.db.query<Row, []>("SELECT * FROM alerts WHERE read = 0 AND far_id IS NULL AND kind IN ('approval', 'question') ORDER BY ts, id").all();
   return rows.map(toAlert).filter((a) => !a.data?.withheld && !a.data?.far && !!a.session_id && waits(a));
 }

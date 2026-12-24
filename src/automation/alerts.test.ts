@@ -209,6 +209,25 @@ test("an ask or a failure in a watched session stays unread; its notification wa
   answer(a, "q1", {});
 });
 
+test("a notification held back while the owner attended waits for the end of a global snooze", async () => {
+  const { session } = scratch();
+  const a = session("A");
+  const got: string[] = [];
+  alerts.registerChannel({ id: "rec4", label: "rec4", available: () => true, deliver: (x) => void got.push(x.kind) });
+  alerts.saveSettings({ routes: { failed: ["rec4"] } as any });
+  alerts.setPresence(a, true, "desk", [], 1000);
+  alerts.raise("failed", a, "Failed: A", "HTTP 500");
+  snooze.setGlobal(Date.now() + 3600_000);
+  alerts.setPresence(null, false, "desk");
+  alerts.tickWithheld(Date.now() + 100_000);
+  await settle();
+  expect(got).toEqual([]);
+  snooze.end(snooze.GLOBAL_ID, "ended by the owner");
+  alerts.tickWithheld(Date.now() + 200_000);
+  await settle();
+  expect(got).toEqual(["failed"]);
+});
+
 test("an ask the owner looked at is still open until it is answered; an answered one held back is never sent", async () => {
   const { session } = scratch();
   const a = session("A");

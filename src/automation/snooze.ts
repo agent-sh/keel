@@ -86,7 +86,7 @@ export function describe(s: Snooze): string {
   return [t, s.until_needed ? "until it needs you" : ""].filter(Boolean).join(" or ");
 }
 
-const activeGlobal = () => {
+export const activeGlobal = () => {
   const g = global();
   return g && g.until_ms && g.until_ms > Date.now() ? g : undefined;
 };
