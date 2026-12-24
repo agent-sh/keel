@@ -134,3 +134,40 @@ test("rows are marked together and archived, stopped or sent one message at once
   await shoot(phone, "select-04-phone");
   await ctx.close();
 });
+
+// A message some of the marked sessions did not take: its words stay, only those rows stay marked, and sending it
+// again gives it once to each, one that had stored it before its answer was lost included.
+test("a message to all that one session did not take is sent again to that one only", async ({ page, request }) => {
+  test.skip(!(await (await request.get("/api/models")).json()).models.some((m: any) => m.id === MODEL), "requires the scripted provider");
+  const ids: string[] = [];
+  for (const title of ["Send all one", "Send all two", "Send all three"]) ids.push((await (await request.post("/api/sessions", { data: { model: MODEL, title } })).json()).session.id);
+  const [, two, three] = ids as [string, string, string];
+  const words = `Report once ${Date.now().toString(36)}`;
+  const copies = async (id: string) => { const d = await (await request.get(`/api/sessions/${id}`)).json(); return [...d.queue, ...d.events.filter((e: any) => e.kind === "user")].filter((x: any) => JSON.stringify(x).includes(words)).length; };
+  // One refuses, and one stores it and its answer is lost.
+  await page.route(`**/api/sessions/${two}/messages`, (r) => r.fulfill({ status: 503, json: { error: "its machine does not answer" } }), { times: 1 });
+  let lost = false;
+  await page.route(`**/api/sessions/${three}/messages`, async (r) => {
+    if (lost) return r.continue();
+    lost = true;
+    await r.fetch();
+    await r.fulfill({ status: 502, json: { error: "its machine does not answer" } });
+  });
+  await page.goto("/");
+  const row = (id: string) => page.getByTestId("session-list").locator(`[data-testid="session-row"][data-session="${id}"]`);
+  for (const id of ids) await row(id).click({ modifiers: ["Control"] });
+  await page.getByTestId("sel-send").click();
+  await page.getByTestId("sel-field").fill(words);
+  await page.keyboard.press("Enter");
+  const missed = page.getByTestId("sel-missed");
+  await expect(missed).toContainText("Queued for 1. Not taken by");
+  await expect(missed).toContainText("its machine does not answer");
+  await expect(page.getByTestId("sel-field")).toHaveValue(words);
+  await expect(page.getByTestId("sel-count")).toHaveText("2 selected");
+  await expect(row(ids[0]!)).not.toHaveAttribute("data-selected", "true");
+  await shoot(page, "select-04-not-taken");
+  if (!(await page.getByTestId("sel-field").isVisible())) { await page.getByTestId("sel-send").click(); await page.getByTestId("sel-field").fill(words); }
+  await page.getByTestId("sel-field").press("Enter");
+  await expect(page.getByTestId("sel-bar")).toBeHidden();
+  for (const id of ids) expect(await copies(id)).toBe(1);
+});
