@@ -20,7 +20,7 @@ type Arm = { name: string; weight?: number; tools_off?: string[]; settings?: Rec
 type Decision = { winner: string | null; verdict: "won" | "inconclusive" | "regression"; text: string; remove: string; ts: number };
 export type Experiment = {
   id: string; name: string; hypothesis: string; mode: "offline" | "live"; template?: string; arms: Arm[]; primary: Metric;
-  guards: { metric: Metric; mde: number; relative?: boolean }[]; stop: { sessions_per_arm?: number | null; alpha?: number; window_min?: number; turns?: number; reps?: number; tasks?: string[]; model?: string };
+  guards: { metric: Metric; mde: number; relative?: boolean }[]; stop: { sessions_per_arm?: number | null; alpha?: number; window_min?: number; turns?: number; reps?: number; tasks?: string[]; model?: string; ok_margin?: number };
   state: "draft" | "running" | "stopped"; created_ms: number; started_ms?: number; stopped_ms?: number; stop_reason?: string; decision?: Decision;
   sessions: { arm: string; n: number }[]; runs: number;
 };
@@ -34,6 +34,7 @@ type Report = {
   // Live: the evidence the stop rule reads (the average over the tests) and the families it read.
   guard?: { evidence: number; threshold: number; tests: number; window_min: number; turns: number; fixed: number; pending: number };
   judged?: boolean; // live: false until every arm has the families per arm set in advance (no winner is read before)
+  quality?: { arm: string; margin: number }[]; // offline: each variant's passes against the control's, by the margin they were judged at
   decision: Decision;
   final_ms?: number; // a stopped experiment: when its report was frozen
 };
@@ -167,6 +168,8 @@ function Detail({ id, metrics, onChange }: { id: string; metrics: Record<Metric,
   // What the guards really stop at: the report's own threshold (1 / alpha), 20 at the default alpha.
   const alpha = e.stop.alpha ?? 0.05;
   const stopsAt = Number((r.threshold ?? 1 / alpha).toFixed(1));
+  // Offline: the pass-rate drop a winner must rule out; one stopped before that was asked shows none.
+  const margin = e.mode === "live" || e.primary === "ok" ? undefined : e.state === "stopped" ? r.quality?.[0]?.margin : e.stop.ok_margin ?? 0.15;
   const runCmd = `bun scripts/bench/run.ts --experiment ${e.id} --daemon ${location.origin}${e.stop.model ? "" : " --model <id>"}${e.stop.tasks?.length ? "" : " --tasks <ids>"}`;
   return (
     <div className="flex min-w-0 flex-col gap-4" data-testid="experiment-detail">
@@ -180,7 +183,7 @@ function Detail({ id, metrics, onChange }: { id: string; metrics: Record<Metric,
         <dl className="grid grid-cols-[9rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-caption">
           <dt className="text-faint">Judged by</dt><dd>{metrics[e.primary]?.label} ({metrics[e.primary]?.better} is better)</dd>
           <dt className="text-faint">Guards</dt><dd data-testid="experiment-guard-list">{e.guards.length ? `stop on evidence of any worsening of ${e.guards.map((g) => `${metrics[g.metric]?.label} (tuned to find ${g.relative ? `${Math.round(g.mde * 100)}%` : metrics[g.metric]!.unit === "share" ? `${Math.round(g.mde * 100)} points` : fmtMetric(metrics[g.metric]!.unit, g.mde)} fastest)`).join("; ")}` : "none"}</dd>
-          <dt className="text-faint">Stop rule</dt><dd>{e.mode === "live" ? `a guard regression (sequential evidence, at most ${Number((alpha * 100).toFixed(2))}% false stops over all guards, arms and looks)${e.stop.sessions_per_arm ? `, or ${e.stop.sessions_per_arm} session families per arm, where the winner is read` : ", or the owner (no sample size is set, so no winner is named)"}` : `${e.stop.reps ?? 3} repetitions per task and arm`}</dd>
+          <dt className="text-faint">Stop rule</dt><dd data-testid="experiment-stop-rule">{e.mode === "live" ? `a guard regression (sequential evidence, at most ${Number((alpha * 100).toFixed(2))}% false stops over all guards, arms and looks)${e.stop.sessions_per_arm ? `, or ${e.stop.sessions_per_arm} session families per arm, where the winner is read` : ", or the owner (no sample size is set, so no winner is named)"}` : `${e.stop.reps ?? 5} repetitions per task and arm${margin ? `; a winner must rule out a pass-rate drop of ${Number((margin * 100).toFixed(1))} points` : ""}`}</dd>
           {e.mode === "offline" && <><dt className="text-faint">Run it</dt><dd><code className="block w-fit max-w-full select-all break-all rounded-sm bg-sunken px-1.5 py-0.5 font-mono text-micro" data-testid="experiment-command">{runCmd}</code></dd></>}
           {e.stop_reason && <><dt className="text-faint">Stopped</dt><dd data-testid="experiment-stop-reason">{e.stop_reason}{e.stopped_ms ? `, ${ago(e.stopped_ms)}` : ""}</dd></>}
         </dl>
@@ -188,7 +191,7 @@ function Detail({ id, metrics, onChange }: { id: string; metrics: Record<Metric,
 
       <Verdict d={e.decision ?? r.decision} final={!!e.decision} />
 
-      <Panel title="Arms" hint={`${r.final_ms ? "final, frozen when it stopped; " : ""}each arm against ${control}; unit: ${r.unit}; 95% BCa bootstrap intervals`} testid="experiment-report">
+      <Panel title="Arms" hint={`${r.final_ms ? "final, frozen when it stopped; " : ""}each arm against ${control}; unit: ${r.unit}; 95% BCa bootstrap intervals${r.effects.some((f) => f.diff.method === "score") ? ", for a change of the ok rate a score interval" : ""}`} testid="experiment-report">
         <div className="k-scroll-x">
           <table className="w-full text-ui">
             <thead>

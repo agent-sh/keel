@@ -61,6 +61,18 @@
 // Offline guards are read once over the uploaded runs (mSPRT, each test at
 // alpha): the run set is fixed in advance, so no look is repeated.
 //
+// An offline winner on another metric than the pass rate must be shown to
+// pass as often: the 95% interval of its pass rate against the other arm's
+// has to rule out a drop of `stop.ok_margin` (15 points unless it says
+// otherwise). A guard alone lets a cheaper arm that fails more win, since no
+// evidence of harm is not evidence of none, and it only ever looks at a
+// variant. The rule holds for the control too: in an offline template the
+// control is the feature under test, and it may be the one that fails more.
+// An arm that passes less often beyond chance never wins, even when the
+// whole drop is inside the margin; one that is neither shown to hold nor to
+// fall leaves the result open. The margin is part of the definition, so it
+// is fixed before the first run.
+//
 // A live winner on the primary metric is read once too. Its interval is for
 // a sample size set in advance (`stop.sessions_per_arm`, session families
 // per arm): read at a moment picked from the data, it has no stated error
@@ -91,7 +103,7 @@ import { registerHooks } from "../engine/hooks.ts";
 import { registerTrialRunning } from "../engine/model-trial.ts";
 import { registerToolsOff } from "../tools/registry.ts";
 import { assignArm } from "./stats.ts";
-import { liveOf, liveRows, turnMetrics, withSuccessors, FAMILY_METRICS, METRICS, unitWord, TREE_METRICS, report, liveGuards, familyObs, ALPHA, WINDOW_MIN, TURNS, FAMILIES_PER_ARM, worse, type Metric, type Arm, type Experiment, type Decision, type Live, type Report, type Final, type Row, type ArmReport, type Effect } from "./experiment-report.ts";
+import { liveOf, liveRows, turnMetrics, withSuccessors, FAMILY_METRICS, METRICS, unitWord, TREE_METRICS, report, liveGuards, familyObs, ALPHA, WINDOW_MIN, TURNS, FAMILIES_PER_ARM, REPS, OK_MARGIN, worse, type Metric, type Arm, type Experiment, type Decision, type Live, type Report, type Final, type Row, type ArmReport, type Effect } from "./experiment-report.ts";
 export * from "./experiment-report.ts";
 
 
@@ -161,14 +173,14 @@ export const TEMPLATES: { id: string; label: string; make: () => Omit<Experiment
     make: () => ({ name: "Readers on or off", mode: "offline", template: "readers",
       hypothesis: "Handing reading jobs to cheaper reader models lowers the cost of a reading task without lowering how often it passes.",
       arms: [{ name: "readers on" }, { name: "readers off", tools_off: READERS }], primary: "cost_usd",
-      guards: [{ metric: "ok", mde: 0.2 }], stop: { reps: 3 } }),
+      guards: [{ metric: "ok", mde: 0.2 }], stop: { reps: REPS, ok_margin: OK_MARGIN } }),
   },
   {
     id: "run_code", label: "Code mode on or off",
     make: () => ({ name: "Code mode on or off", mode: "offline", template: "run_code",
       hypothesis: "run_code lowers prompt tokens on multi-step tasks without more failures.",
       arms: [{ name: "run_code on" }, { name: "run_code off", tools_off: ["run_code"] }], primary: "prompt_tokens",
-      guards: [{ metric: "ok", mde: 0.2 }], stop: { reps: 3 } }),
+      guards: [{ metric: "ok", mde: 0.2 }], stop: { reps: REPS, ok_margin: OK_MARGIN } }),
   },
   {
     id: "cache_life", label: "Cache lifetime short or long",
@@ -299,6 +311,9 @@ export function validate(e: Partial<Experiment>): void {
   const until = e.stop?.until_ms;
   if (until !== undefined && !(typeof until === "number" && Number.isFinite(until) && until > 0)) throw bad("until_ms, the time a live experiment ends at, is a time in milliseconds");
   if (until !== undefined && e.mode !== "live") throw bad("until_ms ends a live experiment; an offline one ends with its runs");
+  const margin = e.stop?.ok_margin;
+  if (margin !== undefined && !(typeof margin === "number" && margin > 0 && margin < 1)) throw bad("ok_margin, the drop of the pass rate a winner must rule out, is a number above 0 and below 1");
+  if (margin !== undefined && e.mode !== "offline") throw bad("ok_margin judges the passes of an offline experiment's runs; a live one has guards");
 }
 
 
@@ -477,6 +492,8 @@ export class Experiments {
           continue;
         }
         if (e.state !== "running") throw Object.assign(new Error(e.state === "stopped" ? "it is stopped: its report is final" : "it is a draft: start it first"), { status: 409 });
+        // Only a new run: one the daemon took before this was checked is still acknowledged.
+        if (r.metrics.ok !== undefined && r.metrics.ok !== 0 && r.metrics.ok !== 1) throw bad("a run's ok is 1 when it passed its task's check and 0 when it did not");
         add.run(id, payload.arm, payload.task, payload.rep, Date.now(), JSON.stringify(payload.metrics), r.receipt);
         added++;
       }
@@ -492,13 +509,14 @@ export class Experiments {
   // kept is frozen at its first read: from the turns that had ended by its
   // stop, under the decision it was stopped with. A live one's guards are
   // left out of that copy, since what they read then was not kept and what
-  // would be computed now is not what stopped it.
+  // would be computed now is not what stopped it. An offline one's pass states
+  // are left out too: its decision may be from before they were read.
   final(e: Experiment): Final | undefined {
     if (e.state !== "stopped") return undefined;
     const q = this.store.db.query<{ data: string }, [string]>("SELECT data FROM experiment_reports WHERE exp_id = ?");
     const kept = q.get(e.id);
     if (kept) return JSON.parse(kept.data);
-    const { guard: _unread, ...r } = report(e, this.rows(e, e.stopped_ms, true));
+    const { guard: _unread, quality: _later, ...r } = report(e, this.rows(e, e.stopped_ms, true));
     this.freeze(e, { report: { ...r, ...(e.mode === "live" ? { guards: [] } : {}), decision: e.decision ?? r.decision, final_ms: e.stopped_ms }, sessions: this.sessions(e), runs: this.runs(e) });
     return JSON.parse(q.get(e.id)!.data);
   }

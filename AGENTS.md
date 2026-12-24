@@ -810,6 +810,10 @@ under `~/.cache/keel-work/bun/research/`.
   and time come from the rate new trees start at; it ends when its sample is settled, at its time limit, or when a
   guard finds harm. Keep sets the owner's setting for agents (`agents` in the settings), Drop leaves it. A new
   trial is a row of `SETTING_TRIALS` plus the session setting an agent reads up its tree (`src/engine/agent-defaults.ts`).
+- An offline experiment names a winner on another metric than the pass rate only when that arm, control or variant, is
+  shown to pass as often: the interval of the difference rules out a drop of `stop.ok_margin` (15 points by default;
+  `src/admin/experiment-report.ts`, `Quality`). The margin is set before the first run, never after a result; a
+  result that stays open asks for a new experiment, not for more runs.
 - A repository names a setup for the worktrees Keel makes (`.keel/worktree.json`, `src/worktree/setup.ts`):
   commands that run once in each new worktree after git made it and `.worktreeinclude` was copied in, so agents
   do not each install. It runs commands, so it is held like a hooks file: only while the owner's pin holds the

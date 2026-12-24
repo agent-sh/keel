@@ -114,10 +114,10 @@ test("experiments: create, run live, stop and decide; an offline report", async 
   // Offline: the runner uploads one row per run; the report judges them.
   // An alpha that is no probability is refused; a valid one of the owner's sets what the guards need.
   for (const alpha of [0, 1, -0.05, "0.05"]) expect((await request.post("/api/experiments", { data: { template: "readers", name: `Readers ${tag}`, stop: { reps: 3, alpha } } })).status()).toBe(400);
-  const off = (await (await request.post("/api/experiments", { data: { template: "readers", name: `Readers ${tag}`, stop: { reps: 3, alpha: 0.01 } } })).json()).experiment;
+  const off = (await (await request.post("/api/experiments", { data: { template: "readers", name: `Readers ${tag}`, stop: { reps: 8, alpha: 0.01 } } })).json()).experiment;
   await request.post(`/api/experiments/${off.id}/start`);
   const runs: { receipt: string; arm: string; task: string; rep: number; metrics: Record<string, number> }[] = [];
-  for (const task of ["readlog", "readspec", "readcode"]) for (let rep = 1; rep <= 3; rep++) {
+  for (const task of ["readlog", "readspec", "readcode"]) for (let rep = 1; rep <= 8; rep++) {
     const base = { readlog: 0.006, readspec: 0.004, readcode: 0.005 }[task]! + rep * 0.0001;
     runs.push({ receipt: `${tag}:${task}:${rep}:on`, arm: "readers on", task, rep, metrics: { cost_usd: base * 0.7, ok: 1, prompt_tokens: 40_000 + rep * 300, ms: 14_000 + rep * 200 } });
     runs.push({ receipt: `${tag}:${task}:${rep}:off`, arm: "readers off", task, rep, metrics: { cost_usd: base, ok: 1, prompt_tokens: 66_000 + rep * 300, ms: 13_000 + rep * 200 } });
@@ -136,10 +136,12 @@ test("experiments: create, run live, stop and decide; an offline report", async 
   await panel.getByTestId("experiment-item").filter({ hasText: `Readers ${tag}` }).click();
   await expect(detail.getByTestId("metric-cost_usd")).toContainText("worse");
   // That metric is over the runs that have it, and the cell says so.
-  await expect(detail.getByTestId("metric-prompt_tokens").getByTestId("metric-partial")).toHaveText("over 8 of 9");
+  await expect(detail.getByTestId("metric-prompt_tokens").getByTestId("metric-partial")).toHaveText("over 23 of 24");
   await expect(detail.getByTestId("metric-cost_usd").getByTestId("metric-partial")).toHaveCount(0);
   await expect(detail.getByTestId("experiment-decision")).toContainText("readers on wins");
   await expect(detail.getByTestId("guard-threshold")).toHaveText("100");
+  // The cheaper arm wins since 24 of 24 runs an arm rule out the drop the stop rule names.
+  await expect(detail.getByTestId("experiment-stop-rule")).toHaveText("8 repetitions per task and arm; a winner must rule out a pass-rate drop of 15 points");
   await expect(detail.getByTestId("experiment-command")).toContainText(`--experiment ${off.id}`);
   await shoot(page, "experiments-04-offline-report");
 
