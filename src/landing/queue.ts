@@ -476,7 +476,9 @@ export class LandingQueue {
     await during("task", () => this.passOf(repo, entries), "the landing queue's pass");
     if (entries.length < queued.length) this.again.add(repo);
   }
-  private async passOf(repo: string, entries: Entry[]) {
+  private async passOf(repo: string, listed: Entry[]) {
+    // One taken out since the pass read it is no longer the pass's (remove answers for every entry still queued).
+    const still = () => listed.filter((e) => this.entry(e.id)?.state === "queued");
     const w = locate(repo);
     const base = await this.baseOf(repo);
     const batch = newId().replace(/^lq-/, "lb-");
@@ -484,7 +486,7 @@ export class LandingQueue {
     const leave = (e: Entry, why: string, log?: string) => this.leave(e, why, baseName, batch, log);
     const finish = (o?: Outcome, checks: string[] = []) => this.finish(repo, baseName, batch, o, checks);
     if (!w || !base) {
-      for (const e of entries) leave(e, !w ? "the repository is gone" : "the repository has no base branch to land on");
+      for (const e of still()) leave(e, !w ? "the repository is gone" : "the repository has no base branch to land on");
       return finish();
     }
     const from = (await git(repo, ["rev-parse", "-q", "--verify", base], { read: true })).out.trim();
@@ -493,6 +495,9 @@ export class LandingQueue {
     let problem = "problem" in plan ? plan.problem : r!.rules.problems[0];
     // The push goes to a remote the repository names, never to a path or address of the rules' own.
     if (!problem && r!.rules.push && (await git(repo, ["remote", "get-url", "--push", r!.rules.push], { read: true })).code !== 0) problem = `land.push names ${r!.rules.push}, which is not a remote of the repository`;
+    // Nothing is awaited between this reading and the entries being marked, or leaving.
+    const entries = still();
+    if (!entries.length) return;
     if (problem) {
       for (const e of entries) leave(e, `the repository's landing rules are not usable: ${problem}`);
       return finish();
@@ -654,6 +659,7 @@ export class LandingQueue {
       const base = await this.baseOf(e.repo);
       const from = base ? (await git(e.repo, ["rev-parse", "-q", "--verify", base], { read: true })).out.trim() : "";
       const stop = to && base && from ? await this.probe(e.repo, from, e.tip) : undefined;
+      if (this.entry(id)?.state !== "resolving") return; // taken out meanwhile
       if (!to || !base || !stop) { this.set(id, { state: "queued", step: null }); this.changedFor(e.repo); this.schedule(e.repo, 0); return; }
       const method = (await this.rulesOf(e.repo, base, from))?.rules.method ?? "rebase";
       await this.task(e, to, stop, { base, baseName: short(base), from, tip: e.tip, method, checks: await this.checkNames(e.repo, base, from) });
@@ -706,6 +712,7 @@ export class LandingQueue {
   // Sends the entry's agent its rebase task (try `tries + 1`). The entry waits as resolving until the agent ends.
   private async task(e: Entry, to: Taker, stop: Stop, at: { base: string; baseName: string; from: string; tip: string; method: "rebase" | "merge"; checks: string[] }) {
     const tries = e.tries + 1;
+    if (this.entry(e.id)?.state === "removed") return; // taken out while its conflict was read
     this.set(e.id, { state: "resolving", step: `its agent is being sent a rebase task onto ${at.baseName} (try ${tries} of ${TRIES})`, built: null, why: null, tries, agent: null, agent_task: null, sent_tip: at.tip, tip: at.tip });
     this.changedFor(e.repo);
     const baseSubject = (await git(e.repo, ["log", "-1", "--format=%s", at.from], { read: true })).out.trim();
@@ -777,6 +784,7 @@ export class LandingQueue {
     if (next.kind === "again" && now && from && base) {
       const to = this.d.agents?.who(e);
       const stop = to ? await this.probe(e.repo, from, now) : undefined;
+      if (this.entry(e.id)?.state !== "resolving") return; // taken out meanwhile
       if (to && stop) {
         await this.task({ ...e, tip: now }, to, stop, { base, baseName, from, tip: now, method: (await this.rulesOf(e.repo, base, from))?.rules.method ?? "rebase", checks: await this.checkNames(e.repo, base, from) });
         return;

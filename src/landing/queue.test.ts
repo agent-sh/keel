@@ -575,3 +575,42 @@ test("a branch queued before the start's recovery ran is built once, after it, a
   expect(t.told).toEqual([]);
   expect(readFileSync(join(t.dir, "runs.log"), "utf8")).toBe("run\n");
 });
+
+// Removing is answered from the entry's state: while the pass still reads the base and its rules, it is queued.
+test("an entry taken out as its pass begins stays out: nothing is built, landed or told", async () => {
+  const t = setup();
+  const base = t.main();
+  t.branch("keel/a", 1, "line 1 ALPHA", t.session("a", t.coord));
+  t.branch("keel/b", 6, "line 6 BETA", t.session("b", t.coord));
+  const { queued } = await t.q.add(t.repo, ["keel/a", "keel/b"], t.coord);
+  const was = (t.q as any).rulesOf.bind(t.q);
+  let out: unknown;
+  (t.q as any).rulesOf = async (...a: unknown[]) => { const r = await was(...a); out ??= t.q.remove(queued[0]!.id, t.coord); return r; };
+  await t.q.idle(t.repo);
+  expect(out).toMatchObject({ state: "removed" });
+  expect(t.rows().map((r) => r.state)).toEqual(["removed", "landed"]);
+  expect(g(t.repo, "log", "--format=%s", `${base}..main`)).toBe("keel/b");
+  // Nor does a rule problem found meanwhile tell of it.
+  t.branch("keel/c", 9, "line 9 GAMMA", t.coord);
+  const c = (await t.q.add(t.repo, ["keel/c"], t.coord)).queued[0]!;
+  (t.q as any).rulesOf = async () => { t.q.remove(c.id, t.coord); return undefined; };
+  await t.q.idle(t.repo);
+  expect(t.rows()[2]!.state).toBe("removed");
+  expect(t.told).toEqual([]);
+});
+
+test("an entry taken out while its conflict is read again gets no rebase task", async () => {
+  const t = setup();
+  const a = withAgents(t);
+  const agent = t.session("delta", t.coord);
+  t.branch("keel/d", 5, "line 5 DELTA", agent);
+  writeFileSync(join(t.repo, "notes.md"), readFileSync(join(t.repo, "notes.md"), "utf8").replace("line 5\n", "line 5 MAIN\n"));
+  g(t.repo, "commit", "-qam", "main changes line 5");
+  await t.land(["keel/d"]);
+  expect(a.sent).toHaveLength(1);
+  const was = (t.q as any).probe.bind(t.q);
+  (t.q as any).probe = async (...x: unknown[]) => { const r = await was(...x); t.q.remove((t.q as any).store.db.query("SELECT id FROM landing_queue").get().id, t.coord); return r; };
+  await a.end(agent);
+  expect(a.sent).toHaveLength(1);
+  expect(t.rows()[0]!.state).toBe("removed");
+});
