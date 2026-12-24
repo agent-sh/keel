@@ -212,6 +212,47 @@ test("toolkit: instructions", async ({ page, request }) => {
   rmSync(v.files.find((f: any) => f.scope === "owner").path, { force: true });
 });
 
+// Text not saved waits in its entry: a look at another entry does not drop it, Revert and Save do. A file that changed
+// under it says so.
+test("toolkit: an edit not saved is there when its entry is opened again", async ({ page }) => {
+  const path = join(ws, ".claude/agents/note-taker.md");
+  const body = (t: string) => `---\nname: note-taker\ndescription: Use to take notes.\n---\n\n${t}\n`;
+  put(path, body("Take notes."));
+  try {
+    await open(page, "agents");
+    const pick = (name: string) => page.locator(`[data-testid="agent-entry"][data-name="${name}"]`).click();
+    const text = page.getByTestId("editor-text"), dirty = page.getByTestId("editor-dirty"), note = page.getByTestId("editor-note");
+    const away = async () => { await pick("pr_explorer"); await expect(text).toHaveValue(/Stay in exploration mode/); await expect(dirty).toHaveCount(0); await pick("note-taker"); };
+    await pick("note-taker");
+    await expect(text).toHaveValue(body("Take notes."));
+    await text.fill(body("Take short notes."));
+    await away();
+    await expect(text).toHaveValue(body("Take short notes."));
+    await expect(dirty).toBeVisible();
+    await expect(note).not.toContainText("changed since");
+
+    put(path, body("Take long notes."));
+    await away();
+    await expect(text).toHaveValue(body("Take short notes."));
+    await expect(note).toContainText("changed since");
+    await page.getByRole("button", { name: "Revert" }).click();
+    await expect(text).toHaveValue(body("Take long notes."));
+    await expect(note).not.toContainText("changed since");
+    await away();
+    await expect(text).toHaveValue(body("Take long notes."));
+
+    await text.fill(body("Take plain notes."));
+    await page.getByTestId("editor-save").click();
+    await expect(page.getByTestId("editor-saved")).toBeVisible();
+    put(path, body("Take no notes."));
+    await away();
+    await expect(text).toHaveValue(body("Take no notes."));
+    await expect(dirty).toHaveCount(0);
+  } finally {
+    rmSync(path, { force: true });
+  }
+});
+
 // Two files not written yet hold the same (empty) text: what is typed for one is not the other's.
 test("toolkit: text typed for one new instructions file does not show under another", async ({ page, request }) => {
   const bare = join(ws, "..", `bare-${Date.now()}`);

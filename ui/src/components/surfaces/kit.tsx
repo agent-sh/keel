@@ -143,21 +143,33 @@ export function Seg<T extends string>({ value, options, onChange, label, manual 
 
 // The file itself. Ctrl S saves; amber while it holds changes not saved.
 // `file` is the path a save writes: another path is another editor, so what was typed for one file never shows
-// under the next. A read-only view has none.
+// under the next. A read-only view has none. Text not saved is kept per file while the page lives, with the text it
+// was typed over: opening another entry and coming back shows it, until it is saved or reverted.
+const drafts = new Map<string, { text: string; over: string }>();
+const MOVED = "The file changed since this was typed. Save writes this text over it; Revert shows the file.";
 type Editor = { file?: string | null; name: string; text: string; onSave?: (t: string) => Promise<string | void>; readOnly?: boolean | string; note?: ReactNode; testid?: string };
 export const FileEditor = (p: Editor) => <OneFile key={p.file} {...p} />;
-function OneFile({ name, text, onSave, readOnly, note, testid = "file-editor" }: Editor) {
-  const [draft, setDraft] = useState(text);
+function OneFile({ file, name, text, onSave, readOnly, note, testid = "file-editor" }: Editor) {
+  const kept = file ? drafts.get(file) : undefined;
+  const [draft, setDraft] = useState(kept?.text ?? text);
   const [state, setState] = useState<"" | "saving" | "saved">("");
-  const [err, setErr] = useState("");
+  const [err, setErr] = useState(kept && kept.over !== text && kept.text !== text ? MOVED : "");
   const base = useRef(text);
-  // A new text from outside (a reload, another read-only view) replaces the draft; the text a save sent back does not.
+  const type = (t: string) => {
+    setDraft(t);
+    if (!file) return;
+    if (t === base.current) drafts.delete(file);
+    else drafts.set(file, { text: t, over: base.current });
+  };
+  // A new text from outside (a reload, another read-only view) is shown, unless text not saved is there: that stays and
+  // says so. The text a save sent back changes nothing.
   useEffect(() => {
     if (text === base.current) return;
     base.current = text;
+    setState("");
+    if (kept && kept.text !== text) return setErr(MOVED);
     setDraft(text);
     setErr("");
-    setState("");
   }, [text, name]);
   const dirty = draft !== base.current;
   const save = async () => {
@@ -167,6 +179,9 @@ function OneFile({ name, text, onSave, readOnly, note, testid = "file-editor" }:
     try {
       const msg = await onSave(draft);
       base.current = draft;
+      const left = file ? drafts.get(file) : undefined;
+      if (left?.text === draft) drafts.delete(file!);
+      else if (left) left.over = draft; // typed on while it saved
       setState("saved");
       if (msg) setErr(msg);
     } catch (e) {
@@ -182,7 +197,7 @@ function OneFile({ name, text, onSave, readOnly, note, testid = "file-editor" }:
         {dirty ? <span className="k-dirty" data-testid="editor-dirty">edited</span> : state === "saved" ? <span className="k-saved" data-testid="editor-saved">saved</span> : null}
         {ro ? <span className="ml-auto">{typeof readOnly === "string" ? readOnly : "read only"}</span> : (
           <>
-            <button type="button" className="k-btn" data-quiet disabled={!dirty} onClick={() => setDraft(base.current)}>Revert</button>
+            <button type="button" className="k-btn" data-quiet disabled={!dirty} onClick={() => { type(base.current); setErr(""); }}>Revert</button>
             <button type="button" className="k-btn" data-ink disabled={!dirty || state === "saving"} data-testid="editor-save" onClick={save}>{state === "saving" ? "Saving" : "Save"}</button>
           </>
         )}
@@ -193,13 +208,13 @@ function OneFile({ name, text, onSave, readOnly, note, testid = "file-editor" }:
         value={draft}
         readOnly={ro}
         spellCheck={false}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => type(e.target.value)}
         onKeyDown={(e) => {
           if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); save(); }
           if (e.key === "Tab" && !ro) {
             e.preventDefault();
             const t = e.currentTarget, a = t.selectionStart, b = t.selectionEnd;
-            setDraft(draft.slice(0, a) + "  " + draft.slice(b));
+            type(draft.slice(0, a) + "  " + draft.slice(b));
             requestAnimationFrame(() => t.setSelectionRange(a + 2, a + 2));
           }
         }}
