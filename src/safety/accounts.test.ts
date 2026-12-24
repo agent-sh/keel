@@ -316,6 +316,19 @@ test("a standing rule does not cover it, and Read only still refuses the command
   expect(how(decide({ kind: "shell", command: "git push origin main", cwd: "/w/fork" }, { ...facts("ask"), rules: [rule] }))).toBe("allow");
 });
 
+test("asking to leave the sandbox keeps the write beyond his accounts the owner's, in every mode", () => {
+  for (const mode of ["ask", "auto-edits", "auto", "full-auto"] as const) for (const command of ["git push https://github.com/them/lib.git main", "gh issue create -R them/lib -t a -b b"]) {
+    const plain = run(command, "/w/own", mode) as { ask: { account?: string; mine?: string; why: string } };
+    const d = decide({ kind: "shell", command, cwd: "/w/own", escalate: true }, { ...facts(mode), sandboxed: true }) as typeof plain;
+    expect([mode, command, d.ask.account, d.ask.mine]).toEqual([mode, command, plain.ask.account, plain.ask.mine]);
+    expect(d.ask.account).toBe("github.com/them/lib");
+    expect(d.ask.why).toContain("asks to run outside the sandbox");
+    expect(d.ask.why).toContain(plain.ask.why);
+  }
+  // Without such a write, Full auto settles it as before.
+  expect(how(decide({ kind: "shell", command: "make", cwd: "/w/own", escalate: true }, { ...facts("full-auto"), sandboxed: true }))).toBe("ask-high");
+});
+
 test("what the rules cannot place asks: a folder they cannot follow, an answer that is late, a name with an expansion", () => {
   const f = facts("ask");
   expect(how(decide({ kind: "shell", command: "cd $X && git push", cwd: "/w/own" }, f))).toBe("account");

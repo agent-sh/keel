@@ -12,6 +12,7 @@ import type { ToolCall } from "../engine/hooks.ts";
 import { toolsFor } from "../tools/registry.ts";
 import type { Tool } from "../tools/types.ts";
 import { Gate } from "./gate.ts";
+import type { Mode } from "./policy.ts";
 
 const tmp = () => process.env.TMPDIR ?? tmpdir();
 const namesBefore = settings().accounts?.namespaces ?? [];
@@ -32,13 +33,13 @@ async function repo(message: string, remote: string) {
 const bash = toolsFor("claude").find((t) => t.name === "Bash") as Tool;
 
 // The cards a call opens, each allowed once as it opens, until the call is settled.
-async function cards(dir: string, command: string) {
+async function cards(dir: string, command: string, o: { mode?: Mode; escalate?: true } = {}) {
   const store = new Store(mkdtempSync(join(tmp(), "one-card-gate-")));
-  const g = new Gate(store, new Bus(), () => false);
+  const g = new Gate(store, new Bus(), () => !!o.escalate);
   g.publicSend = { visibility: async () => "public", words: async () => ({ words: { terms: ["buildbox"], projects: [], homes: [], sentences: [] }, folders: new Map() }) };
   const s = store.createSession({ model: "m", workspace: dir });
-  g.setPerm(s.id, { mode: "full-auto", sandbox: "off" });
-  const call: ToolCall = { id: crypto.randomUUID(), tool: bash, input: { command }, ctx: { sessionId: s.id, cwd: dir, signal: new AbortController().signal, spillDir: dir, seen: new Map() } };
+  g.setPerm(s.id, { mode: o.mode ?? "full-auto", sandbox: o.escalate ? "workspace-write" : "off" });
+  const call: ToolCall = { id: crypto.randomUUID(), tool: bash, input: { command, ...(o.escalate ? { dangerouslyDisableSandbox: true } : {}) }, ctx: { sessionId: s.id, cwd: dir, signal: new AbortController().signal, spillDir: dir, seen: new Map() } };
   const out = g.check(store.session(s.id)!, call);
   let done = false;
   out.then(() => { done = true; }, () => { done = true; });
@@ -70,4 +71,11 @@ test("each reason alone still asks: private words to his own repository, a clean
   expect(clean.seen.length).toBe(1);
   expect(clean.seen[0]).toContain("not one of your namespaces");
   expect(clean.seen[0]).not.toContain("private");
+});
+
+test("in Full auto a push beyond his accounts that asks to leave the sandbox opens the owner's card", async () => {
+  const r = await cards(await repo("Fix", "git@github.com:others/open.git"), "git push origin main", { escalate: true });
+  expect(r.seen.length).toBe(1);
+  expect(r.seen[0]).toContain("asks to run outside the sandbox");
+  expect(r.seen[0]).toContain("not one of your namespaces");
 });

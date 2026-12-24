@@ -667,7 +667,8 @@ export function decide(c: CallClass, f: Facts): Decision {
       const why = ["the command asks to run outside the sandbox", "ask" in inner ? inner.ask.why : undefined].filter(Boolean).join("; and ");
       // What else the command is asked for, when that is a rule of its own.
       const rule = [ESCALATES, "ask" in inner && inner.ask.risk === "high" ? inner.ask.rule : undefined].filter(Boolean).join("; ");
-      if ("ask" in inner && inner.ask.unparsed) return { ask: { ...inner.ask, why, rule } };
+      // (An answer that is the owner's in every mode stays so: a line not read, a write beyond his accounts.)
+      if ("ask" in inner && (inner.ask.unparsed || inner.ask.account !== undefined)) return { ask: { ...inner.ask, why, rule } };
       return f.mode === "auto" ? onlyOwner(why, rule) : { ask: { risk: "high", why, rule, suggest: [] } };
     }
     return decideShell(c.command, f, c.cwd, c.interpreter);
