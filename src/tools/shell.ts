@@ -2,7 +2,7 @@
 // directory that follows `cd` (inside the workspace only), merged
 // stdout/stderr, and the move to the background when a foreground command
 // outlives its timeout instead of killing it.
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { slotRefusal, startHeld, takeFor, waitedLine } from "./heavy.ts";
 import { backgrounded, moveToBackground, steerDue, stopJob, takeUnread, UNREAD_CAP, waitJob, type Handle, type Job } from "./jobs.ts";
@@ -12,6 +12,7 @@ import { cutMarker, lineCount } from "./spill-note.ts";
 import type { ToolContext } from "./types.ts";
 import { SessionMap } from "../core/session-map.ts";
 import { contains } from "../core/paths.ts";
+import { readPlain } from "../core/plain-file.ts";
 import { terminalExcerpt } from "../core/shell-preview.ts";
 import { markSeen } from "./shell-seen.ts";
 import { shellSaw } from "./reading.ts";
@@ -78,7 +79,8 @@ export async function runShell(ctx: ToolContext, o: ShellOpts): Promise<ShellRun
   const gone = goneCwd(ctx, cwd);
   if (gone) return { state: "refused", error: gone };
   const dir = logDir(ctx);
-  const cwdFile = join(dir, `cwd-${ctx.callId ?? Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+  // (Beside the jobs' folder, not in it: a sandboxed command writes these files, and that folder is read-only to it.)
+  const cwdFile = join(ctx.spillDir, `cwd-${ctx.callId ?? Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
   // A check's run (src/checks): each simple command the shell runs, in this
   // shell and its groups (set -T), is reported with its shell's process and
   // level and the statuses of the pipe before it, read first (anything in the
@@ -91,7 +93,7 @@ export async function runShell(ctx: ToolContext, o: ShellOpts): Promise<ShellRun
   // before the check stays the command's), and the file is the owner's alone:
   // it holds the command as it ran.
   const traceFile = ctx.checkRun ? `${cwdFile}.trace` : undefined;
-  if (traceFile) { mkdirSync(dir, { recursive: true }); writeFileSync(traceFile, "", { mode: 0o600 }); }
+  if (traceFile) { mkdirSync(ctx.spillDir, { recursive: true }); writeFileSync(traceFile, "", { mode: 0o600, flag: "wx" }); }
   const quiet = (body: string, ps: string) => `{ ${ps}__keel_x=$-; set +x; } 2>/dev/null; ${body}; if [[ $__keel_x == *x* ]]; then set -x; fi`;
   const debug = traceFile ? quiet(`(( LINENO > 1 && __keel_n++ < ${TRACE_CAP} )) && printf 'D\\t%s\\t%s\\t%s\\t%s\\n' "$BASHPID" "$BASH_SUBSHELL" "$__keel_ps" "\${BASH_COMMAND:0:400}" >> ${shq(traceFile)} 2>/dev/null`, `__keel_ps="\${PIPESTATUS[*]}"; `) : "";
   const end = traceFile ? `{ __keel_e=$__keel_ps; set +x; } 2>/dev/null; printf 'E\\t%s\\n' "$__keel_e" >> ${shq(traceFile)} 2>/dev/null; ` : "";
@@ -139,8 +141,9 @@ export async function runShell(ctx: ToolContext, o: ShellOpts): Promise<ShellRun
   }
   let cwdNote: string | undefined;
   if (track && existsSync(cwdFile)) {
-    const next = readFileSync(cwdFile, "utf8").trim();
-    rmSync(cwdFile, { force: true });
+    let next = "";
+    try { next = readPlain(cwdFile).trim(); } catch {} // not the file the shell wrote: the shell stays where it was
+    rmSync(cwdFile, { recursive: true, force: true });
     const root = real(ctx.cwd);
     if (next && next !== real(cwd)) {
       if (contains(root, next)) cwds.set(ctx.sessionId, next);

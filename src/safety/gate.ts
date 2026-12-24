@@ -744,6 +744,17 @@ export class Gate {
     const tmp = this.tmpOf(session.id);
     return { ...readOptsFor(sandboxScope(session.workspace)), own: [...attachmentsGiven(session.id), ...(profile === "workspace-write" ? [] : artifacts), ...more], ...(worktrees.length ? { worktrees } : {}), ...(root ? { root } : {}), ...(tmp ? { tmp } : {}), ...(profile === "workspace-write" ? this.held(session) : {}) };
   }
+  // The logs and records of the session's commands (jobs/ in its tool folder) are the daemon's to write: read-only to
+  // the commands. The folder is made first (a bind needs one), and a name that is no folder, a link among them, holds
+  // the command: the daemon would keep its records wherever that leads.
+  private recordsShut(read: ReadOpts, spillDir: string | undefined): ReadOpts {
+    if (!spillDir || !existsSync(spillDir)) return read;
+    const records = join(spillDir, "jobs");
+    let folder = false;
+    try { mkdirSync(records, { recursive: true }); folder = lstatSync(records).isDirectory(); } catch {} // said below
+    if (!folder) throw new Error(`${records} is not a folder, and the records of this session's commands are kept there: nothing ran. Remove it and run the command again.`);
+    return { ...read, held: { ...read.held, records } };
+  }
   // The session's own temp folder (bound at /tmp in its sandbox): under its spill folder, which goes with the session.
   // None when it cannot be made: the command then has an empty /tmp in memory.
   private tmpOf(sessionId: string): string | undefined {
@@ -1731,7 +1742,7 @@ export class Gate {
     const p = this.perm(session.id);
     let ctx: Partial<ToolCall["ctx"]> | undefined =
       !(r.cls.kind === "shell" && (r.cls.escalate || r.cls.unconfined)) && this.sandboxed(session, p) && p.sandbox !== "off"
-        ? { wrapSpawn: (argv) => confine(argv, p, session.workspace, this.writable(session, call.ctx.spillDir, p.sandbox), this.readOpts(session, p.sandbox)), confined: { sandbox: p.sandbox, network: p.network, since: Date.now() } }
+        ? { wrapSpawn: (argv) => confine(argv, p, session.workspace, this.writable(session, call.ctx.spillDir, p.sandbox), this.recordsShut(this.readOpts(session, p.sandbox), call.ctx.spillDir)), confined: { sandbox: p.sandbox, network: p.network, since: Date.now() } }
         : undefined;
     // A confined command in a linked worktree can write the refs it shares
     // with the other checkouts: they are read now and compared after it

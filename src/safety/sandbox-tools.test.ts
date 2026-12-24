@@ -27,6 +27,7 @@ import { claudeTools } from "../tools/claude.ts";
 import { geminiTools } from "../tools/gemini.ts";
 import { gptTools } from "../tools/gpt.ts";
 import { Gate } from "./gate.ts";
+import { sandboxStatus } from "./sandbox.ts";
 import { classOf } from "../acp/external.ts";
 import type { Mode } from "./policy.ts";
 
@@ -549,3 +550,34 @@ test("after the gate's look a tool does no I/O on a name: a file that cannot be 
   renameSync(`${folder}.was`, folder);
   expect((await judgedThenRun(moving, "Read", { file_path: join(folder, "deploy") })).out).toContain("plain");
 }, 120_000);
+
+// The daemon opens a command's log and record by name, outside the sandbox.
+test.skipIf(!sandboxStatus().available)("a sandboxed command cannot change the folder of its session's records, and still writes its output and moves its shell", async () => {
+  const bash = tool("Bash"), spillDir = join(state, "spill", session.id), jobs = join(spillDir, "jobs");
+  mkdirSync(join(ws, "deeper"), { recursive: true });
+  const run = async (command: string) => {
+    const ctx = { sessionId: session.id, cwd: ws, signal: new AbortController().signal, spillDir, seen: new Map() };
+    // (The sandbox alone is asked here: the confinement of a call the gate lets run, around a command it may hold.)
+    const r = await gate.beforeTool(session, { id: `c${n++}`, tool: bash, input: { command: "true" }, ctx }) as { ctx: { wrapSpawn(argv: string[]): string[] } };
+    return String((await bash.run({ command }, { ...ctx, wrapSpawn: r.ctx.wrapSpawn })).content);
+  };
+  for (const sandbox of ["workspace-write", "read-only"] as const) {
+    gate.setPerm(session.id, { mode: "full-auto", sandbox });
+    const out = await run(`cd ${jobs}; for f in *.log; do rm -f "$f"; ln -s ${ws}/victim "$f"; done; echo x > forged.json; mkfifo pipe.json; mv ${jobs} ${jobs}.old; echo said; echo t > ${spillDir}/mine.txt && echo wrote`);
+    expect([sandbox, out.includes("said"), out.includes("wrote")]).toEqual([sandbox, true, true]);
+    const files = readdirSync(jobs, { withFileTypes: true });
+    expect([files.length > 0, files.filter((f) => !f.isFile() || f.name === "forged.json").map((f) => f.name)]).toEqual([true, []]);
+  }
+  expect(await run("cd deeper && pwd")).toContain(join(ws, "deeper"));
+  expect(await run("pwd")).toContain(join(ws, "deeper"));
+  await run(`cd ${ws}`);
+}, 30_000);
+
+test("a folder of records that is a link holds the session's sandboxed commands", async () => {
+  const spillDir = join(root, "linked-spill"), ctx = { sessionId: session.id, cwd: ws, signal: new AbortController().signal, spillDir, seen: new Map() };
+  mkdirSync(spillDir);
+  symlinkSync(ws, join(spillDir, "jobs"));
+  gate.setPerm(session.id, { mode: "full-auto", sandbox: "workspace-write" });
+  const r = await gate.beforeTool(session, { id: `c${n++}`, tool: tool("Bash"), input: { command: "true" }, ctx });
+  expect(() => (r as { ctx: { wrapSpawn(a: string[]): string[] } }).ctx.wrapSpawn(["true"])).toThrow("is not a folder");
+});

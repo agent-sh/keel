@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { dlopen, ptr } from "bun:ffi";
 import { darwinMarkName, darwinProcess } from "./darwin-jobs.ts";
-import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stopKind } from "../core/stops.ts";
 import { ackNotices, adoptJobs, adoptStats, awaited, cutCommand, drainNotices, endKey, hasNotice, jobEnded, findJob, jobsOf, procfs, running, startJob, stateIdFrom, stateIdOf, stopJob, takeUnread, toolEnv, UNREAD_CAP, waitJob, registerEnvDrop } from "./jobs.ts";
+import { listJobs, readJobLog } from "./terminal.ts";
 import { sandboxStatus } from "../safety/sandbox.ts";
 import { ownEnv } from "../../test/env.ts";
 import { zombie } from "../../test/zombie.ts";
@@ -1111,4 +1112,45 @@ test.skipIf(!sandboxStatus().scope)("a job's scope ends by itself after the long
     if (keep === undefined) delete process.env.KEEL_JOB_MAX_SEC; else process.env.KEEL_JOB_MAX_SEC = keep;
     if (j && running(j)) await stopJob(j);
   }
+});
+
+// What stands under a log's or a record's name may be a command's doing: only a regular file is opened.
+test("a link in the place of a command's log or record is not followed, to write or to read", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-links-"));
+  const dir = join(root, "spill", "s-links", "jobs");
+  const kept = join(root, "kept.txt");
+  writeFileSync(kept, "the owner's\n");
+  const o = { sessionId: "s-links", cwd: root, logDir: dir };
+  const swap = (ext: string) => `f=$(ls -t ${dir}/*.log | head -1); f=\${f%.log}${ext}; rm -f $f; ln -s ${kept} $f; sleep 0.2; echo from-the-command`;
+  const tty = startJob({ ...o, pty: true, command: swap(".log") });
+  expect(await waitJob(tty, 5000)).toBe(true);
+  expect(readFileSync(kept, "utf8")).toBe("the owner's\n");
+  expect(takeUnread(tty)).toBe("");
+  expect(readJobLog(join(root, "spill"), "s-links", tty.id, 0)?.text).toBe("");
+  expect(listJobs(join(root, "spill"), "s-links").find((j) => j.id === tty.id)?.tail).toBe("");
+  const record = startJob({ ...o, command: swap(".json") });
+  expect(await waitJob(record, 5000)).toBe(true);
+  expect(takeUnread(record)).toBe("from-the-command\n");
+  expect(readFileSync(kept, "utf8")).toBe("the owner's\n");
+});
+
+test("a named pipe among the records is passed over: a list and a start go on", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-pipe-"));
+  const dir = join(root, "spill", "s-pipe", "jobs");
+  mkdirSync(dir, { recursive: true });
+  const at = Date.now() - 1000;
+  writeFileSync(join(dir, "whole.json"), JSON.stringify({ id: "whole", num: 9300, sessionId: "s-pipe", command: "true", cwd: root, started: at, background: false, pid: 987900001, reported: true, ended: at + 1, call_id: "c", concealed: true }));
+  for (const name of ["x.json", "settled.tsv", "whole.log", "whole.log.exit"]) expect(Bun.spawnSync(["mkfifo", join(dir, name)]).success).toBe(true);
+  // (In a process of its own: a read of the pipe would hold this one for good.)
+  const code = `
+    import { adoptJobs, jobsOf } from ${JSON.stringify(join(import.meta.dir, "jobs.ts"))};
+    import { listJobs, readJobLog } from ${JSON.stringify(join(import.meta.dir, "terminal.ts"))};
+    import { foldersOf } from ${JSON.stringify(join(import.meta.dir, "../safety/marks.ts"))};
+    const spill = ${JSON.stringify(join(root, "spill"))};
+    const listed = listJobs(spill, "s-pipe").map((j) => j.id);
+    adoptJobs(spill);
+    console.log(JSON.stringify([listed, jobsOf("s-pipe").map((j) => j.id), readJobLog(spill, "s-pipe", "whole", 0)?.text, [...foldersOf(${JSON.stringify(dir)}).keys()]]));
+    process.exit(0);`;
+  const p = Bun.spawn(["bun", "-e", code], { stdout: "pipe", stderr: "inherit", timeout: 10_000, killSignal: "SIGKILL" });
+  expect(JSON.parse((await new Response(p.stdout).text()) || "null")).toEqual([["whole"], ["whole"], "", ["c"]]);
 });

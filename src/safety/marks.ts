@@ -12,10 +12,11 @@
 // events are read here, and every command is parsed here.
 import { mcpFields, mcpInvocation } from "../core/mcp-call.ts";
 import type { Database } from "bun:sqlite";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { commandOf } from "../core/command.ts";
 import { contains, realOf } from "../core/paths.ts";
+import { readPlain } from "../core/plain-file.ts";
 import type { ToolKind } from "../tools/types.ts";
 import { located } from "./autonomy.ts";
 import { classify, decide, ESCALATES, ownPath, pathsNamed, writesOf, type CallClass, type Facts, type Rule } from "./policy.ts";
@@ -115,7 +116,7 @@ export function foldersOf(dir: string): Map<string, string> {
   try { files = readdirSync(dir).filter((f) => f.endsWith(".json") && !read.has(f)); } catch {}
   for (const f of files) {
     try {
-      const m = JSON.parse(readFileSync(join(dir, f), "utf8")) as { call_id?: string; cwd?: string };
+      const m = JSON.parse(readPlain(join(dir, f))) as { call_id?: string; cwd?: string };
       if (m.call_id && typeof m.cwd === "string") by.set(m.call_id, m.cwd);
       read.add(f);
     } catch {}

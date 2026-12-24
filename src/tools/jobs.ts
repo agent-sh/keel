@@ -10,13 +10,14 @@
 // the model when it ends). A PTY dies with the daemon that holds its terminal.
 import type { Subprocess } from "bun";
 import { darwinCpuMs, darwinListens, darwinMark, darwinMarkName, darwinMarks, darwinMarksNow, darwinPids, darwinProcess, darwinProcessTable, darwinWritesLog, openDarwinMark } from "./darwin-jobs.ts";
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { conceal, concealDeep, secretPairs, streamConcealer } from "../core/conceal.ts";
 import { incompleteUTF8 } from "../core/text.ts";
 import { contains, realOf, xdgStateDir } from "../core/paths.ts";
+import { appendPlain, openPlain, readPlain, writePlain } from "../core/plain-file.ts";
 import { tempEnv } from "../core/temp.ts";
 import { pidState, readStat } from "../core/pid.ts";
 import { outputOf } from "../core/proc.ts";
@@ -188,7 +189,7 @@ export async function scopeEnvs(cg: string): Promise<(Buffer | undefined)[]> {
 const startedHere = new Set<string>();
 export const ownStart = (j: Job) => startedHere.has(j.id);
 export const UNREAD_CAP = 1 << 20;
-const size = (p: string) => { try { return statSync(p).size; } catch { return 0; } };
+const size = (p: string) => { try { const st = lstatSync(p); return st.isFile() ? st.size : 0; } catch { return 0; } };
 const metaPath = (log: string) => log.replace(/\.log$/, ".json");
 const exitPath = (log: string) => `${log}.exit`;
 const jobs = new Map<string, Job>();
@@ -322,7 +323,7 @@ export function startJob(o: StartOpts): Job {
   const num = ++counter;
   const id = `b${num.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const log = join(o.logDir, `${id}.log`);
-  writeFileSync(log, "");
+  writeFileSync(log, "", { flag: "wx" });
   const bare = o.argv ?? ["bash", "-c", o.command];
   // A confinement's own scope is taken into the job's (its limits with it).
   const { props, argv } = splitScope(o.wrap ? o.wrap(bare) : bare);
@@ -358,9 +359,9 @@ export function startJob(o: StartOpts): Job {
       job.proc = Bun.spawn(scoped(argv), {
         cwd: o.cwd, env: { ...env, TERM: "xterm-256color" },
         ...(tag === undefined ? {} : { stdio: ["ignore", "ignore", "ignore", tag] as const }),
-        terminal: { cols: 200, rows: 50, data: (_t, d) => { try { appendFileSync(log, sc ? sc.push(d) : d); } catch {} } },
+        terminal: { cols: 200, rows: 50, data: (_t, d) => { try { appendPlain(log, sc ? sc.push(d) : d); } catch {} } },
       });
-      if (sc) void job.proc.exited.then(() => { try { appendFileSync(log, sc.end()); } catch {} });
+      if (sc) void job.proc.exited.then(() => { try { appendPlain(log, sc.end()); } catch {} });
     } else {
       // The wrapper sits outside any sandbox wrap: it writes the exit code next
       // to the log, where a later daemon finds it. With secrets known, the
@@ -414,7 +415,7 @@ export function codeJob(o: CodeJobOpts): Job {
   const num = ++counter;
   const id = `b${num.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const log = join(o.logDir, `${id}.log`);
-  writeFileSync(log, "");
+  writeFileSync(log, "", { flag: "wx" });
   let settle!: () => void;
   const job = { id, num, sessionId: o.sessionId, command: conceal(o.command, o.sessionId), cwd: o.cwd, pty: false, log, started: Date.now(), background: true, readOff: 0,
     callId: o.callId, kind: "code", proc: o.proc, pid: o.proc.pid, stateId: stateIdOf(dirname(dirname(o.logDir))),
@@ -446,7 +447,7 @@ export async function codeJobState(spillRoot: string, sessionId: string, parent:
     return programState(job.ended, job.exitCode, job.signal, job.stopReason);
   }
   try {
-    const meta: Meta = JSON.parse(await fsp.readFile(join(spillRoot, sessionId, "jobs", `${id}.json`), "utf8"));
+    const meta: Meta = JSON.parse(readPlain(join(spillRoot, sessionId, "jobs", `${id}.json`)));
     if (meta.kind === "code" && meta.id === id && meta.sessionId === sessionId && meta.call_id === parent && meta.ended !== undefined) {
       return programState(meta.ended, meta.exit_code, meta.signal, meta.stop_reason);
     }
@@ -456,7 +457,7 @@ export async function codeJobState(spillRoot: string, sessionId: string, parent:
 // The completion carries the program's excerpt. Append only what did not already stream into the job log.
 export function endCodeJob(job: Job, o: { code: number | null; signal?: string | null; result: string; log: string }) {
   if (job.ended !== undefined) return;
-  try { appendFileSync(job.log, o.log); } catch {}
+  try { appendPlain(job.log, o.log); } catch {}
   job.result = o.result;
   finish(job, o.code, o.signal ?? null);
   codeEnds.get(job.id)?.();
@@ -680,11 +681,11 @@ const meta = (j: Job, pid: number): Meta => ({
 });
 // Every sidecar write goes through here: the whole record with secrets as placeholders.
 function writeMeta(log: string, m: Meta) {
-  writeFileSync(metaPath(log), JSON.stringify({ ...concealDeep(m, m.sessionId), concealed: true }));
+  writePlain(metaPath(log), JSON.stringify({ ...concealDeep(m, m.sessionId), concealed: true }));
 }
 function patchMeta(log: string, patch: Partial<Meta>) {
   try {
-    const record: Meta = { ...JSON.parse(readFileSync(metaPath(log), "utf8")), ...patch };
+    const record: Meta = { ...JSON.parse(readPlain(metaPath(log))), ...patch };
     if (record.reported) delete record.code_result;
     writeMeta(log, record);
   } catch {}
@@ -805,7 +806,7 @@ export function killedHow(job: Pick<Job, "exitCode" | "oom" | "oomCap">): string
 
 // The count of a job's processes the kernel killed for memory, as its wrapper wrote it beside the exit code.
 function oomOf(log: string): number | undefined {
-  try { const k = Number(/\boom_kill=(\d+)/.exec(readFileSync(exitPath(log), "utf8"))?.[1] ?? 0); return k > 0 ? k : undefined; } catch { return undefined; }
+  try { const k = Number(/\boom_kill=(\d+)/.exec(readPlain(exitPath(log)))?.[1] ?? 0); return k > 0 ? k : undefined; } catch { return undefined; }
 }
 
 // `at`: when it ended, for one that ended while no daemon watched it (its exit file's time).
@@ -820,8 +821,8 @@ function finish(job: Job, code: number | null, signal: string | null, at?: numbe
   // a restart between the two reports it again.
   if (job.traceFile) {
     // (At most its first 64 KB: the shell writes 200 lines of 400 characters at most.)
-    try { job.trace = readFileSync(job.traceFile, "utf8").slice(0, 65_536); } catch {} // the shell wrote none (it was killed)
-    rmSync(job.traceFile, { force: true });
+    try { job.trace = readPlain(job.traceFile).slice(0, 65_536); } catch {} // the shell wrote none (it was killed)
+    try { rmSync(job.traceFile, { recursive: true, force: true }); } catch {}
   }
   try { jobDone.tell?.(job); } catch {}
   if (job.oom && job.background) try { jobMemoryKilled.tell?.(job); } catch {}
@@ -1108,11 +1109,11 @@ function notOurs(m: Meta, stateId: string | undefined, log?: string): string | u
   return undefined;
 }
 
-// The trace file a record names, when it is one the shell tool makes in the job's own folder (it is
-// read and removed when the job ends: a record names no other file).
+// The trace file a record names, when it is one the shell tool makes in the session's own folder, above the jobs' one
+// `dir` (an older build made it in `dir`). It is read and removed when the job ends: a record names no other file.
 function traceIn(dir: string, f: unknown): string | undefined {
-  if (typeof f !== "string" || !f.startsWith(`${dir}/`)) return undefined;
-  return /^cwd-[\w.-]+\.trace$/.test(f.slice(dir.length + 1)) ? f : undefined;
+  if (typeof f !== "string" || (dirname(f) !== dirname(dir) && dirname(f) !== dir)) return undefined;
+  return /^cwd-[\w.-]+\.trace$/.test(basename(f)) ? f : undefined;
 }
 
 // `refused`: told each record that is not adopted, with why.
@@ -1318,8 +1319,8 @@ export async function adoptScopes(spillRoot: string, refused?: Refused): Promise
     for (const sid of sessions) {
       const dir = join(spillRoot, sid, "jobs");
       const f = `${id}.json`;
-      const text = await fsp.readFile(join(dir, f), "utf8").catch(() => undefined);
-      if (text === undefined) continue;
+      if (!existsSync(join(dir, f))) continue;
+      const text = (() => { try { return readPlain(join(dir, f)); } catch { return ""; } })();
       try { const m = JSON.parse(text); if (m && typeof m === "object" && m.id === id && m.sessionId === sid) found = { m, dir, f }; } catch {}
       break;
     }
@@ -1365,7 +1366,7 @@ function concealLater(byDir: Map<string, { m: Meta; f: string }[]>) {
       }
       lines.set(dir, (lines.get(dir) ?? "") + `${e.m.id}\t${Number(e.m.started) || 0}\t${Number.isInteger(e.m.num) ? e.m.num : 0}\n`);
     }
-    for (const [dir, text] of lines) try { appendFileSync(join(dir, SETTLED), text); } catch {}
+    for (const [dir, text] of lines) try { appendPlain(join(dir, SETTLED), text); } catch {}
     if (!next.done) setTimeout(step, 50);
   };
   if (!next.done) setTimeout(step, 0);
@@ -1379,7 +1380,7 @@ const settled = (m: Meta) => !!(m.reported || m.pty) && !(m.pty ? m.ended === un
 function settledIn(dir: string): Map<string, { started: number; num: number }> {
   const out = new Map<string, { started: number; num: number }>();
   let text = "";
-  try { text = readFileSync(join(dir, SETTLED), "utf8"); } catch { return out; }
+  try { text = readPlain(join(dir, SETTLED)); } catch { return out; }
   // (A line a kill cut short has no end: the last part, and whatever a later append ran into it.)
   const lines = text.split("\n");
   lines.pop();
@@ -1393,7 +1394,7 @@ function settledIn(dir: string): Map<string, { started: number; num: number }> {
 function readRecord(path: string): Meta | undefined {
   adoptStats.read++;
   try {
-    const m = JSON.parse(readFileSync(path, "utf8"));
+    const m = JSON.parse(readPlain(path));
     return m && typeof m === "object" ? m : undefined;
   } catch { return undefined; }
 }
@@ -1406,7 +1407,7 @@ function exitOf(log: string): { code: number | null; at?: number } | undefined {
   if (!existsSync(ex)) return undefined;
   let code: number | null = null;
   let at: number | undefined;
-  try { const c = Number.parseInt(readFileSync(ex, "utf8"), 10); code = Number.isFinite(c) ? c : null; } catch {}
+  try { const c = Number.parseInt(readPlain(ex), 10); code = Number.isFinite(c) ? c : null; } catch {}
   // It ended when its wrapper wrote the code, which may be long before a daemon looked.
   try { at = Math.floor(statSync(ex).mtimeMs); } catch {}
   return { code, at };
@@ -1527,7 +1528,7 @@ export function takeUnread(j: Job, statusOnly = false): string {
   const end = size(j.log);
   if (end <= j.readOff) { j.taken = 0; return ""; }
   let from = j.readOff;
-  const fd = openSync(j.log, "r");
+  const fd = openPlain(j.log);
   const read = (at: number, n: number) => {
     const b = Buffer.allocUnsafe(n);
     return b.subarray(0, readSync(fd, b, 0, n, at));
@@ -2189,7 +2190,7 @@ export const jobView = (j: Job) => concealDeep({
 export function lastLine(log: string): string | undefined {
   let fd: number | undefined;
   try {
-    fd = openSync(log, "r");
+    fd = openPlain(log);
     const size = fstatSync(fd).size;
     const n = Math.min(size, 4096);
     const buf = Buffer.alloc(n);

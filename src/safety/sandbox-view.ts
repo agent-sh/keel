@@ -74,7 +74,9 @@ export type ReadOpts = {
   worktrees?: string[];
   // What an agent's write scope keeps read-only in a workspace-write profile (src/safety/write-scope.ts): the
   // session's folder, when no place of the scope holds it, and the ref files of branches other checkouts have out.
-  held?: { workspace?: true; refs?: string[] };
+  // `records`, in every profile: the folder in the session's tool folder where the daemon keeps the logs and records
+  // of its commands. The daemon opens those by name, outside the sandbox.
+  held?: { workspace?: true; refs?: string[]; records?: string };
   // Folders a command reads and writes into a layer of its own (an overlay: `up` and `work` are its folders, on
   // one file system): what it writes there stays out of the folder. Only where overlays mount (overlays()).
   layers?: { at: string; up: string; work: string }[];

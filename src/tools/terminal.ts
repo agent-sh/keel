@@ -2,9 +2,10 @@
 // job its tools (or the owner) started, from memory and from the sidecars the
 // jobs leave next to their logs, so commands of earlier daemons are listed too.
 // The same functions answer for a session placed here by another daemon.
-import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { conceal, concealDeep } from "../core/conceal.ts";
+import { openPlain, readPlain } from "../core/plain-file.ts";
 import { SessionMap } from "../core/session-map.ts";
 import { findJob, jobsOf, lastLineOf, type Meta, moveToBackground, running, stopJob, toolEnv, waitJob } from "./jobs.ts";
 import { pool, startHeld } from "./heavy.ts";
@@ -28,7 +29,7 @@ const LISTED = 300;
 const jobsDir = (spillRoot: string, sessionId: string) => join(spillRoot, sessionId, "jobs");
 
 // The file reads of a list go through here, so a test can count them.
-export const io = { readdirSync, readFileSync, openSync, statSync };
+export const io = { readdirSync, readFileSync: readPlain, openSync: openPlain, statSync };
 
 // What the last list of a session read from its files, kept while they stay
 // as they were: the record of a job that ended is final, a record still open
@@ -53,7 +54,7 @@ function tailOf(c: Seen, log: string) {
   if (had && had.size === st.size && had.mtime === st.mtimeMs && had.ino === st.ino) return had;
   let fd: number | undefined;
   try {
-    fd = io.openSync(log, "r");
+    fd = io.openSync(log);
     const size = fstatSync(fd).size;
     const from = Math.max(0, size - TAIL);
     const buf = Buffer.alloc(size - from);
@@ -72,7 +73,7 @@ function tailOf(c: Seen, log: string) {
 function exitOf(c: Seen, log: string): number | null | undefined {
   if (c.exits.has(log)) return c.exits.get(log);
   let text: string;
-  try { text = io.readFileSync(`${log}.exit`, "utf8"); } catch { return undefined; }
+  try { text = io.readFileSync(`${log}.exit`); } catch { return undefined; }
   const n = Number.parseInt(text, 10);
   // A file read before its wrapper wrote the code holds none yet: read again next time.
   if (!Number.isFinite(n)) return null;
@@ -95,7 +96,7 @@ function recordsOf(spillRoot: string, sessionId: string): { c: Seen; dir: string
     if (k && k.m.ended !== undefined) continue;
     try {
       const st = io.statSync(join(dir, f));
-      if (!k || k.size !== st.size || k.mtime !== st.mtimeMs || k.ino !== st.ino) c.metas.set(f, { m: JSON.parse(io.readFileSync(join(dir, f), "utf8")), size: st.size, mtime: st.mtimeMs, ino: st.ino });
+      if (!k || k.size !== st.size || k.mtime !== st.mtimeMs || k.ino !== st.ino) c.metas.set(f, { m: JSON.parse(io.readFileSync(join(dir, f))), size: st.size, mtime: st.mtimeMs, ino: st.ino });
     } catch { c.metas.delete(f); }
   }
   return { c, dir };
@@ -162,7 +163,7 @@ export function readJobLog(spillRoot: string, sessionId: string, jobId: string, 
 function range(path: string, from: number, max: number, before?: number): { text: string; from: number; to: number; size: number } {
   let fd: number | undefined;
   try {
-    fd = openSync(path, "r");
+    fd = openPlain(path);
     const size = fstatSync(fd).size;
     const backwards = before !== undefined && Number.isSafeInteger(before) && before >= 0;
     const end = backwards ? Math.min(before, size) : size;
