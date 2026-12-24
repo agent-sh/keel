@@ -59,6 +59,13 @@ object Wire {
     fun sendId(keptId: String, keptText: String, text: String, fresh: () -> String = { java.util.UUID.randomUUID().toString() }): String =
         if (keptId.isNotEmpty() && keptText == text) keptId else fresh()
 
+    /** What stays in the box when the words sent from it are taken: only those leave, and what was typed after them stays. */
+    fun leftOf(box: String, sent: String): String {
+        val rest = box.trim().let { if (it.startsWith(sent)) it.substring(sent.length) else return box }
+        // The last word sent was typed on: it is another word, so the box stays as it is.
+        return if (sent.isNotEmpty() && sent.last().isLetterOrDigit() && rest.firstOrNull()?.isLetterOrDigit() == true) box else rest.trimStart()
+    }
+
     /**
      * What makes two sends the same send: the words and the uploads they name, in order (the daemon
      * takes a send id again only for the same words and files). Words alone are their own key.

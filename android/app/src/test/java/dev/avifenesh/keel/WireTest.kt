@@ -116,6 +116,15 @@ class WireTest {
         assertEquals(listOf("ship it", "steer", "id-1"), listOf(body.getString("text"), body.getString("mode"), body.getString("client_id")))
     }
 
+    @Test fun wordsTypedWhileASendGoesStayInTheBox() {
+        assertEquals("", Wire.leftOf("ship it\n", "ship it"))
+        assertEquals("and the docs", Wire.leftOf(" ship it and the docs", "ship it"))
+        assertEquals("shipping it", Wire.leftOf("shipping it", "ship"))
+        assertEquals("other words", Wire.leftOf("other words", "ship it"))
+        // Files sent with no words: what was typed since is all kept.
+        assertEquals("look at these", Wire.leftOf("look at these", ""))
+    }
+
     @Test fun aSendWithFilesIsTheSameSendOnlyWithTheSameFiles() {
         val photo = Upload("u1", "image", "image/png", "photo.png", 70)
         val notes = Upload("u2", "file", "text/plain", "notes.txt", 12)

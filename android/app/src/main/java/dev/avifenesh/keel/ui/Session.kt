@@ -470,7 +470,7 @@ private fun Composer(id: String, working: Boolean, archived: Boolean, onError: (
     val arrived = keptId.isNotEmpty() && !busy && sendArrived(held, keptText, keptAfter)
     LaunchedEffect(arrived) {
         if (arrived) {
-            if (text.trim() == keptText) text = ""
+            text = Wire.leftOf(text, keptText)
             // The files of that send leave the row; any picked since stay.
             Attach.sent(id, keptKey)
             keptId = ""; keptText = ""; keptKey = ""; onError("")
@@ -494,7 +494,7 @@ private fun Composer(id: String, working: Boolean, archived: Boolean, onError: (
             Attach.sent(id, sending)
         }
         scope.launch {
-            runCatching { going.await() }.onSuccess { text = ""; keptId = ""; keptText = ""; keptKey = ""; onError("") }
+            runCatching { going.await() }.onSuccess { text = Wire.leftOf(text, t); keptId = ""; keptText = ""; keptKey = ""; onError("") }
             busy = false
         }
     }
