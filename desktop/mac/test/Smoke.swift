@@ -246,7 +246,21 @@ import WebKit
     try await wait("Reconnect in the detached Files panel") {
         try await files.evaluateJavaScript("!!document.querySelector('[data-testid=daemon-reconnect]')") as? Bool == true
     }
+    // A window opened while the daemon is away says so, and shows its place once the daemon is back.
+    try await openPlaces([path + "?panel=changes"])
+    var late: WKWebView?
+    try await wait("the line in a window opened while the daemon is away") {
+        late = detached().first { $0 !== session && $0 !== files }
+        return late?.subviews.contains { $0.accessibilityIdentifier() == "keel-window-status" } == true
+    }
+    guard let opened = late else { throw failure("Missing the window opened while the daemon is away") }
     _ = try await files.evaluateJavaScript("document.querySelector('[data-testid=daemon-reconnect]').click()")
+    try await wait("that window's panel after the daemon came back") {
+        (try? await opened.evaluateJavaScript("!!document.querySelector('[data-testid=panel-window][data-panel=changes]')")) as? Bool == true
+            && !opened.subviews.contains { $0.accessibilityIdentifier() == "keel-window-status" }
+    }
+    opened.window?.close()
+    try await wait("that window to close") { detached().count == 2 }
     try await wait("draft, route and connection after starting the daemon from the panel") {
         let kept = try await session.callAsyncJavaScript("""
           if (!window.keelRecoveryProbe || location.pathname !== path || document.querySelector('[data-testid=daemon-away]')) return false;
