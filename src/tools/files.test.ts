@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeTools } from "./claude.ts";
 import { applyEdit, changing, editFile, fileId, GLOB_SCAN_MAX, globFiles, hold, lineRange, readFile, writeFile, writeHeld } from "./files.ts";
@@ -209,6 +209,21 @@ test("a glob that reaches the scan ceiling says the scan was cut, unlike one tha
     rmSync(root, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("a glob from a folder named through a link lists its files under that name, and none past a link inside it", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "linked-")));
+  mkdirSync(join(root, "data/src"), { recursive: true });
+  mkdirSync(join(root, "other"));
+  writeFileSync(join(root, "data/src/a.ts"), "");
+  writeFileSync(join(root, "other/b.ts"), "");
+  symlinkSync(join(root, "data"), join(root, "proj"));
+  symlinkSync(join(root, "other"), join(root, "data/out"));
+  const cwd = join(root, "proj"), ctx = { cwd, seen: new Map(), signal: new AbortController().signal } as any;
+  const run = async (tools: any[], name: string, pattern: string) => (await tools.find((t) => t.name === name)!.run({ pattern }, ctx)).content;
+  expect(await run(claudeTools, "Glob", "**/*.ts")).toBe(join(cwd, "src/a.ts"));
+  expect(await run(geminiTools, "glob", "**/*.ts")).toContain(join(cwd, "src/a.ts"));
+  expect(await run(claudeTools, "Glob", "out/*.ts")).toBe("No files found");
+});
 
 test("a notebook cell with two images gives no empty text block between them", async () => {
   const root = mkdtempSync(join(process.env.TMPDIR ?? ".", "nb-"));

@@ -874,8 +874,9 @@ async function globHeld(pattern: string, root: string, at: string, cwd: string, 
   if (late.stalled) stopped = `${stopped ? stopped + " " : ""}${late.stalled}`;
   files.sort((a, b) => b.m - a.m);
   // A match reached through a folder that is a link (a literal part of the pattern that became one) is not in
-  // this folder: it is left out.
-  const within = files.filter((f) => canonical(dirname(f.p)));
+  // this folder: it is left out. (Asked under where the folder is: its own name may go through a link.)
+  const real = realOf(root);
+  const within = files.filter((f) => canonical(dirname(real + f.p.slice(root.length))));
   return { files: within.slice(0, cap).map((f) => f.p), truncated: within.length > cap, stopped, ceiling };
 }
 
