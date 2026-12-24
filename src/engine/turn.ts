@@ -1639,7 +1639,7 @@ export class Engine {
     // (While the owner's message takes the turn's place, input waits as it does for a running turn: replace.)
     const busy = this.running.has(id) || this.replacing.has(id);
     // A queue request must not start a held session, even if nothing else is queued.
-    if (busy || (mode === "queue" && (this.held.has(id) || this.store.queue(id).length)) || this.inputHeld(id, opts.meta)) {
+    if (busy || (mode === "queue" && (this.held.has(id) || this.nextRow(id))) || this.inputHeld(id, opts.meta)) {
       const q = this.store.enqueue(id, text, mode !== "queue" && busy, opts.images, opts.meta);
       this.emitQueue(id);
       if (q.steer && ownersMeta(opts.meta)) queueMicrotask(() => this.steerSlotWait(id));
@@ -1698,6 +1698,12 @@ export class Engine {
     const s = this.store.session(id);
     if (!s) return false;
     return allHooks().some((h) => { try { return !!h.holdsInput?.(s, meta); } catch (e) { this.errors.capture("server", e, { hook: "holdsInput", session: id }); return false; } });
+  }
+
+  // The row the queue goes on with: the first that no hook keeps back (a peer's message at a reached cap waits
+  // where it is, and the rows behind it do not wait for it).
+  private nextRow(id: string): QueueItem | undefined {
+    return this.queued(id).find((q) => !this.inputHeld(id, q.meta));
   }
 
   // What a hook kept back is let go (a raised cap): the queue's next prompt starts if nothing else holds it.
@@ -1926,7 +1932,7 @@ export class Engine {
   // `here`: the next prompt goes on the branch shown now even when it was
   // queued on another one.
   resumeQueue(id: string, here = false) {
-    const first = this.queued(id)[0];
+    const first = this.nextRow(id);
     if (first && this.offBranch(first)) {
       if (!here) throw this.offBranchError();
       this.store.updateQueueItem(first.id, { anchor: this.store.session(id)?.head ?? null });
@@ -1941,7 +1947,7 @@ export class Engine {
   // a prompt they type does. A prompt queued on another branch still waits for
   // them to say where it goes.
   ownerResumes(id: string) {
-    const first = this.queued(id)[0];
+    const first = this.nextRow(id);
     if (this.held.has(id) && !(first && this.offBranch(first))) this.resumeQueue(id);
   }
 
@@ -1992,10 +1998,8 @@ export class Engine {
     if (!s || s.archived) return;
     // A Send now that is waiting for its turn to stop starts the next turn itself.
     if (this.sending.size && this.store.queue(id).some((x) => this.sending.has(x.id))) return;
-    const q = this.store.queue(id)[0];
+    const q = this.nextRow(id);
     if (!q) return;
-    // Another session's message that a hook keeps back (a reached cap): it waits where it is.
-    if (q.meta?.kind === "peer" && this.inputHeld(id, q.meta)) return;
     // Written on another branch: it waits for the owner to say where it goes.
     if (this.offBranch(q)) { this.hold(id); this.emitQueue(id); return; }
     // Its turn starts where a restart cut one that was not continued: the model is told of the cut first.

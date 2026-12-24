@@ -99,3 +99,18 @@ test("of two edits made at once the later one's turn takes the other's place", a
   expect(r.seen.most).toBe(1);
   expect(r.engine.isRunning(r.id)).toBe(false);
 });
+
+test("a peer's message a hook keeps back does not keep the owner's queued prompts waiting behind it", async () => {
+  const r = rig(async (n) => { if (n === 1) r.engine.send(r.id, "queued", { mode: "queue" }); return text(`r${n}`); });
+  registerHooks({ holdsInput: (s) => s.id === r.id });
+  r.engine.send(r.id, "peer", { mode: "queue", meta: { kind: "peer", message_id: "m1" } });
+  r.engine.send(r.id, "one");
+  await r.quiet();
+  expect(r.told().filter((t) => t.startsWith("user:"))).toEqual(["user:one", "user:queued"]);
+  expect(r.queued()).toEqual(["peer"]);
+  // Nor one queued later, with no turn running.
+  r.engine.send(r.id, "later", { mode: "queue" });
+  await r.quiet();
+  expect(r.told()).toContain("user:later");
+  expect(r.queued()).toEqual(["peer"]);
+});
