@@ -374,11 +374,13 @@ test("an in-stream Gemini 429 is a spent quota or a rate, with its wait", () => 
 
 // A failure inside a stream fails the request with its kind and what the stream had counted, whether it comes
 // first or after text and half a tool call; nothing of the reply is returned.
-test("a failure inside a chat stream is thrown, typed, with the usage it reported", async () => {
+test("a failure inside a chat or Responses stream is thrown, typed, with the usage it reported", async () => {
   const chat = (...chunks: unknown[]) => [...chunks.map((c) => JSON.stringify(c)), "[DONE]"];
   const half = { choices: [{ delta: { content: "half", tool_calls: [{ index: 0, id: "c1", function: { name: "Bash", arguments: '{"comm' } }] } }] };
   const usage = { prompt_tokens: 10, completion_tokens: 2 };
   const end = (finish_reason: string, more = {}) => ({ choices: [{ delta: {}, finish_reason }], ...more });
+  const u = { input_tokens: 10, output_tokens: 2 };
+  const cut = { type: "response.output_text.delta", output_index: 0, delta: "half" };
   const cases: [string, WireCodec, unknown, string[], string, number | undefined][] = [
     ["an error chunk", chatWire(), half, chat({ error: { code: 502, message: "boom" } }), "server", undefined],
     ["an error chunk with its usage", chatWire(), half, chat({ error: { code: "server_error", message: "boom" }, usage }), "server", 10],
@@ -389,6 +391,11 @@ test("a failure inside a chat stream is thrown, typed, with the usage it reporte
     ["the same with the usage after it", chatWire(), half, chat(end("network_error"), { choices: [], usage }), "network", 10],
     ["the same with no last event", chatWire(), half, chat(end("network_error")).slice(0, 1), "network", undefined],
     ["the same with the host's own error", chatWire(), half, chat({ choices: [{ delta: {}, finish_reason: "error", error: { code: 429, message: "boom" } }] }), "rate", undefined],
+    ["a failed response", responsesWire("openai"), cut, chat({ type: "response.failed", response: { error: { code: "slow_down", message: "boom" }, usage: u } }), "rate", 10],
+    ["a failed response that says nothing", responsesWire("openai"), cut, chat({ type: "response.failed", response: {} }), "server", undefined],
+    ["an error event with a status", responsesWire("openai"), cut, chat({ type: "error", status: 503, error: { message: "boom" } }), "overloaded", undefined],
+    ["an error event in words", responsesWire("openai"), cut, chat({ type: "error", error: "boom" }), "server", undefined],
+    ["an overflow under a policy's code", responsesWire("openai"), cut, chat({ type: "response.failed", response: { error: { code: "invalid_prompt", message: "boom" }, error_type: "context_length_exceeded" } }), "context", undefined],
   ];
   const run = async (codec: WireCodec, data: string[]) => {
     const e: any = await runEvents(codec, req, ctx, () => {}, async function* () { for (const d of data) yield { data: d } as any; }).catch((x) => x);

@@ -16,7 +16,6 @@
 import type { SseEvent } from "./sse.ts";
 import { idleGuard, ProviderError, scrub, streamIdleMs } from "./http.ts";
 import type { ProviderRequest } from "./types.ts";
-import { isPolicyCode } from "./wires/responses.ts";
 import { socketRows, type SocketRows } from "../safety/egress.ts";
 import { onWoke } from "./wake.ts";
 
@@ -192,9 +191,11 @@ export class ResponsesSockets {
                 const code = m.error?.code ?? m.response?.error?.code ?? m.code ?? "";
                 // The connection lost the previous response: send it whole once.
                 if (cont && /previous_response_not_found/.test(code) && attempt === 0) { retry = true; c.last = undefined; break; }
-                // (A policy stop goes to the wire's reader, which reads it as the model declining.)
-                if (m.status && !m.error?.type && !isPolicyCode(String(code))) {
-                  throw new ProviderError(m.status === 429 ? "rate" : m.status >= 500 ? "server" : m.status === 401 ? "auth" : "invalid", `${self.label}: ${scrub(String(m.error?.message ?? code))}`, m.status);
+                // A socket the server will not serve again, for its count or a sign-in read when it opened: the retry
+                // opens another with the sign-in read anew. (Every other failure is the wire's reader's to say.)
+                if (code === "websocket_connection_limit_reached" || m.status === 401) {
+                  self.drop(key, c);
+                  throw new ProviderError("network", `${self.label}: the server ended the socket's use: ${scrub(String(m.error?.message ?? code))}`);
                 }
               }
               yield { event: m.type, data: JSON.stringify(m) } as SseEvent;

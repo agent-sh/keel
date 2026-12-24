@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { continuation, ResponsesSockets } from "./responses-ws.ts";
+import { runEvents } from "./drive.ts";
+import { responsesWire } from "./wires/responses.ts";
 import { woke } from "./wake.ts";
 import { outward, setEgressSink } from "../safety/egress.ts";
 import { frameBytes, handshakeBytes } from "../safety/egress-count.ts";
@@ -106,4 +108,48 @@ test("a wake closes the idle sockets and the next request opens a new one", asyn
     expect(b.opened()).toBe(2);
     expect(after.socket).toBe(2);
   } finally { b.stop(); }
+});
+
+// A failure frame is typed by the wire. The two that end a socket's use are retried on a new one, and a request
+// that failed is continued from the same answer as before.
+test("a socket's failure frames are typed, and a socket the server will not serve again is left", async () => {
+  const seen: { socket: number; previous: string | null; sent: number }[] = [];
+  let sockets = 0;
+  let answers: any[] = [];
+  const srv = Bun.serve({
+    port: 0,
+    fetch(req, s) { return s.upgrade(req, { data: { n: ++sockets } }) ? undefined : new Response("no", { status: 400 }); },
+    websocket: {
+      data: {} as { n: number },
+      message(ws, raw) {
+        const m = JSON.parse(String(raw));
+        seen.push({ socket: ws.data.n, previous: m.previous_response_id ?? null, sent: m.input.length });
+        ws.send(JSON.stringify(answers.shift() ?? { type: "response.completed", response: { id: "resp_1" } }));
+      },
+    },
+  });
+  const socks = new ResponsesSockets("test", () => `ws://127.0.0.1:${srv.port}`);
+  const req = { model: "m", system: "s", messages: [], tools: [], signal: new AbortController().signal } as any;
+  const user = (text: string) => ({ type: "message", role: "user", content: [{ type: "input_text", text }] });
+  const send = (input: any[]) => {
+    const wire = { ...responsesWire("codex"), body: () => ({ model: "m", input }) };
+    return runEvents(wire, req, { origin: "p:m", sessionKey: "k", efforts: [] }, () => {}, socks.events("k", {}, req)).then(() => "ok", (e) => e.kind);
+  };
+  const error = (code: string) => ({ type: "error", error: { code, message: "boom" } });
+  try {
+    expect(await send([user("a")])).toBe("ok");
+    answers = [{ type: "error", status: 503, error: { message: "boom" } }, { type: "error", status: 429, error: { type: "usage_limit_reached", message: "boom" } }];
+    expect([await send([user("a"), user("b")]), await send([user("a"), user("b")])]).toEqual(["overloaded", "quota"]);
+    // The same socket, continued from the last answer it gave; the server no longer holds that: sent whole, once.
+    answers = [error("previous_response_not_found")];
+    expect(await send([user("a"), user("b")])).toBe("ok");
+    expect(seen.splice(0)).toEqual([
+      { socket: 1, previous: null, sent: 1 }, { socket: 1, previous: "resp_1", sent: 1 }, { socket: 1, previous: "resp_1", sent: 1 },
+      { socket: 1, previous: "resp_1", sent: 1 }, { socket: 1, previous: null, sent: 2 },
+    ]);
+    // A full socket, then one whose sign-in is refused: each retry opens another, and no route is signed out.
+    answers = [error("websocket_connection_limit_reached"), { type: "error", status: 401, error: { type: "authentication_error", message: "boom" } }];
+    expect([await send([user("c")]), await send([user("c")]), await send([user("c")])]).toEqual(["network", "network", "ok"]);
+    expect(seen.map((s) => s.socket)).toEqual([1, 2, 3]);
+  } finally { srv.stop(true); }
 });

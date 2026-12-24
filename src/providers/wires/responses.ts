@@ -18,7 +18,7 @@
 // so a server not known to take it is not sent one.
 import type { AssistantBlock } from "../../core/types.ts";
 import { emptyUsage } from "../../core/types.ts";
-import { ProviderError } from "../http.ts";
+import { streamFailure } from "../stream-failure.ts";
 import { project, type WireRules } from "../project.ts";
 import type { ProviderRequest, ProviderResult } from "../types.ts";
 import { effortFor, operatorTail, parseArgs, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
@@ -241,7 +241,6 @@ export function responsesBody(req: ProviderRequest, ctx: WireCtx, dialect: Respo
 // workspace's own inference hook blocking a request is not the model declining
 // and stays a failure.
 const POLICY_CODES = /^(?:cyber_policy|bio_policy|misalignment_policy_violation|content_policy(?:_violation)?|invalid_prompt)$/;
-export const isPolicyCode = (code: string) => POLICY_CODES.test(code);
 
 export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, place?: SystemPlace): WireCodec {
   return {
@@ -258,18 +257,27 @@ export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, 
       // as a content_filter end is: a turn that ends declined, with the
       // provider's category and words, never a failed request to send again.
       const declined = (code: string, message: string) => {
-        if (!isPolicyCode(code)) return false;
+        if (!POLICY_CODES.test(code)) return false;
         stop = "refusal";
         stopDetails = { category: code, explanation: message };
         finished = true;
         return true;
       };
-      const fail = (code: string, message: string) => {
-        const kind = /context_length|context_window/.test(code) ? "context"
-          : /rate_limit/.test(code) ? "rate"
-          : /quota|usage_limit|insufficient/.test(code) ? "quota"
-          : /server_error|overloaded/.test(code) ? "server" : "invalid";
-        throw new ProviderError(kind, `${code}: ${message}`);
+      const count = (u: any) => {
+        const cached = u.input_tokens_details?.cached_tokens ?? 0;
+        const written = u.input_tokens_details?.cache_write_tokens ?? 0;
+        usage.input = Math.max(0, (u.input_tokens ?? 0) - cached - written);
+        usage.cache_read = cached;
+        usage.cache_write = written;
+        // The write lifetimes, when the model reports them (they sum to the writes).
+        const life = u.input_tokens_details?.cache_write_tokens_details;
+        if (life) { usage.cache_write_30m = life.ttl_30m_tokens || undefined; usage.cache_write_12h = life.ttl_12h_tokens || undefined; }
+        usage.output = u.output_tokens ?? 0;
+      };
+      // (OpenRouter's Responses route says invalid_prompt of an overflow too: its error_type tells it from a decline.)
+      const fail = (error: any, at: { status?: unknown; errorType?: unknown }) => {
+        const e = streamFailure(error, at);
+        if (at.errorType && e.kind !== "invalid" || !declined(String(error?.code ?? ""), String(error?.message ?? ""))) throw e;
       };
       return {
         get finished() { return finished; },
@@ -305,16 +313,7 @@ export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, 
               break;
             case "response.completed":
             case "response.incomplete": {
-              const u = ev.response?.usage ?? {};
-              const cached = u.input_tokens_details?.cached_tokens ?? 0;
-              const written = u.input_tokens_details?.cache_write_tokens ?? 0;
-              usage.input = Math.max(0, (u.input_tokens ?? 0) - cached - written);
-              usage.cache_read = cached;
-              usage.cache_write = written;
-              // The write lifetimes, when the model reports them (they sum to the writes).
-              const life = u.input_tokens_details?.cache_write_tokens_details;
-              if (life) { usage.cache_write_30m = life.ttl_30m_tokens || undefined; usage.cache_write_12h = life.ttl_12h_tokens || undefined; }
-              usage.output = u.output_tokens ?? 0;
+              count(ev.response?.usage ?? {});
               if (typeof ev.response?.service_tier === "string") served = ev.response.service_tier;
               // Items the done events did not carry (some servers send them only here).
               (ev.response?.output ?? []).forEach((it: any, k: number) => { if (!items[k]) items[k] = it; });
@@ -325,18 +324,12 @@ export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, 
               finished = true;
               break;
             }
-            case "response.failed": {
-              const err = ev.response?.error ?? {};
-              if (declined(String(err.code ?? ""), String(err.message ?? ""))) break;
-              fail(err.code ?? "failed", err.message ?? "the response failed");
+            case "response.failed":
+              if (ev.response?.usage) count(ev.response.usage);
+              fail(ev.response?.error, { status: ev.status, errorType: ev.response?.error_type });
               break;
-            }
-            case "error": {
-              if (typeof ev.error === "string") { if (declined(String(ev.code ?? ""), ev.error)) break; fail(ev.code ?? "error", ev.error); }
-              const err = ev.error ?? ev;
-              if (declined(String(err.code ?? ""), String(err.message ?? ""))) break;
-              fail(err.code ?? err.type ?? "error", err.message ?? e.data);
-            }
+            case "error":
+              fail(typeof ev.error === "string" ? { code: ev.code, message: ev.error } : ev.error ?? ev, { status: ev.status, errorType: ev.error_type });
           }
         },
         result() {
