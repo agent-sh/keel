@@ -233,3 +233,36 @@ test("a sign-in server that fails for now does not end the ChatGPT or Grok sign-
     for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
   }
 });
+
+// A socket is authenticated once, at its handshake: another account's requests never go over it.
+test("a session that goes on after a sign-in to another account opens a socket for that account", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keel-codex-"));
+  const signIn = (account_id: string) => writeFileSync(join(dir, "auth.json"), JSON.stringify({ tokens: { access_token: `fixture-${account_id}`, refresh_token: "fixture-refresh", account_id } }));
+  const accounts: (string | null)[] = [];
+  const srv = Bun.serve({
+    port: 0,
+    fetch(req, s) { return s.upgrade(req, { data: { account: req.headers.get("chatgpt-account-id") } }) ? undefined : new Response("no", { status: 400 }); },
+    websocket: {
+      data: {} as { account: string | null },
+      message(ws) {
+        accounts.push(ws.data.account);
+        ws.send(JSON.stringify({ type: "response.completed", response: { id: "r", status: "completed", output: [], usage: { input_tokens: 5, output_tokens: 1 } } }));
+      },
+    },
+  });
+  const env = { CODEX_HOME: process.env.CODEX_HOME, KEEL_CODEX_BASE_URL: process.env.KEEL_CODEX_BASE_URL, KEEL_PROVIDER_ENV_FILE: process.env.KEEL_PROVIDER_ENV_FILE };
+  process.env.CODEX_HOME = dir;
+  process.env.KEEL_CODEX_BASE_URL = `http://127.0.0.1:${srv.port}`;
+  delete process.env.KEEL_PROVIDER_ENV_FILE;
+  try {
+    const p = new CodexProvider();
+    for (const account of ["acct-A", "acct-A", "acct-B"]) {
+      signIn(account);
+      await p.stream({ model: "gpt-test", system: "be brief", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools: [], signal: new AbortController().signal, sessionKey: "s1" }, () => {});
+    }
+    expect(accounts).toEqual(["acct-A", "acct-A", "acct-B"]);
+  } finally {
+    srv.stop(true);
+    for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+});

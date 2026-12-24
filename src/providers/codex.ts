@@ -264,8 +264,8 @@ export class CodexProvider implements Provider {
     // The routing hint (model and tier) goes with the handshake: one socket per speed too.
     // And per purpose: a reader or a side answer on the session's own model
     // would replace the response the turn's socket holds, and the turn's next
-    // request would be sent whole.
-    const key = `${req.sessionKey ?? ""}|${req.model}|${req.extraHeaders?.["x-codex-routing-hint"] ?? ""}|${req.purpose ?? "turn"}`;
+    // request would be sent whole. And per account: a socket stays the one's it was opened for.
+    const key = `${a.tokens?.account_id ?? ""}|${req.sessionKey ?? ""}|${req.model}|${req.extraHeaders?.["x-codex-routing-hint"] ?? ""}|${req.purpose ?? "turn"}`;
     // Use HTTP for a reloadable loopback broker: it reports a precise connect
     // refusal and never reuses a socket from before a port move.
     if (req.sessionKey && !directBrokerOrigin(this.base) && this.sockets.usable(key)) {
