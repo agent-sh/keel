@@ -233,3 +233,19 @@ test("a cut names what it can count, and no log that is not there", async () => 
   expect(shellOutput(ctx, run, 10_000, true)).toMatch(/\n\n\[\.\.\. \d+ characters cut \.\.\.\]\n\n/);
   rmSync(root, { recursive: true, force: true });
 });
+
+test("a session moved to another folder runs its next command there", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "shell-moved-")));
+  const a = join(root, "repo"), b = join(root, "worktree");
+  for (const d of [join(a, "sub"), b]) mkdirSync(d, { recursive: true });
+  const bash = claudeTools.find((t) => t.name === "Bash")!;
+  const run = async (cwd: string, command: string) => String((await bash.run({ command }, { sessionId: "moved", cwd, spillDir: join(root, "spill"), signal: new AbortController().signal, seen: new Map() } as any)).content);
+  for (const first of ["cd sub", "cd /"]) {
+    await run(a, first);
+    expect(await run(b, "pwd")).toBe(b);
+  }
+  // Moved to a folder that holds the one its shell was in.
+  await run(a, "cd sub");
+  expect(await run(root, "pwd")).toBe(root);
+  rmSync(root, { recursive: true, force: true });
+});

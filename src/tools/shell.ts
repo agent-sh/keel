@@ -17,7 +17,9 @@ import { terminalExcerpt } from "../core/shell-preview.ts";
 import { markSeen } from "./shell-seen.ts";
 import { shellSaw } from "./reading.ts";
 
-const cwds = new SessionMap<string>(1024);
+// Where each session's shell is, and the session's folder it moved in: a session moved to another folder or worktree
+// starts in that one.
+const cwds = new SessionMap<{ root: string; dir: string }>(1024);
 
 export const BASH_PROGRAM = "bash";
 export function syntaxBash(shell = BASH_PROGRAM): string | undefined {
@@ -31,12 +33,16 @@ export function syntaxBash(shell = BASH_PROGRAM): string | undefined {
 
 const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
 
-export const shellCwd = (ctx: ToolContext) => cwds.get(ctx.sessionId) ?? ctx.cwd;
+export const shellCwd = (ctx: ToolContext) => {
+  const at = cwds.get(ctx.sessionId);
+  return at?.root === ctx.cwd ? at.dir : ctx.cwd;
+};
+const setCwd = (ctx: ToolContext, dir: string) => cwds.set(ctx.sessionId, { root: ctx.cwd, dir });
 // Where a command left the shell, as a command's end moves it: inside the session's folder only.
 export function moveShell(ctx: ToolContext, dir: string) {
   const next = real(dir);
   if (next === real(shellCwd(ctx))) return;
-  if (contains(real(ctx.cwd), next)) cwds.set(ctx.sessionId, next);
+  if (contains(real(ctx.cwd), next)) setCwd(ctx, next);
 }
 export const logDir = (ctx: ToolContext) => join(ctx.spillDir, "jobs");
 
@@ -53,7 +59,7 @@ export function goneCwd(ctx: ToolContext, dir: string): string | undefined {
     why = `Not a directory: ${dir}`;
   } catch { why = notFound(dir, ctx.cwd, "Directory"); }
   const out = ["Nothing ran: the command's working directory is not there.", why];
-  if (cwds.get(ctx.sessionId) === dir) { cwds.delete(ctx.sessionId); out.push(`Shell cwd was reset to ${ctx.cwd}`); }
+  if (cwds.get(ctx.sessionId)?.dir === dir) { cwds.delete(ctx.sessionId); out.push(`Shell cwd was reset to ${ctx.cwd}`); }
   return out.join("\n\n");
 }
 
@@ -146,8 +152,8 @@ export async function runShell(ctx: ToolContext, o: ShellOpts): Promise<ShellRun
     rmSync(cwdFile, { recursive: true, force: true });
     const root = real(ctx.cwd);
     if (next && next !== real(cwd)) {
-      if (contains(root, next)) cwds.set(ctx.sessionId, next);
-      else { cwds.set(ctx.sessionId, ctx.cwd); cwdNote = `Shell cwd was reset to ${ctx.cwd}`; }
+      if (contains(root, next)) setCwd(ctx, next);
+      else { cwds.delete(ctx.sessionId); cwdNote = `Shell cwd was reset to ${ctx.cwd}`; }
     }
   }
   const output = said + takeUnread(job);
