@@ -666,3 +666,23 @@ test("an editor's MCP entry of a transport type Keel does not know is named as n
   expect(said).toContain("oddurl: the transport type");
   expect(said).toContain("nourl: no url");
 });
+
+test("a permission mode changed in the workbench is told to the editor, once, and not one the editor set", async () => {
+  const s = { id: "s", workspace: "/w", model: "p:alpha", head: null, updated: 1 };
+  const f = fixture([s], {});
+  await call(f.bridge, f.out, "session/load", { sessionId: "s" });
+  const told = () => f.updates("s").filter((u: any) => u.sessionUpdate === "current_mode_update").map((u: any) => u.currentModeId);
+  const options = () => f.updates("s").filter((u: any) => u.sessionUpdate === "config_option_update").map((u: any) => u.configOptions.find((o: any) => o.id === "mode").currentValue);
+  const perm = async (session_id: string, mode: string) => { f.frame({ t: "feature", name: "perm", session_id, data: { mode, sandbox: "off", network: true } }); await Bun.sleep(5); };
+  await perm("s", "ask");
+  await perm("other", "full-auto");
+  expect(told()).toEqual([]);
+  await perm("s", "full-auto");
+  await perm("s", "full-auto");
+  expect(told()).toEqual(["full-auto"]);
+  expect(options()).toEqual(["full-auto"]);
+  await call(f.bridge, f.out, "session/set_mode", { sessionId: "s", modeId: "auto" });
+  await perm("s", "auto");
+  expect(told()).toEqual(["full-auto", "auto"]);
+  expect(options()).toEqual(["full-auto"]);
+});
