@@ -118,6 +118,7 @@ function scenario(baseExtra: Record<string, string> = {}, headExtra: Record<stri
     head: async (id: string) => (await (await call(trust, "/api/sessions/:id/head", "GET", undefined, { id })).json()).head,
     newFiles: (new_files: string) => call(trust, "/api/trust/settings", "PUT", { new_files }),
     trust: (id: string) => call(trust, "/api/sessions/:id/head/trust", "POST", {}, { id }),
+    diff: async (cwd: string, path: string) => (await call(trust, "/api/trust/diff", "GET", undefined, {}, `?cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(path)}`)).json(),
     // The Trust panel's route, for one file.
     async trustFile(cwd: string, rel: string) {
       const view = await (await call(trust, "/api/trust", "GET", undefined, {}, `?cwd=${encodeURIComponent(cwd)}`)).json();
@@ -289,4 +290,20 @@ test("a worktree made from a held head is held as it is, and one from the base i
   expect((await t.head(copies[0]!.id)).held).toBe(true);
   // Once the head is trusted, a fork of it is any repository's tree.
   expect(await t.head((await t.copy("fork", copies[1]!)).id)).toBeNull();
+});
+
+test("the diff before trusting shows every changed line, one that reads like a diff's own header too", async () => {
+  const t = scenario({ "AGENTS.md": "one\n-- old rule\ntwo\n" });
+  expect((await t.trustFile(t.repo, "AGENTS.md")).status).toBe(200);
+  const file = join(t.repo, "AGENTS.md");
+  writeFileSync(file, "one\ntwo\n++ new rule\n");
+  const { patch } = await t.diff(t.repo, file);
+  expect(patch).toMatchObject({ added: 1, removed: 1 });
+  expect(patch.text.split("\n")).toContain("+++ new rule");
+  expect(patch.text.split("\n")).toContain("--- old rule");
+  expect(patch.text).not.toContain("/dev/null");
+  expect(patch.text.split("\n")[1]).toStartWith("@@");
+  // Nothing changed: no line.
+  writeFileSync(file, "one\n-- old rule\ntwo\n");
+  expect((await t.diff(t.repo, file)).patch).toMatchObject({ added: 0, removed: 0 });
 });

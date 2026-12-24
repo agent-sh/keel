@@ -28,8 +28,10 @@ async function patchOf(rel: string, a: string, b: string): Promise<{ text: strin
     writeFileSync(join(dir, "b"), b);
     // (Run in the scratch folder: no repository's config is in force there.)
     const { out } = await git(dir, ["diff", "--no-index", "--no-color", "-U3", "--", join(dir, "a"), join(dir, "b")], { mode: "plain" });
-    const body = out.split("\n").filter((l) => !/^(diff --git|index |--- |\+\+\+ |new file|deleted file)/.test(l)).join("\n");
-    const lines = body.split("\n");
+    // Git's own headers end at the first hunk: after it, a line that looks like one is a line of the file.
+    const all = out.split("\n"), at = all.findIndex((l) => l.startsWith("@@"));
+    const lines = at < 0 ? all.filter((l) => l.startsWith("Binary files")) : all.slice(at);
+    const body = lines.join("\n");
     return { text: `diff --git a/${rel} b/${rel}\n${body}`, added: lines.filter((l) => l.startsWith("+")).length, removed: lines.filter((l) => l.startsWith("-")).length };
   } finally {
     rmSync(dir, { recursive: true, force: true });
