@@ -12,25 +12,23 @@ import { openImport } from "../lib/integrations-ui.ts";
 import { composing } from "../lib/keys.ts";
 import { api, failed, reportError } from "../lib/store.ts";
 import { Card, SettingRow } from "./Settings.tsx";
+import { useSettings } from "./StoragePanel.tsx";
 import { Toggle, tail } from "./surfaces/kit.tsx";
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 export function OutsideSettings() {
-  const [v, setV] = useState<Values | null>(null);
+  const [settings, change] = useSettings();
+  const v: Values | undefined = settings?.outside;
   const [st, setSt] = useState<OutsideStatus | null>(null);
   const [err, setErr] = useState("");
   const [folder, setFolder] = useState("");
   const status = () => api<OutsideStatus>("/api/outside").then(setSt, reportError);
-  useEffect(() => {
-    api<{ settings: { outside: Values } }>("/api/settings").then((x) => setV(x.settings.outside), reportError);
-    void status();
-  }, []);
-  const save = async (patch: Partial<Values>) => {
+  useEffect(() => { void status(); }, []);
+  const save = async (patch: (now: Values) => Partial<Values>) => {
     setErr("");
     try {
-      const x = await api<{ settings: { outside: Values } }>("/api/settings", { method: "PATCH", body: JSON.stringify({ outside: patch }) });
-      setV(x.settings.outside);
+      await change((s) => ({ outside: patch(s.outside) }));
       void status();
       return true;
     } catch (e) {
@@ -42,7 +40,7 @@ export function OutsideSettings() {
   const add = async () => {
     const p = folder.trim().replace(/\/+$/, "");
     if (!p || v.exclude.includes(p)) return setFolder("");
-    if (await save({ exclude: [...v.exclude, p] })) setFolder("");
+    if (await save((now) => ({ exclude: [...now.exclude, p] }))) setFolder("");
   };
   return (
     <section className="flex flex-col gap-2" data-testid="outside-settings">
@@ -53,13 +51,13 @@ export function OutsideSettings() {
       <button type="button" className="k-btn k-btn-lg self-start" onClick={() => void openImport()}>Import sessions…</button>
       <Card>
         <SettingRow label="Show live sessions of other harnesses" hint={v.enabled ? st ? <span data-testid="outside-watching">Watching {plural(st.watches, "folder")}; {plural(st.sessions, "session")} shown so far.</span> : "Starting the watcher…" : "Off. Choose which sessions to import."}>
-          <Toggle on={v.enabled} label="Show live sessions of other harnesses" testid="outside-enabled" onChange={(on) => void save({ enabled: on })} />
+          <Toggle on={v.enabled} label="Show live sessions of other harnesses" testid="outside-enabled" onChange={(on) => void save(() => ({ enabled: on }))} />
         </SettingRow>
         <SettingRow label="Folders watched" hint="Only folders that held a session in this many days. A session that starts in an older folder is still found from the harness's own records.">
-          <Num value={v.days} unit="days" testid="outside-days" whole onSave={(n) => save({ days: n })} />
+          <Num value={v.days} unit="days" testid="outside-days" whole onSave={(n) => save(() => ({ days: n }))} />
         </SettingRow>
         <SettingRow label="Stale after" hint="A session that works or waits and writes nothing for this long, with no running process to vouch for it, shows as stale and leaves the working and waiting counts.">
-          <Num value={v.stale_minutes} unit="minutes" testid="outside-stale" onSave={(n) => save({ stale_minutes: n })} />
+          <Num value={v.stale_minutes} unit="minutes" testid="outside-stale" onSave={(n) => save(() => ({ stale_minutes: n }))} />
         </SettingRow>
         <div className="k-setting flex flex-col gap-3 border-b border-line py-4 last:border-0">
           <div>
@@ -71,7 +69,7 @@ export function OutsideSettings() {
               {v.exclude.map((p) => (
                 <li key={p} className="flex h-8 items-center gap-2 rounded-md bg-sunken pl-3 pr-1 font-mono text-caption">
                   <span className="min-w-0 flex-1 truncate" title={p}>{tail(p, 72)}</span>
-                  <button type="button" className="k-btn" data-quiet="" aria-label={`Show sessions in ${p} again`} onClick={() => void save({ exclude: v.exclude.filter((x) => x !== p) })}><X aria-hidden="true" /></button>
+                  <button type="button" className="k-btn" data-quiet="" aria-label={`Show sessions in ${p} again`} onClick={() => void save((now) => ({ exclude: now.exclude.filter((x) => x !== p) }))}><X aria-hidden="true" /></button>
                 </li>
               ))}
             </ul>

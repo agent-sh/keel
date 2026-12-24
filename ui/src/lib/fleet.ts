@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import type { Frame, Session } from "../../../src/core/types.ts";
 import { asRemote, relayed, splitId } from "./fleet-ids.ts";
 import { actions, api, apply, dropSession, getState, onFeature, reportError, reportUnlessGone } from "./store.ts";
+import { inTurn } from "./in-turn.ts";
 import { setMachines } from "./reach.ts";
 
 export type Facts = { hostname: string; os: string; arch: string; cpus: number; load1: number; mem_total_mb: number; mem_available_mb?: number; gpu?: string; tools: string[]; sandbox: boolean; keel_version: string; root?: string; measured_ms?: number; helper_dir?: string; home?: string };
@@ -80,6 +81,7 @@ export function setNewMachine(id: string) {
   set({ newMachine: id });
 }
 
+const rulesTurn = inTurn();
 export const fleet = {
   // Which machine each tool call of a session ran on, read once per session:
   // every tool row asks, one request answers them all. A read that failed is
@@ -165,7 +167,7 @@ export const fleet = {
         throw e;
       }),
   dirs: (id: string, path?: string) => api<RemoteDirs>(`/api/fleet/machines/${encodeURIComponent(id)}/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
-  saveRules: (rules: Rule[]) => api<{ rules: Rule[] }>("/api/fleet/placement", { method: "POST", body: JSON.stringify({ rules }) }).then((r) => set({ rules: r.rules })),
+  saveRules: (next: (now: Rule[]) => Rule[]) => rulesTurn(() => api<{ rules: Rule[] }>("/api/fleet/placement", { method: "POST", body: JSON.stringify({ rules: next(state.rules) }) }).then((r) => set({ rules: r.rules }))),
 };
 
 let viewAsked = 0;

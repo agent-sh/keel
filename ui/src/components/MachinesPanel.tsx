@@ -5,6 +5,7 @@
 import { ArrowUp, Cpu, Link2, Plus, RefreshCw, Server, Terminal, Trash2, Unlink, Wand2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { fleet, useFleet, type Machine, type Rule } from "../lib/fleet.ts";
+import { moveUp, without } from "../lib/in-turn.ts";
 import { reportError, failed } from "../lib/store.ts";
 import { ago, cn, when } from "../lib/utils.ts";
 import { confirmAction } from "./Confirm.tsx";
@@ -267,7 +268,7 @@ function Placement({ machines }: { machines: Machine[] }) {
   const [err, setErr] = useState("");
   const targets = [{ id: "local", name: machines.find((m) => m.source === "local")?.name ?? "this machine" }, ...machines.filter((m) => m.source !== "local" && m.enabled)];
   const name = (id: string) => targets.find((t) => t.id === id)?.name ?? id;
-  const save = (next: Rule[]) => fleet.saveRules(next).then(() => setErr("")).catch((e) => setErr(failed(e, { at: "MachinesPanel" })));
+  const save = (next: (now: Rule[]) => Rule[]) => fleet.saveRules(next).then(() => setErr("")).catch((e) => setErr(failed(e, { at: "MachinesPanel" })));
   return (
     <Group title="Placement" count={rules.length || undefined} testid="placement" hint="Where new work goes when you pick Auto. The first rule that holds wins.">
         {rules.length === 0 && <Empty>No rules: new work stays on this machine unless you pick one.</Empty>}
@@ -278,8 +279,8 @@ function Placement({ machines }: { machines: Machine[] }) {
               <span className="text-muted">When {ruleText(r)}, run it on </span><span className="font-medium">{name(r.machine)}</span>
               {r.note && <span className="text-faint"> · {r.note}</span>}
             </span>
-            <button type="button" className={ghost} disabled={i === 0} aria-label="Move up" onClick={() => { const n = [...rules]; [n[i - 1], n[i]] = [n[i]!, n[i - 1]!]; save(n); }}><ArrowUp /></button>
-            <button type="button" className={cn(ghost, "hover:text-danger")} aria-label="Remove rule" onClick={() => save(rules.filter((_, k) => k !== i))}><X /></button>
+            <button type="button" className={ghost} disabled={i === 0} aria-label="Move up" onClick={() => save((now) => moveUp(now, r))}><ArrowUp /></button>
+            <button type="button" className={cn(ghost, "hover:text-danger")} aria-label="Remove rule" onClick={() => save((now) => without(now, r))}><X /></button>
           </div>
         ))}
         <form
@@ -288,7 +289,7 @@ function Placement({ machines }: { machines: Machine[] }) {
             e.preventDefault();
             if (!target) return setErr("pick the machine the rule sends work to");
             const when: Rule["when"] = { ...(kind ? { kind: kind as Rule["when"]["kind"] } : {}), ...Object.fromEntries(Object.entries(cond).filter(([, v]) => v).map(([k]) => [k, true])) };
-            save([...rules, { when, machine: target, note: note.trim() || undefined }]).then(() => { setCond({}); setNote(""); setKind(""); });
+            save((now) => [...now, { when, machine: target, note: note.trim() || undefined }]).then(() => { setCond({}); setNote(""); setKind(""); });
           }}
         >
           <Wand2 className="size-3.5 text-faint" />

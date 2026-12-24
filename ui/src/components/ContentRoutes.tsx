@@ -6,6 +6,7 @@ import { RefreshCw, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { INSTEAD, type RoutePurpose } from "../../../src/safety/route-rule.ts";
 import type { Seen } from "../../../src/safety/route-seen.ts";
+import { without } from "../lib/in-turn.ts";
 import { actions, api, reportError, useStore } from "../lib/store.ts";
 import { navigate } from "../lib/ui.ts";
 import { cn } from "../lib/utils.ts";
@@ -17,11 +18,11 @@ type Rule = { default: string[] | null; folders: Record<string, string[]> };
 type Report = Seen & { since_ms: number; rule: Rule };
 
 // One toggle per provider; `any` adds the choice of no limit (the default's null).
-function Providers({ value, ids, label, onChange, any }: { value: string[] | null; ids: { id: string; label: string }[]; label: string; onChange: (v: string[] | null) => void; any?: boolean }) {
+function Providers({ value, ids, label, onChange, any }: { value: string[] | null; ids: { id: string; label: string }[]; label: string; onChange: (next: (now: string[] | null) => string[] | null) => void; any?: boolean }) {
   return (
     <div role="group" aria-label={label} className="flex max-w-[36rem] flex-wrap gap-1.5 sm:justify-end" data-testid="route-providers">
       {any && (
-        <button type="button" role="checkbox" aria-checked={value === null} className="k-chip-pick" onClick={() => onChange(null)} data-testid="route-any">
+        <button type="button" role="checkbox" aria-checked={value === null} className="k-chip-pick" onClick={() => onChange(() => null)} data-testid="route-any">
           <span className="k-chip-pick-name">Any provider</span>
         </button>
       )}
@@ -29,7 +30,7 @@ function Providers({ value, ids, label, onChange, any }: { value: string[] | nul
         const on = !!value?.includes(p.id);
         return (
           <button key={p.id} type="button" role="checkbox" aria-checked={on} title={p.id} className="k-chip-pick" data-provider={p.id}
-            onClick={() => onChange(on ? value!.filter((x) => x !== p.id) : [...(value ?? []), p.id])}>
+            onClick={() => onChange((now) => (on ? now && without(now, p.id) : [...without(now ?? [], p.id), p.id]))}>
             <span className="k-chip-pick-name">{p.label}</span>
           </button>
         );
@@ -60,12 +61,12 @@ export function ContentRoutes() {
     return [...out].map(([id, label]) => ({ id, label }));
   }, [report, labels, rule, seen]);
   if (!settings) return null;
-  const save = (change: Partial<Record<"default" | "folders", unknown>>) => patch({ content_routes: change }).then(load).catch(reportError);
+  const save = (change: (now: Rule) => Partial<Record<"default" | "folders", unknown>>) => patch((s) => ({ content_routes: change(s.content_routes ?? rule) })).then(load).catch(reportError);
   const add = () => {
     const f = folder.trim();
     if (!f) return;
     // It starts as every other folder does: the default's providers, else every one that can answer.
-    save({ folders: { [f]: rule.default ?? (report?.providers ?? []).filter((p) => p.available).map((p) => p.id) } }).then(() => setFolder(""));
+    save(() => ({ folders: { [f]: rule.default ?? (report?.providers ?? []).filter((p) => p.available).map((p) => p.id) } })).then(() => setFolder(""));
   };
   const folders = Object.entries(rule.folders).sort(([a], [b]) => a.localeCompare(b));
   const C: Record<string, Col> = { session: { head: "Session", grow: true }, purpose: { head: "Purpose", minor: true }, provider: { head: "Provider", minor: true }, calls: { head: "Calls", end: true }, outside: { head: "Outside the rule", end: true } };
@@ -73,14 +74,14 @@ export function ContentRoutes() {
     <Page testid="content-routes">
       <Group title="Providers per folder" hint="Which providers may see the content of the sessions in a folder, and the agents they start.">
         <SettingRow label="Every other folder" hint="The providers that may see the content of sessions in a folder not named below. Any provider: nothing is held back.">
-          <Providers any value={rule.default} ids={ids} label="Providers for every other folder" onChange={(v) => save({ default: v })} />
+          <Providers any value={rule.default} ids={ids} label="Providers for every other folder" onChange={(next) => save((now) => ({ default: next(now.default) }))} />
         </SettingRow>
         {folders.map(([path, providers]) => (
           <SettingRow key={path} testid="route-folder" data-name={path} label={<span className="flex"><PathText path={path} className="font-mono text-ui font-medium" /></span>}
             hint={`Its sessions, and the agents they start, send content to ${allowedWords(providers)} only.`}>
             <div className="flex items-center gap-2">
-              <Providers value={providers} ids={ids} label={`Providers for ${path}`} onChange={(v) => save({ folders: { [path]: v ?? [] } })} />
-              <button type="button" className="grid size-7 place-items-center rounded-sm text-muted hover:bg-hover hover:text-fg" aria-label={`Remove ${path}`} onClick={() => save({ folders: { [path]: null } })}>
+              <Providers value={providers} ids={ids} label={`Providers for ${path}`} onChange={(next) => save((now) => ({ folders: { [path]: next(now.folders[path] ?? []) ?? [] } }))} />
+              <button type="button" className="grid size-7 place-items-center rounded-sm text-muted hover:bg-hover hover:text-fg" aria-label={`Remove ${path}`} onClick={() => save(() => ({ folders: { [path]: null } }))}>
                 <X className="size-3.5" />
               </button>
             </div>

@@ -4,6 +4,7 @@
 import { ArrowRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Rule } from "../../../src/engine/route-change.ts";
+import { without } from "../lib/in-turn.ts";
 import { actions, reportError, useModels, useStore } from "../lib/store.ts";
 import { cn } from "../lib/utils.ts";
 import { ModelMenu } from "./ModelMenu.tsx";
@@ -26,8 +27,9 @@ export function RouteChange() {
   const [to, setTo] = useState("");
   useEffect(() => { if (!report) actions.loadProviders().catch(reportError); }, [report]);
   if (!settings) return null;
-  const rules: Rule[] = settings.route_change?.rules ?? [];
-  const save = (next: Rule[]) => patch({ route_change: { rules: next } }).catch(reportError);
+  const rulesOf = (s: Record<string, any>): Rule[] => s.route_change?.rules ?? [];
+  const rules = rulesOf(settings);
+  const save = (next: (now: Rule[]) => Rule[]) => patch((s) => ({ route_change: { rules: next(rulesOf(s)) } })).catch(reportError);
   const providers = (report?.providers ?? []).filter((p) => p.available).map((p) => ({ id: p.id, label: p.label }));
   const name = (id: string) => models.find((m) => m.id === id)?.name ?? id;
   const label = (id: string) => labels[id] ?? providers.find((p) => p.id === id)?.label ?? id;
@@ -36,7 +38,7 @@ export function RouteChange() {
   const problem = !to ? "Choose the model the agents resume on." : !(n > 0) ? "Minutes must be above 0." : from && from === toProvider ? "The model must be on another provider than the one it leaves." : "";
   const add = () => {
     if (problem) return;
-    save([...rules, { role: role.trim(), minutes: n, to, ...(from ? { from } : {}) }]).then(() => { setRole(""); setFrom(""); setTo(""); });
+    save((now) => [...now, { role: role.trim(), minutes: n, to, ...(from ? { from } : {}) }]).then(() => { setRole(""); setFrom(""); setTo(""); });
   };
   return (
     <Group
@@ -55,7 +57,7 @@ export function RouteChange() {
                 <ArrowRight className="mt-0.5 size-3.5 shrink-0 text-faint" aria-hidden />
                 <span className="min-w-0 break-words text-fg">{name(r.to)}<span className="text-muted"> on {label(r.to.slice(0, r.to.indexOf(":")))}</span></span>
               </span>}
-              actions={<button type="button" className="k-btn" data-quiet="" aria-label={`Remove the rule for ${r.role.trim() || "any agent"}`} onClick={() => save(rules.filter((_, k) => k !== i))}>Remove</button>}
+              actions={<button type="button" className="k-btn" data-quiet="" aria-label={`Remove the rule for ${r.role.trim() || "any agent"}`} onClick={() => save((now) => without(now, r))}>Remove</button>}
             />
           ))}
         </List>
