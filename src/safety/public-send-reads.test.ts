@@ -235,3 +235,22 @@ test("a commit made on the same line is read with what its add takes: an ignored
   for (const a of ["git add -A", "git add --all", "git add :/", "git add .."]) expect([a, await line(a, join(dir, "sub"))]).toEqual([a, "working tree:../top.txt"]);
   expect(await line("git add .", join(dir, "sub"))).toBeNull();
 });
+
+test("a message or a body a substitution or a variable makes is read from what it is made of, or held as unread", async () => {
+  const dir = await repo();
+  writeFileSync(join(dir, "notes.md"), "ran on buildbox\n");
+  writeFileSync(join(dir, "clean.md"), "all good\n");
+  const doc = (body: string, open = "'EOT'") => `"$(cat <<${open}\n${body}\nEOT\n)"`;
+  const why = async (c: string) => { const h = await held(c, dir, deps(), "s"); return h && (h.found[0]?.word ?? h.unread[0] ?? ""); };
+  for (const [open, send] of [["git commit --allow-empty -m ", " && git push origin main"], ["gh pr create -t T --body ", ""]] as const) {
+    for (const v of [doc("Fix on buildbox"), doc("It isn't done: buildbox"), doc("Fix on buildbox", "EOT"), '"$(cat notes.md)"', '"`cat notes.md`"', '"Fix: $(cat < notes.md)"', "\"$(printf 'on %s' buildbox)\""]) {
+      expect([v, await why(open + v + send)]).toEqual([v, "buildbox"]);
+    }
+    for (const set of ["M=$(cat notes.md)", "M='ran on buildbox'", "N=buildbox; M=\"on $N\""]) expect([set, await why(`${set}; ${open}"$M"${send}`)]).toEqual([set, "buildbox"]);
+    expect(await why(`${open}"$(make-notes)"${send}`)).toContain("`make-notes` makes a part of it, which could not be read");
+    expect(await why(`${open}"$NOTES"${send}`)).toContain("$NOTES makes a part of it");
+    expect(await why(`${open}"$(cat nope.md)"${send}`)).toContain("nope.md could not be read");
+    for (const v of [doc("Fix it, isn't it"), '"$(cat clean.md)"', "'costs $5 `x`'", '"wip $(date +%F)"', "$'a\\nb'"]) expect([v, await why(open + v + send)]).toEqual([v, null]);
+  }
+  expect(await why('B=$(cat notes.md); gh api repos/acme/open/issues -f title=T -f body="$B"')).toBe("buildbox");
+});

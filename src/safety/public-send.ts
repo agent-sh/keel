@@ -81,7 +81,7 @@ type Written = Map<string, Maybe>;
 type Given = { url: string; how: "add" | "url" | "push"; sure?: true; again?: true };
 type Act =
   | { is: "push"; dir: string | null; args: string[]; loose?: true; over?: Over; added?: ReadonlyMap<string, Given>; rewired?: true }
-  | { is: "gh"; dir: string | null; send: GhSend; part: Simple; doc?: string; feed: () => Promise<Maybe>; written: Written };
+  | { is: "gh"; dir: string | null; send: GhSend; part: Simple; made: Msg[]; doc?: string; feed: () => Promise<Maybe>; written: Written };
 
 type Spec = { valued: string[]; title: string[]; body: string[]; file: string[]; tag?: true; files?: true; repo?: true; open?: string[] };
 const BASE = ["-R", "--repo", "--hostname"];
@@ -269,6 +269,54 @@ async function writtenIn(parts: Simple[], dirs: (string | null)[], cwd: string, 
   return out;
 }
 
+// Programs that print nothing but what their own words say.
+const SAYS = new Set(["echo", "printf", "date", "true", ":"]);
+// What the substitutions and variables of a text put into it (`-m "$(cat <<EOF ...)"`, `-m "$(cat notes.md)"`, `-m "$M"`),
+// as texts of their own: `text` is a value part k of the line is given, as the splitter shows it. What a program
+// prints, and a variable the line gives no value, cannot be known.
+async function madeInto(text: string, where: string, parts: Simple[], k: number, dir: string | null, written: Written, seen = new Set<string>()): Promise<Msg[]> {
+  const out: Msg[] = [], part = parts[k]!;
+  const lost = (what: string) => out.push({ where, text: null, why: `${what} makes a part of it, which could not be read` });
+  const file = async (f: string) => {
+    const path = place(dir, f);
+    out.push({ where: f, text: written.has(path) ? written.get(path)! : await textOf(path), why: `${f} could not be read` });
+  };
+  const vars = async (names: string[]) => {
+    for (const name of names) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      if (name === "HOME") { out.push({ where, text: homeDir() }); continue; }
+      let found = false;
+      for (let j = 0; j < k; j++) {
+        const p = parts[j]!;
+        if (p.loop?.name === name) { found = true; out.push({ where, text: p.loop.items.join("\n") }); }
+        for (const w of p.words) if (w.startsWith(`${name}=`) || w.startsWith(`${name}+=`)) { found = true; const v = w.slice(w.indexOf("=") + 1); out.push({ where, text: v }, ...await madeInto(v, where, parts, j, dir, written, seen)); }
+      }
+      if (!found) lost(`$${name}`);
+    }
+  };
+  for (const [i, n] of (part.dyn ?? []).entries()) {
+    const m = part.how![i]!;
+    if (!part.words[n]!.endsWith(text)) continue;
+    await vars(m.vars.map((v) => v.name));
+    if (m.rest && /[$`]/.test(text)) lost("an expansion");
+    for (const p of m.subs.flat()) {
+      if (p.heredoc) continue;
+      const prog = basename(p.words[0] ?? "");
+      await vars((p.how ?? []).flatMap((h) => h.vars.map((v) => v.name)));
+      if (p.here !== undefined) out.push({ where, text: p.here });
+      if (SAYS.has(prog)) out.push({ where, text: p.words.slice(1).join(" ") });
+      else if (prog !== "cat") lost(p.words[0] ? `\`${p.text.split("\n")[0]!.slice(0, 80)}\`` : "a substitution");
+      else {
+        // (The documents stand in the text of the part the substitution is in.)
+        if (p.text.match(OPENER)) for (const doc of heredocs(part.text)) out.push({ where, text: doc });
+        for (const f of [...p.words.slice(1).filter((w) => !w.startsWith("-")), ...(p.inputs ?? [])]) await file(f);
+      }
+    }
+  }
+  return out;
+}
+
 // The sends of a command line: each `git push` and `gh` write, what a commit made on the same line will hold, found
 // through `sh -c` and in the folder each runs in.
 // A line that sets HOME: `~` and `$HOME` in it are not the folder Keel knows, so a file word that uses them is not read.
@@ -358,6 +406,7 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
       else if (at === "commit" || at === "tag") {
         const m = messagesOf(args, `git ${at}`);
         same.messages.push(...m.texts);
+        for (const t of m.texts) same.messages.push(...await madeInto(t.text!, t.where, parts, i, dir, written));
         for (const f of m.files) {
           if (f === "-") { same.messages.push({ where: `git ${at} message`, text: docAt[i] ?? (parts[i + 1]?.heredoc ? parts[i + 1]!.doc ?? null : await fedBy(parts, i, dir ?? cwd, docAt)), why: "its message is read from the standard input" }); continue; }
           const path = place(where ?? cwd, f) || resolve(cwd, f);
@@ -374,7 +423,9 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
       const send = ghParse(words);
       if (!send) continue;
       const next = parts[i + 1];
-      out.push({ is: "gh", dir, send, part, doc: docAt[i] ?? (next?.heredoc ? next.doc : undefined), feed: () => fedBy(parts, i, dir ?? cwd, docAt), written });
+      const made: Msg[] = [];
+      for (const v of valuesOf(send.opts, send.spec ? [...send.spec.title, ...send.spec.body] : ["-f", "--raw-field", "-F", "--field"])) made.push(...await madeInto(v, `gh ${send.group}${send.verb ? ` ${send.verb}` : ""}`, parts, i, dir, written));
+      out.push({ is: "gh", dir, send, part, made, doc: docAt[i] ?? (next?.heredoc ? next.doc : undefined), feed: () => fedBy(parts, i, dir ?? cwd, docAt), written });
     }
   }
   return { acts: out, same, rewired: rewired || added.size > 0 };
@@ -654,6 +705,7 @@ async function ghUnits(a: Extract<Act, { is: "gh" }>): Promise<Read> {
     else unread.push(`${w}: ${f === "-" ? "the text it is given on the standard input" : f} could not be read${made === null ? " (an earlier command of the line writes it)" : ""}`);
   };
   if (a.part.dyn?.length) add(where, a.part.text);
+  const made = () => { for (const m of a.made) if (m.text !== null) add(m.where, m.text); else unread.push(`${m.where}: ${m.why}`); };
   if (send.group === "api") {
     const method = valuesOf(send.opts, ["-X", "--method"])[0]?.toUpperCase();
     const fields = send.opts.filter((o) => ["-f", "--raw-field", "-F", "--field"].includes(o.flag));
@@ -666,9 +718,11 @@ async function ghUnits(a: Extract<Act, { is: "gh" }>): Promise<Read> {
       else add(`${where} ${key}`, val);
     }
     if (input) await file(input, `${where} input`);
+    made();
     return { units, unread };
   }
   const spec = send.spec!;
+  made();
   for (const [k, names] of [["title", spec.title], ["body", spec.body]] as const) for (const v of valuesOf(send.opts, names)) if (v !== "$(...)") add(`${where} ${k}`, v);
   for (const f of valuesOf(send.opts, spec.file)) await file(f, where);
   if (spec.tag && send.pos[0]) add(`${where} tag`, send.pos[0]);
