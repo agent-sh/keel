@@ -54,6 +54,10 @@ export const refusedListing = (e: unknown) => e instanceof ProviderError ? refus
 const listingFingerprint = (url: string, headers: Record<string, string>) =>
   fingerprint(url, ...Object.keys(headers).sort().flatMap((name) => [name, headers[name]]));
 
+// The failed read behind a list of the models the configuration names, which is no answer of the server.
+const unlisted = new WeakMap<ListedModel[], unknown>();
+export const unlistedBy = (models: ListedModel[]) => unlisted.get(models);
+
 export class EndpointProvider implements Provider {
   readonly id: string;
   readonly label: string;
@@ -230,7 +234,11 @@ export class EndpointProvider implements Provider {
         signal?.throwIfAborted();
         if (e instanceof ProviderError && e.kind === "auth") throw e;
         // An endpoint with no listing offers the models its configuration names.
-        if (this.cfg.models?.length) return this.cfg.models.map((model) => ({ model, family: familyOf(model), billing: this.billing }));
+        if (this.cfg.models?.length) {
+          const named = this.cfg.models.map((model): ListedModel => ({ model, family: familyOf(model), billing: this.billing }));
+          unlisted.set(named, e);
+          return named;
+        }
         throw e;
       }
     }

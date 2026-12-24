@@ -11,7 +11,7 @@ import { CodexProvider } from "./codex.ts";
 import { endpoints } from "./config.ts";
 import { familyOf } from "./family.ts";
 import { dismiss, freshModels, noteListing, type Seen } from "./first-seen.ts";
-import { EndpointProvider, refusedListing } from "./endpoint.ts";
+import { EndpointProvider, refusedListing, unlistedBy } from "./endpoint.ts";
 import { MISSING_RECHECK_MS } from "./creds.ts";
 import { GeminiProvider, OpenAIProvider } from "./keyed.ts";
 import { Outages } from "./outage.ts";
@@ -85,7 +85,8 @@ export type Problem = { kind: "auth" | "billing" | "access"; message: string; at
 const listingGroup = (id: string, failure: "timeout" | "auth") => `provider listing ${failure}: ${Bun.hash(id).toString(16).replace(/\d/g, (n) => String.fromCharCode(103 + Number(n)))}`;
 const USAGE_MAX_AGE = 60_000;
 
-type ListingResult = { ok: true } | { ok: false; error: unknown };
+// `unlisted`: the server's listing failed with this, and the models are the ones its configuration names.
+type ListingResult = { ok: true; unlisted?: unknown } | { ok: false; error: unknown };
 
 type Opts = { capture?: (source: "provider", e: unknown, ctx?: unknown, at?: { recovered?: true; group?: string }) => void; recover?: (group: string, legacyListingAuthFor?: string) => void; providers?: Provider[] };
 
@@ -475,12 +476,13 @@ export class Providers {
       }
       this.cleared(p.id, "listing");
       this.brokerAnswered(p, base);
-      if (base === p.broker?.value && !(p instanceof EndpointProvider && p.cfg.listing === false)) {
+      const unlisted = unlistedBy(models);
+      if (!unlisted && base === p.broker?.value && !(p instanceof EndpointProvider && p.cfg.listing === false)) {
         this.opts.recover?.(listingGroup(p.id, "timeout"));
         this.opts.recover?.(listingGroup(p.id, "auth"), p.id);
         this.outages.answered(p.id);
       }
-      return { ok: true };
+      return { ok: true, unlisted };
     } catch (e) {
       p.broker?.noteRefusal(e);
       // A newer answer already landed: this older failure says nothing about it.
@@ -701,6 +703,9 @@ export class Providers {
     if (!p || (p instanceof EndpointProvider && p.cfg.listing === false)) return;
     const result = await this.listOnce(p);
     if (!result.ok) throw result.error;
+    // No answer at all is a failed probe. A server that answered may have no listing: the next waiting request tries it.
+    const e = result.unlisted as (ProviderError & { listingTimeout?: boolean }) | undefined;
+    if (e && !e.status && (e.kind === "unreachable" || e.kind === "network" || e.listingTimeout)) throw e;
   }
 
   private brokerAnswered(p: Provider, base: string | undefined) {
