@@ -392,3 +392,39 @@ test("a found server that is set up opens its own settings, another a new form",
     fake.server.close();
   }
 });
+
+// A save of a model's details writes what was changed in the form: what the owner said before stays, with the fields the
+// form does not show.
+test("a model's price is saved without losing the owner's window and other words", async ({ page, request }) => {
+  const fake = await startPaged("anthropic");
+  const id = "lab-kept-e2e";
+  const url = `/api/providers/endpoints/${id}`;
+  const own = { context: 262144, output: 32768, reasoning: true };
+  const said = async () => (await (await request.get(url)).json()).config.model?.[PAGE_ONE];
+  try {
+    expect((await request.put(url, { data: { config: { label: "Lab kept", wire: "anthropic_messages", base_url: fake.url, auth: "none", model: { [PAGE_ONE]: own } } } })).ok()).toBe(true);
+    await page.goto("/settings/providers");
+    const row = page.locator(`[data-testid="provider-row"][data-provider="${id}"]`);
+    await row.getByTestId("provider-models-toggle").click();
+    const m = row.locator(`[data-testid="provider-model"][data-model="${id}:${PAGE_ONE}"]`);
+    await m.getByTestId("model-edit").click();
+    await m.getByTestId("model-price-input").fill("0.5");
+    await m.getByTestId("model-price-output").fill("2");
+    await m.getByTestId("model-editor-save").click();
+    await expect(m.getByTestId("model-price")).toHaveText("$0.5 / $2");
+    expect(await said()).toEqual({ ...own, price: { input: 0.5, output: 2 } });
+    // Saved again with nothing changed, then with the window cleared.
+    await m.getByTestId("model-edit").click();
+    await m.getByTestId("model-editor-save").click();
+    await expect(m.getByTestId("model-editor")).toHaveCount(0);
+    expect(await said()).toEqual({ ...own, price: { input: 0.5, output: 2 } });
+    await m.getByTestId("model-edit").click();
+    await m.getByLabel("Window").fill("");
+    await m.getByTestId("model-editor-save").click();
+    await expect(m.getByTestId("model-editor")).toHaveCount(0);
+    expect(await said()).toEqual({ output: 32768, reasoning: true, price: { input: 0.5, output: 2 } });
+  } finally {
+    await request.delete(url);
+    fake.server.close();
+  }
+});
