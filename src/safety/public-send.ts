@@ -68,7 +68,12 @@ type Maybe = string | null; // null: its text cannot be known from the command l
 type Msg = { where: string; text: Maybe; why?: string };
 // `adds`: what each `git add` of the line may take that is not tracked yet, as the words `git ls-files --others` lists it by.
 type Tree = { dir: string | null; adds: string[][]; loose?: true; over?: Over };
-type Same = { messages: Msg[]; trees: Tree[] };
+// A git command that moves what a later push of the line sends (merge, checkout, rebase, a pull...), in the repository of `dir`.
+// `revs`: the revisions it brings (`path`: the word may name a file instead). `pick`: the commits it copies, alone.
+// `maybe`: revisions it goes on with, where the repository is in the middle of one. `from`: the remote it fetches from
+// ("" the branch's own). `names`: the names it makes, in the repository only once it ran. `on`: the branch it leaves HEAD on.
+type Move = { dir: string | null; said: string; revs?: string[]; path?: true; pick?: string[]; maybe?: string[]; from?: string; fetches?: true; names?: string[]; on?: string };
+type Same = { messages: Msg[]; trees: Tree[]; moves: Move[] };
 // What an earlier part of the same command line writes to a file: its text, or null when it cannot be known.
 type Written = Map<string, Maybe>;
 // `loose`: the line makes a repository the folder a push or a commit runs in would be in, before it; `over`: where
@@ -80,7 +85,7 @@ type Written = Map<string, Maybe>;
 // it gave another address has it). `again`: the line gave the name an address before this one too.
 type Given = { url: string; how: "add" | "url" | "push"; sure?: true; again?: true };
 type Act =
-  | { is: "push"; dir: string | null; args: string[]; loose?: true; over?: Over; added?: ReadonlyMap<string, Given>; rewired?: true }
+  | { is: "push"; dir: string | null; args: string[]; moves: Move[]; loose?: true; over?: Over; added?: ReadonlyMap<string, Given>; rewired?: true }
   | { is: "gh"; dir: string | null; send: GhSend; part: Simple; made: Msg[]; doc?: string; feed: () => Promise<Maybe>; written: Written };
 
 type Spec = { valued: string[]; title: string[]; body: string[]; file: string[]; tag?: true; files?: true; repo?: true; open?: string[] };
@@ -170,6 +175,77 @@ function messagesOf(args: readonly string[], what: string): { texts: Msg[]; file
 
 // What commits and tags a line makes before it pushes: what each will hold is the tree against HEAD.
 const TREE_SUBS = new Set(["add", "commit", "tag", "rm", "mv", "apply", "cherry-pick"]);
+
+// The options of the commands that move a branch whose value is the next word: the short ones (also at the end of a
+// cluster) and the long ones.
+const MOVES: Record<string, [string, string[]]> = {
+  merge: ["mFsX", ["--message", "--file", "--strategy", "--strategy-option", "--into-name", "--cleanup"]],
+  pull: ["sXjo", ["--strategy", "--strategy-option", "--depth", "--deepen", "--jobs", "--upload-pack", "--server-option", "--shallow-since", "--shallow-exclude", "--refmap", "--negotiation-tip", "--cleanup"]],
+  rebase: ["sXx", ["--strategy", "--strategy-option", "--exec", "--onto"]],
+  checkout: ["bB", ["--orphan", "--conflict", "--pathspec-from-file"]],
+  switch: ["cC", ["--create", "--force-create", "--orphan", "--conflict"]],
+  "cherry-pick": ["mX", ["--mainline", "--strategy", "--strategy-option", "--cleanup"]],
+  reset: ["", ["--pathspec-from-file"]],
+  branch: ["u", ["--set-upstream-to", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"]],
+  tag: ["mFu", ["--message", "--file", "--local-user", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format", "--cleanup"]],
+  "update-ref": ["m", []],
+};
+MOVES.fetch = MOVES.pull!;
+function moveOf(sub: string, args: readonly string[], dir: string | null): Move | null {
+  if (sub === "commit") return { dir, said: "git commit", maybe: ["MERGE_HEAD", "CHERRY_PICK_HEAD"] };
+  const how = MOVES[sub];
+  if (!how) return null;
+  const pos: string[] = [], made: string[] = [], opts: string[] = [];
+  let onto: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") break;
+    if (!a.startsWith("-") || a === "-") { pos.push(a); continue; }
+    opts.push(a);
+    if (a.startsWith("--onto=")) onto = a.slice(7);
+    const at = a.startsWith("--") ? -1 : [...a].findIndex((c, n) => n > 0 && how[0].includes(c));
+    const takes = a.startsWith("--") ? how[1].includes(a) : at === a.length - 1;
+    const val = takes ? args[++i] : at > 0 ? a.slice(at + 1) : undefined;
+    if (val === undefined) continue;
+    if (a === "--onto") onto = val;
+    else if ((sub === "checkout" && (a === "--orphan" || !a.startsWith("--"))) || (sub === "switch" && a !== "--conflict")) made.push(val);
+  }
+  const has = (short: string, long: string) => opts.some((o) => o === long || (/^-[a-zA-Z]+$/.test(o) && o.includes(short)));
+  const said = `git ${sub}${pos.length ? ` ${pos.join(" ")}` : ""}`;
+  const goesOn = opts.some((o) => o === "--continue" || o === "--skip");
+  if (opts.some((o) => o === "--abort" || o === "--quit")) return null;
+  switch (sub) {
+    case "merge": return goesOn ? { dir, said, maybe: ["MERGE_HEAD"] } : pos.length ? { dir, said, revs: pos } : { dir, said, maybe: ["@{upstream}"] };
+    case "rebase": return { dir, said, revs: [...(onto ? [onto] : []), ...pos], maybe: goesOn ? ["ORIG_HEAD"] : ["@{upstream}"], ...(pos[1] ? { on: pos[1] } : {}) };
+    case "checkout": case "switch": {
+      const on = made[0] ?? (args.includes("--") || pos.length > 1 ? undefined : pos[0]);
+      return { dir, said, revs: pos.slice(0, 1), path: true, names: made, ...(on ? { on } : {}) };
+    }
+    case "reset": return { dir, said, revs: pos.slice(0, 1), path: true };
+    case "cherry-pick": return goesOn ? { dir, said, maybe: ["CHERRY_PICK_HEAD"] } : { dir, said, pick: pos };
+    case "branch": case "tag": {
+      if (!pos.length || has("d", "--delete") || (sub === "branch" && has("D", "--delete"))) return null;
+      const renames = sub === "branch" && (has("m", "--move") || has("M", "--move") || has("c", "--copy") || has("C", "--copy"));
+      return renames ? { dir, said, revs: pos.slice(0, -1), names: pos.slice(-1), on: pos.at(-1) } : { dir, said, revs: pos.slice(1, 2), names: pos.slice(0, 1) };
+    }
+    case "update-ref": return has("d", "") ? null : { dir, said, revs: pos.slice(1, 2), names: pos.slice(0, 1) };
+    // (What a fetch from `.`, this repository itself, brings is on the disk.)
+    default: {
+      const refs = pos.slice(1).map((r) => r.replace(/^\+/, "").split(":"));
+      const names = refs.flatMap((r) => (r[1] ? [r[1]] : []));
+      return pos[0] === "." ? { dir, said, revs: refs.map((r) => r[0]!), names } : { dir, said, from: opts.includes("--all") ? "--all" : pos[0] ?? "", names, ...(sub === "fetch" ? { fetches: true as const } : {}) };
+    }
+  }
+}
+// A patch as text for `git am` or `git apply`: its messages and the lines it adds (not those it removes or stands by).
+function patchText(text: string): string {
+  let hunk = false;
+  return text.split("\n").map((l) => {
+    if (/^(diff --git |From [0-9a-f]{40} )/.test(l)) hunk = false;
+    else if (l.startsWith("@@ ")) hunk = true;
+    return hunk && /^[- ]/.test(l) ? "" : l;
+  }).join("\n");
+}
 
 // What a `git add` may take that is not tracked yet: the new files of its folder (of the whole tree for -A with no path,
 // and for a path that leads out of the folder), and with -f the ignored ones among the paths it names.
@@ -329,7 +405,7 @@ const CALM_GIT = new Set(["add", "commit", "status", "branch", "checkout", "swit
 // `from`: what the line a script is part of did before it: `rewired`, and `makes`, whether it makes a repository a
 // folder would be in.
 async function actsOf(command: string, cwd: string, home: string, depth = 0, from?: { rewired: boolean; makes: (dir: string) => boolean }): Promise<{ acts: Act[]; same: Same; rewired: boolean }> {
-  const same: Same = { messages: [], trees: [] };
+  const same: Same = { messages: [], trees: [], moves: [] };
   const line = homeKnown(command);
   const written0 = resolvedLine(line, home) ?? line;
   const parts = splitCommand(narrow(written0, home) ?? written0);
@@ -371,13 +447,14 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
         const inner = await actsOf(script, dir ?? cwd, home, depth + 1, { rewired: rewired || added.size > 0, makes: makes.mayHold });
         // (What a script does to the remotes is not carried out of it: after one that changes them, they are not read.)
         if (inner.rewired) rewired = true;
-        out.push(...inner.acts);
+        out.push(...inner.acts.map((a) => (a.is === "push" ? { ...a, moves: [...same.moves, ...a.moves] } : a)));
         same.messages.push(...inner.same.messages);
         same.trees.push(...inner.same.trees);
+        same.moves.push(...inner.same.moves);
       }
     } else if (prog === "git") {
       const g = gitCall(words, dir, home);
-      const at = g?.sub ?? (["push", "commit", "tag", "add"].find((w) => words.includes(w)) ?? "");
+      const at = g?.sub ?? (["push", "commit", "tag", "add", "am", ...Object.keys(MOVES)].find((w) => words.includes(w)) ?? "");
       const args = g?.args ?? words.slice(words.indexOf(at) + 1);
       const where = g ? g.dir : dir;
       const here = added.get(where ?? "");
@@ -385,7 +462,7 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
       if (at === "push") {
         // (A remote given an address in another folder may be this repository's too: not followed.)
         const given = here ? new Map([...here].map(([n, v]) => [n, { url: v.url, how: v.how, ...(v.at > was ? { sure: true as const } : {}), ...(v.again ? { again: true as const } : {}) }] as [string, Given])) : undefined;
-        out.push({ is: "push", dir: where, args, ...madeAt(where), ...(given ? { added: given } : {}), ...(rewired || added.size > (here ? 1 : 0) ? { rewired: true as const } : {}) });
+        out.push({ is: "push", dir: where, args, moves: [...same.moves], ...madeAt(where), ...(given ? { added: given } : {}), ...(rewired || added.size > (here ? 1 : 0) ? { rewired: true as const } : {}) });
       }
       else if (at === "remote" || (!g && words.includes("remote"))) {
         const rest = g?.sub === "remote" ? args : words.slice(words.indexOf("remote") + 1);
@@ -403,7 +480,15 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
         }
         else if (verb !== undefined && !/^(show|get-url|prune|update)$/.test(verb)) rewired = true;
       }
-      else if (at === "commit" || at === "tag") {
+      else if (at === "am" || at === "apply") {
+        const files = args.filter((a) => !a.startsWith("-") || a === "-");
+        for (const f of files.length ? files : ["-"]) {
+          const path = place(where ?? cwd, f) || resolve(cwd, f);
+          const text = f === "-" ? docAt[i] ?? (parts[i + 1]?.heredoc ? parts[i + 1]!.doc ?? null : await fedBy(parts, i, dir ?? cwd, docAt)) : written.has(path) ? written.get(path)! : await textOf(path);
+          same.messages.push({ where: f === "-" ? `git ${at} patch` : f, text: text === null ? null : patchText(text), why: f === "-" ? "the patch is read from the standard input" : `${f} could not be read` });
+        }
+      }
+      else if (at === "commit" || at === "tag" || at === "merge") {
         const m = messagesOf(args, `git ${at}`);
         same.messages.push(...m.texts);
         for (const t of m.texts) same.messages.push(...await madeInto(t.text!, t.where, parts, i, dir, written));
@@ -414,6 +499,8 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
         }
         for (const v of words.filter((w) => /^user\.(name|email)=|^GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)=/.test(w))) same.messages.push({ where: `git ${at} author`, text: v.slice(v.indexOf("=") + 1) });
       }
+      const move = moveOf(at, args, where);
+      if (move) same.moves.push(move);
       if (TREE_SUBS.has(at)) {
         const has = same.trees.find((t) => t.dir === where);
         const adds = at === "add" ? addsOf(args) : [];
@@ -570,8 +657,58 @@ const notRepo = (r: { err: string }) => /not a git repository/i.test(r.err);
 // What a failed or cut read of git says.
 const why = (what: string, r: { code: number; err: string }) => (r.code === -1 ? `${what} was cut off (timed out)` : `${what} failed${r.err.trim() ? `: ${r.err.trim().split("\n")[0]!.slice(0, 160)}` : ""}`);
 
+// What the line's own commands put on the branches before a push from `dir`: the revisions to read with those the push
+// names, the commits copied alone, the branch HEAD is left on, and what is not on the disk to read.
+async function movedInto(dir: string, moves: readonly Move[], t: Sent): Promise<{ revs: string[]; pick: string[]; on?: string; unread: string[] }> {
+  const revs: string[] = [], pick: string[] = [], unread: string[] = [], made = new Set<string>(), away: string[] = [];
+  let on: string | undefined;
+  const common = (d: string) => { try { return locate(d)?.common; } catch { return undefined; } }; // (not there, or not ours to read)
+  const here = common(dir);
+  const sha = async (r: string) => { const g = await git(dir, ["rev-parse", "--verify", "-q", "--end-of-options", `${r}^{commit}`], { mode: "plain", read: true, timeout: 10_000 }); return g.code === 0 ? g.out.trim() : ""; };
+  const bare = (n: string) => n.replace(/^refs\/(heads|tags)\//, "");
+  for (const m of moves) {
+    if (m.dir && m.dir !== dir && common(m.dir) !== here) continue;
+    const lost = () => unread.push(`${m.said}: the commits it brings could not be read`);
+    if (m.from !== undefined) {
+      // What comes from the place the push goes to is there already.
+      const from = m.from || t.remotes?.branchRemote || "origin";
+      const theirs = from !== "--all" && !t.fresh && (from === t.remote || (!!t.repo && sameRepo(slug(t.remotes?.fetch[from] ?? from), t.repo)));
+      if (from === ".") { const up = await sha("@{upstream}"); if (up) revs.push(up); }
+      else if (!theirs && !m.fetches) lost();
+      else if (!theirs) away.push(...(from === "--all" ? Object.keys(t.remotes?.fetch ?? {}).filter((n) => n !== t.remote) : [from]).map((n) => `${n}/`), "FETCH_HEAD", ...(m.names ?? []).map(bare));
+    }
+    for (const r of [...(m.revs ?? []), ...(m.pick ?? [])]) {
+      if (/[$`*\s(]/.test(r)) { revs.push("--branches"); continue; }
+      const name = r === "-" ? "@{-1}" : r;
+      if (away.some((a) => (a.endsWith("/") ? name.replace(/^refs\/remotes\//, "").startsWith(a) : bare(name) === a))) { lost(); continue; }
+      if (m.pick?.includes(r)) {
+        // (A range of what the disk has: git names its two ends.)
+        const g = await git(dir, ["rev-parse", "-q", "--revs-only", "--end-of-options", name], { mode: "plain", read: true, timeout: 10_000 });
+        if (g.code === 0 && g.out.trim()) pick.push(name); else if (!made.has(bare(name))) lost();
+        continue;
+      }
+      const at = await sha(name);
+      if (at) { revs.push(at); continue; }
+      if (made.has(bare(name))) continue; // (made by the line, from a revision read here)
+      if (m.path) {
+        // A file's name, or a branch only a remote has, which git makes here.
+        const l = existsSync(resolve(m.dir ?? dir, name)) ? null : await git(dir, ["for-each-ref", "--format=%(objectname)", `refs/remotes/*/${name}`], { mode: "plain", read: true, timeout: 10_000 });
+        const tips = l?.out.split("\n").filter(Boolean) ?? [];
+        revs.push(...tips);
+        if (!l || tips.length) continue;
+        if ((await git(dir, ["ls-files", "--", name], { mode: "plain", read: true, timeout: 10_000 })).out.trim()) continue;
+      }
+      lost();
+    }
+    for (const r of m.maybe ?? []) { const at = await sha(r); if (at) revs.push(at); }
+    for (const n of m.names ?? []) made.add(bare(n));
+    if (m.on && m.on !== "-") on = m.on;
+  }
+  return { revs, pick, ...(on ? { on } : {}), unread };
+}
+
 // The commits a push would send: those the remote's tracking refs lack, from the revisions it names.
-async function pushUnits(dir: string, t: Sent, budget: Budget, base: Base): Promise<Read> {
+async function pushUnits(dir: string, t: Sent, budget: Budget, base: Base, moves: readonly Move[]): Promise<Read> {
   // A delete sends no commit and no text: the name goes away.
   if (t.del) return { units: [], unread: [] };
   const revs: string[] = [...t.wide];
@@ -589,29 +726,36 @@ async function pushUnits(dir: string, t: Sent, budget: Budget, base: Base): Prom
   }
   if (!revs.length && deletes && deletes === t.refs.length) return { units: [], unread: [] };
   if (!revs.length) revs.push("HEAD");
-  const units: Unit[] = [], unread: string[] = [];
+  const moved = await movedInto(dir, moves, t);
+  revs.push(...moved.revs);
+  const units: Unit[] = [], unread: string[] = [...moved.unread];
   // The branch and tag names it sends (HEAD is the branch it is on).
-  if (!names.length || names.includes("HEAD")) {
+  if (moved.on && (!names.length || names.includes("HEAD"))) names.push(moved.on);
+  else if (!names.length || names.includes("HEAD")) {
     const b = await git(dir, ["branch", "--show-current"], { mode: "plain", read: true, timeout: 10_000 });
     if (b.code === 0 && b.out.trim()) names.push(b.out.trim());
   }
   const shown = [...new Set(names.filter((n) => n !== "HEAD"))];
   if (shown.length) units.push({ where: "git push branch names", first: 1, text: shown.join("\n"), known: base.branch });
-  const args = ["log", "--no-color", "--no-textconv", "--no-ext-diff", "--no-renames", "-p", "-U0", "--format=%x00H%h%x00%B%x00P%an <%ae>%n%cn <%ce>%x00D",
-    ...revs, ...(t.fresh ? [] : ["--not", t.remote ? `--remotes=${t.remote}` : "--remotes"]), "--"];
+  const log = ["log", "--no-color", "--no-textconv", "--no-ext-diff", "--no-renames", "-p", "-U0", "--format=%x00H%h%x00%B%x00P%an <%ae>%n%cn <%ce>%x00D"];
   let hash = "", stage: "head" | "message" | "people" | "diff" = "head";
-  const r = await gitEach(dir, args, { read: true, timeout: LOG_MS }, (entries) => {
-    for (const e of entries) {
-      if (stage === "head") { if (e.startsWith("H")) { hash = e.slice(1); stage = "message"; } continue; }
-      if (stage === "message") { units.push({ where: `commit ${hash} message`, first: 1, text: e }); budget.left -= e.length; stage = "people"; continue; }
-      if (stage === "people") { units.push({ where: `commit ${hash} author and committer`, first: 1, text: e.slice(1) }); stage = "diff"; continue; }
-      // (The diff of a commit runs to the next commit's header.)
-      if (e.startsWith("D")) { diffUnits(e.slice(1), `commit ${hash}`, units, base); budget.left -= e.length; stage = "head"; }
-      if (budget.left <= 0) { budget.cut = true; return false; }
-    }
-    return true;
-  });
-  if (r.code !== 0 && !r.stopped && !notRepo(r)) unread.push(`git push: ${why("reading the commits", r)}`);
+  // (A commit that is copied is sent alone, not with those before it.)
+  for (const args of [[...revs, ...(t.fresh ? [] : ["--not", t.remote ? `--remotes=${t.remote}` : "--remotes"])], ...(moved.pick.length ? [["--no-walk", ...moved.pick]] : [])]) {
+    if (budget.cut) break;
+    stage = "head";
+    const r = await gitEach(dir, [...log, ...args, "--"], { read: true, timeout: LOG_MS }, (entries) => {
+      for (const e of entries) {
+        if (stage === "head") { if (e.startsWith("H")) { hash = e.slice(1); stage = "message"; } continue; }
+        if (stage === "message") { units.push({ where: `commit ${hash} message`, first: 1, text: e }); budget.left -= e.length; stage = "people"; continue; }
+        if (stage === "people") { units.push({ where: `commit ${hash} author and committer`, first: 1, text: e.slice(1) }); stage = "diff"; continue; }
+        // (The diff of a commit runs to the next commit's header.)
+        if (e.startsWith("D")) { diffUnits(e.slice(1), `commit ${hash}`, units, base); budget.left -= e.length; stage = "head"; }
+        if (budget.left <= 0) { budget.cut = true; return false; }
+      }
+      return true;
+    });
+    if (r.code !== 0 && !r.stopped && !notRepo(r)) unread.push(`git push: ${why("reading the commits", r)}`);
+  }
   if (budget.cut) unread.push(`git push: the commits past the first ${Math.round(READ_MAX / 1_000_000)} MB of text were not read`);
   // An annotated tag says something of its own.
   const tags = t.wide.includes("--tags") ? ["refs/tags"] : shown.map((n) => `refs/tags/${n}`);
@@ -1043,7 +1187,7 @@ export async function held(command: string, cwd: string, deps: Deps, session: st
       said.push(`git push${to ? ` to ${to.host}/${to.path.join("/")}` : ""}`);
       const base = baseOf(a.dir, t);
       firstBase ??= base;
-      const r = await pushUnits(a.dir, t, budget, base);
+      const r = await pushUnits(a.dir, t, budget, base, a.moves);
       units.push(...r.units); unread.push(...r.unread);
       continue;
     }

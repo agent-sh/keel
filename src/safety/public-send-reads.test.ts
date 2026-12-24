@@ -254,3 +254,34 @@ test("a message or a body a substitution or a variable makes is read from what i
   }
   expect(await why('B=$(cat notes.md); gh api repos/acme/open/issues -f title=T -f body="$B"')).toBe("buildbox");
 });
+
+test("what the line merges, checks out, rebases or picks before the push is read with it", async () => {
+  const dir = await repo();
+  await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  await sh(dir, "checkout", "-q", "-b", "topic");
+  writeFileSync(join(dir, "b.txt"), "on buildbox\n");
+  await sh(dir, "add", "-A");
+  await sh(dir, "commit", "-q", "-m", "More");
+  await sh(dir, "commit", "-q", "--allow-empty", "-m", "Clean on top");
+  await sh(dir, "checkout", "-q", "main");
+  const why = async (c: string) => { const h = await held(c, dir, deps(), "s"); return h && (h.found[0]?.word ?? h.unread[0] ?? ""); };
+  for (const c of ["git merge topic && git push origin main", "git merge --no-ff -m x topic 2>&1 | tail -3; git push", "git checkout topic && git push -u origin HEAD", "git switch topic && git push", "git checkout -b other topic && git push -u origin HEAD",
+    "git rebase topic && git push origin main", "git rebase --onto topic main && git push origin main", "git reset --hard topic && git push -f origin main", "git cherry-pick topic~1 && git push origin main", "git cherry-pick main..topic && git push origin main",
+    "git checkout topic -- b.txt && git commit -m x && git push", "git branch -f main topic && git push origin main", "git pull . topic && git push origin main", "sh -c 'git merge topic' && git push origin main", "git merge topic && sh -c 'git push origin main'",
+    "B=topic; git merge $B && git push origin main", "git merge $(make-name) && git push origin main", `git -C ${dir} merge topic && git push origin main`]) expect([c, await why(c)]).toEqual([c, "buildbox"]);
+  expect((await held("git merge --no-ff -m 'from buildbox' main && git push origin main", dir, deps(), "s"))?.found[0]?.where).toBe("git merge message");
+  expect((await held("git checkout -b buildbox-fix && git push -u origin HEAD", dir, deps(), "s"))?.found[0]?.where).toBe("git push branch names");
+  expect((await held("git merge topic~1 && git push origin main", dir, deps({ terms: ["nothing"] }), "s"))).toBeNull();
+  // Only the commit that is picked is sent, a move after the push is none of its, and a word may name a file.
+  for (const c of ["git cherry-pick topic && git push origin main", "git push origin main && git checkout topic", "git checkout a.txt && git push origin main", "git reset a.txt && git push origin main", "git merge origin/main && git push origin main", "git branch -d topic; git push origin main"]) expect([c, await why(c)]).toEqual([c, null]);
+  // What is not on the disk: a pull from where the push goes brings nothing new there; from elsewhere it is not read.
+  await sh(dir, "remote", "add", "fork", "git@github.com:other/open.git");
+  for (const c of ["git pull && git push", "git pull --rebase origin main && git push origin main", "git fetch origin && git rebase origin/main && git push", "git fetch fork && git push origin main"]) expect([c, await why(c)]).toEqual([c, null]);
+  for (const c of ["git pull fork main && git push origin main", "git fetch fork && git merge fork/main && git push origin main", "git fetch fork x && git merge FETCH_HEAD && git push origin main", "git merge no-such && git push origin main"]) expect([c, await why(c)]).toEqual([c, expect.stringContaining("the commits it brings could not be read")]);
+  // A patch is read for what it adds and says.
+  writeFileSync(join(dir, "p.patch"), "From: o\nSubject: Fix\n\ndiff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-on buildbox\n+plain\n");
+  expect(await why("git am p.patch && git push origin main")).toBeNull();
+  writeFileSync(join(dir, "q.patch"), "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-plain\n+on buildbox\n");
+  expect(await why("git apply q.patch && git commit -am x && git push origin main")).toBe("buildbox");
+  expect(await why("git am gone.patch && git push origin main")).toContain("gone.patch could not be read");
+});
