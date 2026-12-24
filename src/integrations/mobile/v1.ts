@@ -22,7 +22,7 @@ import { commandInFront, moveToBackground } from "../../tools/jobs.ts";
 import { allPendingQuestions, answer, askedOf, closedQuestions, decline, pendingQuestions, type Answers } from "../../tools/interact.ts";
 import * as alerts from "../../automation/alerts.ts";
 import * as loops from "../../automation/loops.ts";
-import { sessionState } from "../../automation/state.ts";
+import { agentCounts, sessionState } from "../../automation/state.ts";
 import { lineOf as nowLineOf, type NowLine } from "../../automation/now.ts";
 import { laneOf } from "../../automation/lane.ts";
 import { laneText } from "../../automation/lane-line.ts";
@@ -62,6 +62,11 @@ const BODY_LIMIT = 1 << 20;
 // A pairing request: two keys, a code and a name, from a caller nobody knows yet.
 const PAIR_LIMIT = 64 << 10;
 const SYNC_PAGE = 2000;
+// How far back a chat's row reads its events at most, the kinds that say how a turn ended, and how long the
+// loop is held at a time while many are read.
+const END_WALK = 200;
+const MARKS = new Set(["user", "turn_start", "turn_end", "error"]);
+const SLICE_MS = 8;
 // The event kinds a phone message can come from (messageOf).
 const SHOWN_KINDS = ["user", "assistant", "turn_end", "error"];
 const secs = (ms: number) => ms / 1000;
@@ -502,17 +507,46 @@ export function mobileApi(ctx: MobileCtx) {
   const toMsg = (e: StoredEvent, gseq: number) => messageOf(e, gseq, msgCtx);
   // Everything one event shows on the phone: its words, then its tool calls.
   const msgsOf = (e: StoredEvent, gseq: number): any[] => [toMsg(e, gseq), traceOf(e, gseq)].filter(Boolean);
-  // The newest message of the shown branch, walking back from the head.
-  function preview(s: Session): ChatExtra["preview"] {
-    let id = s.head;
-    for (let i = 0; id && i < 200; i++) {
+  // What a chat's row reads from its events, walking back from the head: the newest message of the shown
+  // branch, and the marks since the owner's last prompt that say how its last turn ended. Kept by session: an
+  // event never changes, so the head says whether it still stands, and a chat that went on is read back to the
+  // head it had. (`from`: the parent's title, which the first line of a parent's message names.)
+  type End = { head: string | null; from?: string; preview: ChatExtra["preview"]; marks: StoredEvent[] };
+  const ends = new Map<string, End>();
+  function endOf(s: Session): End {
+    const from = s.parent_id ? sessionShown(s.parent_id)?.title : undefined;
+    const had = ends.get(s.id), was = had?.from === from ? had : undefined;
+    if (was && was.head === s.head) return was;
+    const end: End = { head: s.head, from, preview: null, marks: [] };
+    for (let id = s.head, i = 0; id && i < END_WALK; i++) {
+      if (id === was?.head) {
+        end.marks.unshift(...was.marks);
+        end.preview ??= was.preview;
+        break;
+      }
       const e = store.event(id);
       if (!e) break;
-      const m = toMsg(e, 0);
-      if (m && m.kind !== "status") return { text: m.content.split("\n").map((l: string) => l.replace(/[*_`#>]/g, "").trim()).find(Boolean)?.slice(0, 200) ?? "", role: m.role, id: m.id };
+      const m = end.preview ? null : toMsg(e, 0);
+      if (m && m.kind !== "status") end.preview = { text: m.content.split("\n").map((l: string) => l.replace(/[*_`#>]/g, "").trim()).find(Boolean)?.slice(0, 200) ?? "", role: m.role, id: m.id };
+      if (MARKS.has(e.kind)) end.marks.unshift({ ...e, data: { reason: e.data.reason, stopped_by: e.data.stopped_by, message: String(e.data.message ?? "").split("\n")[0]!.slice(0, 200) } });
+      if (e.kind === "user" && !originOf(e, () => undefined, () => null)) break;
       id = e.parent;
     }
-    return null;
+    end.marks = end.marks.slice(-END_WALK);
+    ends.set(s.id, end);
+    return end;
+  }
+  // The rows no answer has read yet, a slice at a time, the loop turning between them: an answer that lists
+  // every chat then reads only what changed since.
+  async function endsRead() {
+    let t = performance.now();
+    for (const { id } of allSessions()) {
+      const s = sessionShown(id);
+      if (s) endOf(s);
+      if (performance.now() - t < SLICE_MS) continue;
+      await new Promise<void>((ok) => setImmediate(ok));
+      t = performance.now();
+    }
   }
   // The newest messages of a chat's shown branch, walking back from its head:
   // what a phone starting from nothing gets per chat. The rest comes by paging.
@@ -540,7 +574,7 @@ export function mobileApi(ctx: MobileCtx) {
     if (f.t === "delta" && f.kind === "text") { if (streamsHere(f.session_id)) drafts.set(f.session_id, (drafts.get(f.session_id) ?? "") + f.text); }
     else if (f.t === "event" && (f.event.kind === "assistant" || f.event.kind === "turn_end")) drafts.delete(f.event.session_id);
     else if (f.t === "status" && f.status.kind === "retry") drafts.delete(f.session_id);
-    else if (f.t === "session") { streams.delete(f.session.id); if (f.deleted || isOutside(f.session)) drafts.delete(f.session.id); }
+    else if (f.t === "session") { streams.delete(f.session.id); if (f.deleted) ends.delete(f.session.id); if (f.deleted || isOutside(f.session)) drafts.delete(f.session.id); }
   });
   function recent(s: Session) {
     const out: any[] = [];
@@ -556,24 +590,16 @@ export function mobileApi(ctx: MobileCtx) {
   const unread = () => { try { return alerts.unreadCounts().sessions; } catch { return {} as Record<string, number>; } };
   // How the last turn on the shown branch ended, walking back from the head.
   // A failed turn says why, in a line.
-  function status(s: Session): { status: ChatStatus; state_word: string; dot: string; dot_ring?: string; dot_word: string; action?: string; failure?: string; agents?: number } {
-    const told = statusOf(s);
+  function status(s: Session, counts?: Map<string, number>): { status: ChatStatus; state_word: string; dot: string; dot_ring?: string; dot_word: string; action?: string; failure?: string; agents?: number } {
+    const told = statusOf(s, counts);
     const ring = backgroundOf(told.st);
     // The words without a clock ("stalled for 3m" is the page's tooltip): the row is sent when its facts change, not each minute.
     const action = told.st.watch === "work" || told.st.watch === "wait" || told.st.watch === "resume" ? (told.st.brief ?? told.st.text ?? "").trim().slice(0, ACTION_CHARS) : "";
     return { ...told.is, state_word: stateWords(told.st).phrase, dot: told.st.watch, ...(ring ? { dot_ring: ring } : {}), dot_word: dotWord(told.st), ...(action ? { action } : {}) };
   }
-  function statusOf(s: Session): { st: ReturnType<typeof sessionState>; is: { status: ChatStatus; failure?: string; agents?: number } } {
-    // The end of the shown branch, back to the owner's last prompt: how its last turn ended.
-    const tail: StoredEvent[] = [];
-    for (let id = s.head, i = 0; id && i < 200; i++) {
-      const e = store.event(id);
-      if (!e) break;
-      tail.unshift(e);
-      if (e.kind === "user" && !originOf(e, () => undefined, () => null)) break;
-      id = e.parent;
-    }
-    const st = sessionState(s, { from: { store, engine }, events: tail });
+  function statusOf(s: Session, counts?: Map<string, number>): { st: ReturnType<typeof sessionState>; is: { status: ChatStatus; failure?: string; agents?: number } } {
+    const { marks } = endOf(s);
+    const st = sessionState(s, { from: { store, engine }, counts, events: marks });
     const agents = st.agents ? { agents: st.agents } : {};
     // The phone's words for the one state: what waits on the owner (a card, a question, a plan),
     // then what moves by itself (a running turn, agents, a wait that will wake it).
@@ -582,13 +608,14 @@ export function mobileApi(ctx: MobileCtx) {
     if (st.watch === "work" || st.watch === "wait" || st.watch === "resume" || engine.isRunning(s.id)) return { st: engine.isRunning(s.id) && !["work", "wait", "resume"].includes(st.watch) ? { ...st, watch: "work" } : st, is: { status: "working", ...agents } };
     // How the last turn ended is the same fact the page shows: failed or declined with the reason, stopped, done.
     if (st.watch === "fail" || st.watch === "declined") {
-      const said = String(tail.findLast((e) => e.kind === "error")?.data.message ?? "").split("\n")[0];
+      const said = marks.findLast((e) => e.kind === "error")?.data.message;
       return { st, is: { status: "failed", failure: (st.text || said || WATCH_LABEL[st.watch]).slice(0, 200) } };
     }
     if (st.watch === "stop") return { st, is: { status: "stopped" } };
     return { st, is: { status: st.watch === "done" ? "done" : "idle" } };
   }
-  const chatFull = (s: Session, u = unread()) => chatOf(s, lastSeq(s.id), { unread: u[s.id] ?? 0, preview: preview(s), ...status(s), ...(s.parent_id ? { now: nowLineOf(s.id) } : {}) });
+  // (`counts`: agentCounts() for many chats at once.)
+  const chatFull = (s: Session, u = unread(), counts?: Map<string, number>) => chatOf(s, lastSeq(s.id), { unread: u[s.id] ?? 0, preview: endOf(s).preview, ...status(s, counts), ...(s.parent_id ? { now: nowLineOf(s.id) } : {}) });
 
   // Questions the model asked that wait for the owner, as approval cards. Each
   // pending call is read from its own tool call, however far back it is.
@@ -862,10 +889,12 @@ export function mobileApi(ctx: MobileCtx) {
   // `cursor` on a frame says every stored event up to there has gone out on
   // this stream; the phone reconnects from the newest one it got. Without
   // `since` (an older app) the stream starts live, as before.
-  function events(req: Req, dev: Device, srv: Server<unknown>) {
+  async function events(req: Req, dev: Device, srv: Server<unknown>) {
     srv.timeout(req, 0);
     const q = new URL(req.url).searchParams;
     const resumes = q.has("since");
+    if (resumes) await endsRead();
+    if (req.signal.aborted) return err("the phone is gone", 499);
     const enc = new TextEncoder();
     let off = () => {}, beat: Timer | undefined, lagged = 0, forget = () => {};
     // Whether the phone was shown something its lasting notification says, and the end of its stream, told once.
@@ -1111,7 +1140,8 @@ export function mobileApi(ctx: MobileCtx) {
     const away = page.length ? outsideIds(store.db) : new Set<string>();
     // Cards that closed since the cursor's time, or within a push's lifetime.
     const from = Math.min(Date.now() - 15 * 60_000, whole ? Infinity : (mobile.tsOfGseq(since) ?? 0));
-    const rows = all.map((s) => chatFull(s, u));
+    const counts = agentCounts({ store });
+    const rows = all.map((s) => chatFull(s, u, counts));
     // The phone said what it holds: only the buckets that differ go, each whole.
     const diff = held && !whole ? held : null;
     const n = diff?.length ?? 0;
@@ -1267,6 +1297,7 @@ export function mobileApi(ctx: MobileCtx) {
       GET: signed(async (req) => {
         const q = new URL(req.url).searchParams;
         const since = Math.max(0, Number(q.get("since")) || 0);
+        await endsRead();
         // The chats whose shown branch changed since are read whole below: brought in off the loop first.
         if (since > 0) for (const id of mobile.branchesAfter(since)) await warmed(id);
         return json(syncBody(since, parseHeld(q.get("held"))));
@@ -1399,7 +1430,11 @@ export function mobileApi(ctx: MobileCtx) {
       }),
     },
     "/v1/chats": {
-      GET: signed(() => { const u = unread(); return json({ chats: sessionsShown().map((s) => chatFull(s, u)), working: working() }); }),
+      GET: signed(async () => {
+        await endsRead();
+        const u = unread(), counts = agentCounts({ store });
+        return json({ chats: sessionsShown().map((s) => chatFull(s, u, counts)), working: working() });
+      }),
       // A new session: on the default model in the daemon's folder, or as the start sheet chose (`model`,
       // `workspace`, `machine`), and with its first message (`text`) when one is given.
       // `client_id` names the start, as it names a send below: the same id again (the answer was lost)

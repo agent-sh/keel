@@ -1193,6 +1193,44 @@ async function openStream(since?: number, held?: string) {
 }
 const texts = (messages: any[], sid: string) => messages.filter((m) => m.chat_id === sid && m.kind !== "deleted").map((m) => m.content);
 
+describe("the rows of a hello", () => {
+  test("a chat's events are read once: a second hello reads none, and a chat that went on is read back to where it was", async () => {
+    const parent = session("Rows parent");
+    const s = session("Rows");
+    store.db.query("UPDATE sessions SET parent_id = ? WHERE id = ?").run(parent.id, s.id);
+    store.append(s.id, "user", { text: "Task:\ngo", kind: "task", agent_id: "ag1" });
+    store.append(s.id, "turn_start", {});
+    for (let i = 0; i < 30; i++) store.append(s.id, "tool_result", { results: [{ type: "tool_result", tool_use_id: `t${i}`, content: "x".repeat(4000) }] });
+    const read: string[] = [];
+    const event = store.event;
+    store.event = (id: string) => (read.push(id), event.call(store, id));
+    try {
+      const hello = async () => { read.length = 0; return (await call("GET", `/v1/sync?since=${mobile.globalSeq()}`)).body.chats.find((c: any) => c.id === s.id); };
+      const row = await hello();
+      expect(row).toMatchObject({ status: "failed", preview: "Task from Rows parent" });
+      expect(read.length).toBeGreaterThan(30);
+      expect(await hello()).toEqual(row);
+      expect(read).toEqual([]);
+      const st = await openStream(mobile.globalSeq());
+      await st.read((f) => f.length > 0);
+      await st.close();
+      expect(read).toEqual([]);
+      // It went on: its new events are read, no other chat's and none of those before them.
+      const said = store.append(s.id, "assistant", { blocks: [{ type: "text", text: "All **done**" }], stop: "end_turn" });
+      const end = store.append(s.id, "turn_end", { reason: "end_turn" });
+      expect(await hello()).toMatchObject({ status: "done", preview: "All done", last_role: "agent", preview_id: said.id });
+      expect(read).toEqual([end.id, said.id]);
+      const err = store.append(s.id, "error", { message: "the provider said no\nmore" });
+      expect(await hello()).toMatchObject({ status: "failed", failure: "the provider said no", preview: "All done" });
+      expect(read).toEqual([err.id]);
+      // The owner went back to an earlier point, and the parent was named anew: both rows are read again.
+      store.updateSession(s.id, { head: store.events(s.id).find((e) => e.kind === "turn_start")!.id });
+      store.updateSession(parent.id, { title: "Renamed" });
+      expect(await hello()).toMatchObject({ status: "failed", preview: "Task from Renamed" });
+    } finally { delete (store as any).event; }
+  });
+});
+
 describe("the event stream", () => {
   test("a stream that falls behind says resync instead of dropping silently", async () => {
     const st = await openStream();
