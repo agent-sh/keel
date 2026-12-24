@@ -470,8 +470,10 @@ export class Storage {
   // A full backup the daemon makes by itself (the one owed to the last restart, one made because the
   // changes had grown) is being made, or waits its turn.
   private owing = 0;
-  // The newest backup holds a large share of the store as changes: a full one is due.
-  private fullDue = false;
+  // The newest backup holds a large share of the store as changes: each backup after it holds them all
+  // again, so a full one is made soon, by the daemon itself and never while a restart waits (later). Read
+  // from the backup itself: the daemon that starts after a restart's backup finds it too.
+  private fullDue() { return !!this.backups().find((b) => !b.unreadable)?.grown; }
   // (From how many pages a delta counts as grown, where a test sets another number: src/admin/backup.ts.)
   grownPages?: number;
 
@@ -565,9 +567,6 @@ export class Storage {
     // A backup that may read the whole store settles what a restart left owed.
     if (!how.quick) rmSync(this.owedPath, { force: true });
     if (done.missed) this.missed(done.missed, basename(final));
-    // The changes since the last full backup have grown: each backup holds them all again. A full
-    // one is made soon, by the daemon itself and never while a restart waits (later).
-    this.fullDue = !!done.grown;
     await this.prune();
     this.diskStale = true;
     return this.backups().find((b) => b.name === basename(final))!;
@@ -623,7 +622,7 @@ export class Storage {
       try { await own("after a restart", () => this.backup("after a restart"), "The backup owed to the last restart"); } finally { this.owing--; }
     }
     // (A full backup that is due compares nothing: the compare waits for the changes made over it.)
-    if (this.fullDue && !this.stopped) {
+    if (this.fullDue() && !this.stopped) {
       this.owing++;
       const full = () => { const run = this.backing.then(() => this.backupNow("a new full backup", { full: true })); this.backing = run.catch(() => {}); return run; };
       try { await own("a new full backup", full, "The full backup that was due"); } finally { this.owing--; }
@@ -636,9 +635,9 @@ export class Storage {
   // And the day's check (checkNow) is looked at once an hour, whether or
   // not a backup is made: a daemon that makes none for days still reads
   // the ones it keeps.
-  // And a backup the restart before this start left owed is made then.
+  // And a backup the restart before this start left owed, or a full one that is due, is made then.
   checkLeft() {
-    if (this.unchecked().length || this.dayDue() || this.owed() || this.compareDue()) this.checkLater(CHECK_AT_START_MS);
+    if (this.unchecked().length || this.dayDue() || this.owed() || this.fullDue() || this.compareDue()) this.checkLater(CHECK_AT_START_MS);
     clearInterval(this.dayTimer);
     this.dayTimer = setInterval(() => { if (!this.checkTimer && this.dayDue()) this.checkLater(0); }, DAY_LOOK_MS);
     this.dayTimer.unref?.();

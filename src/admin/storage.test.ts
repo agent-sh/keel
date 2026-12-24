@@ -1551,6 +1551,37 @@ test("a restart waits behind a compare the daemon is making, and not behind the 
   }
 });
 
+// The delta that has grown is often the one a restart waited on, and the process that made it is gone.
+test("the full backup due after a grown delta is made by the daemon that starts next", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-backup-"));
+  try {
+    const src = new Store(join(root, "src"));
+    const s = src.createSession({ model: "p:m", workspace: root, title: "kept" });
+    const say = (t: string) => src.append(s.id, "user", { text: t.padEnd(12) + "x".repeat(3000) });
+    for (let i = 0; i < 300; i++) say(`one ${i}`);
+    const storage = new Storage(src, {} as any, new Bus(), {} as any);
+    await storage.backup("asked for");
+    for (let i = 0; i < 20; i++) say(`two ${i}`);
+    storage.grownPages = 4;
+    expect(await storage.backupQuick("before a restart")).toMatchObject({ kind: "delta" });
+    await storage.checkBackups();
+
+    const started = new Storage(src, {} as any, new Bus(), {} as any);
+    started.checkLeft();
+    expect((started as any).checkTimer).toBeDefined();
+    started.stopChecks();
+    (started as any).stopped = false;
+    await (started as any).later();
+    expect(started.backups().map((b) => [b.reason, b.kind])).toEqual([["a new full backup", "full"], ["before a restart", "delta"], ["asked for", "full"]]);
+    // Made once: nothing is due after it.
+    await (started as any).later();
+    expect(started.backups()).toHaveLength(3);
+    src.db.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // Another program writes to the database while no daemon runs (sqlite3 by hand, a tool that opens the file
 // itself), in place, and closes it: its write is copied into the file and its log removed, and nothing in the
 // store says so. The file is not as the daemon left it, so the next backup compares every page and holds the
