@@ -10,8 +10,11 @@ test("what an edit writes is shown with it: a file's content, a replacement as w
     lines: [{ text: "- let a = 1;", tone: "del" }, { text: "- let b;", tone: "del" }, { text: "+ const a = 1;", tone: "add" }],
   });
   expect(editBody({ file_path: "a.ts", old_string: "x", new_string: "y", replace_all: true })!.lines[0]).toEqual({ text: "every occurrence:", tone: "note" });
-  // A notebook cell.
-  expect(editBody({ notebook_path: "n.ipynb", new_source: "print(1)" })).toEqual({ lines: [{ text: "print(1)" }] });
+  // A notebook cell: what happens to which cell, then its source.
+  const cell = { notebook_path: "n.ipynb", cell_id: "c3" };
+  expect(editBody({ ...cell, new_source: "print(1)" })).toEqual({ lines: [{ text: 'replace cell "c3":', tone: "note" }, { text: "print(1)" }] });
+  expect(editBody({ ...cell, new_source: "# Hi", edit_mode: "insert", cell_type: "markdown" })).toEqual({ lines: [{ text: 'insert a markdown cell after "c3":', tone: "note" }, { text: "# Hi" }] });
+  for (const source of [{}, { new_source: "" }, { new_source: "print(1)" }]) expect(editBody({ ...cell, ...source, edit_mode: "delete" })).toEqual({ lines: [{ text: 'delete cell "c3"', tone: "note" }] });
   // A patch carries its own signs: shown as written, toned by them (a file header is not an added line).
   const patch = "*** Begin Patch\n*** Update File: a.ts\n@@\n-old\n+new\n same\n*** End Patch";
   expect(editBody({ patch })!.lines.map((l) => l.tone ?? "")).toEqual(["", "", "", "del", "add", "", ""]);
@@ -25,7 +28,8 @@ test("what an edit writes is shown with it: a file's content, a replacement as w
   expect(editBody({ file_path: "a.ts", old_string: "x", new_string: "y", allow_multiple: true })!.lines[0]).toEqual({ text: "every occurrence:", tone: "note" });
   // The daemon kept only the start of a long input: that start, as kept, and the card is told.
   expect(editBody({ _clipped: '{"file_path":"a","content":"xxxx' })).toEqual({ lines: [{ text: '{"file_path":"a","content":"xxxx' }], clipped: true });
-  // Nothing it knows how to show: the card shows the path alone, as before.
-  expect(editBody({ file_path: "a" })).toBeNull();
+  // Nothing it knows how to show: the input as it was sent, as every other client shows it (src/safety/card.ts).
+  expect(editBody({ file_path: "a", diff: "-x" })!.lines.map((l) => l.text).join("\n")).toBe('{\n  "file_path": "a",\n  "diff": "-x"\n}');
+  expect(editBody({})).toBeNull();
   expect(editBody(undefined)).toBeNull();
 });

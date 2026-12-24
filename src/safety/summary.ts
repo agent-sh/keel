@@ -21,6 +21,21 @@ export const shownInPart = (a: { cut?: boolean; kind: string; summary: string })
 export const mixedEdit = (i: Record<string, unknown>): boolean =>
   [i.old_string ?? i.new_string, i.content, i.new_source, i.patch, i.input].filter((v) => v !== undefined && v !== null).length > 1;
 
+// What an edit of a notebook does, and to which cell: the source alone reads the same for a cell that is
+// replaced, added or removed. `source`: what is written, null when the cell goes. Null for no notebook edit,
+// or one whose source is not text.
+export function notebookEdit(i: Record<string, unknown>): { note: string; source: string | null } | null {
+  if (i.notebook_path === undefined) return null;
+  const cell = i.cell_id === undefined ? "" : JSON.stringify(i.cell_id);
+  if (i.edit_mode === "delete") return { note: `delete cell ${cell || "(none named)"}`, source: null };
+  const source = i.new_source ?? "";
+  if (typeof source !== "string") return null;
+  const type = typeof i.cell_type === "string" ? i.cell_type : "";
+  return i.edit_mode === "insert"
+    ? { note: `insert a ${type ? `${type} ` : ""}cell ${cell ? `after ${cell}` : "at the start"}:`, source }
+    : { note: `replace cell ${cell || "(none named)"}${type ? ` as ${type}` : ""}:`, source };
+}
+
 // The part of a chained command that asked: its text as the parser read it, and which of the parts
 // with that text it is (`nth`, from the first). The card marks it in the command's text.
 export type AskedPart = { text: string; nth: number };

@@ -64,6 +64,14 @@ const SHAPES: { name: string; a: Approval; hold: Hold[]; glance?: true; text?: (
     name: "a Gemini edit of every occurrence", hold: ["long"], text: (t) => t === "/w/a.ts\nevery occurrence:\n- a\n+ b",
     a: { ...base, tool: "replace", kind: "edit", summary: "/w/a.ts", input: { file_path: "/w/a.ts", instruction: "rename", old_string: "a", new_string: "b", allow_multiple: true }, risk: "low" },
   },
+  ...[{}, { new_source: "" }, { new_source: "print(1)" }].map((source): (typeof SHAPES)[number] => ({
+    name: `a notebook cell removed, with ${JSON.stringify(source)}`, hold: ["long"], text: (t) => t === '/w/n.ipynb\ndelete cell "c3"',
+    a: { ...base, tool: "NotebookEdit", kind: "edit", summary: "/w/n.ipynb", input: { notebook_path: "/w/n.ipynb", cell_id: "c3", edit_mode: "delete", ...source }, risk: "low" },
+  })),
+  {
+    name: "a notebook cell added", hold: ["long"], text: (t) => t === '/w/n.ipynb\ninsert a code cell after "c3":\nprint(1)',
+    a: { ...base, tool: "NotebookEdit", kind: "edit", summary: "/w/n.ipynb", input: { notebook_path: "/w/n.ipynb", cell_id: "c3", edit_mode: "insert", cell_type: "code", new_source: "print(1)" }, risk: "low" },
+  },
   {
     name: "an edit whose content hides a character", hold: ["long", "marked"],
     a: { ...base, tool: "Write", kind: "edit", summary: "/w/a.ts", input: { file_path: "/w/a.ts", content: "if (admin) { /* \u202e } ;eurt = nimdAsi */" }, risk: "low" },
