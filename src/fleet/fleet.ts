@@ -9,7 +9,7 @@ import type { Frame, Session } from "../core/types.ts";
 import type { SessionState } from "../core/watch.ts";
 import { type Facts, type MachineRow, meta, migrate } from "./db.ts";
 import { freeCores, localFacts, VERSION } from "./facts.ts";
-import { CONNECT_MS, freePort, LinkError, linkFetch, linkJson, listenerUids, loopbackUrl, newKey, whyUnreached, type Peer } from "./link.ts";
+import { answerJson, CONNECT_MS, freePort, LinkError, linkFetch, linkJson, listenerUids, loopbackUrl, newKey, whyUnreached, type Peer } from "./link.ts";
 import { place, type Place, type Rule, type Want } from "./placement.ts";
 import { groupOf, hostGroups, plainAlias, SSH_BASE, SSH_ONE_SHOT, sshProgram, type HostGroup } from "./sshconfig.ts";
 import { loginCommand, parseProbe, PROBE_SCRIPT, SshLink } from "./sshlink.ts";
@@ -124,7 +124,7 @@ export class Fleet {
   // The same, read as JSON; an answer that is not ok is a LinkError with its words and its status.
   async handsJson<T = any>(id: string, path: string, init: RequestInit & { timeout?: number; idempotent?: boolean } = {}): Promise<T> {
     const r = await this.hands(id, path, init);
-    const body = (await r.json().catch(() => ({}))) as any;
+    const body = (await answerJson(r)) as any;
     if (!r.ok) throw Object.assign(new LinkError(body.error ?? `HTTP ${r.status}`), { status: r.status });
     return body as T;
   }

@@ -8,7 +8,7 @@ import { isAbsolute, resolve } from "node:path";
 import { contains } from "../../core/paths.ts";
 import { SessionMap } from "../../core/session-map.ts";
 import type { Session, StoredEvent } from "../../core/types.ts";
-import { LinkError } from "../../fleet/link.ts";
+import { answerJson, LinkError } from "../../fleet/link.ts";
 import { addNotice, cleanTerm } from "../../tools/jobs.ts";
 import { commandOf } from "../../core/command.ts";
 import { jobOfCall, listJobs, logPath, moveOne, ownerNote, ownerRun, readJobLog, stopOne, TAIL, type TermJob } from "../../tools/terminal.ts";
@@ -126,7 +126,7 @@ export const terminalRoutes: RouteModule = (deps) => {
   async function onPeer(s: Session, op: string, extra: Record<string, unknown> = {}, timeout?: number): Promise<any> {
     const m = placed(s)!;
     const r = await fleet!.hands(m.id, "/api/fleet/hands/terminal", { method: "POST", body: JSON.stringify({ op, session: s.id, root: m.workspace_root, ...extra }), timeout, idempotent: op !== "run" && op !== "stop" && op !== "background" });
-    const b = (await r.json().catch(() => ({}))) as any;
+    const b = await answerJson(r);
     if (!r.ok || b.error) throw Object.assign(new Error(b.error ?? `HTTP ${r.status}`), { status: r.status === 200 ? 400 : r.status });
     return b;
   }

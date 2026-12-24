@@ -4,7 +4,7 @@ import { isAbsolute, resolve } from "node:path";
 import type { ToolContext, ToolOutput } from "../tools/types.ts";
 import type { MachineRow } from "./db.ts";
 import type { Fleet } from "./fleet.ts";
-import { LinkError } from "./link.ts";
+import { answerJson, LinkError } from "./link.ts";
 import { vault } from "../safety/secrets.ts";
 import { inputFileWire } from "../tools/grok-input.ts";
 import { whoOf } from "../tools/heavy.ts";
@@ -47,7 +47,7 @@ export async function remoteRun(
       timeout: CALL_MS,
       retryMs: CALL_MS,
     });
-    const body = (await r.json().catch(() => ({}))) as any;
+    const body = await answerJson(r);
     if (!r.ok) return { content: `Error [PEER]: ${m.name} answered: ${body.error ?? `HTTP ${r.status}`}`, is_error: true };
     return { content: body.content ?? "", is_error: body.is_error };
   } catch (e) {
@@ -71,7 +71,7 @@ export async function remoteExec(fleet: Fleet, m: MachineRow, ctx: ToolContext, 
   fleet.step(ctx.sessionId, ctx.callId, m.id);
   try {
     const r = await fleet.hands(m.id, "/api/fleet/hands/exec", { method: "POST", body: JSON.stringify({ script: sent.script, cwd: sent.cwd, root, confined: ctx.confined, session: ctx.sessionId, who: whoOf(ctx) }), signal: ctx.signal, timeout: CALL_MS });
-    const b = (await r.json().catch(() => ({}))) as { code?: number; out?: string; error?: string };
+    const b = await answerJson<{ code?: number; out?: string; error?: string }>(r);
     if (!r.ok || b.error) return { content: `Error [PEER]: ${m.name} answered: ${b.error ?? `HTTP ${r.status}`}`, is_error: true };
     const out = (b.out ?? "").trimEnd();
     return { content: `${out || "(no output)"}${b.code ? `\nExit code ${b.code}` : ""}`, is_error: !!b.code };

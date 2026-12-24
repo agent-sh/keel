@@ -578,6 +578,38 @@ test("keel__run_on asks the far daemon to confine its command as the session's o
   else expect(c.error).toContain("cannot sandbox");
 });
 
+test("an answer cut after its status is a lost link, never an empty success", async () => {
+  const { remoteRun } = await import("./remote.ts");
+  const { linkJson } = await import("./link.ts");
+  const key = "k", daemonId = "far";
+  // The far daemon answers 200, sends one of the spaces of a call that still runs, and is gone.
+  const srv = Bun.listen<{ told?: boolean }>({
+    hostname: "127.0.0.1", port: 0,
+    socket: {
+      open(s) { s.data = {}; },
+      data(s, d) {
+        const nonce = /x-keel-nonce: (\S+)/i.exec(d.toString())?.[1];
+        if (!nonce || s.data.told) return;
+        s.data.told = true;
+        s.write(`HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-keel-proof: ${proof(key, nonce, daemonId)}\r\ntransfer-encoding: chunked\r\n\r\n1\r\n \r\n`);
+        setTimeout(() => s.terminate(), 50);
+      },
+    },
+  });
+  try {
+    const peer = { url: `http://127.0.0.1:${srv.port}`, myId: "me", key, daemonId };
+    const fleet = { step() {}, hands: (_id: string, path: string, init: any) => linkFetch(peer, path, init) } as any;
+    const m = { id: "m", name: "box", workspace_root: "/r" } as any;
+    const ctx = { sessionId: "s", cwd: "/", signal: new AbortController().signal, spillDir: "/", seen: new Map() } as any;
+    for (const r of [await remoteExec(fleet, m, ctx, "make"), await remoteRun(fleet, m, ctx, { tool: "Bash", input: { command: "make" } })]) {
+      expect(r).toMatchObject({ is_error: true, content: expect.stringContaining("PEER_UNREACHABLE") });
+    }
+    await expect(linkJson(peer, "/x")).rejects.toThrow("cut before its end");
+  } finally {
+    srv.stop(true);
+  }
+});
+
 // A repository for a move: one commit holding a.txt, then what a case adds to
 // it, as the owner would type it. `empty0`: one with no commit yet.
 const repo0 = (cwd: string, script: string) => {

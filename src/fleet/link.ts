@@ -66,9 +66,19 @@ export async function linkFetch(p: Peer, path: string, init: RequestInit & { tim
   return r;
 }
 
+// The JSON of an answer from another machine. A long call answers 200 at once
+// and its JSON when it is done: one cut before that is a lost link, never an
+// empty answer. (An error's status says enough without its body.)
+export async function answerJson<T = any>(r: Response): Promise<T> {
+  try { return (await r.json()) as T; } catch (e) {
+    if (!r.ok) return {} as T;
+    throw new LinkError(e instanceof SyntaxError ? "the answer was cut before its end" : `the answer was cut before its end: ${whyUnreached(e)}`);
+  }
+}
+
 export async function linkJson<T = any>(p: Peer, path: string, init: RequestInit & { timeout?: number } = {}): Promise<T> {
   const r = await linkFetch(p, path, init);
-  const body = (await r.json().catch(() => ({}))) as any;
+  const body = await answerJson(r);
   if (!r.ok) throw new LinkError(body.error ?? `HTTP ${r.status}`);
   return body as T;
 }
