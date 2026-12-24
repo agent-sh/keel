@@ -42,6 +42,8 @@ import { alive, codexKeepsLocks, codexLock, descendants, holderChain, lockHolder
 type Json = any;
 type ProcRow = { session_id: string; pid: number; start: string };
 
+const STOPPED = "Not run: you stopped the turn before Codex took it";
+
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS outside_sends (
   id TEXT PRIMARY KEY,
@@ -435,7 +437,11 @@ export class CodexApp {
   // The owner's Stop: the turn Keel runs is interrupted (its open cards are withdrawn with it).
   async interrupt(sessionId: string): Promise<boolean> {
     const r = this.runs.get(sessionId);
-    if (!r) return false;
+    // What the owner sent and Codex has not been given yet never runs after the Stop, also while the child is only
+    // starting (no child yet, or one not resumed): begin and deliver go on for no send that is not stored.
+    const starting = this.starting.has(sessionId);
+    const halted = this.stopStored(sessionId);
+    if (!r) return starting || halted;
     for (const c of r.cards.values()) c.abort();
     // A second Stop, a Stop of a child that is ending, or a Codex that does not answer the first in a few
     // seconds: the child ends. (The bar sends no second Stop while its first is out: a double press is one.)
@@ -451,6 +457,13 @@ export class CodexApp {
     return true;
   }
 
+  // The sends still stored (taken, not yet given to Codex) are marked not run: the owner stopped first.
+  private stopStored(sessionId: string): boolean {
+    const stored = this.sends(sessionId).filter((s) => s.state === "stored");
+    for (const s of stored) this.set(s.id, "failed", { said: STOPPED });
+    return stored.length > 0;
+  }
+
   private async deliver(sessionId: string, id: string) {
     let r = this.runs.get(sessionId);
     // A child that is ending: the send goes with the next one, which only one send starts (the others, and
@@ -461,6 +474,8 @@ export class CodexApp {
       r = this.runs.get(sessionId);
     }
     if (!r) {
+      // Stopped while it waited for the child that ended.
+      if (this.byId(id)?.state !== "stored") return;
       let begun = this.starting.get(sessionId);
       if (!begun) {
         // Read again right before the child starts: another process may have taken the thread since.
@@ -513,6 +528,8 @@ export class CodexApp {
     const { head } = headTail(row.path, 64 * 1024);
     const ctx = await lastRecord(row.path, "turn_context");
     if (this.closed) return "Keel is stopping";
+    // The owner stopped or deleted the session while this was read: nothing is left to send, and no child starts.
+    if (!this.sends(sessionId).some((s) => s.state === "stored")) return STOPPED;
     // Taken while the rollout was read (another process): the look is made again right before the start.
     const holder = this.d.outside.holderNow(sessionId);
     if (holder && holder.kind !== "free" && holder.kind !== "keel") return `${holderSaid(holder, "Codex")}: it did not go`;

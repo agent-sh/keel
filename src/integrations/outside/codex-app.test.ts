@@ -589,6 +589,38 @@ describe("a Codex session answered in place", () => {
     } finally { r.done(); }
   }, 30_000);
 
+  test("a Stop while Codex is still starting: the send never runs, and says it was stopped", async () => {
+    const said = (r: ReturnType<typeof rig>, id: string) => r.app().sends(id).map((x) => [x.key, x.state, x.said]);
+    const stopped = [["k1", "failed", "Not run: you stopped the turn before Codex took it"]];
+    // Stopped before any child started (its rollout still being read).
+    const r = rig();
+    try {
+      const s = await r.session();
+      r.app().send(s.id, "fix the build", "k1");
+      expect(await r.app().interrupt(s.id)).toBe(true);
+      await until(() => !r.app().ours(s.id));
+      expect(said(r, s.id)).toEqual(stopped);
+      expect(existsSync(`${r.rollout}.standin.log`)).toBe(false);
+      // The next send goes.
+      r.app().send(s.id, "fix the build now", "k2");
+      await until(() => !r.app().ours(s.id) && readFileSync(r.rollout, "utf8").includes("The command was allowed: fix the build now"), 15_000);
+      expect(said(r, s.id)).toEqual(stopped);
+    } finally { r.done(); }
+    // Stopped while the child is being resumed.
+    const w = rig();
+    try {
+      const s = await w.session();
+      const marker = join(w.codex, "hold-resume");
+      writeFileSync(marker, "");
+      w.app().send(s.id, "fix the build", "k1");
+      await until(() => existsSync(`${marker}.seen`));
+      expect(await w.app().interrupt(s.id)).toBe(true);
+      await until(() => !w.app().ours(s.id), 15_000);
+      expect(said(w, s.id)).toEqual(stopped);
+      expect(readFileSync(`${w.rollout}.standin.log`, "utf8")).not.toContain("turn/start");
+    } finally { w.done(); }
+  }, 40_000);
+
   test("a send that lands while the child ends goes with one new child, never two", async () => {
     const r = rig();
     try {
