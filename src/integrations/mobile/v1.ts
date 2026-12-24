@@ -27,7 +27,7 @@ import { agentCounts, sessionState } from "../../automation/state.ts";
 import { lineOf as nowLineOf, type NowLine } from "../../automation/now.ts";
 import { laneOf } from "../../automation/lane.ts";
 import { laneText } from "../../automation/lane-line.ts";
-import { byChild as agentByChild } from "../../automation/agents.ts";
+import { byChild as agentByChild, get as agentOf } from "../../automation/agents.ts";
 import { WATCH_LABEL } from "../../core/watch.ts";
 import { backgroundOf, dotWord, stateWords } from "../../core/state-words.ts";
 import { costLine, costs, rankWaiting, type WaitNow } from "../../core/wait-rank.ts";
@@ -1363,6 +1363,10 @@ export function mobileApi(ctx: MobileCtx) {
           const text = typeof b.text === "string" ? b.text.trim() : "";
           if (!text) return err("text is what the agent is told", 400);
           if (text.length > BACK_MAX) return err(`the words can be at most ${BACK_MAX} characters`, 400);
+          // The words are the agent's next input: a prompt like any other.
+          const to = dev.nolock ? agentOf(key.slice(key.lastIndexOf(".") + 1)) : undefined;
+          if (to && unasked(ctx.gate()?.perm(to.session_id).mode))
+            return err("This phone has no screen lock, so it can only prompt chats where every tool call asks", 403);
           r = await L.back(key, fp, text).catch((e: Error) => ({ status: 409, error: e.message, card: null }));
         } else return err("the action is land or back", 400);
         if ("status" in r) return json({ error: r.error, card: r.card }, r.status);

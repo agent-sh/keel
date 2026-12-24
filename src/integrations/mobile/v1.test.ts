@@ -666,6 +666,23 @@ describe("landings", () => {
     expect(await call("POST", `${path}/back`, { fp: "old", text: "again" })).toMatchObject({ status: 409, body: { error: "gone", card: null } });
     expect((await call("POST", `${path}/merge`, { fp: landNow.fp })).status).toBe(400);
     expect((await call("POST", `${path}/land`, {})).status).toBe(400);
+    // From a phone with no screen lock the words reach only an agent in a mode where every tool call asks.
+    const agent = session("The branch's agent");
+    store.db.query("INSERT INTO agents (id, parent_id, session_id, title, type, model, background, status, created) VALUES ('ag1', ?, ?, 'Fix the retry delay', 'general-purpose', 'm', 1, 'completed', 1)").run(session("Mobile round").id, agent.id);
+    store.db.query("UPDATE mobile_devices SET nolock = 1 WHERE id = ?").run(dev.device_id);
+    try {
+      landAsked.length = 0;
+      const said: Record<string, number> = {};
+      for (const { id: mode } of MODES) {
+        gate.setPerm(agent.id, { mode });
+        said[mode] = (await call("POST", `${path}/back`, { fp: landNow.fp, text: `In ${mode}.` })).status;
+      }
+      expect(said).toEqual({ ask: 200, plan: 200, "read-only": 200, reviewer: 403, "auto-edits": 403, auto: 403, "full-auto": 403 });
+      expect(landAsked.length).toBe(3);
+    } finally {
+      store.db.query("UPDATE mobile_devices SET nolock = 0 WHERE id = ?").run(dev.device_id);
+      store.db.query("DELETE FROM agents WHERE id = 'ag1'").run();
+    }
     // A key that is not a valid percent-encoding is a bad request, not a failure of the daemon.
     landAsked.length = 0;
     expect((await call("POST", "/v1/landings/s-root.%E0%A4%A/back", { fp: landNow.fp, text: "words" })).status).toBe(400);
