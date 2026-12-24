@@ -1252,27 +1252,26 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
       if (plain) script(src.slice(1).join(" "), dirs[i]!, line, w, firm[i] === true);
       else line.push({ rule: "hidden", why: `runs in ${p} what \`${from.text.slice(0, 60)}\` prints: its text is not in the command` });
     }
-    // A file the line downloads and then runs: named by -o or -O (also in a cluster), or by a redirect, and run as a
+    // A file the line downloads and then runs: named by its output option (outputsOf), or by a redirect, and run as a
     // program or a script, loaded by an option (node -r, python3 -m), or named by code given on the command line
     // that holds a use that runs code (exec, runpy, require of a .js, an import of it). Code that only reads it
     // (json.load, pd.read_csv, require of a .json) is a read, and a file handed to a program as its argument is
     // that program's data. Only this line is read: a file fetched in an earlier call and run in this one is not
     // covered (each call is decided alone).
     if (FETCHES.test(p)) {
-      const url = args.find((a) => /^https?:\/\//i.test(a))?.split(/[?#]/)[0];
-      const o = args.findIndex((a) => /^(--output|--output-document|-[a-zA-Z]*[oO])$/.test(a));
-      const to = redirected(s)[0]?.to ?? (o < 0 ? (p === "wget" ? url : undefined) : /O$/.test(args[o]!) && p === "curl" ? url : args[o + 1]);
+      const pages = p === "curl" || p === "wget" ? outputsOf([p, ...args]).flatMap((x) => (x.page ? [x.to] : []))
+        : args.flatMap((a, k) => { const m = /^(?:--out(?:put)?(?:=(.+))?|-[a-np-zA-Z]*o(.+)?)$/s.exec(a); return m ? [m[1] ?? m[2] ?? args[k + 1] ?? ""] : []; });
       // (A name the line gives a value written out reads as that value: f=x.sh; curl -o $f ...; sh x.sh.)
-      const file = name(to === undefined ? to : expand(to, i));
-      const stem = file.replace(/\.py$/, "");
-      const module = stem !== file && /^[A-Za-z_]\w*$/.test(stem) ? stem : undefined;
+      const files = [...new Set([...redirected(s).slice(0, 1).map((r) => r.to), ...pages].map((to) => name(expand(to, i))))].filter((f) => f && f !== "null");
+      const file = files.join(", ").slice(0, 100);
+      const module = files.map((f) => /^([A-Za-z_]\w*)\.py$/.exec(f)?.[1]).find((m) => m !== undefined);
       // (Not a here-document's lines, unless a shell on the line reads them as commands: else they are what a program
       // reads, and a path among them is not a program run.)
       // The names the file is known by: its own, and the files the line writes from it (a copy, a move, a redirect of
       // what reads it): a file written from the download and run later is the download run.
-      const known = new Set<string>(file ? [file] : []);
+      const known = new Set<string>(files);
       let extracted = false;
-      if (file && file !== "null") for (let k = i + 1; k < n && k < i + 64; k++) {
+      if (files.length) for (let k = i + 1; k < n && k < i + 64; k++) {
         const hit = (a: string) => known.has(name(a)) || (a.includes("$") && known.has(name(expand(a, k))));
         // A file unpacked from the download: what it holds is not in the command, and a path run after it may be it.
         const may = (a: string) => hit(a) || (extracted && !a.startsWith("-") && (a.includes("/") || /\.\w+$/.test(a)));
@@ -1284,7 +1283,7 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
           let end = k;
           while (end + 1 < n && parts[end + 1]!.heredoc) end++;
           const text = parts[k]!.doc ?? parts.slice(k, end + 1).map((x) => x.text).join("\n");
-          const runsIt = f?.as === "code" ? codeRuns(f.by, text, hit, module) : !/^(cat|tee)$/.test(f?.by ?? "") && namesFile(text, file);
+          const runsIt = f?.as === "code" ? codeRuns(f.by, text, hit, module) : !/^(cat|tee)$/.test(f?.by ?? "") && files.some((x) => namesFile(text, x));
           if (runsIt) { line.push({ rule: "hidden", why: `hands ${file}, a file the same line downloads, to ${f?.by || "a program"} in a here-document: it may run it` }); break; }
           k = end;
           continue;
@@ -1299,7 +1298,7 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
           // (A value set for the command alone names a program the command runs: GIT_PAGER=./x.sh git log.)
           ?? (runs[k]!.set.some((kv) => may(kv.slice(kv.indexOf("=") + 1))) ? { how: "handed" as const, by: "an environment variable" } : null);
         if (!t) {
-          const mentions = (j: number) => runs[j]!.words.some(hit) || parts[j]!.text.includes(file);
+          const mentions = (j: number) => runs[j]!.words.some(hit) || files.some((x) => parts[j]!.text.includes(x));
           const from = prev[k]! >= 0 && mentions(prev[k]!);
           for (const w of writtenFrom({ words: wk, redirects: redirected(parts[k]!).map((r) => r.to) }, mentions(k), from)) known.add(name(w));
           if (/^(tar|bsdtar|unzip|7z|7za|gunzip|gzip|bunzip2|xz|unxz|zstd|unzstd|cpio|ar)$/.test(name(wk[0])) && wk.slice(1).some(hit) && !wk.slice(1).some((a) => /^-[A-Za-z]*t[A-Za-z]*$|^--list$/.test(a))) extracted = true;
