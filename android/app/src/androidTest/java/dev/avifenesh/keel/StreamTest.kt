@@ -3,8 +3,10 @@ package dev.avifenesh.keel
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.avifenesh.keel.Daemon.Companion.hello
 import dev.avifenesh.keel.Daemon.Companion.until
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import kotlin.concurrent.thread
@@ -42,5 +44,23 @@ class StreamTest {
         first.join()
         until("the stream") { d.asked("/v1/events").isNotEmpty() }
         assertEquals("50", d.asked("/v1/events").first().path.substringAfter("since=").substringBefore('&'))
+    }
+
+    // The network changes as the daemon reads a request: OkHttp sends it again on a new connection by itself.
+    @Test fun aRequestSentAgainIsSignedAgainAndADecisionIsNotSentAgain() = runBlocking<Unit> {
+        val lost = mutableSetOf("/v1/chats/s-1/messages", "/v1/approvals/ap-1")
+        val d = daemon { if (lost.remove(it.path)) it.drop() else it.json(200, "{}") }
+        pairedWith(d)
+        // (Only a connection used before is tried again.)
+        Api.get("/v1/me")
+        Api.post("/v1/chats/s-1/messages", Wire.sendBody("Go on", "send", "c-1", emptyList()))
+        val sent = d.asked("/v1/chats/s-1/messages")
+        assertEquals(2, sent.size)
+        assertEquals(2, sent.map { it.headers["x-hm-sig"] }.toSet().size)
+        assertEquals(setOf("Bearer t-1"), d.got.map { it.headers["authorization"] }.toSet())
+        // An approval's signature is taken once: the owner hears that the connection was lost, not "bad signature".
+        val failed = runCatching { Api.post("/v1/approvals/ap-1", Wire.answerBody("once", null)) }.exceptionOrNull()
+        assertTrue("$failed", failed is java.io.IOException)
+        assertEquals(1, d.asked("/v1/approvals/ap-1").size)
     }
 }

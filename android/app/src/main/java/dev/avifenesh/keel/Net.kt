@@ -166,19 +166,28 @@ object Api {
     /** Bumped on unpair: a response of the old pairing is dropped. */
     @Volatile var generation = 0L
 
+    // The token goes on once, as the call starts: it belongs to the pairing the address was read from.
+    private val bearer = Interceptor { chain ->
+        val tok = Prefs.token ?: throw IOException("Not paired")
+        chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer $tok").build())
+    }
+    // A network interceptor: OkHttp sends a request again by itself when its connection is lost, and the
+    // daemon takes each signature once, so every attempt is signed anew.
     private val signer = Interceptor { chain ->
         val r = chain.request()
-        val tok = Prefs.token ?: throw IOException("Not paired")
         val ts = r.header("X-HM-Ts") ?: (System.currentTimeMillis() / 1000).toString()
         val canon = Wire.canonical(r.method, r.url.encodedPath, r.url.encodedQuery, ts, bodyHash(r.body))
-        chain.proceed(r.newBuilder().header("Authorization", "Bearer $tok").header("X-HM-Ts", ts)
+        chain.proceed(r.newBuilder().header("X-HM-Ts", ts)
             .header("X-HM-Sig", try { Keys.sign(canon.toByteArray()) } catch (e: Exception) { throw IOException("Request signing failed", e) }).build())
     }
     // Redirects could carry the signature and token elsewhere: they surface as errors.
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS)
-            .followRedirects(false).followSslRedirects(false).addInterceptor(signer).build()
+            .followRedirects(false).followSslRedirects(false).addInterceptor(bearer).addNetworkInterceptor(signer).build()
     }
+    // For what the daemon would do twice, or refuse the second time (an approval's own signature is taken once
+    // too): a lost connection is told, never tried again unseen.
+    private val once: OkHttpClient by lazy { http.newBuilder().retryOnConnectionFailure(false).build() }
     val sse: OkHttpClient by lazy { http.newBuilder().readTimeout(45, TimeUnit.SECONDS).build() }
     // An upload as large as the daemon takes (20 MB) needs under three minutes at 1 Mbit/s: the write gets five, not the minute a request of words gets.
     private val slow: OkHttpClient by lazy { http.newBuilder().writeTimeout(5, TimeUnit.MINUTES).readTimeout(2, TimeUnit.MINUTES).build() }
@@ -204,7 +213,7 @@ object Api {
 
     suspend fun get(p: String): JSONObject = exec(request(p).build())
     suspend fun post(p: String, body: JSONObject = JSONObject(), headers: Map<String, String> = emptyMap()): JSONObject =
-        exec(request(p).post(body.toString().toRequestBody(JSON)).apply { headers.forEach { (k, v) -> header(k, v) } }.build())
+        exec(request(p).post(body.toString().toRequestBody(JSON)).apply { headers.forEach { (k, v) -> header(k, v) } }.build(), if (Wire.repeats(body)) http else once)
     suspend fun patch(p: String, body: JSONObject): JSONObject = exec(request(p).patch(body.toString().toRequestBody(JSON)).build())
     suspend fun delete(p: String): JSONObject = exec(request(p).delete().build())
     /** A file's bytes as the body (POST /v1/upload). It may take longer than a request of words: the write waits for the network. */

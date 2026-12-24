@@ -74,6 +74,8 @@ object Wire {
 
     /** A question for the helper from its row (POST /v1/helper/ask): the words, under the phone's id for them. */
     fun askBody(text: String, clientId: String): JSONObject = JSONObject().put("text", text).put("client_id", clientId)
+    /** Whether the daemon knows this body, sent twice, as the same prompt. */
+    fun repeats(body: JSONObject): Boolean = body.has("client_id")
 
     /** Where a file goes up (POST, its bytes as the body): its name and the type the phone gives it. */
     fun uploadPath(name: String, mime: String): String = "/v1/upload?name=${enc(name.ifBlank { "file" })}&mime=${enc(mime.ifBlank { "application/octet-stream" })}"
