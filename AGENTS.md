@@ -699,8 +699,8 @@ under `~/.cache/keel-work/bun/research/`.
   files (`runNamed` in `src/checks/beside-run.ts`), in that session's own sandbox and only a command it could run
   now without a card (`Gate.runsUnasked`), within the first third of the verification's time. A result is an exit
   status, kept in the goal's row and shown on its card whatever the model says; a met over a red check that is
-  neither flaky nor red on the base is asked about once, then stands. What was not run says why, and no failure
-  here decides a goal. `checks.verify_goals: false` turns it off.
+  neither flaky nor red on the base is asked about once, then stands. What was not run says why (a
+  run that got to its tests is a failure, whatever its output mentions), and no failure here decides a goal. `checks.verify_goals: false` turns it off.
 - A branch head that changes the page has before and after pictures, taken
   when someone looks (`src/pictures/`): the Review panel, the tree review or a
   work board card's pictures opening a head whose tree names them

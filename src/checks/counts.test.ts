@@ -32,3 +32,12 @@ test("the names of what failed, from each tool's failure lines", async () => {
   expect(failedNames("src/a.ts(3,7): error TS2322: Type 'string' is not assignable.\nsrc/b.ts:9:1 - error TS2304: Cannot find name 'x'.\n")).toEqual(["src/a.ts:3 TS2322", "src/b.ts:9 TS2304"]);
   expect(failedNames("built in 2.1s\n")).toEqual([]);
 });
+
+test("a run got to its tests when one passed or failed, not when its files could not be loaded", async () => {
+  const { began } = await import("./counts.ts");
+  expect(began("(fail) sums [1ms]\n 0 pass\n 1 fail\n")).toBe(true);
+  expect(began("      Tests  1 failed (1)\n")).toBe(true);
+  expect(began("error: Cannot find package 'gone' from 'b.test.ts'\n\n 1 pass\n 1 fail\n 1 error\n")).toBe(true);
+  expect(began("error: Cannot find package 'gone' from 'a.test.ts'\n\n 0 pass\n 1 fail\n 1 error\n")).toBe(false);
+  expect(began("sh: 1: vitest: not found\n")).toBe(false);
+});

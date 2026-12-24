@@ -1,13 +1,15 @@
 // The checks of a goal's verification on real repositories: what is answered from the ledger, what is run and on
 // what, what stops them, and what the verifier and the worker are told, with a stand-in engine for the model's turns.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempTree } from "../../test/env.ts";
 import { patchSettings } from "../admin/settings.ts";
 import { bindBeside, NAMED_DIR } from "../checks/beside-run.ts";
 import { bindLedger, keyOf, ofSession, onTree, record, repoOf, treeOf, unbindLedger } from "../checks/ledger.ts";
+import { bindCache } from "../checks/package-cache.ts";
 import { Bus } from "../core/bus.ts";
+import { getConcealer, setConcealer } from "../core/conceal.ts";
 import { Store } from "../core/store.ts";
 import { allHooks } from "../engine/hooks.ts";
 import { Gate } from "../safety/gate.ts";
@@ -18,9 +20,10 @@ import "../server/routes/checks.ts"; // its settings
 import { Worktrees } from "../worktree/manager.ts";
 import * as activity from "./activity.ts";
 import * as agents from "./agents.ts";
-import { setDeps } from "./core.ts";
+import { alertHook, setDeps } from "./core.ts";
 import * as goals from "./goals.ts";
-import { proofs, proofText } from "./proofs.ts";
+import { proofs, proofText, reds } from "./proofs.ts";
+import { verifierSession } from "./verify.ts";
 import * as waits from "./waits.ts";
 
 const hooksAtStart = allHooks().length;
@@ -123,15 +126,68 @@ test.skipIf(!sandboxStatus().available)("a check runs in the goal session's sand
 
 test("a missing package is the copy's: not run, and no failure", async () => {
   const g = repo({ "unit.sh": "echo \"error: Cannot find module 'gone' from 'x.ts'\"; exit 1\n" });
-  expect((await g.prove())!.checks).toEqual([expect.objectContaining({ result: "not_run", why: expect.stringContaining("Cannot find module 'gone'") })]);
+  expect((await g.prove())!.checks).toEqual([expect.objectContaining({ result: "not_run", why: "it could not start in a copy of the files", failure: [expect.stringContaining("Cannot find module 'gone'")] })]);
   expect(mine(g.s.id).map((r) => r.result)).toEqual(["stopped"]);
+});
+
+test("a failed test stays a failure whatever the run's output mentions", async () => {
+  const g = repo({ "unit.sh": "printf '(pass) prints command not found for a bad name\\nerror: expected 3, got 4\\n(fail) sums\\n\\n 1 pass\\n 1 fail\\n'; exit 1\n" });
+  const got = await g.prove();
+  expect(got!.checks).toEqual([expect.objectContaining({ result: "fail", failure: expect.arrayContaining(["error: expected 3, got 4"]) })]);
+  expect(reds(got)).toHaveLength(1);
+});
+
+test("what a run that could not start printed is concealed, and stands with the output of the code under test", async () => {
+  const was = getConcealer();
+  setConcealer({ text: (s) => s.replaceAll("hunter2secret", "<hidden>"), pairs: () => [] });
+  try {
+    const g = repo({ "unit.sh": "echo 'sh: hunter2secret: command not found'; exit 1\n" });
+    const text = proofText(await g.prove());
+    expect(text).toContain("- unit (`sh unit.sh`): not run (it could not start in a copy of the files)\n    sh: <hidden>: command not found\n");
+    expect(text).not.toContain("hunter2secret");
+  } finally { setConcealer(was); }
 });
 
 test("a check known to take longer than the time left is not started, and one that runs past it is stopped", async () => {
   const g = repo({ "unit.sh": "exit 0\n", "slow.sh": "exec sleep 60\n" }, { unit: { run: "sh unit.sh" }, slow: { run: "sh slow.sh" } });
   await g.row("pass", { tree: "0".repeat(40), started: Date.now() - 600_000 });
   const got = (await g.prove(undefined, Date.now() + 1_500))!.checks;
-  expect(got.map((c) => [c.name, c.result, c.why])).toEqual([["unit", "not_run", expect.stringContaining("took 600 s")], ["slow", "not_run", expect.stringContaining("stopped after")]]);
+  expect(got.map((c) => [c.name, c.result, c.why])).toEqual([["unit", "not_run", expect.stringContaining("about 600 s")], ["slow", "not_run", expect.stringContaining("stopped after")]]);
+});
+
+test("a check is limited by the time left alone, whatever its last run took", async () => {
+  const g = repo({ "unit.sh": "exit 0\n" });
+  await g.row("fail", { tree: "0".repeat(40) }); // a fast failure on other files
+  const limits: number[] = [];
+  const timer = globalThis.setTimeout;
+  globalThis.setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => { limits.push(ms ?? 0); return timer(f, ms, ...a); }) as typeof setTimeout;
+  try { expect((await g.prove(undefined, Date.now() + 299_000))!.checks[0]!.result).toBe("pass"); } finally { globalThis.setTimeout = timer; }
+  expect(limits.some((ms) => ms > 250_000 && ms <= 299_000)).toBe(true);
+});
+
+test("a check that no longer fits after the ones before it is not started, and what it takes is not forgotten", async () => {
+  const g = repo({ "unit.sh": "sleep 2\n", "slow.sh": "exec sleep 60\n" }, { unit: { run: "sh unit.sh" }, slow: { run: "sh slow.sh" } });
+  const slow = { name: "slow", command: "sh slow.sh", tree: "0".repeat(40), by: "owner" };
+  await g.row("pass", { ...slow, started: Date.now() - 10_000 });
+  await g.row("fail", { ...slow, result: "stopped", started: Date.now() - 100, ended: Date.now() + 1 }); // a newer run, cut short
+  const got = (await g.prove(undefined, Date.now() + 11_500))!.checks;
+  expect(got.map((c) => [c.name, c.result, c.why])).toEqual([["unit", "pass", undefined], ["slow", "not_run", expect.stringContaining("about 10 s, more than the time left")]]);
+  expect(mine(g.s.id).map((r) => r.name)).toEqual(["unit"]);
+});
+
+test("a stopped install of the packages is not kept as one that failed", async () => {
+  await bindCache(store);
+  const g = repo({ "unit.sh": "exit 0\n", ".gitignore": "node_modules\n", "package.json": JSON.stringify({ name: "p", dependencies: { dep: "file:./dep" }, scripts: { postinstall: "sleep 60" } }) });
+  mkdirSync(join(g.top, "dep"));
+  g.write("dep/package.json", JSON.stringify({ name: "dep", version: "1.0.0" }));
+  expect(Bun.spawnSync(["bun", "install", "--ignore-scripts"], { cwd: g.top, stdout: "ignore", stderr: "ignore" }).exitCode).toBe(0);
+  rmSync(join(g.top, "node_modules"), { recursive: true });
+  const stop = new AbortController();
+  const p = g.prove(stop.signal);
+  await until(() => copies().some((n) => !n.endsWith(".tool") && existsSync(join(store.stateDir, ...NAMED_DIR, n, "node_modules"))));
+  stop.abort();
+  expect((await p)!.checks).toEqual([expect.objectContaining({ result: "not_run", why: expect.stringContaining("stopped") })]);
+  expect(store.db.query("SELECT key FROM package_cache WHERE state = 'failed'").all()).toEqual([]);
 });
 
 test("a failure is told as the base's when others saw it there, never by the goal's own runs", async () => {
@@ -252,6 +308,22 @@ test("a goal cleared or paused while its checks run gets no verifier, and the ch
     expect(copies()).toEqual([]);
     expect(goals.get(g.s.id)?.verifying ?? false).toBe(false);
   }
+});
+
+test("the goal's session archived or deleted stops its checks, and starts no verifier", async () => {
+  const raise = alertHook.raise;
+  alertHook.raise = () => {};
+  try { for (const deleted of [false, true]) {
+    const g = repo({ "unit.sh": "exec sleep 60\n" });
+    const { check } = await judged(g.s);
+    await until(() => copies().some((n) => n.endsWith(".tool")));
+    const s = store.updateSession(g.s.id, { archived: true });
+    if (deleted) store.deleteSession(g.s.id);
+    verifierSession(s, deleted);
+    await check;
+    expect(kids(g.s.id)).toEqual([]);
+    expect(copies()).toEqual([]);
+  } } finally { alertHook.raise = raise; }
 });
 
 test("a restart while the checks run gives the goal one verifier, with what ran before from the ledger", async () => {

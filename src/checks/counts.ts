@@ -50,6 +50,14 @@ export function countsOf(log: string): Counts | undefined {
   return undefined;
 }
 
+// Whether a run got as far as its tests (or its files, for a typechecker): something passed, or failed by name or
+// by number. bun counts each file it could not load as a failure and as an error, which is no test that ran.
+export function began(log: string): boolean {
+  const c = countsOf(log);
+  const unloaded = num(/^\s*(\d+) errors?$/m.exec(log.replace(ANSI, "").replace(/\r/g, ""))?.[1]) ?? 0;
+  return !!c?.pass || (c?.fail ?? 0) > unloaded || failedNames(log, 1).length > 0;
+}
+
 // The names of what failed, from the lines a test tool or a typechecker prints for each failure: bun's
 // "(fail) a > b", jest's "● a › b", pytest's "FAILED path::test", go's "--- FAIL: TestX", cargo's
 // "test x ... FAILED", Playwright's "✘ ... › test", and tsc's "file(line,col): error TSn" (as

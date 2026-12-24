@@ -17,6 +17,7 @@ import { rm } from "node:fs/promises";
 import { isAbsolute, join, posix } from "node:path";
 import { settings } from "../admin/settings.ts";
 import { localTime } from "../core/clock.ts";
+import { conceal } from "../core/conceal.ts";
 import { git } from "../core/git.ts";
 import { contains } from "../core/paths.ts";
 import { outputOf } from "../core/proc.ts";
@@ -31,7 +32,7 @@ import * as cache from "./package-cache.ts";
 import { setupLineOf } from "../landing/pairs.ts";
 import { timed } from "../admin/stall.ts";
 import { anyStands, askHost, BESIDE_DIR, besideOf, changed, commandOf, covers, dueAt, failureOf, finished, fresh, gapOf, hostLoadOf, indexOf, limitOf, PER_HOUR, reachOf, stillGreen, noticeText, parentWords, outcomeOf, perFile, PICK_MAX, placeOf, preloadOf, refsIn, scratchName, setupKey, started, sweepable, testFilesOf, testsFor, toTell, toWhom, turnEnded, WINDOW_MS, type AgentState, type Green, type Lane, type Reach, type Red, type Refs, type Setup } from "./beside.ts";
-import { countsOf } from "./counts.ts";
+import { began, countsOf } from "./counts.ts";
 import { baseFor, inFlight } from "./runs.ts";
 import { baseOf, holdCheckCache, inputsOf, keyOf, namedFor, objectsOf, ofSession, onTree, record, repoOf, treeOf, type Repo } from "./ledger.ts";
 import type { Check } from "./named.ts";
@@ -459,14 +460,17 @@ const resultOf = (r: Ran) => r.timedOut || r.signal ? "stopped" as const : r.cod
 // Checks run whole, once, on a tree of a session's files (a goal's verification, src/automation/proofs.ts): the
 // copy, the packages, the sandbox and the place in the pool are a run beside's, for a session that is no agent.
 // Each run is a row of the ledger on that tree; what comes back is why, by name, for each check that has no
-// result. `took`: how long its last run took. They end at `until`, waits included, or by `signal`.
+// result (`line`: the line of its output that says what the copy lacks). `took`: about how long it takes. They end
+// at `until`, waits included, or by `signal`.
+export type Unrun = { why: string; line?: string };
 export const NAMED_DIR = ["checks", "verify"] as const;
-export async function runNamed(s: Session, repo: Repo, look: { tree: string; head: string | null }, checks: readonly { check: Check; inputs: string | null; took?: number }[], until: number, signal: AbortSignal): Promise<Map<string, string>> {
-  const none = new Map<string, string>();
+export async function runNamed(s: Session, repo: Repo, look: { tree: string; head: string | null }, checks: readonly { check: Check; inputs: string | null; took?: number }[], until: number, signal: AbortSignal): Promise<Map<string, Unrun>> {
+  const none = new Map<string, Unrun>();
+  const late = (took?: number) => (took !== undefined && Date.now() + took > until ? `it takes about ${Math.round(took / 1000)} s, more than the time left` : undefined);
   const todo = checks.filter(({ check, took }) => {
     const cwd = join(repo.top, check.dir);
-    const why = !d?.unasked(s, check.run, cwd) ? "the session's mode does not run it without asking" : took !== undefined && Date.now() + took > until ? `its last run took ${Math.round(took / 1000)} s, more than the time left` : undefined;
-    if (why) none.set(check.name, why);
+    const why = !d?.unasked(s, check.run, cwd) ? "the session's mode does not run it without asking" : late(took);
+    if (why) none.set(check.name, { why });
     return !why;
   });
   if (!todo.length) return none;
@@ -481,23 +485,25 @@ export async function runNamed(s: Session, repo: Repo, look: { tree: string; hea
     if (!(await copyTree(repo, look.tree, look.head, scratch, named))) throw new Error("the copy of the files could not be made");
     const pk = await provide(s.id, repo, scratch, tool, named, held, stop);
     for (const { check, inputs, took } of todo) {
-      if (stop.aborted) { none.set(check.name, signal.aborted ? STOPPED : "no time was left for it"); continue; }
-      const lacks = pk.failed.get(check.dir);
-      if (lacks) { none.set(check.name, lacks); continue; }
+      if (stop.aborted) { none.set(check.name, { why: signal.aborted ? STOPPED : "no time was left for it" }); continue; }
+      // (The ones before it used some of the time.)
+      const why = pk.failed.get(check.dir) ?? late(took);
+      if (why) { none.set(check.name, { why }); continue; }
       const t0 = Date.now();
-      const r = await runCheck(s.id, s, check, check.run, scratch, tool, took === undefined ? until - t0 : Math.min(until - t0, limitFor([took])), repo, pk.shown, undefined, stop);
+      const r = await runCheck(s.id, s, check, check.run, scratch, tool, until - t0, repo, pk.shown, undefined, stop);
       if (r === "stale") continue; // (only an agent's lane is)
-      if ("why" in r) { none.set(check.name, r.why); continue; }
-      const missing = r.ran.code ? setupLineOf(r.ran.out, r.ran.code) : undefined;
+      if ("why" in r) { none.set(check.name, { why: r.why }); continue; }
+      // Only of a run that did not get to its tests: one that did failed, whatever its output mentions.
+      const missing = r.ran.code && !began(r.ran.out) ? setupLineOf(conceal(r.ran.out, s.id), r.ran.code) : undefined;
       const result = missing ? "stopped" : resultOf(r.ran);
       const counts = countsOf(r.ran.out);
       record({ name: check.name, command: check.run, dir: check.dir, repo: repo.scope, tree: look.tree, head: look.head, session_id: s.id, call_id: null, by: "beside", result, exit: result === "stopped" ? null : r.ran.code, pass: counts?.pass ?? null, fail: counts?.fail ?? null, started: t0, ended: Date.now(), log: r.log, from_run: null, inputs, top: repo.top, note: missing, cpu_ms: r.ran.cpu_ms });
-      if (missing) none.set(check.name, `it could not start in a copy of the files: ${missing}`);
-      else if (result === "stopped") none.set(check.name, signal.aborted ? STOPPED : `it was stopped after ${Math.round(r.ran.ms / 1000)} s`);
+      if (missing) none.set(check.name, { why: "it could not start in a copy of the files", line: missing });
+      else if (result === "stopped") none.set(check.name, { why: signal.aborted ? STOPPED : `it was stopped after ${Math.round(r.ran.ms / 1000)} s` });
     }
   } catch (e) {
     const rest = signal.aborted ? STOPPED : (e as Error).message;
-    for (const c of named) if (!none.has(c.name)) none.set(c.name, rest);
+    for (const c of named) if (!none.has(c.name)) none.set(c.name, { why: rest });
   } finally {
     for (const k of held) cache.release(k);
     for (const p of [scratch, tool]) await rm(p, { recursive: true, force: true }).catch(() => {}); // recover takes what is left

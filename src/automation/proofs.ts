@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { rmSync } from "node:fs";
 import { during } from "../admin/activity.ts";
 import { settings } from "../admin/settings.ts";
-import { NAMED_DIR, runNamed } from "../checks/beside-run.ts";
+import { NAMED_DIR, runNamed, type Unrun } from "../checks/beside-run.ts";
 import { failureOf } from "../checks/beside.ts";
-import { baseOf, holdCheckCache, inputsOf, keyOf, lastOf, namedFor, ofSession, onTree, onTrees, repoOf, treeOf } from "../checks/ledger.ts";
+import { baseOf, holdCheckCache, inputsOf, keyOf, namedFor, ofSession, onTree, onTrees, repoOf, tookOf, treeOf } from "../checks/ledger.ts";
 import { baseState, countWords, flakyOn, when, type Run } from "../checks/words.ts";
 import { conceal } from "../core/conceal.ts";
 import type { Session } from "../core/types.ts";
@@ -20,7 +20,7 @@ export type Proof = {
   run_id?: number; by?: string; at?: number; counts?: string;
   flaky?: true;               // it passed and failed on these same files
   base_red?: true;            // it fails on the base branch too
-  failure?: string[];         // the lines of its output that say what failed
+  failure?: string[];         // the lines of its output that say what failed, or what the copy lacks
 };
 // `tree`: the git tree of the files the results are about.
 export type Proofs = { tree: string | null; checks: Proof[] };
@@ -56,10 +56,7 @@ export async function proofs(s: Session, since: number, started: number, until: 
     const rank = (c: (typeof named)[number]) => (ran.has(c.name) ? 0 : c.beside ? 1 : 2);
     const checks = named.toSorted((a, b) => rank(a) - rank(b)).map((check) => {
       const key = keyOf(check.dir, check.run);
-      const last = lastOf(repo, key);
-      // (A run that was stopped would have taken longer than it did.)
-      const took = last && (last.ended - last.started) * (last.result === "stopped" ? 1.25 : 1);
-      return { check, key, inputs: inputsOf(repo.top, check.inputs) ?? null, took };
+      return { check, key, inputs: inputsOf(repo.top, check.inputs) ?? null, took: tookOf(repo, key) };
     });
     // A pass stands, whoever ran it. A failure is run once more here, so what only the worker's shell or an
     // earlier moment had does not decide; one this verification found is not (a restart asks again).
@@ -68,17 +65,18 @@ export async function proofs(s: Session, since: number, started: number, until: 
       return !!l && ((l.result === "pass" && !flakyOn(runs)) || (l.by === "beside" && l.session_id === s.id && l.ended >= started));
     };
     const todo = checks.filter((c) => !settled(onTree(c.key, tree, c.inputs)));
-    const why = todo.length ? await during("task", () => runNamed(s, repo, { tree, head }, todo, until, signal), "checks of a goal's verification") : new Map<string, string>();
+    const why = todo.length ? await during("task", () => runNamed(s, repo, { tree, head }, todo, until, signal), "checks of a goal's verification") : new Map<string, Unrun>();
     let base: Awaited<ReturnType<typeof baseOf>> | null = null;
     const out: Proof[] = [];
     for (const { check, key, inputs } of checks) {
       const runs = onTree(key, tree, inputs);
       const r = runs[0];
       const it = { name: check.name, command: check.run };
-      if (!r) { out.push({ ...it, result: "not_run", why: why.get(check.name) ?? "its result was not kept" }); continue; }
+      const un = why.get(check.name);
+      if (!r) { out.push({ ...it, result: "not_run", why: un?.why ?? "its result was not kept", ...(un?.line ? { failure: [un.line] } : {}) }); continue; }
       const by = r.by === "beside" ? "Keel" : r.by === "owner" ? "the owner" : r.by === "queue" ? "the landing queue" : r.session_id === s.id ? "the worker" : "another session";
       const p: Proof = { ...it, result: r.result === "pass" ? "pass" : "fail", run_id: r.id, by, at: r.ended, counts: countWords(r) || undefined };
-      if (!settled(runs) && why.has(check.name)) p.why = why.get(check.name);
+      if (!settled(runs) && un) p.why = un.why;
       if (flakyOn(runs)) p.flaky = true;
       if (p.result === "fail") {
         p.failure = await failureIn(r, s.id);
