@@ -134,7 +134,8 @@ function ghParse(words: string[]): GhSend | null {
 // --author. A file named with -F is read where it is, or from what the line wrote to it.
 function messagesOf(args: readonly string[], what: string): { texts: Msg[]; files: string[] } {
   const texts: Msg[] = [], files: string[] = [];
-  const takes = new Set(["m", "F", "c", "C", "u", "S"]);
+  // (A commit's -S and -u take only a value attached to them; a tag's -u takes the next word.)
+  const takes = new Set(["m", "F", "c", "C", "u"]), attached = what === "git tag" ? "" : "Su";
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--") break;
@@ -151,6 +152,7 @@ function messagesOf(args: readonly string[], what: string): { texts: Msg[]; file
     if (!a.startsWith("-") || a === "-") continue;
     for (let c = 1; c < a.length; c++) {
       const ch = a[c]!;
+      if (attached.includes(ch)) break;
       if (!takes.has(ch)) continue;
       const rest = a.slice(c + 1);
       const val = rest || args[i + 1];

@@ -48,7 +48,7 @@ test("a commit made on the same line is read: what it adds, what it says, in eve
   expect((await held("sh -c 'git add . && git commit -m x && git push'", dir, deps(), "s"))?.found[0]?.where).toBe("working tree:new.txt");
   rmNew(dir);
   expect(await held("git add -A && git commit -m x && git push", dir, deps(), "s")).toBeNull();
-  for (const c of ['git commit -am "ran on buildbox"', 'git commit -qm "ran on buildbox"', 'git commit -m"ran on buildbox"', 'git commit --message="ran on buildbox"']) {
+  for (const c of ['git commit -am "ran on buildbox"', 'git commit -qm "ran on buildbox"', 'git commit -m"ran on buildbox"', 'git commit --message="ran on buildbox"', 'git commit -S -m "ran on buildbox"', 'git commit -u -m "ran on buildbox"', 'git commit -Skey -m "ran on buildbox"', 'git tag -u key -m "ran on buildbox" v2']) {
     expect([c, (await held(`${c} && git push`, dir, deps(), "s"))?.found[0]?.kind]).toEqual([c, "host"]);
   }
   writeFileSync(join(dir, "msg.txt"), "ran on buildbox\n");
