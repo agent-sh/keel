@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { inlineMath } from "./mdmath.ts";
+import { Marked } from "marked";
+import { inlineMath, mathExtensions } from "./mdmath.ts";
 import { abbreviateHome, pathRef } from "./paths.ts";
 
 test("inline code that names a file, with its line", () => {
@@ -37,4 +38,16 @@ test("only the reported home and its descendants take a tilde", () => {
   expect(abbreviateHome("/Users/reader/project")).toBe("/Users/reader/project");
   expect(abbreviateHome("/work/project", "/")).toBe("~/work/project");
   expect(abbreviateHome("relative/project", "/")).toBe("relative/project");
+});
+
+test("display math is a block only where it is closed, and thousands of open marks cost little", () => {
+  const md = new Marked({ extensions: mathExtensions });
+  const html = (s: string) => md.parse(s) as string;
+  for (const s of ["a\n\\[\nx\n\\]\nb", "a\n$$x$$\nb", "\\[ open\n$$x$$  \n"]) expect(html(s)).toContain('data-tex="x" data-display');
+  expect(html("a\n\\[ x\nb")).not.toContain("data-display");
+  expect(html("a\n\\[ x \\] b")).not.toContain("data-display");
+  const at = performance.now();
+  for (const mark of ["\\[\n", "\\[\n\n"]) html(mark.repeat(4000));
+  html(`${"\\[\n".repeat(4000)}$$x$$`);
+  expect(performance.now() - at).toBeLessThan(5000);
 });
