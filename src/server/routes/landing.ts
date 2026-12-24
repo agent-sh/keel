@@ -138,8 +138,7 @@ export const landingRoutes: RouteModule = (deps: Deps) => {
   });
   together = tg;
   overlapPassed.tell = (repo) => tg.schedule(repo);
-  const boot = setTimeout(() => void q.recover().catch((e) => errors.capture("server", e, { at: "landing recover" })), 3_000);
-  boot.unref?.();
+  q.recoverIn(3_000);
 
   const line = (e: Entry) => `${e.id} · ${e.branch} · ${e.state}${e.step ? ` (${e.step})` : ""}${e.why ? `: ${e.why}` : ""}`;
   const LandingTool: Tool = {

@@ -197,6 +197,10 @@ export class LandingQueue {
   private sending = new Set<Promise<unknown>>();
   private track(p: Promise<unknown>) { const t = p.catch((x) => this.d.error(x, "landing rebase task")).finally(() => this.sending.delete(t)); this.sending.add(t); }
 
+  // Settled once what the daemon before this one left was read (recoverIn). No pass, no rebase task of an entry just
+  // queued and no agent's end is worked on before: recover reads every entry being built as cut, and drops every worktree.
+  private recovered: Promise<void> = Promise.resolve();
+
   // The owner's pins of the repositories' after steps (src/landing/land-pin.ts).
   readonly afterPins: AfterPins;
 
@@ -209,6 +213,13 @@ export class LandingQueue {
   }
 
   private get dir() { return join(this.store.stateDir, "landing"); }
+
+  // Recovers after `ms`, and holds this queue's own work until that ended.
+  recoverIn(ms: number) {
+    this.recovered = new Promise((done) => {
+      setTimeout(() => void this.recover().catch((e) => this.d.error(e, "landing recover")).finally(done), ms).unref?.();
+    });
+  }
 
   // After a start: what a cut pass left is read against the base (an entry
   // the base holds landed), worktrees it left are removed, old entries go,
@@ -225,7 +236,7 @@ export class LandingQueue {
       } else this.set(e.id, { state: "queued", step: null, built: null });
     }
     // A batch cut between its move and its after step, or while the step ran (its entries are landed then): the step
-    // is owed no more, and the outcome says so. No pass runs before this, so every such batch was cut.
+    // is owed no more, and the outcome says so. No pass runs before this (recoverIn), so every such batch was cut.
     for (const batch of landedIn.keys()) this.store.db.query("UPDATE landing_batches SET after_exit = -2 WHERE id = ? AND after IS NOT NULL AND after_exit IS NULL").run(batch);
     this.store.db.query("UPDATE landing_batches SET after_exit = -2 WHERE after IS NOT NULL AND after_exit IS NULL AND to_sha IS NOT NULL AND EXISTS (SELECT 1 FROM landing_queue q WHERE q.batch = landing_batches.id AND q.state = 'landed')").run();
     for (const r of this.store.db.query<{ repo: string }, []>("SELECT DISTINCT repo FROM landing_queue").all()) await this.dropScratch(r.repo).catch((e) => this.d.error(e, "landing recover"));
@@ -233,7 +244,7 @@ export class LandingQueue {
     // An agent's task the stop cut before it was sent is built again; one that was sent is read when the agent ends (or now, if it has).
     for (const e of this.store.db.query<Entry, []>("SELECT * FROM landing_queue WHERE state = 'resolving'").all()) {
       if (!e.agent) this.set(e.id, { state: "queued", step: null, tries: Math.max(0, e.tries - 1) });
-      else await this.agentEnded(e.agent).catch((x) => this.d.error(x, "landing recover"));
+      else await this.readEnd(e.agent).catch((x) => this.d.error(x, "landing recover"));
     }
     for (const r of this.store.db.query<{ repo: string }, []>("SELECT DISTINCT repo FROM landing_queue WHERE state = 'queued'").all()) this.schedule(r.repo, 0);
     for (const r of this.store.db.query<{ queued_by: string }, []>("SELECT DISTINCT queued_by FROM landing_queue WHERE owed = 1 AND queued_by IS NOT NULL").all()) this.d.owed(r.queued_by);
@@ -405,7 +416,7 @@ export class LandingQueue {
   run(repo: string): Promise<void> {
     const cur = this.running.get(repo);
     if (cur) { this.again.add(repo); return cur; }
-    const p = this.pass(repo).catch((e) => this.d.error(e, "landing pass")).finally(() => {
+    const p = this.recovered.then(() => this.pass(repo)).catch((e) => this.d.error(e, "landing pass")).finally(() => {
       this.running.delete(repo);
       this.changedFor(repo);
       if (this.again.delete(repo)) void this.run(repo);
@@ -635,6 +646,7 @@ export class LandingQueue {
   // An entry the forecast found conflicting when it was queued: its rebase is tried in a worktree of the
   // queue's own, and its agent gets the task; when it rebases clean after all, it waits for a pass.
   private async early(id: string) {
+    await this.recovered;
     const e = this.entry(id);
     if (!e || e.state !== "resolving" || e.agent) return;
     try {
@@ -729,6 +741,10 @@ export class LandingQueue {
   // An agent's turn ended: an entry whose rebase task it had goes back in the queue, gets another
   // task, or goes to the session that started the agent (src/landing/resolve.ts afterTask).
   async agentEnded(agentId: string) {
+    await this.recovered;
+    await this.readEnd(agentId);
+  }
+  private async readEnd(agentId: string) {
     const rows = this.store.db.query<Entry, [string]>("SELECT * FROM landing_queue WHERE state = 'resolving' AND agent = ?").all(agentId);
     for (const e of rows) {
       if (this.deciding.has(e.id)) continue;

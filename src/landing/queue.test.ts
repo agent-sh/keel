@@ -557,3 +557,21 @@ test("a pass writes no branch where the owner's git moves stacked branches with 
     expect(refs()).toBe(before);
   } finally { writeFileSync(conf, was); }
 });
+
+// A branch queued in the first seconds after a start: its pass waits until what the earlier daemon left was read, so
+// the recovery never takes it for a cut one.
+test("a branch queued before the start's recovery ran is built once, after it, and lands", async () => {
+  const t = setup({ files: { "check.sh": "echo run >> \"$KEEL_LAND_REPO/../runs.log\"; sleep 0.5\n" } });
+  t.branch("keel/a", 1, "line 1 ALPHA", t.session("a", t.coord));
+  const q = new LandingQueue(t.store, t.ov, t.deps);
+  let recovered = false;
+  const was = q.recover.bind(q);
+  q.recover = async () => { expect(existsSync(join(t.dir, "runs.log"))).toBe(false); await was(); recovered = true; };
+  q.recoverIn(400);
+  await q.add(t.repo, ["keel/a"], t.coord);
+  await q.idle(t.repo);
+  expect(recovered).toBe(true);
+  expect(t.rows()[0]).toMatchObject({ state: "landed" });
+  expect(t.told).toEqual([]);
+  expect(readFileSync(join(t.dir, "runs.log"), "utf8")).toBe("run\n");
+});
