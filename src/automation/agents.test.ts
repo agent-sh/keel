@@ -1773,6 +1773,12 @@ test("the tick's query names only the agents that are due", async () => {
   store.db.query("UPDATE agents SET def = ? WHERE id = ?").run(JSON.stringify({ name: "x", timeoutMins: 10 }), a.id);
   expect(due()).not.toContain(a.id);
   expect(due(Date.now() + 11 * 60_000)).toContain(a.id);
+  // Counted from its current task, and not while it waits for its first slot.
+  store.db.query("UPDATE agents SET created = created - 1800000 WHERE id = ?").run(a.id);
+  expect(due()).not.toContain(a.id);
+  store.db.query("UPDATE agents SET status = 'waiting', background = 0, task = '{}', task_at = NULL WHERE id = ?").run(a.id);
+  expect(due()).not.toContain(a.id);
+  store.db.query("UPDATE agents SET status = 'running', task = NULL, task_at = ? WHERE id = ?").run(Date.now(), a.id);
   store.db.query("UPDATE agents SET def = NULL WHERE id = ?").run(a.id);
   expect(due(Date.now() + 11 * 60_000)).not.toContain(a.id);
   // A park on a command, background, past the long-park time.
@@ -1784,6 +1790,21 @@ test("the tick's query names only the agents that are due", async () => {
   // Its session is gone.
   store.db.query("DELETE FROM sessions WHERE id = ?").run(a.session_id);
   expect(due()).toContain(a.id);
+});
+
+test("a definition's time limit counts from the agent's current task, not from when it was made", async () => {
+  const a = await spawn();
+  store.db.query("UPDATE agents SET def = ?, created = created - 1800000 WHERE id = ?").run(JSON.stringify({ name: "x", timeoutMins: 10 }), a.id);
+  end(a, "end_turn");
+  await settled();
+  await agents.send(a.id, "one more thing");
+  agents.tick();
+  await settled();
+  expect([agents.get(a.id)!.status, agents.get(a.id)!.stopped_by ?? null]).toEqual(["running", null]);
+  store.db.query("UPDATE agents SET task_at = task_at - 660000 WHERE id = ?").run(a.id);
+  agents.tick();
+  await settled();
+  expect([agents.get(a.id)!.status, agents.get(a.id)!.stopped_by]).toEqual(["stopped", "time_limit"]);
 });
 
 test("a wait's JSON is read before a note the harness put after it", async () => {

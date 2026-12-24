@@ -3196,12 +3196,13 @@ function sendAllOwed(rows: Owed[], boot = false) {
   }
 }
 
-// Time limits from definitions, agents whose sessions are gone, and parks on a command that last.
+// Time limits from definitions (of the current task, as a budget; none runs while it waits for its first slot), agents whose sessions are gone, and parks on a command that last.
 // One query names the agents with something to do (most passes find none); only those are read whole.
 export function dueAgents(db: Database, now: number, longMs = longPark.ms): Row[] {
   return db.query<Row, [number, number, number]>(`SELECT a.* FROM agents a WHERE a.status IN ('running', 'waiting') AND (
     NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = a.session_id)
-    OR (COALESCE(json_extract(a.def, '$.timeoutMins'), 0) <> 0 AND ? - a.created > json_extract(a.def, '$.timeoutMins') * 60000)
+    OR (COALESCE(json_extract(a.def, '$.timeoutMins'), 0) <> 0 AND ? - COALESCE(a.task_at, a.created) > json_extract(a.def, '$.timeoutMins') * 60000
+        AND NOT (a.status = 'waiting' AND a.task IS NOT NULL))
     OR (a.status = 'waiting' AND a.background = 1 AND ? - COALESCE(a.parked, a.created) >= ?))`).all(now, now, longMs);
 }
 export function tick() {
@@ -3211,7 +3212,7 @@ export function tick() {
     const a = toRec(row);
     if (!D().store.session(a.session_id)) { update(a.id, { status: "stopped", ended: Date.now(), result: "Its session was deleted." }); leftovers.forget(D().store, a.id); continue; }
     const def = defOf(a.id);
-    if (def?.timeoutMins && Date.now() - a.created > def.timeoutMins * 60_000) { stop(a.id, "time_limit"); continue; }
+    if (def?.timeoutMins && now - (a.task_at ?? a.created) > def.timeoutMins * 60_000 && !queuedForSlot(a)) { stop(a.id, "time_limit"); continue; }
     kept.push(a);
   }
   wakeLongParks(kept, now);
