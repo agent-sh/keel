@@ -1,9 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { ownEnv } from "../../test/env.ts";
 import { classify } from "../mcp/class.ts";
+import { keyringRead, keyringWrite } from "../providers/creds.ts";
 import { Installer, type Plan } from "./installer.ts";
 import { pluginsHome, registryPath, writeRegistry } from "./registry.ts";
+import { valuesOf } from "./settings.ts";
+
+// No display: nobody answers a keyring's unlock prompt.
+ownEnv({ DISPLAY: undefined, WAYLAND_DISPLAY: undefined, KEEL_SYSTEM_KEYRING: undefined, KEEL_KEYRING_SERVICE: "keel-plugins-test" });
 
 const git = (cwd: string, ...args: string[]) => {
   const p = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "init.defaultBranch=main", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
@@ -163,3 +169,35 @@ test("an update reads the place a plugin was installed from, whatever folder it 
   await w.inst.install((await at("./bare", w.dir)).token, null);
   expect(((await w.inst.update("repo", other)) as Plan).update?.same).toBe(true);
 });
+
+test("a locked keyring holds no change of a plugin, and its servers start once it answers", async () => {
+  if (process.platform !== "linux") return;
+  const servers: any[][] = [];
+  const w = world({
+    ".claude-plugin/plugin.json": JSON.stringify({ name: "kit", version: "1.0.0", userConfig: { token: { type: "string", title: "Token", description: "d", sensitive: true, required: true } } }),
+    ".mcp.json": JSON.stringify({ mcpServers: { api: { command: "node", env: { T: "${user_config.token}" } } } }),
+  }, (_id, s) => { servers.push(s); });
+  const p = await w.prepare();
+  const u = { ...(await w.inst.install(p.token, p.consent)), secrets: ["token"] };
+  writeRegistry({ plugins: [u, { ...u, id: "plain", options: undefined, secrets: undefined }] });
+  const { get } = keyringRead, write = { ...keyringWrite };
+  let unlock: (v: string) => void = () => {};
+  keyringRead.get = () => new Promise((r) => { unlock = r; });
+  keyringWrite.set = keyringWrite.delete = () => new Promise<any>(() => {});
+  try {
+    const t = Date.now();
+    await w.inst.setEnabled("kit", true);
+    await w.inst.setEnabled("plain", false);
+    expect(valuesOf(u).missing).toEqual([{ key: "token", title: "Token", why: "the keyring did not give its value" }]);
+    expect(servers.at(-2)).toEqual([]);
+    // Neither does a value it does not take.
+    await expect(w.inst.setValues("kit", { token: "new" })).rejects.toMatchObject({ status: 409 });
+    expect(Date.now() - t).toBeLessThan(5000);
+    unlock(" a-late-value ");
+    await Bun.sleep(20);
+    expect(servers.at(-1)![0].config.env.T).toBe(" a-late-value ");
+    // Nor a removal, whose entry it does not take out.
+    await w.inst.remove("kit");
+    expect(Date.now() - t).toBeLessThan(8000);
+  } finally { keyringRead.get = get; Object.assign(keyringWrite, write); }
+}, 12_000);

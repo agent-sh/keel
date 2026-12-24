@@ -46,6 +46,11 @@ export const keyringRead = {
     return Bun.secrets.get({ service, name });
   },
 };
+// The keyring's changes, replaceable the same way.
+export const keyringWrite = {
+  set: (service: string, name: string, value: string): Promise<void> => Bun.secrets.set({ service, name, value }),
+  delete: (service: string, name: string): Promise<boolean> => Bun.secrets.delete({ service, name }),
+};
 
 // Entries whose last read did not answer in time: the keyring is locked.
 const locked = new Set<string>();
@@ -56,33 +61,46 @@ function readOnce(name: string): Promise<string | null> {
   if (!p) {
     p = Promise.resolve()
       .then(() => keyringRead.get(keyringService(), name))
-      .then((v) => v?.trim() || null, () => null) // no keyring on this machine: the next source answers
+      .then((v) => v || null, () => null) // no keyring on this machine: the next source answers
       .finally(() => reading.delete(name));
     reading.set(name, p);
   }
   return p;
 }
 
-async function ownKeyring(name: string): Promise<string | null> {
-  const read = readOnce(name);
-  if (!headless()) return read;
+// What a keyring call answers, or LATE when nobody is there to unlock it and it has not answered in time.
+const LATE = Symbol("late");
+async function inTime<T>(call: Promise<T>): Promise<T | typeof LATE> {
+  if (!headless()) return call;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<"late">((r) => { timer = setTimeout(() => r("late"), KEYRING_WAIT_MS); });
-  const got = await Promise.race([read, late]);
-  clearTimeout(timer);
-  if (got !== "late") { locked.delete(name); return got; }
+  const late = new Promise<typeof LATE>((r) => { timer = setTimeout(() => r(LATE), KEYRING_WAIT_MS); });
+  try { return await Promise.race([call, late]); } finally { clearTimeout(timer); }
+}
+
+// An entry of Keel's own service, as it was saved. Null: there is none, or the
+// keyring is locked. The unlock may come later: `later` is then given the value.
+export async function readEntry(name: string, later: (value: string) => void): Promise<string | null> {
+  const read = readOnce(name);
+  const got = await inTime(read);
+  if (got !== LATE) { locked.delete(name); return got; }
   locked.add(name);
-  // The unlock may come later: a read that ends with a value then fills the cache.
-  void read.then((v) => {
-    if (v && locked.delete(name)) { cache.set(name, { value: v, at: Date.now(), source: "keyring" }); missing.delete(name); }
-  });
+  void read.then((v) => { if (v && locked.delete(name)) later(v); });
   return null;
+}
+
+async function ownKeyring(name: string): Promise<string | null> {
+  const got = await readEntry(name, (v) => {
+    if (!v.trim()) return;
+    cache.set(name, { value: v.trim(), at: Date.now(), source: "keyring" });
+    missing.delete(name);
+  });
+  return got?.trim() || null;
 }
 
 // Saves a key to the system keyring; the value is never written anywhere else.
 export async function saveKey(name: string, value: string) {
   if (systemKeyringOff()) throw new Error("System keyring access is disabled.");
-  await Bun.secrets.set({ service: keyringService(), name, value });
+  if (await inTime(keyringWrite.set(keyringService(), name, value)) === LATE) throw new Error("the keyring is locked");
   cache.delete(name);
   missing.delete(name);
 }
@@ -90,7 +108,7 @@ export async function saveKey(name: string, value: string) {
 export async function deleteKey(name: string): Promise<boolean> {
   cache.delete(name);
   if (systemKeyringOff()) return false;
-  try { return await Bun.secrets.delete({ service: keyringService(), name }); } catch { return false; }
+  try { return await inTime(keyringWrite.delete(keyringService(), name)) === true; } catch { return false; }
 }
 
 // The cred-get helper, when this machine has one (another store behind one command).

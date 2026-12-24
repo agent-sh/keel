@@ -117,7 +117,7 @@ export class Installer {
   // off or a required setting has no value, else each with the values filled in.
   private async start(u: Unit) {
     if (!u.enabled) return this.host.setServers(u.id, []);
-    if (u.secrets?.length) await loadSecrets(u);
+    if (u.secrets?.length) await loadSecrets(u, () => { const n = unitOf(u.id); if (n) void this.start(n); });
     // The record may have changed while the keyring answered: the newest one decides.
     const now = unitOf(u.id);
     if (!now || !now.enabled) return this.host.setServers(u.id, []);
