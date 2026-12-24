@@ -68,3 +68,17 @@ test("a response over the limit fails the request it answers at once, and a line
   expect(await c.request("c", {})).toBe("ok");
   c.close();
 });
+
+test("a line that is no message, or one its reader throws on, costs only itself: the lines after it are read", async () => {
+  const code = `const out = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+process.stdin.on("data", () => { out(null); out(7); out([]); out({ method: "bad", params: {} }); out({ method: "good", params: {} }); out({ id: 1, result: "ok" }); });`;
+  const logs: string[] = [], seen: string[] = [];
+  const c = new AcpConnection([process.execPath, "-e", code], { cwd: "/" }, (m) => logs.push(m));
+  c.onNotification = (m) => { if (m === "bad") throw new Error("no such field"); seen.push(m); };
+  const answer = c.request("a", {});
+  expect(await Promise.race([answer, Bun.sleep(3000).then(() => "no answer")])).toBe("ok");
+  expect(seen).toEqual(["good"]);
+  expect(logs.filter((l) => l.startsWith("not a message from the agent"))).toHaveLength(3);
+  expect(logs.some((l) => l.includes("no such field"))).toBe(true);
+  c.close();
+});

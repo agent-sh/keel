@@ -116,6 +116,12 @@ export class AcpConnection {
     if (!l.trim()) return;
     let msg: Json;
     try { msg = JSON.parse(l); } catch { return this.log(`not JSON from the agent: ${l.slice(0, 200)}`); }
+    if (!msg || typeof msg !== "object" || Array.isArray(msg)) return this.log(`not a message from the agent: ${l.slice(0, 200)}`);
+    // (What throws here would end the reading of the agent: one bad message costs only itself.)
+    try { this.take(msg); } catch (e) { this.log(`a message from the agent could not be taken (${(e as Error).message}): ${l.slice(0, 200)}`); }
+  }
+
+  private take(msg: Json) {
     if (msg.method === undefined && msg.id !== undefined) {
       const p = this.pending.get(msg.id);
       this.pending.delete(msg.id);
