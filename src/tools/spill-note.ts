@@ -19,8 +19,8 @@ export function lineCount(text: string): number {
 }
 
 // The file a result says its whole output is in has a new name each run (a job's log, a spilled result).
-// $1 is what stands before the name. The path is bounded: a hostile line must not make the search slow.
-export const SAVED_NAME = /((?:full output \(\d+ (?:lines|bytes)\) saved to|Full output saved to:|the whole output is in) [^\r\n]{0,4096}?\/)(?:jobs\/\w+\.log|\d+-[\w.-]{1,40}-[a-f0-9]{8}\.txt)/g;
+// $1 is what stands before the name, $2 the name inside the session's spill folder. The path is bounded: a hostile line must not make the search slow.
+export const SAVED_NAME = /((?:full output \(\d+ (?:lines|bytes)\) saved to|Full output saved to:|the whole output is in) [^\r\n]{0,4096}?\/)(jobs\/\w+\.log|\d+-[\w.-]{1,40}-[a-f0-9]{8}\.txt)/g;
 
 // The root-level text files created by saveSpill. Other session files have their own routes.
 export function spillDownloadName(name: string): string | undefined {

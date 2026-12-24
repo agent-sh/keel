@@ -38,13 +38,14 @@ test("the same call with the same answer is noted, then refused", async ({ page,
 });
 
 // A GPT shell result starts with an id and a time of its own each run, and a cut one names a log of its own:
-// neither makes the answer another one.
-test("a failing command with the same output is noted, then refused, on a GPT shell and with its log named", async ({ request }) => {
+// neither makes the answer another one, and a success is compared by what its log holds.
+test("a command with the same output is noted, then refused, on a GPT shell and with its log named", async ({ request }) => {
   const ids = ((await (await request.get("/api/models")).json()).models as any[]).map((m) => m.id);
   test.skip(!ids.includes("scripted:gpt-stand-in"), "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");
   for (const [model, call] of [
     ["scripted:gpt-stand-in", { name: "exec_command", input: { cmd: "echo no such target; exit 2", login: false } }],
     ["scripted:stand-in", { name: "Bash", input: { command: "seq 1 9000; exit 2", description: "Build" } }],
+    ["scripted:stand-in", { name: "Bash", input: { command: "seq 1 9000", description: "List" } }],
   ] as const) {
     const { session } = await (await request.post("/api/sessions", { data: { model } })).json();
     await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto" } });

@@ -18,7 +18,7 @@ export const repeatRoutes: RouteModule = ({ providers }) => {
       return why ? { deny: why } : undefined;
     },
     afterTool(s, call, result) {
-      const repeated = observe(s.id, call.tool.name, call.input, result, waitTools(s.model));
+      const repeated = observe(s.id, call.tool.name, call.input, result, waitTools(s.model), call.ctx.spillDir);
       // The wait tool by the name this session's tool set has it, if it has one.
       const polled = observeWait(s.id, call.tool.name, call.input, ["WaitFor", "wait_for"].find((n) => call.ctx.offers?.(n)));
       // (A repeat's note already names the wait tool.)

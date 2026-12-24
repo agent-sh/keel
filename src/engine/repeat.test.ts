@@ -15,30 +15,52 @@ const root = mkdtempSync(join(process.env.TMPDIR ?? ".", "repeat-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 const input = { command: "the same" };
 // The results of one call in a row: the note's place (1 for the first), and whether the call after them is refused.
-function seen(contents: ToolResultBlock["content"][], is_error?: boolean) {
+function seen(contents: ToolResultBlock["content"][], is_error?: boolean, spillDir = "") {
   reset("s");
-  const notes = contents.map((content) => observe("s", "shell", input, { type: "tool_result", tool_use_id: "t", content, is_error }, ""));
+  const notes = contents.map((content) => observe("s", "shell", input, { type: "tool_result", tool_use_id: "t", content, is_error }, "", spillDir));
   return { note: notes.findIndex(Boolean) + 1, refused: !!refuse("s", "shell", input) };
 }
 const SAME = { note: 3, refused: true }, DIFFERENT = { note: 0, refused: false };
 
-test("each family's shell giving the same output again gives the same result, long or short, failed or not", async () => {
-  writeFileSync(join(root, "long.txt"), "a line of output\n".repeat(20_000));
-  const shells = [
-    [claudeTools, "Bash", "command"], [geminiTools, "run_shell_command", "command"],
-    [grokTools, "run_terminal_command", "command"], [gptTools, "exec_command", "cmd"],
-  ] as const;
-  await Promise.all(shells.flatMap(([tools, name, field]) => ["echo same; exit 1", "cat long.txt; exit 1", "cat long.txt"].map(async (command, i) => {
+const shells = [
+  [claudeTools, "Bash", "command"], [geminiTools, "run_shell_command", "command"],
+  [grokTools, "run_terminal_command", "command"], [gptTools, "exec_command", "cmd"],
+] as const;
+// Five runs of each command in each family's shell, their results cut as the engine cuts them.
+async function runsOf(commands: string[], expected: typeof SAME) {
+  await Promise.all(shells.flatMap(([tools, name, field]) => commands.map(async (command) => {
     const tool = tools.find((t) => t.name === name)!;
     const sized = { cap: 10_000, head: 0.25 };
-    const ctx: any = { sessionId: `repeat-${name}-${i}`, cwd: root, spillDir: join(root, "spill", name), signal: new AbortController().signal, seen: new Map(), inline: sized };
+    const ctx: any = { sessionId: `repeat-${name}-${Bun.hash(command)}`, cwd: root, spillDir: join(root, "spill", `${name}-${Bun.hash(command)}`), signal: new AbortController().signal, seen: new Map(), inline: sized };
     const results: ToolResultBlock["content"][] = [];
+    let failed: boolean | undefined;
     for (let n = 0; n < 5; n++) {
       const r = await tool.run({ [field]: command }, ctx);
+      failed = r.is_error;
       results.push(await capResult(r.content, tool.resultCap ?? OUTPUT_CAP, ctx.spillDir, name, r.is_error || tool.resultCap !== undefined ? undefined : sized));
     }
-    return [name, command, results] as const;
-  }))).then((runs) => { for (const [name, command, results] of runs) expect(seen(results), `${name}: ${command}`).toEqual(SAME); });
+    return [name, command, results, failed, ctx.spillDir] as const;
+  }))).then((runs) => { for (const [name, command, results, failed, dir] of runs) expect(seen(results, failed, dir), `${name}: ${command}`).toEqual(expected); });
+}
+
+test("each family's shell giving the same output again gives the same result, long or short, failed or not", async () => {
+  writeFileSync(join(root, "long.txt"), "a line of output\n".repeat(20_000));
+  await runsOf(["echo same; exit 1", "cat long.txt; exit 1", "cat long.txt"], SAME);
+});
+
+test("a change in the part of a long output that was cut is a changed result, though what is shown is the same", async () => {
+  writeFileSync(join(root, "lines.txt"), "a line of output\n".repeat(10_000));
+  // $RANDOM is another each run; the output's length, its two ends and its line count stay.
+  const changing = "cat lines.txt; printf 'job %05d\\n' $RANDOM; cat lines.txt";
+  await runsOf([changing, `${changing}; exit 1`], DIFFERENT);
+});
+
+test("a saved output that cannot be compared: a failure counts by what it shows, a success never as the same", () => {
+  const cut = [1, 2, 3, 4, 5].map((n) => `head\n\n[... 9 chars cut; full output (9 lines) saved to ${root}/gone/jobs/b${n}.log ...]\n\ntail`);
+  for (const dir of ["", join(root, "gone")]) {
+    expect(seen(cut, true, dir)).toEqual(SAME);
+    expect(seen(cut, false, dir)).toEqual(DIFFERENT);
+  }
 });
 
 test("the wait for a slot is no change, wherever a family's result has it", () => {
@@ -58,6 +80,7 @@ test("what the program printed still counts: a changed body, exit code or the ha
   expect(seen(five((n) => gpt(n, 1, `${n} fail`)))).toEqual(DIFFERENT);
   expect(seen(five((n) => gpt(n, n, "same")))).toEqual(DIFFERENT);
   expect(seen(five((n) => `log\nChunk ID: ${n}\nWall time: ${n}\n`))).toEqual(DIFFERENT);
+  expect(seen(five((n) => `[Waited ${"x".repeat(n)} for a heavy-command slot (0 ahead)]\nsame`))).toEqual(DIFFERENT);
   expect(seen(five((n) => `Report saved to /s/part-${n}.txt`))).toEqual(DIFFERENT);
   expect(seen(five((n) => `Full output saved to: /work/out/part-${n}.log`))).toEqual(DIFFERENT);
 });
