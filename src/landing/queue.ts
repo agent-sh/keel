@@ -548,6 +548,7 @@ export class LandingQueue {
         await sg(["checkout", "-q", "--detach", "--force", tip]);
         await sg(["clean", "-q", "-fd"]);
         const built = await this.apply(sg, rules.method, tip, bt, ident, e.branch);
+        if ("failed" in built) { leave(e, `git could not ${rules.method} it onto ${baseName}${ahead.length ? ` with ${ahead.join(", ")} ahead of it` : ""} (${built.failed}): settle it on the branch and queue it again`); continue; }
         if ("conflict" in built) {
           const to = await this.conflicted(e, { sg, scratch, ident, base, baseName, from, bt, ahead, method: rules.method, checks: checks.map((c) => c.check.name), batch });
           if (to !== "leave") continue;
@@ -648,7 +649,8 @@ export class LandingQueue {
         return "later";
       }
     }
-    const stop = await this.stopOf(p.sg, p.scratch, p.from, p.bt, p.ident);
+    // (A rebase git refuses with no conflict gives an agent nothing to settle: the entry leaves, told, and the pass goes on.)
+    const stop = await this.stopOf(p.sg, p.scratch, p.from, p.bt, p.ident).catch(() => undefined);
     if (!stop) return "leave"; // (it rebases clean onto the base alone, and conflicts with what is ahead: it was deferred once already)
     this.track(this.task(e, to, stop, { base: p.base, baseName: p.baseName, from: p.from, tip: p.bt, method: p.method, checks: p.checks }));
     return "agent";
@@ -843,8 +845,8 @@ export class LandingQueue {
 
   // Builds `branchTip` on `tip`: a fast-forward when it holds `tip`, else its
   // commits rebased onto it (or a merge commit). Its commits that `tip` holds
-  // as patches are left out by the rebase.
-  private async apply(sg: (args: string[], env?: Record<string, string>) => Promise<{ code: number; out: string; err: string }>, method: "rebase" | "merge", tip: string, branchTip: string, ident: Record<string, string>, branch: string): Promise<{ at: string } | { conflict: string[] }> {
+  // as patches are left out by the rebase. `failed`: git's words when it refused with no conflict.
+  private async apply(sg: (args: string[], env?: Record<string, string>) => Promise<{ code: number; out: string; err: string }>, method: "rebase" | "merge", tip: string, branchTip: string, ident: Record<string, string>, branch: string): Promise<{ at: string } | { conflict: string[] } | { failed: string }> {
     const ff = (await sg(["merge-base", "--is-ancestor", tip, branchTip])).code === 0;
     const head = async () => (await sg(["rev-parse", "HEAD"])).out.trim();
     if (ff) { await sg(["checkout", "-q", "--detach", "--force", branchTip]); return { at: await head() }; }
@@ -854,7 +856,7 @@ export class LandingQueue {
     if (r.code === 0) return { at: await head() };
     const files = (await sg(["diff", "--name-only", "--diff-filter=U"])).out.split("\n").filter(Boolean);
     await sg(method === "merge" ? ["merge", "--abort"] : ["rebase", "--abort"]);
-    if (!files.length && !/conflict/i.test(r.out + r.err)) throw new Error(`git ${method}: ${tailOf(r.err || r.out, 3, 300)}`);
+    if (!files.length && !/conflict/i.test(r.out + r.err)) return { failed: tailOf(r.err || r.out, 3, 300) };
     return { conflict: files };
   }
 
@@ -1066,6 +1068,7 @@ function clsOf(why: string): string {
   if (m) return `${m[1]} ${m[2] === "failed on it" ? "failed" : "wrote files"}`;
   if (/^\S+ was not moved/.test(why)) return "base not moved";
   if (/^\S+ moved while/.test(why)) return "base kept moving";
+  if (why.startsWith("git could not")) return "git refused";
   if (why.startsWith("the queue's setup")) return "setup failed";
   if (why.startsWith("the repository's landing rules")) return "rules";
   return "other";

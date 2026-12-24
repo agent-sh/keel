@@ -649,3 +649,35 @@ test("a branch that waits for the one ahead waits again when the base moved unde
   expect(a.sent[0]!.text).toContain("your branch keel/b conflicts with main");
   expect(t.told).toEqual([]);
 });
+
+test("a branch git refuses without a conflict leaves with git's words, and the rest land", async () => {
+  const t = setup({ land: { method: "merge" } });
+  t.branch("keel/a", 1, "line 1 ALPHA", t.session("a", t.coord));
+  const o = t.session("o", t.coord);
+  g(t.repo, "checkout", "-q", "--orphan", "keel/o");
+  writeFileSync(join(t.repo, "marker.txt"), "another history\n");
+  g(t.repo, "commit", "-qam", "keel/o");
+  g(t.repo, "checkout", "-q", "main");
+  t.ov.committed(t.repo, "keel/o", o);
+  t.branch("keel/c", 6, "line 6 GAMMA", t.session("c", t.coord));
+  await t.land(["keel/a", "keel/o", "keel/c"]);
+  expect(t.rows().map((r) => r.state)).toEqual(["landed", "left", "landed"]);
+  expect(t.rows()[1]!.why).toContain("git could not merge it onto main with keel/a ahead of it (fatal: refusing to merge unrelated histories)");
+  expect(t.told).toHaveLength(1);
+  expect(t.told[0]!.message).toContain("keel/o left the landing queue of main");
+});
+
+test("a conflict whose rebase git refuses leaves as a conflict, and the rest land", async () => {
+  const t = setup({ land: { method: "merge" } });
+  withAgents(t);
+  t.branch("keel/d", 5, "line 5 DELTA", t.session("d", t.coord));
+  writeFileSync(join(t.repo, "notes.md"), readFileSync(join(t.repo, "notes.md"), "utf8").replace("line 5\n", "line 5 MAIN\n"));
+  g(t.repo, "commit", "-qam", "main changes line 5");
+  t.branch("keel/e", 11, "line 11 EPSILON", t.session("e", t.coord));
+  // (The forecast tries the rebase too when the branch is queued: that failure is only recorded, and the branch waits for a pass.)
+  t.deps.error = () => {};
+  (t.q as any).stopOf = async () => { throw new Error("git rebase: refused"); };
+  await t.land(["keel/d", "keel/e"]);
+  expect(t.rows().map((r) => r.state)).toEqual(["left", "landed"]);
+  expect(t.rows()[0]!.why).toContain("it conflicts with main");
+});
