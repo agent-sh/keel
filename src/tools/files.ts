@@ -867,6 +867,59 @@ export function credentialFor(ctx: Pick<ToolContext, "credential" | "judged">): 
 // A search's note of the files it left out because they hold credentials.
 export const leftOut = (names: string[]) => names.length ? `\n[Left out ${names.length} file${names.length === 1 ? "" : "s"} that hold${names.length === 1 ? "s" : ""} credentials: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}. A search of a folder does not read them; name one as the path to ask the owner.]` : "";
 
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+// A folder search's lines (each with a NUL after its path) with the files in path order, a file's own lines and
+// separators kept together. ripgrep searches on several threads and prints a file when it is done with it, so its
+// own order differs from run to run, and the pages of a search are cut from separate runs.
+function inPathOrder(out: string, mode: "content" | "count", kept: (path: string) => boolean, rel: (path: string) => string): string[] {
+  const files = new Map<string, string[]>();
+  let last: string | undefined, gap = false, gaps = false;
+  for (const l of out.trimEnd().split("\n")) {
+    const cut = l.indexOf("\0");
+    if (cut < 0) { if (l === "--") gap = gaps = true; continue; }
+    const path = l.slice(0, cut), rest = l.slice(cut + 1);
+    let own = files.get(path);
+    if (!own) files.set(path, (own = []));
+    if (gap && last === path) own.push("--");
+    gap = false; last = path;
+    // (As rg prints it without the NUL: a match's line number is followed by `:`, a context line's by `-`.)
+    const sep = mode === "content" && /^\d+-/.test(rest) ? "-" : ":";
+    own.push(`${rel(path)}${sep}${rest}`);
+  }
+  const lines: string[] = [];
+  for (const path of [...files.keys()].sort(byText)) {
+    if (!kept(path)) continue;
+    if (gaps && lines.length) lines.push("--");
+    for (const l of files.get(path)!) lines.push(l);
+  }
+  return lines;
+}
+
+// A bad glob in an ignore file: ripgrep skips that glob and searches on. (ripgrep 13 prints no `rg: ` before a message.)
+const IGNORE_FILE = /: line \d+: error parsing glob /;
+// Whether what was printed beside exit 1 is ripgrep's own. A sandbox that could not start it ends with 1 too,
+// which is ripgrep's "no match".
+const fromRg = (err: string) => err.split("\n").some((l) => l.startsWith("rg: ") || IGNORE_FILE.test(l));
+
+// What ripgrep said went wrong: the paths inside the searched folder it could not read, and whether it said
+// anything else (a bad pattern, the target itself, a message not known here).
+function troubleIn(err: string, target: string): { unread: string[]; other: boolean } {
+  const unread = new Set<string>();
+  let other = false;
+  const root = target.endsWith("/") ? target : target + "/";
+  for (const l of err.split("\n")) {
+    if (!l.trim() || IGNORE_FILE.test(l)) continue;
+    const path = /^(?:rg: )?(\/.*): [^:]+ \(os error \d+\)$/.exec(l)?.[1];
+    if (path?.startsWith(root)) unread.add(path);
+    else other = true;
+  }
+  return { unread: [...unread].sort(byText), other };
+}
+const unreadNote = (names: string[], other: boolean) =>
+  (names.length ? `\n[${names.length} path${names.length === 1 ? "" : "s"} could not be read, so matches there are missing: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}]` : "") +
+  (other ? "\n[ripgrep reported an error part-way, so matches may be missing.]" : "");
+
 export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: string; error?: boolean }> {
   const args = ["rg", "--color=never", "--max-columns=500", "--max-columns-preview", "--hidden", "--glob=!.git"];
   const mode = o.mode ?? "files_with_matches";
@@ -897,33 +950,23 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   args.push("--", o.pattern, target);
   const proc = Bun.spawn(ctx.wrapSpawn ? ctx.wrapSpawn(args) : args, { cwd: ctx.cwd, stdout: "pipe", stderr: "pipe", signal: ctx.signal });
   const { out, err, code } = await outputOf(proc);
-  if (code === 1 && !err.trim()) return { text: mode === "count" ? "No matches. Total: 0" : "No matches found." };
-  if (code !== 0 && code !== 1) return { text: `ripgrep refused the search: ${err.trim() || `exit ${code}`}`, error: true };
+  // Exit 2 is any error, one unreadable file among thousands included: what was searched still counts.
+  const { unread, other } = code === 2 ? troubleIn(err, target) : { unread: [], other: false };
+  const ran = code === 0 || (code === 1 && (!err.trim() || fromRg(err))) || (code === 2 && !!(out || (err.trim() && !other)));
+  if (!ran) return { text: `ripgrep refused the search: ${err.trim() || `exit ${code}`}`, error: true };
   const rel = (l: string) => (l.startsWith(ctx.cwd + "/") ? l.slice(ctx.cwd.length + 1) : l);
   const skipped = new Set<string>();
   const kept = (path: string) => { if (!credential(path)) return true; skipped.add(rel(path)); return false; };
   let lines: string[];
   if (!folder) lines = out.trimEnd().split("\n").filter(Boolean).map(rel);
-  else if (mode === "files_with_matches") lines = out.split("\0").map((l) => l.replace(/^\n/, "")).filter((l) => l && kept(l)).map(rel);
-  else {
-    lines = [];
-    for (const l of out.trimEnd().split("\n")) {
-      const cut = l.indexOf("\0");
-      if (cut < 0) { if (l === "--" && lines.length && lines.at(-1) !== "--") lines.push(l); continue; }
-      const path = l.slice(0, cut), rest = l.slice(cut + 1);
-      if (!kept(path)) continue;
-      // (As rg prints it without the NUL: a match's line number is followed by `:`, a context line's by `-`.)
-      const sep = mode === "content" && /^\d+-/.test(rest) ? "-" : ":";
-      lines.push(`${rel(path)}${sep}${rest}`);
-    }
-    while (lines.at(-1) === "--") lines.pop();
-  }
-  const note = leftOut([...skipped]);
-  if (!lines.length && skipped.size) return { text: (mode === "count" ? "No matches. Total: 0" : "No matches found.") + note };
+  else if (mode === "files_with_matches") lines = out.split("\0").map((l) => l.replace(/^\n/, "")).filter((l) => l && kept(l)).sort(byText).map(rel);
+  else lines = inPathOrder(out, mode, kept, rel);
+  const note = unreadNote(unread.filter(kept).map(rel), other) + leftOut([...skipped]);
+  if (!lines.length) return { text: (mode === "count" ? "No matches. Total: 0" : "No matches found.") + note };
   let total = "";
   if (mode === "count") total = `\nTotal: ${lines.reduce((n, l) => n + Number(l.slice(l.lastIndexOf(":") + 1) || 0), 0)} matches in ${lines.length} files`;
   const offset = o.offset ?? 0;
-  if (offset && offset >= lines.length) return { text: "No entries at this offset." };
+  if (offset && offset >= lines.length) return { text: "No entries at this offset." + note };
   const limit = o.headLimit ?? 250;
   const more = lines.length - offset - limit;
   lines = lines.slice(offset, offset + limit);
