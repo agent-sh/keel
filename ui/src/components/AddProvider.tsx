@@ -9,6 +9,7 @@ import { Check, CircleAlert, KeyRound, Loader2, Plus, Radar, Search, Server, Tra
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { actions, api, failed } from "../lib/store.ts";
 import { cn } from "../lib/utils.ts";
+import { confirmAction } from "./Confirm.tsx";
 import { Segmented } from "./Settings.tsx";
 import { Select } from "./Select.tsx";
 
@@ -323,6 +324,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
 
   const remove = async () => {
     if (!edit) return;
+    if (!(await confirmAction({ title: `Remove ${form?.label || edit}?`, body: `The settings of ${edit} are removed, and with them the key Keel saved for it in the system keyring, if there is one. A removed key cannot be read back.`, action: "Remove", danger: true }))) return;
     setBusy("remove");
     try {
       await api(`/api/providers/endpoints/${encodeURIComponent(edit)}?forget_key=1`, { method: "DELETE" });

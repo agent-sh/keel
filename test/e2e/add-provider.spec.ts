@@ -219,6 +219,7 @@ test("add an OpenAI-compatible endpoint, test it, probe it, price it, use it", a
     await page.goto("/settings/providers");
     await page.locator(`[data-testid="provider-row"][data-provider="${id}"]`).getByTestId("provider-edit").click();
     await page.getByTestId("add-provider").getByTestId("provider-remove").click();
+    await page.getByTestId("confirm").getByRole("button", { name: "Remove", exact: true }).click();
     await expect(page.locator(`[data-testid="provider-row"][data-provider="${id}"]`)).toHaveCount(0);
     expect((await request.get(`/api/providers/endpoints/${id}`)).status()).toBe(404);
 
@@ -450,6 +451,34 @@ test("a new provider does not replace the one that has its id", async ({ page, r
     await dlg.getByTestId("provider-id").fill(`${id}-2`);
     await expect(dlg.getByTestId("provider-id-taken")).toHaveCount(0);
     await expect(dlg.getByTestId("provider-save")).toBeEnabled();
+  } finally {
+    await request.delete(url);
+  }
+});
+
+test("removing a provider asks first", async ({ page, request }) => {
+  const id = "lab-remove-e2e";
+  const url = `/api/providers/endpoints/${id}`;
+  try {
+    expect((await request.put(url, { data: { config: { label: "Lab remove", base_url: "http://127.0.0.1:9/v1", auth: "none" } } })).ok()).toBe(true);
+    await page.goto("/settings/providers");
+    const row = page.locator(`[data-testid="provider-row"][data-provider="${id}"]`);
+    await row.getByTestId("provider-edit").click();
+    const dlg = page.getByTestId("add-provider"), ask = page.getByTestId("confirm");
+    await dlg.getByTestId("provider-remove").click();
+    await expect(ask).toContainText("Remove Lab remove?");
+    await expect(ask).toContainText("keyring");
+    await shoot(page, "add-provider-14-remove-asks");
+    await ask.getByRole("button", { name: "Cancel" }).click();
+    await expect(ask).toHaveCount(0);
+    // The dialog it was asked from is still there, and so is the provider.
+    await expect(dlg.getByTestId("provider-remove")).toBeEnabled();
+    expect((await request.get(url)).ok()).toBe(true);
+    await dlg.getByTestId("provider-remove").click();
+    await ask.getByRole("button", { name: "Remove", exact: true }).click();
+    await expect(dlg).toHaveCount(0);
+    await expect(row).toHaveCount(0);
+    expect((await request.get(url)).status()).toBe(404);
   } finally {
     await request.delete(url);
   }
