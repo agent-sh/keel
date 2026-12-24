@@ -1246,7 +1246,14 @@ export class McpManager {
           : McpClient.connect(tt, timeout, era, abort.signal, within, outside);
         let client: McpClient;
         try {
-          client = await open(t, e.era);
+          client = await open(t, e.era).catch(async (err) => {
+            // An address found to speak the older transport that has no event stream now may have moved to Streamable
+            // HTTP: asked that way too. It is taken as moved only once that opens, so an outage forgets nothing.
+            if (t.kind !== "http" || !e.sse || e.config.transport === "sse" || abort.signal.aborted || !/^no event stream at .*: HTTP [24]\d\d\b/.test(err.message)) throw err;
+            const now = await open({ ...t, sse: undefined }, undefined).catch((e2) => { throw e2 instanceof AuthRequired ? e2 : err; });
+            e.sse = undefined;
+            return now;
+          });
         } catch (err) {
           // A server that refuses the request with a 4xx may speak only the
           // older HTTP with SSE transport, at the same address: asked that
@@ -2764,7 +2771,7 @@ export class McpManager {
     e.client = undefined;
     this.clearRetry(e); // asked for by the owner: the count of tries starts again
     e.era = undefined;
-    e.noSse = undefined; // asked for by the owner: the older transport is tried again
+    e.sse = e.noSse = undefined; // asked for by the owner: which transport it speaks is found again
     if (e.state === "missing" && e.bundled?.remote) this.found(e);
     if (e.state === "disabled" || e.state === "missing") return;
     e.state = "connecting";

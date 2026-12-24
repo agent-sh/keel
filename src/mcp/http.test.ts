@@ -403,6 +403,49 @@ test("a server whose event stream ended is connected again in the background", a
   }
 });
 
+test("a server found to speak the older transport is found again once it moved to Streamable HTTP, and an outage is no move", async () => {
+  // Reconnected by the owner, then by itself.
+  for (const again of ["reconnect", "ensure"] as const) {
+    const m = new McpManager({ capture() {} } as any, mkdtempSync(join(tmpdir(), "keel-mcp-")), "/");
+    const old = startSseMcp();
+    let s: { stop(): unknown } = old;
+    const row = () => m.list().find((x) => x.name === "s")!;
+    const gone = async () => {
+      s.stop();
+      await until(() => row().state === "error", "the ended stream noticed");
+    };
+    // The same address: what `fetch` answers there from now on.
+    const serve = (fetch: (req: Request) => Response | Promise<Response>) => { const b = Bun.serve({ port: old.port!, hostname: "127.0.0.1", fetch }); s = { stop: () => b.stop(true) }; };
+    try {
+      (m as any).addEntry("s", { url: old.url, timeout_secs: 2 });
+      await m.ensure("s");
+      expect(row().sse).toBe(true);
+      await gone();
+      if (again === "ensure") {
+        serve(() => new Response("not deployed", { status: 404 }));
+        await expect(m.ensure("s")).rejects.toThrow("no event stream");
+        s.stop();
+        s = startSseMcp({ port: old.port! });
+        await m.ensure("s");
+        expect(row().sse).toBe(true);
+        await gone();
+      }
+      serve(async (req) => {
+        if (req.method !== "POST") return new Response(null, { status: 405 });
+        const q = (await req.json()) as any;
+        if (q.id === undefined) return new Response(null, { status: 202 });
+        const result = q.method === "initialize" ? { protocolVersion: "2025-11-25", capabilities: { tools: {} } } : q.method === "tools/list" ? { tools: [] } : undefined;
+        return Response.json({ jsonrpc: "2.0", id: q.id, ...(result ? { result } : { error: { code: -32601, message: "Method not found" } }) });
+      });
+      await m[again]("s");
+      expect([row().state, row().sse]).toEqual(["ready", undefined]);
+    } finally {
+      m.dispose();
+      s.stop();
+    }
+  }
+});
+
 test("a refusal is not retried, and the waits double to the cap", () => {
   expect([1, 2, 3, 4, 5, 6, 7, 8].map((n) => retryDelay(n))).toEqual([5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000]);
   expect(networkFailure(Object.assign(new Error("Unable to connect."), { code: "ConnectionRefused" }))).toBe(true);
