@@ -428,7 +428,7 @@ test("an HTTP server's answer with no end is read to a bound, its request fails 
 // 2025-11-25 transports, Resumability and Redelivery: a server may close a request's stream once it gave an event ID.
 test("a request whose stream ends after an event ID is resumed from it, and fails when the server refuses that", async () => {
   const gets: (string | null)[] = [];
-  let answer: "result" | "refuse" = "result", call: any, posts = 0;
+  let answer: "result" | "refuse" = "result", call: any, posts = 0, retry = 50;
   const sse = (body: string) => new Response(body, { headers: { "content-type": "text/event-stream" } });
   const s = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
     if (req.method === "GET") {
@@ -442,7 +442,7 @@ test("a request whose stream ends after an event ID is resumed from it, and fail
     if (m.id === undefined) return new Response(null, { status: 202 });
     call = m;
     posts++;
-    return m.params.name === "plain" ? sse(": nothing\n\n") : sse("id: 1\nretry: 50\ndata: \n\n");
+    return m.params.name === "plain" ? sse(": nothing\n\n") : sse(`id: 1\nretry: ${retry}\ndata: \n\n`);
   } });
   const c = await McpClient.connect({ kind: "http", url: `http://127.0.0.1:${s.port}/mcp`, headers: {} }, 5000, "legacy");
   try {
@@ -459,6 +459,10 @@ test("a request whose stream ends after an event ID is resumed from it, and fail
     answer = "result";
     await expect(c.callTool("slow", {}, undefined, 200)).rejects.toThrow("timed out");
     await Bun.sleep(1200);
+    expect(gets.length).toBe(3);
+    // A wait longer than a timer holds is a long wait, not none.
+    retry = 10 ** 12;
+    await expect(c.callTool("slow", {}, undefined, 200)).rejects.toThrow("timed out");
     expect(gets.length).toBe(3);
     expect(c.inflight).toBe(0);
   } finally {

@@ -164,7 +164,7 @@ function moved(res: Response, url: string): Error | undefined {
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>((res) => {
   const end = () => { clearTimeout(t); signal.removeEventListener("abort", end); res(); };
-  const t = setTimeout(end, ms);
+  const t = setTimeout(end, Math.min(ms, 2 ** 31 - 1)); // a longer one would fire at once
   signal.addEventListener("abort", end, { once: true });
 });
 
