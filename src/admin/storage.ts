@@ -375,30 +375,42 @@ export class Storage {
       });
   }
 
+  // Why a listed session is not what was listed any more, read from the store now; undefined: it still is.
+  private changed(want: { id: string; updated_ms: number; family_updated_ms?: number }, cut: number, kids: ReturnType<Storage["descendants"]>): string | undefined {
+    const s = this.store.session(want.id);
+    if (!s) return "already gone";
+    if (!s.archived || s.parent_id || s.updated > cut) return "no longer archived that long";
+    if (s.updated !== want.updated_ms) return "changed since it was listed";
+    const live = kids.find((k) => k.phase === "working" || this.engine.isRunning(k.id));
+    if (live || this.engine.isRunning(want.id)) return live ? `its subagent ${live.title || live.id} is working` : "a turn is running";
+    const moved = kids.find((k) => k.updated > (want.family_updated_ms ?? want.updated_ms));
+    return moved && `its subagent ${moved.title || moved.id} changed since it was listed`;
+  }
+
   // Deletes the listed sessions that are still that old and unchanged since
   // listed, each with its subagents. A family where any session is working, or
   // changed since the list, is skipped whole before anything is interrupted.
+  // Each is looked at when its turn comes, and again once its commands are
+  // stopped: both take time, and the owner can take a session up meanwhile.
   async cleanup(days: number, list: { id: string; updated_ms: number; family_updated_ms?: number }[]) {
-    const now = new Map(this.candidates(days).map((c) => [c.id, c]));
+    const cut = Date.now() - days * DAY;
     const deleted: string[] = [];
     const skipped: { id: string; why: string }[] = [];
     for (const want of list) {
-      const c = now.get(want.id);
-      if (!c) { skipped.push({ id: want.id, why: this.store.session(want.id) ? "no longer archived that long" : "already gone" }); continue; }
-      if (c.updated_ms !== want.updated_ms) { skipped.push({ id: want.id, why: "changed since it was listed" }); continue; }
       const kids = this.descendants(want.id);
-      const live = kids.find((k) => k.phase === "working" || this.engine.isRunning(k.id));
-      if (live || this.engine.isRunning(want.id)) { skipped.push({ id: want.id, why: live ? `its subagent ${live.title || live.id} is working` : "a turn is running" }); continue; }
-      const listed = want.family_updated_ms ?? want.updated_ms;
-      const moved = kids.find((k) => k.updated > listed);
-      if (moved) { skipped.push({ id: want.id, why: `its subagent ${moved.title || moved.id} changed since it was listed` }); continue; }
-      // Its commands are stopped first; one that would not stop keeps the family.
-      const left = await stopJobs([...kids, want].flatMap((k) => jobsOf(k.id).filter(jobLive)), "was stopped: its session was deleted");
-      if (left.length) { skipped.push({ id: want.id, why: `a command would not stop: ${leftText(left)}` }); continue; }
-      // Deepest first, so no child outlives its parent.
-      for (const sub of kids.reverse()) await this.removeSession(sub.id);
-      await this.removeSession(want.id);
-      deleted.push(want.id);
+      const family = [...kids.map((k) => k.id).reverse(), want.id]; // deepest first, so no child outlives its parent
+      const why = this.changed(want, cut, kids)
+        // (Closing: the end of a command stopped here starts no turn in it.)
+        ?? await this.engine.whileClosing(family, async () => {
+          // Its commands are stopped first; one that would not stop keeps the family.
+          const left = await stopJobs(family.flatMap((id) => jobsOf(id).filter(jobLive)), "was stopped: its session was deleted");
+          if (left.length) return `a command would not stop: ${leftText(left)}`;
+          const since = this.changed(want, cut, this.descendants(want.id));
+          if (since) return since;
+          for (const id of family) await this.removeSession(id);
+        });
+      if (why) skipped.push({ id: want.id, why });
+      else deleted.push(want.id);
     }
     this.last = undefined;
     return { deleted, skipped };

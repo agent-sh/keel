@@ -687,6 +687,33 @@ test("cleanup skips a family whose subagent started working after the list", asy
   }
 });
 
+test("cleanup leaves a session the owner took up while the ones before it were deleted, or while its commands were stopped", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-cleanup-"));
+  try {
+    const store = new Store(join(root, "s"));
+    store.migrate("ALTER TABLE sessions ADD COLUMN parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE");
+    const old = Date.now() - 40 * 86_400_000;
+    const ids = ["first", "second", "third"].map((title, i) => {
+      const s = store.createSession({ model: "p:m", workspace: root, title });
+      store.db.run("UPDATE sessions SET archived = 1, updated = ? WHERE id = ?", [old + i, s.id]);
+      return s.id;
+    });
+    const [first, second, third] = ids as [string, string, string];
+    const takeUp = (id: string) => { if (!store.session(id)?.archived) return; store.updateSession(id, { archived: false }); store.append(id, "user", { text: "again" }); };
+    // The second is taken up while the first closes; the third while its own commands are being stopped.
+    const closing = async (of: string[], work: () => Promise<unknown>) => { if (of[0] === first) takeUp(second); if (of[0] === third) queueMicrotask(() => takeUp(third)); return work(); };
+    const storage = new Storage(store, { isRunning: () => false, interrupt: async () => {}, whileClosing: closing } as any, new Bus(), {} as any);
+    const r = await storage.cleanup(30, storage.candidates(30));
+    expect(r.deleted).toEqual([first]);
+    expect(r.skipped).toEqual([{ id: second, why: "no longer archived that long" }, { id: third, why: "no longer archived that long" }]);
+    expect([second, third].map((id) => store.events(id).map((e) => e.data.text))).toEqual([["again"], ["again"]]);
+    expect(store.session(first)).toBeUndefined();
+    store.db.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // A disk fault for the restore tests: while `fault` is set, putting a file at
 // a path it names (a copy or a rename) fails the way a bad disk does.
 let fault: ((to: string, from: string) => boolean) | null = null;
