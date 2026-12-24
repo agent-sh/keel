@@ -779,6 +779,8 @@ async function moveRig(setup?: (home: string, dir: string) => string | void) {
     dir, root, home, git, sh, look,
     // "after": the call is done there and its answer never arrives; "before": it never leaves.
     cut: undefined as ((path: string, script: string) => "before" | "after" | undefined) | undefined,
+    // What a script there printed, as it arrives here.
+    answer: undefined as ((out: string) => string) | undefined,
     reached: Promise.withResolvers<void>(),
     // The engine: a turn that runs is stopped by the move, and that stop holds the queue.
     running: false, held: false, released: [] as string[], scripts: [] as string[],
@@ -836,7 +838,8 @@ async function moveRig(setup?: (home: string, dir: string) => string | void) {
       let res: Response;
       if (u.pathname.endsWith("/exec")) {
         const p = Bun.spawnSync(["bash", "-c", b.script], { cwd: b.cwd, stdout: "pipe", stderr: "pipe" });
-        res = Response.json({ code: p.exitCode, out: p.stdout.toString() + p.stderr.toString() });
+        const out = p.stdout.toString() + p.stderr.toString();
+        res = Response.json({ code: p.exitCode, out: rig.answer?.(out) ?? out });
       } else if (u.pathname.endsWith("/put")) {
         mkdirSync(join(u.searchParams.get("path")!, ".."), { recursive: true });
         writeFileSync(u.searchParams.get("path")!, init.body);
@@ -1299,6 +1302,34 @@ test("a session whose folder was removed over there comes back", async () => {
     expect(back).toMatchObject({ state: "done", replaced: true });
     expect(rig.session().workspace).toBe(top);
     expect(rig.look(top)).toEqual(there);
+  } finally {
+    rig.close();
+  }
+});
+
+// What the other machine says of its state goes into scripts here: only a git state is taken.
+test("a move back refuses an answer that is not a git state, and never leaves the repository", async () => {
+  const { existsSync } = await import("node:fs");
+  for (const bad of ["snap", "tree", "itree", "head", "ita", "prefix"]) {
+    const rig = await moveRig();
+    try {
+      await rig.moved("m1");
+      const at = rig.session().workspace, mark = join(rig.dir, "marker");
+      rig.answer = (out) => out.replace(new RegExp(`^${bad}=.*$`, "m"), bad === "prefix" ? "prefix=../../../../../../etc" : `${bad}=x; touch ${mark} #`);
+      expect(await rig.moved("local")).toMatchObject({ state: "failed", error: expect.stringContaining("not a git state") });
+      expect(existsSync(mark)).toBe(false);
+      expect(rig.session()).toMatchObject({ machine: "m1", workspace: at });
+    } finally {
+      rig.close();
+    }
+  }
+  // A folder that is a link here is not the folder git named there.
+  const rig = await moveRig((h) => void rig0(h, "ln -s /etc out; git add out; git commit -qm more"));
+  try {
+    await rig.moved("m1");
+    rig.answer = (out) => out.replace(/^prefix=.*$/m, "prefix=out/");
+    expect(await rig.moved("local")).toMatchObject({ state: "done" });
+    expect(rig.session().workspace).toBe(rig.home);
   } finally {
     rig.close();
   }

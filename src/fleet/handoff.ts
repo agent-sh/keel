@@ -338,6 +338,10 @@ roots=$(git rev-list --max-parents=0 HEAD -- | tr '\\n' ' '); echo "roots=$roots
     const v = (k: string) => out.match(new RegExp(`^${k}=(.*)$`, "m"))?.[1]?.trim() ?? "";
     // Said in the owner's words, with nothing changed: not a failed script.
     if (v("refuse")) throw new Error(v("refuse"));
+    // The machine the session is on answered this, and scripts here are built
+    // from it: only what git prints for an object and for a folder in it is taken.
+    if (["head", "tree", "itree", "snap"].some((k) => !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(v(k))) || !/^[A-Za-z0-9+/=]*$/.test(v("ita")) || v("prefix").startsWith("/") || v("prefix").split("/").includes(".."))
+      throw new Error(`snapshot: ${machine?.name ?? this.fleet.name} gave an answer that is not a git state`);
     return { top: v("top"), head: v("head"), tree: v("tree"), itree: v("itree"), snap: v("snap"), roots: v("roots").split(" ").filter(Boolean), prefix: v("prefix").replace(/\/$/, ""), ita: v("ita"), busy: v("busy"), lost: v("lost").split(" ").filter(Boolean) };
   }
 
@@ -644,10 +648,11 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
             return home;
           })) ?? "";
         }
-        // A session that worked in a folder inside the repository goes on in the same folder of it.
+        // A session that worked in a folder inside the repository goes on in the same folder of it
+        // (git names it with links resolved, so one that is a link here is not that folder).
         if (snap.prefix && !workspace) {
           const folder = join(target, snap.prefix);
-          if ((await this.sh(dest, target, `test -d ${q(folder)}`)).code === 0) target = folder;
+          if ((await this.sh(dest, target, `cd ${q(folder)} && [ "$(git rev-parse --show-prefix)" = ${q(`${snap.prefix}/`)} ]`)).code === 0) target = folder;
         }
       }
       // The switch: the machine, the folder, the note and the finished receipt
