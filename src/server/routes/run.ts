@@ -185,7 +185,7 @@ export const runRoutes: RouteModule = (deps) => {
         const info = (await providers.models()).find((m) => m.id === target);
         if (b.effort && info && !info.efforts.includes(b.effort)) throw fail(`${info.name} does not take effort ${b.effort} (it takes ${info.efforts.join(", ") || "none"})`);
         if (s) {
-          if (target !== s.model && info) s = await commitSwitch(store, bus, providers, s, info, { settings: carrySettings(s.settings, info) }, { by: "cli" });
+          if (target !== s.model && info) s = await commitSwitch(store, bus, providers, s, info, {}, (now) => carrySettings(now, info), { by: "cli" });
           else if (target !== s.model) s = store.updateSession(s.id, { model: target });
         } else {
           const workspace = resolve(b.cwd || deps.workspace);
@@ -206,7 +206,7 @@ export const runRoutes: RouteModule = (deps) => {
             bus.emit({ t: "session", session: s });
           }
         }
-        if (b.effort) s = store.updateSession(s.id, { settings: { ...s.settings, effort: b.effort } });
+        if (b.effort) s = store.mergeSettings(s.id, { effort: b.effort })!;
         if (b.permission_mode) gate?.setPerm(s.id, { mode: b.permission_mode });
         bus.emit({ t: "session", session: store.session(s.id)! });
         // Its tools run on a peer machine: the fleet moves the session there first.
