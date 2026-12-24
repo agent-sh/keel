@@ -419,7 +419,7 @@ function RemoteAccessCard() {
   return (
     <Group
       title="Remote access" pad testid="remote-access"
-      hint="A request through a tunnel or proxy, from another address or from another account on this machine needs this daemon's access token. Open this link once on the other device; it keeps the token as a cookie. Anyone with the link can use Keel as you."
+      hint="A request through a tunnel or proxy, from another address or from another account on this machine needs this daemon's access token (on a Mac, other accounts are not told apart and need none). Open this link once on the other device; it keeps the token as a cookie. Anyone with the link can use Keel as you."
     >
           <div className="flex items-center gap-2">
             <code className="min-w-0 flex-1 k-truncate rounded bg-code px-2 py-1 font-mono text-caption text-fg" data-testid="remote-access-link">{full.replace(/token=[^&]+/, "token=\u2026")}</code>

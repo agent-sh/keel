@@ -96,6 +96,8 @@ export function renderApiDoc(): string {
     "  writes it to `daemon.lock` in its state folder.",
     "- A call on loopback from the daemon's own user needs no credential. Any other call sends",
     "  `Authorization: Bearer TOKEN`, with the token from `api-token` in the state folder.",
+    "  Off Linux (macOS) the daemon cannot read which account made a loopback connection: every",
+    "  account on that machine counts as its own user there.",
     "- Bodies and answers are JSON. A refusal is a 4xx with `{ error }`; a failure is a 500 with",
     "  `{ error, error_id }`. A daemon that is stopping answers 503 with `{ draining: true }`.",
     "- A browser page on another origin is refused. Send no `Origin` header.",
