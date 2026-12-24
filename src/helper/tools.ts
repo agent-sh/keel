@@ -221,14 +221,17 @@ const mailSend: Tool = {
 const calendar: Tool = {
   name: "calendar__events",
   description: "The owner's calendar events from a day (default today) for some days (default 1).",
-  input_schema: { type: "object", properties: { from: { type: "string", description: "ISO date or time; default now" }, days: { type: "number" } }, additionalProperties: false },
+  input_schema: { type: "object", properties: { from: { type: "string", description: "ISO date (that whole day, local) or time; default now" }, days: { type: "number" } }, additionalProperties: false },
   readOnly: true,
   run: (input) => guard(async () => {
     const src = needMail();
     if (!src.can.calendar) throw new Error("The sign-in has no calendar permission.");
-    const from = input.from ? new Date(String(input.from)) : new Date();
+    const asked = String(input.from ?? "").trim();
+    // A date alone is the owner's day: `new Date` would read it as midnight UTC.
+    const from = asked ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(asked) ? `${asked}T00:00:00` : asked) : new Date();
     if (isNaN(from.getTime())) throw new Error("from is an ISO date or time");
-    const to = new Date(from.getTime() + Math.min(31, Math.max(1, Number(input.days) || 1)) * 86400_000);
+    const to = new Date(from);
+    to.setDate(to.getDate() + Math.min(31, Math.max(1, Math.ceil(Number(input.days) || 1)))); // a day of a clock change is not 24 hours
     const list = await src.events(from.toISOString(), to.toISOString(), 50);
     return list.length ? list.map((e) => `${e.start} to ${e.end}\t${e.summary}${e.location ? `\t${e.location}` : ""}${e.attendees ? `\t${e.attendees} people` : ""}`).join("\n") : "No events.";
   }),

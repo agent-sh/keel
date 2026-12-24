@@ -2,18 +2,19 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tempTree } from "../../test/env.ts";
+import { ownEnv, tempTree } from "../../test/env.ts";
 import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
 import { allHooks } from "../engine/hooks.ts";
 import { Helper } from "./helper.ts";
 import { GoogleSource, type MailMsg, type MailSource } from "./mail.ts";
-import { helperTool } from "./tools.ts";
+import { helperTool, useHelper } from "./tools.ts";
 
+ownEnv({ TZ: "America/New_York" });
 const hooksAtStart = allHooks().length;
 const helpers: Helper[] = [];
 afterEach(() => { for (const h of helpers.splice(0)) h.stop(); });
-afterAll(() => { allHooks().length = hooksAtStart; });
+afterAll(() => { useHelper(undefined); allHooks().length = hooksAtStart; });
 
 const msg = (id: string): MailMsg => ({ id, thread_id: id, from: "Dana <dana@example.com>", subject: `Mail ${id}`, date: "", snippet: "", labels: ["INBOX"] });
 async function rig(over: Partial<MailSource> = {}) {
@@ -48,6 +49,19 @@ test("mail whose triage a restart cut is triaged and told by the next daemon, on
 test("the card of a mail shows the whole body that is sent", () => {
   const body = `${"word ".repeat(1000)}THE END`;
   expect(helperTool("mail__send")!.confirm!.shown({ to: "dana@example.com", subject: "s", body })).toEndWith(body);
+});
+
+test("a date alone is that day where the owner is, a day of a clock change included; a time is itself", async () => {
+  const asked: string[] = [];
+  const { first } = await rig({ events: async (from, to) => { asked.push(`${from} ${to}`); return []; } });
+  useHelper(first);
+  for (const input of [{ from: "2026-12-24" }, { from: "2026-11-01" }, { from: "2026-12-24", days: 2 }, { from: "2026-12-24T10:00:00Z" }]) await helperTool("calendar__events")!.run(input, {} as any);
+  expect(asked).toEqual([
+    "2026-12-24T05:00:00.000Z 2026-12-25T05:00:00.000Z",
+    "2026-11-01T04:00:00.000Z 2026-11-02T05:00:00.000Z",
+    "2026-12-24T05:00:00.000Z 2026-12-26T05:00:00.000Z",
+    "2026-12-24T10:00:00.000Z 2026-12-25T10:00:00.000Z",
+  ]);
 });
 
 test("a mail is sent as the account the sign-in file holds now", async () => {
