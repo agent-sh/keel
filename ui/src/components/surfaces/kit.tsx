@@ -142,14 +142,16 @@ export function Seg<T extends string>({ value, options, onChange, label, manual 
 }
 
 // The file itself. Ctrl S saves; amber while it holds changes not saved.
-export function FileEditor({ name, text, onSave, readOnly, note, testid = "file-editor" }: {
-  name: string; text: string; onSave?: (t: string) => Promise<string | void>; readOnly?: boolean | string; note?: ReactNode; testid?: string;
-}) {
+// `file` is the path a save writes: another path is another editor, so what was typed for one file never shows
+// under the next. A read-only view has none.
+type Editor = { file?: string | null; name: string; text: string; onSave?: (t: string) => Promise<string | void>; readOnly?: boolean | string; note?: ReactNode; testid?: string };
+export const FileEditor = (p: Editor) => <OneFile key={p.file} {...p} />;
+function OneFile({ name, text, onSave, readOnly, note, testid = "file-editor" }: Editor) {
   const [draft, setDraft] = useState(text);
   const [state, setState] = useState<"" | "saving" | "saved">("");
   const [err, setErr] = useState("");
   const base = useRef(text);
-  // A new text from outside (another entry, a reload) replaces the draft; the text a save sent back does not.
+  // A new text from outside (a reload, another read-only view) replaces the draft; the text a save sent back does not.
   useEffect(() => {
     if (text === base.current) return;
     base.current = text;

@@ -98,6 +98,7 @@ export function SkillReader({ name, cwd, onChanged, listing }: { name: string; c
         )}
       </ReaderHead>
       <FileEditor
+        file={s.file}
         name={s.kind === "command" ? `${s.name}.md` : "SKILL.md"}
         text={d.text}
         note="New sessions read a change. A running session keeps the list it started with, so its cached prompt stays the same."

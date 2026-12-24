@@ -82,6 +82,7 @@ export default function Agents() {
               />
               {file && (
                 <FileEditor
+                  file={cur.file}
                   name={cur.file ? cur.file.slice(cur.file.lastIndexOf("/") + 1) : `${cur.name} (built in)`}
                   text={file.text}
                   readOnly={cur.file ? undefined : "built in: a file of the same name in yours replaces it"}

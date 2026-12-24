@@ -106,6 +106,7 @@ export default function Hooks() {
               {mine && <Runs file={mine.path} runs={runs} />}
             </ReaderHead>
             <FileEditor
+              file={owner.path}
               name="hooks.json"
               text={owner.text ?? owner.template}
               note={owner.text === null ? "Not written yet: this is an example to start from." : "Sessions run the saved file from their next event."}

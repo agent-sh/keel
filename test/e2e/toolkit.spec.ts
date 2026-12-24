@@ -212,6 +212,28 @@ test("toolkit: instructions", async ({ page, request }) => {
   rmSync(v.files.find((f: any) => f.scope === "owner").path, { force: true });
 });
 
+// Two files not written yet hold the same (empty) text: what is typed for one is not the other's.
+test("toolkit: text typed for one new instructions file does not show under another", async ({ page, request }) => {
+  const bare = join(ws, "..", `bare-${Date.now()}`);
+  mkdirSync(bare, { recursive: true });
+  execFileSync("git", ["init", "-q", bare]);
+  const { session } = await (await request.post("/api/sessions", { data: { workspace: bare, model: HAIKU } })).json();
+  try {
+    await page.goto("/customize/instructions");
+    const entry = (where: string) => page.locator('[data-testid="instruction-create"][data-name="AGENTS.md"]').filter({ hasText: where });
+    const text = page.getByTestId("editor-text");
+    await entry("every folder").click();
+    await text.fill("Only for me.");
+    await entry("This folder").click();
+    await expect(page.getByTestId("reader-title")).toHaveText("This folder");
+    await expect(text).toHaveValue("");
+    await expect(page.getByTestId("editor-save")).toBeDisabled();
+  } finally {
+    await request.delete(`/api/sessions/${session.id}`);
+    rmSync(bare, { recursive: true, force: true });
+  }
+});
+
 test("toolkit: a nested instructions file is named in full on a phone", async ({ page }) => {
   const path = join(ws, ".claude/CLAUDE.md");
   put(path, "# Claude rules\n\nKeep tests narrow.\n");
