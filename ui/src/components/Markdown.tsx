@@ -19,7 +19,8 @@ const copyTimers = new WeakMap<HTMLElement, number>();
 const COPY_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`;
 
 // Raw HTML in model output is shown as text, never rendered: the renderer
-// escapes every html token, so the output needs no sanitizer.
+// escapes every html token and inline code (marked gives both raw), so the output
+// needs no sanitizer.
 const md = new Marked({ gfm: true, breaks: false });
 md.use({ extensions: mathExtensions });
 md.use({
@@ -38,9 +39,9 @@ md.use({
     },
     codespan({ text }) {
       // A file the reply names: resolved in the session's folder.
-      const ref = pathRef(text.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'"));
-      if (!ref) return `<code>${text}</code>`;
-      return `<code class="k-fileref" data-path="${esc(ref.path)}"${ref.line ? ` data-line="${ref.line}"` : ""}${ref.end ? ` data-end="${ref.end}"` : ""}>${text}</code>`;
+      const ref = pathRef(text);
+      if (!ref) return `<code>${esc(text)}</code>`;
+      return `<code class="k-fileref" data-path="${esc(ref.path)}"${ref.line ? ` data-line="${ref.line}"` : ""}${ref.end ? ` data-end="${ref.end}"` : ""}>${esc(text)}</code>`;
     },
     html({ text }) {
       return esc(text);

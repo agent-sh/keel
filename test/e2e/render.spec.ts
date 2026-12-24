@@ -46,6 +46,22 @@ test("quoted terminal colors stay out of live and saved prose while reply and co
   } finally { await request.delete(base); }
 });
 
+test("markup in inline code is shown as text, live and saved", async ({ page, request }) => {
+  const { models } = await (await request.get("/api/models")).json();
+  test.skip(!models.some((m: { id: string }) => m.id === STAND_IN), "uses a paced reply from the scripted model");
+  const { session } = await (await request.post("/api/sessions", { data: { model: STAND_IN, title: "Markup in code" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  const spans = ["<input name=x>", "a < b && c", "&lt;x"];
+  try {
+    await page.goto(`/s/${session.id}`);
+    await request.post(`${base}/messages`, { data: { text: `script:say Write ${spans.map((s) => `\`${s}\``).join(" or ")} there.\\n\\nThe second paragraph comes after it, long enough that the first one is read while the reply is still on its way.\nscript:pace 140` } });
+    for (const view of [page.getByTestId("draft").locator(".prose-keel"), page.getByTestId("assistant-text").last()]) {
+      await expect(view.locator("p code")).toHaveText(spans);
+      await expect(view.locator("code *")).toHaveCount(0);
+    }
+  } finally { await request.delete(base); }
+});
+
 test("render: streaming blocks, math, file links, colored output", async ({ page, request }) => {
   const models = (await (await request.get("/api/models")).json()).models as { id: string }[];
   test.skip(!models.some((m) => m.id === STAND_IN), "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");
