@@ -419,7 +419,6 @@ export class LspClient {
         // A push that never comes is a server that stopped answering: one that
         // has pushed nothing since the first question still open, for as long
         // as a request may take, is ended (however many later questions took that one's place).
-        this.silentSince ??= Date.now();
         w.give = setTimeout(() => {
           if (this.waiters.has(w)) this.settle(w, w.last ?? null);
           if (this.silentSince !== null && Date.now() - this.silentSince >= this.limits.requestMs) this.end(`it stopped answering (no diagnostics pushed in ${Math.round(this.limits.requestMs / 1000)} s of asking)`);
@@ -428,6 +427,8 @@ export class LspClient {
         this.waiters.add(w);
         const have = this.pushed.get(uri);
         if (have) this.offer(w, have);
+        // (A question the last push answers asks nothing of the server.)
+        if (!w.last) this.silentSince ??= Date.now();
       });
       // Not ready, or ended before the question was sent.
       void this.chain.then(() => { if (this.ended || !this.initialized) done(null); });

@@ -66,3 +66,13 @@ test("a push that names no version answers later questions about the text it cam
   expect(await soon(ask("fine\n"))).toEqual([]);
   await client.stop();
 }, 25_000);
+
+test("a server is not ended as silent for a question its last push had answered", async () => {
+  const { client } = start("push", 0, { requestMs: 400 });
+  const ask = () => client.diagnostics("/w/a.txt", client.sync("/w/a.txt", "an ERROR\n", "plaintext"));
+  await ask();
+  expect(await ask()).toHaveLength(1);
+  await Bun.sleep(700);
+  expect(client.ended).toBeNull();
+  await client.stop();
+});
