@@ -31,9 +31,12 @@ export function jsonFault(s: string): Fault | undefined {
       if (c !== "\\") continue;
       if ('"\\/bfnrt'.includes(n!)) { control ||= n === "b" || n === "f"; i++; continue; }
       if (n === "u" && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) { i += 5; continue; }
-      const bad: Fault = { at: i, why: `\`\\${shownControls(String.fromCodePoint(s.codePointAt(i + 1)!))}\` is not a JSON escape, write a backslash as \`\\\\\``, kind: "escape" };
+      const either = "'`$".includes(n!);
+      const why = n === "u" ? "`\\u` needs four hex digits after it, or write a backslash as `\\\\`"
+        : `\`\\${shownControls(String.fromCodePoint(s.codePointAt(i + 1)!))}\` is not a JSON escape, ${either ? "drop the backslash, or write it as `\\\\` if the text has one" : "write a backslash as `\\\\`"}`;
+      const bad: Fault = { at: i, why, kind: "escape" };
       // What was meant is not clear here: an over-escaped quote, or a backslash of the text's own.
-      if ("'`$".includes(n!) || (n === "u" && /[0-9a-fA-F]/.test(s[i + 2] ?? ""))) return bad;
+      if (either || (n === "u" && /[0-9a-fA-F]/.test(s[i + 2] ?? ""))) return bad;
       doubled ??= bad;
     }
     i++;
