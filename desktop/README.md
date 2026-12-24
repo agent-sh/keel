@@ -175,7 +175,9 @@ started: the first page says so.
   address, born when the lock says (a pid alone is given to another process
   once its own has gone), and the socket listening on the port is your
   account's, does the app send the state folder's token, to that daemon. A
-  stranger on the daemon's port while the daemon is down is never sent it.
+  stranger on the daemon's port while the daemon is down is never sent it, and
+  a program of another account there is not shown as Keel: the app says so and
+  waits for your own daemon.
 - `GET /api/shell/events` is the app's stream (server-sent events): the count
   of what waits, the notifications to show and to take down, and the snooze.
   The app is attached while the stream is open, and is handed alerts only

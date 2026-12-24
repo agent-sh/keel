@@ -114,6 +114,8 @@ pub enum Event {
     Link { link: Link, url: String },
     /// Why the app does not speak to the address it was given.
     Refused(String),
+    /// Why what answers at the daemon's address is not taken for it; None once it is there no more.
+    Stranger(Option<String>),
     /// One frame: what waits on the owner and the sessions the tray's menu lists, so the two never differ.
     Needs { n: u32, unread: u32, list: Vec<Listed>, reach: Option<String> },
     /// `ack` and `stream` go back to the daemon once the notification is on screen.
@@ -212,8 +214,10 @@ pub fn listen_uids(table: &str, port: u16) -> Vec<u32> {
         .collect()
 }
 
-fn listeners(port: u16) -> Vec<u32> {
-    ["/proc/net/tcp", "/proc/net/tcp6"].iter().filter_map(|t| fs::read_to_string(t).ok()).flat_map(|t| listen_uids(&t, port)).collect()
+/// None where the tables cannot be read.
+fn listeners(port: u16) -> Option<Vec<u32>> {
+    let tables: Vec<String> = ["/proc/net/tcp", "/proc/net/tcp6"].iter().filter_map(|t| fs::read_to_string(t).ok()).collect();
+    (!tables.is_empty()).then(|| tables.iter().flat_map(|t| listen_uids(t, port)).collect())
 }
 
 fn port_of(url: &str) -> u16 {
@@ -297,7 +301,7 @@ fn token_for(found: &Found, status: u16) -> Option<String> {
         return None;
     }
     let lock = fs::read_to_string(found.state_dir.join("daemon.lock")).ok().and_then(|t| noted(&t, alive));
-    if !may_send_token(status, &found.url, lock.as_ref(), |pid| Some((owner(pid)?, born(pid)?)), &listeners(port_of(&found.url)), me()) {
+    if !may_send_token(status, &found.url, lock.as_ref(), |pid| Some((owner(pid)?, born(pid)?)), &listeners(port_of(&found.url)).unwrap_or_default(), me()) {
         return None;
     }
     fs::read_to_string(found.state_dir.join("api-token")).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
@@ -324,6 +328,31 @@ fn healthy(url: &str) -> bool {
         .is_some_and(|v| v.get("pid").is_some_and(Value::is_number))
 }
 
+/// Who answers at the daemon's address.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Answers {
+    Daemon,
+    /// A program of another account of this machine: its page is not shown as Keel's.
+    Stranger,
+    Nobody,
+}
+
+/// What a healthy answer on a port is worth, by the accounts listening there (None: this machine
+/// does not say). This account's program, or root's (which the daemon admits as well), is taken for
+/// the daemon. An answer from a port nobody is seen to listen on is none.
+pub fn answers(listening: Option<&[u32]>, me: u32) -> Answers {
+    match listening {
+        None => Answers::Daemon,
+        Some([]) => Answers::Nobody,
+        Some(uids) if uids.iter().all(|uid| *uid == me || *uid == 0) => Answers::Daemon,
+        Some(_) => Answers::Stranger,
+    }
+}
+
+fn who_answers(url: &str) -> Answers {
+    if healthy(url) { answers(listeners(port_of(url)).as_deref(), me()) } else { Answers::Nobody }
+}
+
 fn told(event: &str, data: &str, stream: &str) -> Option<Event> {
     let v: Value = serde_json::from_str(data).ok()?;
     let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -343,6 +372,7 @@ pub fn watch(w: Where, engine: &'static str, tell: impl Fn(Event) + Send + 'stat
     thread::spawn(move || {
         let mut last_up: Option<Instant> = None;
         let mut said: Option<(Link, String)> = None;
+        let mut stranger = false;
         let mut say = |link: Link, url: &str, tell: &dyn Fn(Event)| {
             if said.as_ref().is_some_and(|(l, u)| *l == link && u == url) {
                 return;
@@ -358,7 +388,9 @@ pub fn watch(w: Where, engine: &'static str, tell: impl Fn(Event) + Send + 'stat
                 thread::sleep(Duration::from_secs(5));
                 continue;
             }
-            if healthy(&found.url) {
+            let there = who_answers(&found.url);
+            if there == Answers::Daemon {
+                stranger = false;
                 say(Link::Up, &found.url, &tell);
                 // A first call tells whether this daemon wants the token (it does not, on a machine that can say who owns a socket).
                 let token = ask(&found, "GET", "/api/shell", None, Duration::from_secs(3)).ok().and_then(|(_, t)| t);
@@ -385,13 +417,13 @@ pub fn watch(w: Where, engine: &'static str, tell: impl Fn(Event) + Send + 'stat
                 if answered.is_ok_and(|status| status != 200) {
                     // A daemon without the app's stream (an older build): it is followed by its
                     // health alone, and it goes on showing its notifications itself.
-                    while healthy(&found.url) {
+                    while who_answers(&found.url) == Answers::Daemon {
                         thread::sleep(Duration::from_secs(2));
                     }
                 }
                 last_up = Some(Instant::now());
                 // The stream ended but the daemon answers (it detached an app that said nothing in time, or the connection broke): attach again, say nothing.
-                if healthy(&found.url) {
+                if who_answers(&found.url) == Answers::Daemon {
                     thread::sleep(Duration::from_millis(400));
                     continue;
                 }
@@ -400,6 +432,11 @@ pub fn watch(w: Where, engine: &'static str, tell: impl Fn(Event) + Send + 'stat
                 say(Link::Restarting, &found.url, &tell);
             } else {
                 say(Link::Down, &found.url, &tell);
+            }
+            // (Up clears the note itself.)
+            if there != Answers::Daemon && stranger != (there == Answers::Stranger) {
+                stranger = !stranger;
+                tell(Event::Stranger(stranger.then(|| format!("A program of another account of this machine answers at {}. The app waits for your own Keel there.", found.url))));
             }
             thread::sleep(Duration::from_millis(if last_up.is_some_and(|t| t.elapsed() < RESTART_GRACE) { 250 } else { 800 }));
         }
@@ -634,6 +671,19 @@ mod tests {
         assert_eq!(start_plan(&Where { url: Some("http://10.0.0.9:44825".into()), ..Default::default() }, None, false, true, true), Plan::Refused);
         // A state folder from the environment is the daemon's to read; it still keeps the service out of it.
         assert_eq!(start_plan(&bare, None, true, true, false), Plan::Serve { args: vec!["serve".into()], scope: false });
+    }
+
+    // The review's case: any program that answered the health path was shown as Keel.
+    #[test]
+    fn only_a_program_of_this_account_is_taken_for_the_daemon() {
+        assert_eq!(answers(Some(&[1000]), 1000), Answers::Daemon);
+        assert_eq!(answers(Some(&[1000, 1000]), 1000), Answers::Daemon);
+        assert_eq!(answers(Some(&[0]), 1000), Answers::Daemon);
+        assert_eq!(answers(Some(&[1001]), 1000), Answers::Stranger);
+        assert_eq!(answers(Some(&[1000, 1001]), 1000), Answers::Stranger);
+        assert_eq!(answers(Some(&[]), 1000), Answers::Nobody);
+        // A machine that does not say who listens.
+        assert_eq!(answers(None, 1000), Answers::Daemon);
     }
 
     // The review's case: one stream that broke left the app detached from a healthy daemon for good.

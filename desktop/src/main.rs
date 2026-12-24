@@ -467,6 +467,11 @@ impl Shell {
                     self.show_tray();
                 }
             }
+            Event::Stranger(why) => {
+                self.note_done("stranger", serde_json::json!({ "there": why.is_some() }));
+                *self.note.borrow_mut() = why.unwrap_or_default();
+                self.refill();
+            }
             Event::Withdraw(key) => {
                 if let Some(n) = self.notifier.borrow().as_ref() {
                     n.withdraw(&key);
