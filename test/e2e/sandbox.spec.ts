@@ -374,3 +374,31 @@ test("the portal shows a dev server a sandboxed command runs", async ({ page, re
     await request.delete(`/api/sessions/${id}`);
   }
 });
+
+test("the sandbox's lists: a refused entry stays in its field, and two quick removals are both kept", async ({ page, request }) => {
+  const env = async () => (await (await request.get("/api/permissions/sandbox")).json()).env as string[];
+  const before = await env();
+  try {
+    await request.put("/api/permissions/sandbox", { data: { env: ["AAA_E2E", "BBB_E2E", "CCC_E2E"] } });
+    await page.goto("/settings/safety");
+    const list = page.getByTestId("sandbox-env");
+    await list.getByTestId("sandbox-read-add").fill("NOT A NAME");
+    await list.getByTestId("sandbox-read-add-button").click();
+    await expect(page.getByTestId("sandbox-reads-error")).toBeVisible();
+    await expect(list.getByTestId("sandbox-read-add")).toHaveValue("NOT A NAME");
+    let open = () => {};
+    const gate = new Promise<void>((r) => (open = r));
+    await page.route("**/api/permissions/sandbox", async (r) => { if (r.request().method() === "PUT") await gate; await r.continue(); });
+    for (const n of ["AAA_E2E", "BBB_E2E"]) await list.getByRole("button", { name: `Remove ${n}` }).click();
+    open();
+    await expect(list.getByTestId("sandbox-read-path")).toHaveText(["CCC_E2E"]);
+    await expect.poll(env).toEqual(["CCC_E2E"]);
+    // A saved entry leaves the field.
+    await list.getByTestId("sandbox-read-add").fill("DDD_E2E");
+    await list.getByTestId("sandbox-read-add").press("Enter");
+    await expect(list.getByTestId("sandbox-read-path")).toHaveText(["CCC_E2E", "DDD_E2E"]);
+    await expect(list.getByTestId("sandbox-read-add")).toHaveValue("");
+  } finally {
+    await request.put("/api/permissions/sandbox", { data: { env: before } });
+  }
+});
