@@ -373,8 +373,8 @@ export const list = (parentId?: string): AgentLean[] =>
 export const live = (parentId: string, owed = false): AgentLean[] =>
   toRecs(D().store.db.query<Row, [string]>(`SELECT ${LEAN()} FROM agents WHERE parent_id = ? AND (status IN ('running', 'waiting')${owed ? " OR handback" : ""}) ORDER BY created`).all(parentId));
 // The agents a session shows as its own: its own, and when it is an agent's successor, the agents its lost contexts
-// started that ended before the handover. Those stay the lost context's (their reports were its, and a message
-// to one would start a follow-up that reports there): a read for the owner's views, not for what acts on agents.
+// started that ended before the handover. Those stay the lost context's (their reports were its) until they get
+// new work, which is the successor's (toHeir).
 const lostIn = (a: AgentLean | undefined, sessionId: string): string[] => a?.lost?.map((l) => l.session).filter((x) => x !== sessionId) ?? [];
 const lostOf = (sessionId: string): string[] => lostIn(byChild(sessionId), sessionId);
 export const shown = (sessionId: string): AgentLean[] => {
@@ -2653,8 +2653,7 @@ async function succeed(a: AgentRecord, loss: LossKind, got: { error: string; eve
     // session). Left with the lost context, a report would wake a context that declined the work, or nobody.
     // What the lost context is owed of its agents' reports, and the limit it set on them, go too.
     for (const k of list(a.session_id)) if (!isEnded(k)) {
-      store.db.query("UPDATE agents SET parent_id = ? WHERE id = ?").run(c.id, k.id);
-      store.db.query("UPDATE sessions SET parent_id = ? WHERE id = ?").run(c.id, k.session_id);
+      moveUnder(k, c.id);
       moved.push(k.id);
     }
     store.db.query("UPDATE agent_owed SET parent_id = ? WHERE parent_id = ?").run(c.id, a.session_id);
@@ -2676,7 +2675,7 @@ async function succeed(a: AgentRecord, loss: LossKind, got: { error: string; eve
   // The parent hears one line, with its next input: nothing for it to act on.
   deliver(a.parent_id, line, { kind: "harness", agent_id: a.id, successor: plan.n }, { ride: true });
   sendTask(get(a.id)!);
-  for (const id of moved) { const k = get(id); if (k) { emit("agent", brief(k)); const ks = store.session(k.session_id); if (ks) bus.emit({ t: "session", session: ks }); } }
+  for (const id of moved) tellMoved(id);
   // What waited for the lost context goes to its successor after its task: its agents' reports are sent again
   // from what is owed (now owed to the successor), the rest as it was. Its waits end with it, as at any end of an
   // agent (a refused context that a wait held is handed on with the wait still set).
@@ -2696,6 +2695,29 @@ export function heirOf(sid: string): string | undefined {
   if (!parent) return undefined;
   return store.db.query<{ session_id: string }, [string, string]>(
     "SELECT session_id FROM agents WHERE parent_id = ?1 AND lost IS NOT NULL AND session_id != ?2 AND EXISTS (SELECT 1 FROM json_each(agents.lost) j WHERE j.value ->> '$.session' = ?2) LIMIT 1").get(parent, sid)?.session_id;
+}
+
+// An agent goes under another session, with every context it had: each names the session that started the agent.
+function moveUnder(a: AgentRecord, parentId: string) {
+  const { db } = D().store;
+  db.query("UPDATE agents SET parent_id = ? WHERE id = ?").run(parentId, a.id);
+  for (const sid of taskSessions(a)) db.query("UPDATE sessions SET parent_id = ? WHERE id = ?").run(parentId, sid);
+}
+function tellMoved(id: string) {
+  const k = get(id);
+  if (!k) return;
+  emit("agent", brief(k));
+  const session = D().store.session(k.session_id);
+  if (session) D().bus.emit({ t: "session", session });
+}
+// An agent that ended before its parent's context was lost stayed that context's. Its new work is the successor's,
+// which gets the report: a report to the lost context would start a turn there.
+function toHeir<A extends AgentRecord>(a: A): A {
+  const heir = heirOf(a.parent_id);
+  if (!heir) return a;
+  D().store.db.transaction(() => moveUnder(a, heir))();
+  tellMoved(a.id);
+  return { ...a, parent_id: heir };
 }
 
 // A session someone may still work in: there, not archived, and not an agent that ended.
@@ -2810,6 +2832,7 @@ export async function send(id: string, message: string, interrupt = false, key?:
   if (!child) throw new Error("the agent's session is gone");
   // An archived session runs no turn: the message would wait there unread.
   if (child.archived) throw new Error("the agent's session is archived, so it cannot read a message; restore the session first");
+  if (isEnded(a)) a = toHeir(a);
   const peer = from && from !== a.parent_id ? byChild(from) : undefined;
   if (from && from !== a.parent_id && (!peer || rootSession(from) !== rootSession(a.parent_id))) throw new Error(`agent ${id} is not in this session's tree`);
   if (peer?.id === id) throw new Error("an agent cannot message itself");
@@ -3029,7 +3052,7 @@ export function named(all: AgentRecord[], target: string): AgentRecord | undefin
 }
 
 export function resolveTarget(parentId: string, target: string): AgentRecord {
-  const all = list(parentId);
+  const all = shown(parentId);
   const a = named(all, target);
   if (!a) throw new Error(`no agent "${target}" in this session; agents: ${agentChoices(all, [parentId])}`);
   return a;
@@ -3144,7 +3167,8 @@ export function onTurnStart(sessionId: string) {
   // The report of the task before it is being written: this one begins once it is (settled).
   nextTurns.set(sessionId, { seq: nextTurns.get(sessionId)?.seq ?? seq });
 }
-function reopen(a: AgentRecord, seq: number) {
+function reopen(ended: AgentRecord, seq: number) {
+  const a = toHeir(ended);
   const parent = D().store.session(a.parent_id);
   if (!parent || parent.archived) return; // no one to report to: it stays the owner's own turn
   // (A new task: it has both successors again, and its brief is this prompt.)

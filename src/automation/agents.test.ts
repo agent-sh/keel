@@ -423,6 +423,38 @@ test("a context that declines while its own agent works hands the task and the a
   expect([agents.get(c.id)!.status, agents.get(c.id)!.stopped_by, agents.get(c.id)!.session_id, agents.get(c.id)!.lost, agents.get(third.id)!.status]).toEqual(["stopped", "owner", c.session_id, undefined, "stopped"]);
 });
 
+test("new work of an agent that ended before its parent's context was lost is reported to the successor", async () => {
+  const a = await spawn();
+  store.append(a.session_id, "assistant", { blocks: [] });
+  const kid = async () => {
+    const k = await agents.spawn(a.session_id, { prompt: "look first", isolation: "none", background: true });
+    end(k, "end_turn", "the first look");
+    await settled();
+    return k;
+  };
+  const [k, m] = [await kid(), await kid()];
+  flush(a.session_id);
+  store.append(a.session_id, "assistant", { blocks: [{ type: "text", text: "I will not" }], stop: "refusal" });
+  store.append(a.session_id, "turn_end", { reason: "refusal" });
+  agents.onTurnEnd(a.session_id, "refusal");
+  await settled();
+  const next = agents.get(a.id)!.session_id;
+  expect(next).not.toBe(a.session_id);
+  const from = sends.length;
+  // One is written to on its page, the other gets a message of the successor, which finds it as its own.
+  store.append(k.session_id, "user", { text: "look again" });
+  agents.onTurnStart(k.session_id);
+  await agents.send(agents.resolveInTree(next, m.id).id, "and you", false, undefined, next);
+  expect(sends.findLast((x) => x.id === m.session_id)!.text).toStartWith("Message from the session that started you:");
+  for (const x of [k, m]) {
+    expect([agents.get(x.id)!.parent_id, store.session(x.session_id)!.parent_id]).toEqual([next, next]);
+    end(agents.get(x.id)!, "end_turn", `the second look of ${x.id}`);
+  }
+  await Bun.sleep(400);
+  for (const x of [k, m]) expect(sends.slice(from).filter((s) => s.text.includes(`the second look of ${x.id}`)).map((s) => s.id)).toEqual([next]);
+  agents.stop(a.id);
+});
+
 test("a stop while an agent with nothing below it is handed to a successor ends it stopped", async () => {
   const a = await spawn();
   let release!: () => void;
