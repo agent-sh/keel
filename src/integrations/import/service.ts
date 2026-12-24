@@ -109,7 +109,14 @@ export function ownStore(f: Pick<Found, "harness" | "path">): boolean {
 }
 
 const sourceStat = (f: Found) => {
-  try { const s = statSync(inDatabase(f.harness) ? f.path.split("#")[0]! : f.path); return { size: s.size, mtime: Math.round(s.mtimeMs) }; } catch { return null; }
+  const db = inDatabase(f.harness);
+  const path = db ? f.path.split("#")[0]! : f.path;
+  try {
+    const s = statSync(path);
+    // What a database does not hold yet is in its write-ahead log (an empty one is only a reader's).
+    const w = db ? statSync(`${path}-wal`, { throwIfNoEntry: false }) : undefined;
+    return { size: s.size + (w?.size ?? 0), mtime: Math.round(Math.max(s.mtimeMs, w?.size ? w.mtimeMs : 0)) };
+  } catch { return null; }
 };
 
 // The last seq of a copy made before its link kept one, found once: a copy is a run of events at the session's start

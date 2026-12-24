@@ -350,6 +350,42 @@ test("a compaction that kept everything before it: the model reads the kept prom
   expect(after).not.toContain("Make plum jam.");
 });
 
+// A Goose database with its writer still open: what it adds stays in the write-ahead log.
+async function gooseFixture() {
+  const { imports, store, o } = fixture();
+  const { Database } = await import("bun:sqlite");
+  const home = join(root, `goose-${n}`);
+  mkdirSync(join(home, "sessions"), { recursive: true });
+  const before = process.env.KEEL_IMPORT_GOOSE_DIR;
+  process.env.KEEL_IMPORT_GOOSE_DIR = home;
+  const db = new Database(join(home, "sessions", "sessions.db"), { create: true });
+  db.exec("PRAGMA journal_mode = WAL");
+  db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT, description TEXT, user_set_name BOOLEAN, session_type TEXT DEFAULT 'user', working_dir TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, provider_name TEXT, model_config_json TEXT, archived_at TIMESTAMP, parent_session_id TEXT, extension_data TEXT, total_tokens INTEGER)");
+  db.exec("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT, session_id TEXT, role TEXT, content_json TEXT, created_timestamp INTEGER, metadata_json TEXT)");
+  db.query("INSERT INTO sessions (id, name, working_dir) VALUES ('g1', 'Jam', ?)").run(root);
+  let i = 0;
+  const say = (role: string, content: any[]) => db.query("INSERT INTO messages (message_id, session_id, role, content_json, created_timestamp, metadata_json) VALUES (?, 'g1', ?, ?, ?, '{}')").run(`m${++i}`, role, JSON.stringify(content), Math.floor(T0 / 1000) + i);
+  const { moreOf } = await import("./more.ts");
+  const found = () => moreOf("goose")!.list().find((f) => f.id === "g1")!;
+  const done = () => { db.close(); if (before === undefined) delete process.env.KEEL_IMPORT_GOOSE_DIR; else process.env.KEEL_IMPORT_GOOSE_DIR = before; };
+  return { imports, store, o, db, say, found, done };
+}
+
+test("a session of a database that went on is offered for an update while its rows are still in the write-ahead log", async () => {
+  const { imports, o, say, found, done } = await gooseFixture();
+  try {
+    say("user", [{ type: "text", text: "Make jam." }]);
+    say("assistant", [{ type: "text", text: "Which fruit?" }]);
+    await imports.import(found(), o);
+    const grew = () => (imports as any).importedAs(found()).grew;
+    expect(grew()).toBe(false);
+    say("user", [{ type: "text", text: "Plums." }]);
+    expect(grew()).toBe(true);
+    expect((await imports.import(found(), { ...o, mode: "update" })).action).toBe("updated");
+    expect(grew()).toBe(false);
+  } finally { done(); }
+});
+
 test("a search inside the transcripts reads the files of the index off the loop and names the rows it found by rowid", async () => {
   const { store, imports, path, found } = fixture();
   const f = found();
