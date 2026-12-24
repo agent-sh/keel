@@ -150,8 +150,8 @@ export function followUpMark(line: readonly StoredEvent[]): { way: "carry" | "su
 // call of that part lies in that part too: nothing before the checkpoint is
 // read, and a turn's start costs what its context holds, not what the
 // session ever held.
-export function unanswered(line: readonly StoredEvent[]): ToolUseBlock[] {
-  const from = checkpointAt(line).keepFrom;
+// `from`: where to look from instead.
+export function unanswered(line: readonly StoredEvent[], from = checkpointAt(line).keepFrom): ToolUseBlock[] {
   const done = new Set<string>();
   const calls: ToolUseBlock[] = [];
   for (let i = from; i < line.length; i++) {
@@ -5564,9 +5564,9 @@ export class Engine {
           const line = this.lineage(id);
           const start = line.findLastIndex((e) => e.kind === "turn_start");
           const end = line.findLastIndex((e) => e.kind === "turn_end");
-          return start > end ? line[start]!.seq : undefined;
+          return start > end ? line[workStart(line, start)]!.seq : undefined;
         }, false, "startup cut bounds");
-        // Only the unfinished turn needs its bodies to be read. With no
+        // Only the unfinished turn (with the cut ones it continues) needs its bodies to be read. With no
         // unfinished turn the branch's kinds tell whether a prompt is owed.
         if (from !== undefined) await this.store.warmBodies(id, from);
         const now = this.store.session(id);
@@ -5595,10 +5595,10 @@ export class Engine {
       const by = lastStart > lastEnd ? this.turnStopper(id, line[lastStart]!.id) : undefined;
       this.store.atomic(id, () => {
         if (lastStart > lastEnd) {
-          const results = new Set(line.slice(lastStart).flatMap((e) => (e.kind === "tool_result" ? e.data.results.map((r: any) => r.tool_use_id) : [])));
           // A call whose card is still open is left for the continued turn (owedCalls); a stopped turn has none.
-          const cut = line.slice(lastStart).flatMap((e) => (e.kind === "assistant" ? e.data.blocks.filter((b: any) => b.type === "tool_use" && !results.has(b.id) && (by || !waitsOnOwner(id, b))) : []));
-          if (cut.length) closing.push(this.store.append(id, "tool_result", { results: cut.map((u: any) => ({ type: "tool_result", tool_use_id: u.id, ...cutResult(id, u, this.cutReading) })) }));
+          // (A call an earlier cut left on its card, allowed in this turn, was running too: looked for from the work's start.)
+          const cut = unanswered(line, workStart(line, lastStart)).filter((u) => by || !waitsOnOwner(id, u));
+          if (cut.length) closing.push(this.store.append(id, "tool_result", { results: cut.map((u) => ({ type: "tool_result", tool_use_id: u.id, ...cutResult(id, u, this.cutReading) })) }));
           // It ran until the daemon went down (its last sign of life, or the
           // turn's own last event when that is later), not until this start.
           const down = Math.min(Date.now(), Math.max(this.wentDown ?? 0, line.at(-1)!.ts));
@@ -5918,6 +5918,20 @@ export class Engine {
 }
 
 
+// Where the work of the turn that starts at `start` began: a turn that continues one a restart cut is the same work.
+function workStart(line: readonly StoredEvent[], start: number): number {
+  let first = start;
+  for (;;) {
+    const before = line.findLastIndex((e, i) => i < first && e.kind === "turn_end");
+    if (before < 0 || line[before]!.data.reason !== "restart") return first;
+    // Another prompt between the two (the owner's, a report): a turn of its own, not the cut one going on.
+    if (line.slice(before + 1, first).some((e) => e.kind === "user" && e.data.origin !== "restart")) return first;
+    const began = line.findLastIndex((e, i) => i < before && e.kind === "turn_start");
+    if (began < 0) return first;
+    first = began;
+  }
+}
+
 // A cut turn as the record tells it, read off the branch it ends: the step it
 // was on, the calls that were running (their results say a restart cut them)
 // and the ones that wait on the owner (an approval, a question or a plan
@@ -5930,16 +5944,7 @@ export function cutOf(session: string, line: readonly StoredEvent[], end: Stored
   const at = line.findIndex((e) => e.id === end.id);
   const upto = at < 0 ? line.length : at;
   const startAt = line.findLastIndex((e, i) => i < upto && e.kind === "turn_start");
-  let first = Math.max(startAt, 0);
-  for (;;) {
-    const before = line.findLastIndex((e, i) => i < first && e.kind === "turn_end");
-    if (before < 0 || line[before]!.data.reason !== "restart") break;
-    // Another prompt between the two (the owner's, a report): a turn of its own, not the cut one going on.
-    if (line.slice(before + 1, first).some((e) => e.kind === "user" && e.data.origin !== "restart")) break;
-    const began = line.findLastIndex((e, i) => i < before && e.kind === "turn_start");
-    if (began < 0) break;
-    first = began;
-  }
+  const first = workStart(line, Math.max(startAt, 0));
   const turn = line.slice(Math.max(startAt, 0), upto);
   const whole = line.slice(first, upto);
   const calls = new Map<string, string>(whole.flatMap((e) => (e.kind === "assistant" ? e.data.blocks.filter((b: any) => b.type === "tool_use").map((b: any) => [b.id, b.name] as [string, string]) : [])));
