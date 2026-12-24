@@ -7,7 +7,8 @@
 import type { AssistantBlock, AttachmentBlock, Message, PromptBlock, StoredEvent, ToolResultBlock, Usage } from "../core/types.ts";
 import { ownerPrompt } from "../core/owner.ts";
 import { denialReason } from "../core/stops.ts";
-import { clearingOf, resultProjection, type Clearing } from "./cold-clear.ts";
+import { ranAs } from "../core/ran-as.ts";
+import { clearingOf, resultProjection, skillOf, type Clearing } from "./cold-clear.ts";
 import { modelResults } from "./terminal-result.ts";
 import { imageTokens } from "./images.ts";
 import { BYTES_PER_TOKEN, bytesPerToken, RATIO_MAX } from "./token-ratio.ts";
@@ -790,26 +791,39 @@ export function keptMessages(lineage: readonly StoredEvent[], words: WordsBudget
 // each block as it was loaded, the newest copy per file or skill, and the
 // blocks of the summary before it. Claude Code re-injects invoked skills after
 // a compaction, capped; Keel keeps them whole, as it keeps the system prompt.
-const NESTED_BLOCK = /<nested-instructions path="([^"]+)">[\s\S]*?<\/nested-instructions>/g;
+// Only what the harness put there counts, never what a tool's output says of
+// itself: a file's block where the result's record names the file
+// (`shown.nestedInstructions`), a skill's body as its own tool's result, a
+// prompt from its note. The block was appended, so it is the last of its path.
 type FixedBlock = { key: string; text: string; loaded?: true };
 export function fixedContext(lineage: readonly StoredEvent[], prior: FixedBlock[] = []): FixedBlock[] {
   const out = new Map(prior.map((f) => [f.key, f]));
   const put = (key: string, text: string, loaded?: true) => { out.delete(key); out.set(key, { key, text, ...(loaded && { loaded }) }); };
+  const calls = new Map<string, string>();
   const cp = checkpointAt(lineage);
   for (let i = Math.max(0, cp.at >= 0 ? cp.keepFrom : 0); i < lineage.length; i++) {
     const e = lineage[i]!;
-    // Where the session works now (its frozen system prompt names the folder it started in) and the instructions there.
-    if (e.kind === "note" && e.data.model && e.data.kind === "folder") { put(/a git repository\.$/.test(String(e.data.text)) && !e.data.to ? "folder:git" : "folder:place", String(e.data.text)); continue; }
-    const texts: string[] = e.kind === "tool_result"
-      ? modelResults(e.data).flatMap(r => typeof r.content === "string" ? [r.content] : r.content.flatMap(b => b.type === "text" ? [b.text] : []))
-      : e.kind === "note" && e.data.model && (e.data.skill || e.data.mcp_prompt) ? [String(e.data.text ?? "")] : [];
-    const loaded = e.kind === "tool_result" ? (e.data.results ?? []).flatMap((r: ToolResultBlock) => e.data.shown?.[r.tool_use_id]?.nestedInstructions ?? []) : [];
-    for (const t of texts) {
-      for (const m of t.matchAll(NESTED_BLOCK)) put(`nested:${m[1]}`, m[0], loaded.includes(m[1]) ? true : undefined);
-      const skill = t.match(/^(?:<skill name="[^"]*">\n)?Base directory for this skill: (\S+)/);
-      if (skill) put(`skill:${skill[1]}`, t);
-      const prompt = t.match(/^<mcp-prompt server="([^"]*)" name="([^"]*)">/);
-      if (prompt) put(`mcp-prompt:${prompt[1]}/${prompt[2]}`, t);
+    if (e.kind === "note" && e.data.model) {
+      const text = String(e.data.text ?? "");
+      // Where the session works now (its frozen system prompt names the folder it started in) and the instructions there.
+      if (e.data.kind === "folder") { put(/a git repository\.$/.test(text) && !e.data.to ? "folder:git" : "folder:place", text); continue; }
+      const skill = e.data.skill && text.match(/^(?:<skill name="[^"]*">\n)?Base directory for this skill: (\S+)/);
+      if (skill) put(`skill:${skill[1]}`, text);
+      const prompt = e.data.mcp_prompt && text.match(/^<mcp-prompt server="([^"]*)" name="([^"]*)">/);
+      if (prompt) put(`mcp-prompt:${prompt[1]}/${prompt[2]}`, text);
+    } else if (e.kind === "assistant") {
+      for (const b of e.data.blocks ?? []) if (b.type === "tool_use") calls.set(b.id, b.name);
+    } else if (e.kind === "tool_result") for (const r of modelResults(e.data)) {
+      const texts = typeof r.content === "string" ? [r.content] : r.content.flatMap((b) => (b.type === "text" ? [b.text] : []));
+      for (const path of (e.data.shown?.[r.tool_use_id]?.nestedInstructions ?? []) as string[]) {
+        const open = `<nested-instructions path="${path}">`, close = "</nested-instructions>";
+        const t = texts.findLast((x) => x.includes(open));
+        if (t === undefined) continue;
+        const from = t.lastIndexOf(open), to = t.indexOf(close, from);
+        if (to >= 0) put(`nested:${path}`, t.slice(from, to + close.length), true);
+      }
+      const skill = !r.is_error && skillOf(ranAs({ name: calls.get(r.tool_use_id) ?? "" }, r), texts[0] ?? "");
+      if (skill) put(`skill:${skill}`, texts.join("\n"));
     }
   }
   return [...out.values()];

@@ -20,6 +20,7 @@
 // a branch from before the note has the whole results again, and a request on
 // a warm cache never sees a change.
 import type { AssistantBlock, StoredEvent, ToolResultBlock, ToolUseBlock } from "../core/types.ts";
+import { toolKind } from "../core/tool-line.ts";
 import { savedAt } from "../tools/spill-note.ts";
 import { modelResults } from "./terminal-result.ts";
 
@@ -76,6 +77,11 @@ export function textOnly(c: Content): string | undefined {
 }
 
 export { savedAt };
+
+// The folder of the skill whose body this result is: only the skill tool's own result is one (a page or a file may
+// begin with the same words). A compaction carries it whole (fixedContext).
+export const skillOf = (tool: string, text: string): string | undefined =>
+  toolKind(tool) === "skill" ? text.match(/^Base directory for this skill: (\S+)/)?.[1] : undefined;
 
 const FIELDS = ["command", "cmd", "file_path", "path", "pattern", "url", "query", "name", "description"];
 const brief = (s: string) => { const one = s.replace(/\s+/g, " ").trim(); return one.length > 100 ? `${one.slice(0, 100)}...` : one; };
