@@ -93,20 +93,20 @@ export function readLand(v: unknown): LandRules {
 
 // One check as the queue runs it: its command line and what the ledger knows the run by.
 export type ToRun = { check: Check; command: string; dir: string };
+// The checks a landing runs: the ones land.checks names, else every named check of the work tree in one folder, with no
+// words added.
+export const landChecks = (rules: LandRules, named: readonly Check[]): { name: string; args: string[] }[] =>
+  rules.checks ?? named.filter((c) => c.tree.kind === "work" && c.dir !== "*").map((c) => ({ name: c.name, args: [] }));
 // The checks an entry must pass, from the repository's named checks. A name
 // the repository does not name, or words for a check that takes none, is a
 // problem: nothing lands until the rules are right.
 export function checksToRun(rules: LandRules, named: readonly Check[], home: string): { run: ToRun[] } | { problem: string } {
   const words = (c: Check) => c.run.split(" ").map((r) => (r === "~" || r.startsWith("~/") ? home + r.slice(1) : r.replace(/^\$HOME(?=\/|$)/, home)));
   const one = (c: Check, args: string[]): ToRun => ({ check: c, command: [...words(c), ...args].join(" "), dir: c.dir });
-  if (!rules.checks) {
-    const all = named.filter((c) => c.tree.kind === "work" && c.dir !== "*");
-    if (!all.length) return { problem: "the repository names no check the queue can run (.keel/checks.json), so nothing is known to pass" };
-    return { run: all.map((c) => one(c, [])) };
-  }
-  if (!rules.checks.length) return { problem: "land.checks is empty, so nothing is known to pass" };
+  const checks = landChecks(rules, named);
+  if (!checks.length) return { problem: rules.checks ? "land.checks is empty, so nothing is known to pass" : "the repository names no check the queue can run (.keel/checks.json), so nothing is known to pass" };
   const run: ToRun[] = [];
-  for (const { name, args } of rules.checks) {
+  for (const { name, args } of checks) {
     const c = named.find((x) => x.name === name);
     if (!c) return { problem: `land.checks names ${name}, which .keel/checks.json does not name` };
     if (args.length && !c.args) return { problem: `land.checks gives ${name} words of its own, and ${name} takes none` };

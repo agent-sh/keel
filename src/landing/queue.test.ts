@@ -279,6 +279,26 @@ test("a landing that moves land.push to another remote holds the after step unti
   expect(t.q.afterPins.show(t.repo)).toMatchObject({ state: "changed", land: { push: "mirror" } });
 });
 
+// With no land.checks a landing runs every named check of the work tree: those are what the owner trusts then.
+test("a landing that changes a check's command holds the after step where land.checks names none", async () => {
+  const t = setup({ checks: { test: "sh check.sh" }, land: { checks: undefined, after: 'echo ran >> "$KEEL_LAND_REPO/../after.log"' } });
+  const a = t.session("a", t.coord);
+  expect(t.q.afterPins.show(t.repo).land).toEqual({ checks: ["test: sh check.sh"] });
+  expect(t.q.afterPins.pin(t.repo, t.q.afterPins.show(t.repo).sha256!)).toBeNull();
+  g(t.repo, "checkout", "-q", "-b", "keel/m", "main");
+  const file = JSON.parse(readFileSync(join(t.repo, ".keel/checks.json"), "utf8"));
+  writeFileSync(join(t.repo, ".keel/checks.json"), JSON.stringify({ ...file, checks: { test: "true" } }));
+  g(t.repo, "commit", "-qam", "keel/m");
+  g(t.repo, "checkout", "-q", "main");
+  t.ov.committed(t.repo, "keel/m", a);
+  await t.land(["keel/m"]);
+  t.branch("keel/n", 2, "line 2 BETA", a);
+  await t.land(["keel/n"]);
+  expect(t.rows().map((r) => r.state)).toEqual(["landed", "landed"]);
+  expect(readFileSync(join(t.dir, "after.log"), "utf8")).toBe("ran\n");
+  expect(t.q.afterPins.show(t.repo)).toMatchObject({ state: "changed", land: { checks: ["test: true"] } });
+});
+
 // The queue's push goes to a public place under the owner's name: read as his own `git push` is, before the base
 // moves, so an entry whose commits hold private words leaves with them (its agent amends it) and blocks nothing after it.
 test("an entry whose push the private-words reading holds leaves with the words, and the rest land and push", async () => {
