@@ -56,6 +56,7 @@ import { TIERS_SYSTEM } from "../engine/tiers-import.ts";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
+import { callInput } from "../core/call-args.ts";
 import type { Message } from "../core/types.ts";
 import { imageSize, imageTokens, messageImages } from "../engine/images.ts";
 import { classify, fetchFailure, ProviderError } from "./http.ts";
@@ -671,8 +672,9 @@ export class ScriptedProvider implements Provider {
           const thought = typeof next.think === "string" ? next.think : "";
           if (thought) for (const part of thought.match(/.{1,24}/gs) ?? []) { await Bun.sleep(pace); onDelta({ kind: "thinking", index: 0, text: part }); }
           if (typeof next.after_ms === "number") await Bun.sleep(Math.max(0, Math.min(next.after_ms, 10_000)));
+          // `args` on a call, in place of `input`: the text of its arguments, read as a wire reads it (it may not be JSON).
           // `say` on a call: the words of the reply that makes it, in place of "Step N of M."
-          const said = await reply(typeof next.say === "string" ? next.say : `Step ${done + 1} of ${calls.length}.`, "tool_use", [{ type: "tool_use", id: `call-${msgs.length}-${done}`, name: String(next.name), input: next.input ?? {} }]);
+          const said = await reply(typeof next.say === "string" ? next.say : `Step ${done + 1} of ${calls.length}.`, "tool_use", [{ type: "tool_use", id: `call-${msgs.length}-${done}`, name: String(next.name), ...(typeof next.args === "string" ? callInput(next.args) : { input: next.input ?? {} }) }]);
           return thought ? { ...said, blocks: [{ type: "thinking", thinking: thought, signature: "scripted" } as any, ...said.blocks] } : said;
         }
         const lastResult = (last?.content as any[] | undefined)?.find((b) => b.type === "tool_result");
@@ -1103,7 +1105,7 @@ function numberWords(n: number): string {
 }
 
 // The JSON list that follows `script:calls` (or `word`) in a text.
-function callsAfter(text: string, word = "script:calls"): { name: unknown; input?: unknown; after_ms?: unknown; say?: unknown; think?: unknown }[] {
+function callsAfter(text: string, word = "script:calls"): { name: unknown; input?: unknown; args?: unknown; after_ms?: unknown; say?: unknown; think?: unknown }[] {
   const i = text.indexOf(word);
   const start = text.indexOf("[", i);
   if (i < 0 || start < 0) return [];

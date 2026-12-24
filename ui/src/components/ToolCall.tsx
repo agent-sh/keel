@@ -177,12 +177,14 @@ export function ToolCall({ use: asked, result, live, backgroundRunning, sessionI
   // (The card stands at the same place in the tree before and after its result, with a hook's rows and
   // without: made again there, it would lose what it holds, and a card that stays open would stand empty.)
   const beside = (card: ReactNode) => <>{card}{hook && <HookRows hook={hook} asked={asked.input} name={use.name} cwd={cwd} />}</>;
-  if (AGENT_TOOLS.has(use.name)) return beside(<AgentCall use={use} result={result} live={live} sessionId={sessionId} />);
-  if (use.name === "run_code") return beside(<CodeCall use={use} result={result} live={live} sessionId={sessionId} cwd={cwd} event={event} peek={peek} />);
-  if (use.name === "AskReaders" || use.name === "ask_readers") return beside(<ReadersCall use={use} result={result} live={live} sessionId={sessionId} cwd={cwd} />);
+  // (Arguments that were not JSON name no agent, program or question: every such call has the plain card.)
+  const sent = asked.json?.raw;
+  if (sent === undefined && AGENT_TOOLS.has(use.name)) return beside(<AgentCall use={use} result={result} live={live} sessionId={sessionId} />);
+  if (sent === undefined && use.name === "run_code") return beside(<CodeCall use={use} result={result} live={live} sessionId={sessionId} cwd={cwd} event={event} peek={peek} />);
+  if (sent === undefined && (use.name === "AskReaders" || use.name === "ask_readers")) return beside(<ReadersCall use={use} result={result} live={live} sessionId={sessionId} cwd={cwd} />);
   const kind = toolKind(use.name);
   const input: any = use.input ?? {};
-  if (kind === "ask" && !live) return beside(<QuestionCard use={use} result={result} sessionId={sessionId} />);
+  if (sent === undefined && kind === "ask" && !live) return beside(<QuestionCard use={use} result={result} sessionId={sessionId} />);
   const call = <GenericCall use={use} result={result} live={live} backgroundRunning={backgroundRunning} sessionId={sessionId} cwd={cwd} kind={kind} input={input} pendingOutput={pendingOutput} lead={lead} auto={auto} peek={peek} quiet={quiet} named={named} hook={hook} asked={asked.input} />;
   // The app its server drew with the result (an MCP App), under the call.
   const app = peek ? undefined : (result as (ToolResultBlock & { shown?: { mcp_app?: AppShown } }) | undefined)?.shown?.mcp_app;
@@ -399,7 +401,13 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
               <span className="block truncate py-0.5 pr-9 font-mono text-caption text-faint" title={pathOf(input)}>{shortPath(pathOf(input)!, cwd)}</span>
             </Copyable>
           )}
-          {!files && !isShell && !plan && !live && (kind === "other" || kind === "task-output") && (
+          {use.json && (
+            <div data-testid="tool-sent">
+              <p className="text-caption text-muted">What the model sent</p>
+              <Copyable text={use.json.raw} label="Copy what the model sent" testid="copy-sent"><pre className="k-out max-h-64">{use.json.raw}</pre></Copyable>
+            </div>
+          )}
+          {!use.json && !files && !isShell && !plan && !live && (kind === "other" || kind === "task-output") && (
             <Copyable text={JSON.stringify(input, null, 2)} label="Copy the input" testid="copy-input">
               <pre className="k-out max-h-64 text-faint">{JSON.stringify(input, null, 2).slice(0, 4000)}</pre>
             </Copyable>
