@@ -91,8 +91,8 @@ test.skipIf(!sandboxStatus().available)("a confined command runs the owner's too
   const firstUse = "\\.bun|\\.gradle|\\.m2|\\.nuget|\\.pub-cache|\\.hex|\\.cabal|\\.stack|\\.julia|\\.conda|\\.deno|\\.yarn|\\.bundle|\\.ccache";
   expect(run(`ls -A ~ | LC_ALL=C sort | grep -v -x -E '${firstUse}' | tr '\\n' ' '; echo; ls -A /run /mnt /media /root 2>/dev/null | grep -c -E 'sock|bus' ; echo "$DBUS_SESSION_BUS_ADDRESS|$SSH_AUTH_SOCK|$DISPLAY"`, { env: { DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/0/bus", DISPLAY: ":0" } }))
     .toBe(".cache .cargo .config .gitconfig .ignore_global .keel-sandbox .local .npm .profile .zprofile apps go tools \n0\n||\n");
-  // The package caches are the owner's, read: what was fetched before builds with the network off. Nothing else of those folders is.
-  expect(run("cat ~/go/pkg/mod/cache/x ~/.cargo/registry/idx-real \"$XDG_CACHE_HOME/uv/wheel\" ~/.cache/uv/wheel; ls -A ~/.cache | tr '\\n' ' '")).toBe("cached\nreal-index\nreal-wheel\nreal-wheel\ntmp uv ");
+  // Of the cache folder only the package caches are there (the test below), and those only where overlays mount.
+  expect(run("ls -A ~/.cache | tr '\\n' ' '")).toBe(overlays() ? "tmp uv " : "tmp ");
   // Keel's own state and config folders: not there, but for the skills it offers a session, which run where its commands run.
   expect(run(`${can([join(state(), "api-token"), join(configDir(), "mcp.json")])}; ls -A ${state()} ${configDir()} 2>/dev/null | grep -v : | tr '\\n' ' '; sh ${join(configDir(), "skills/x/run.sh")}`))
     .toBe(`${join(state(), "api-token").replace(home, "~")} no\n${join(configDir(), "mcp.json").replace(home, "~")} no\nskills skill-ran\n`);
@@ -105,14 +105,6 @@ test.skipIf(!sandboxStatus().available)("the sandbox's home is read-only but for
   expect(run("mkdir -p \"$XDG_CACHE_HOME/pm\" ~/.npm/_logs && echo fetched > \"$XDG_CACHE_HOME/pm/pkg\" && echo log > ~/.npm/_logs/1 && mktemp >/dev/null && echo \"wrote in ${XDG_CACHE_HOME#$HOME/} and ${XDG_STATE_HOME#$HOME/}\"")).toBe("wrote in .keel-sandbox/cache and .keel-sandbox/state\n");
   expect(run("cat ~/.keel-sandbox/cache/pm/pkg; ls \"$TMPDIR\" | wc -l")).toBe("fetched\n1\n");
   expect([existsSync(join(home, ".keel-sandbox")), existsSync(join(home, ".npm")), existsSync(join(home, ".cache/tmp/pm"))]).toEqual([false, false, false]);
-  // The caches are copy-on-write: a command adds to the Go module cache and cargo's registry and changes a file there, the next
-  // command finds that, and the owner's real cache holds none of it.
-  expect(run("echo m > ~/go/pkg/mod-x && echo r > ~/.cargo/registry/idx && echo changed > ~/.cargo/registry/idx-real && echo w > \"$XDG_CACHE_HOME/uv/new\" && echo wrote")).toBe("wrote\n");
-  expect(run("cat ~/go/pkg/mod-x ~/.cargo/registry/idx ~/.cargo/registry/idx-real ~/go/pkg/mod/cache/x ~/.cache/uv/new")).toBe("m\nr\nchanged\ncached\nw\n");
-  expect([existsSync(join(home, "go/pkg/mod-x")), existsSync(join(home, ".cargo/registry/idx")), readFileSync(join(home, ".cargo/registry/idx-real"), "utf8"), existsSync(join(home, ".cache/uv/new"))]).toEqual([false, false, "real-index\n", false]);
-  // A file the owner fetched after that shows up in the sandbox at once.
-  put("go/pkg/mod/cache/later", "later\n");
-  expect(run("cat ~/go/pkg/mod/cache/later")).toBe("later\n");
   // Anywhere else in the home a write fails, as a write outside the session's folder always did.
   // (`~/.cache` too: people keep work there, and a file a command made there would be in a copy the file tools never see.)
   expect(run("(echo x > ~/note) 2>&1 | grep -c 'Read-only'; (mkdir ~/projects) 2>&1 | grep -c 'Read-only'; (echo x > ~/.config/tool.toml) 2>&1 | grep -c -E 'Read-only|No such file'; (mkdir ~/.cache/task-x) 2>&1 | grep -c 'Read-only'")).toBe("1\n1\n1\n1\n");
@@ -121,8 +113,23 @@ test.skipIf(!sandboxStatus().available)("the sandbox's home is read-only but for
   // A login shell finds the toolchains through the profile of the sandbox's home.
   expect(run("bash -lc 'command -v zzz cargo-here >/dev/null && echo found'", { env: { PATH: process.env.PATH! } })).toContain("found");
   // Read-only: the same view, and nothing is written, the home and the caches included.
-  expect(run("zzz; (echo x > ~/y) 2>&1 | grep -c Read-only; (echo x > ./y) 2>&1 | grep -c Read-only; (echo x > \"$XDG_CACHE_HOME/y\") 2>&1 | grep -c Read-only; (echo x > ~/go/pkg/y) 2>&1 | grep -c Read-only; cat \"$XDG_CACHE_HOME/pm/pkg\" ~/go/pkg/mod-x ~/go/pkg/mod/cache/x", { sandbox: "read-only" }))
-    .toBe("zzz-ran with-its-lib\n1\n1\n1\n1\nfetched\nm\ncached\n");
+  expect(run("zzz; (echo x > ~/y) 2>&1 | grep -c Read-only; (echo x > ./y) 2>&1 | grep -c Read-only; (echo x > \"$XDG_CACHE_HOME/y\") 2>&1 | grep -c Read-only; cat \"$XDG_CACHE_HOME/pm/pkg\"", { sandbox: "read-only" }))
+    .toBe("zzz-ran with-its-lib\n1\n1\n1\nfetched\n");
+});
+
+test.skipIf(!sandboxStatus().available || !overlays())("the package caches are the owner's, read and copied on a write: what a command adds stays for the next and never reaches the real ones", () => {
+  // What was fetched before builds with the network off.
+  expect(run("cat ~/go/pkg/mod/cache/x ~/.cargo/registry/idx-real \"$XDG_CACHE_HOME/uv/wheel\" ~/.cache/uv/wheel")).toBe("cached\nreal-index\nreal-wheel\nreal-wheel\n");
+  // A command adds to the Go module cache and cargo's registry and changes a file there, the next
+  // command finds that, and the owner's real cache holds none of it.
+  expect(run("echo m > ~/go/pkg/mod-x && echo r > ~/.cargo/registry/idx && echo changed > ~/.cargo/registry/idx-real && echo w > \"$XDG_CACHE_HOME/uv/new\" && echo wrote")).toBe("wrote\n");
+  expect(run("cat ~/go/pkg/mod-x ~/.cargo/registry/idx ~/.cargo/registry/idx-real ~/go/pkg/mod/cache/x ~/.cache/uv/new")).toBe("m\nr\nchanged\ncached\nw\n");
+  expect([existsSync(join(home, "go/pkg/mod-x")), existsSync(join(home, ".cargo/registry/idx")), readFileSync(join(home, ".cargo/registry/idx-real"), "utf8"), existsSync(join(home, ".cache/uv/new"))]).toEqual([false, false, "real-index\n", false]);
+  // A file the owner fetched after that shows up in the sandbox at once.
+  put("go/pkg/mod/cache/later", "later\n");
+  expect(run("cat ~/go/pkg/mod/cache/later")).toBe("later\n");
+  // Read-only: the same caches, and nothing is written to them.
+  expect(run("(echo x > ~/go/pkg/y) 2>&1 | grep -c Read-only; cat ~/go/pkg/mod-x ~/go/pkg/mod/cache/x", { sandbox: "read-only" })).toBe("1\nm\ncached\n");
 });
 
 test.skipIf(!sandboxStatus().available || !overlays())("commands at once each take a cache layer of their own, and each reads the owner's cache", async () => {
