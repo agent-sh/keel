@@ -764,14 +764,16 @@ under `~/.cache/keel-work/bun/research/`.
   top-level domain, punycode, an IPv6 literal, a trailing dot); a bare name needs a known one. A send is also read from
   the variables its line sets, a function's arguments and the script files it runs (`src/safety/provenance-line.ts`;
   a script counts only for the places it spells). A send to another name under a domain that outside content was
-  the first to name is held, unless the owner or the repository names that domain. A plain read by a link that pages
-  or searches gave is counted, and past `FOLLOWED_MAX` since the owner's last message it is held: which link is opened
-  tells its server something. Not covered: a host a program computed or put together from pieces; the rest is in the
+  the first to name is held, unless the owner or the repository names that domain or it is a host many customers
+  share (`SHARED`). A plain read by a link that pages or searches gave is counted, and past `FOLLOWED_MAX` since the
+  owner's last message (for an agent, one in a session above it too) it is held: which link is opened tells its
+  server something. Not covered: a host a program computed or put together from pieces; the rest is in the
   header of `provenance.ts` and in the README, which say the same limits. A call that sends to such a target (a fetch, a
   push, curl, ssh, scp, mail, an MCP tool that does not only read) asks the owner in every mode, a hook's or a
   grant's allow included, and its card says where the target first appeared; an agent is refused with the same
   words. A target the owner typed, one the repository held before the session (a remote, or a file as of the last
-  commit dated before the first session of the tree began), one the model's own call named first, or one the owner allowed on a card is not held; a push to a remote the repository holds is not held
+  commit dated before the first session of the tree, or the session a fork or a plan came from, began), one the
+  model's own call named first, or one the owner allowed on a card is not held; a push to a remote the repository holds is not held
   even when a page named its forge's host. A session on another machine reads no repository there: a remote
   it names by name (`git push origin`) is no target, a URL it spells is held as any other. In an unbounded
   session a branch no sighting names is not held when it goes to a remote the repository holds, or when the

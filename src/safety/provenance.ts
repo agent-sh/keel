@@ -33,7 +33,7 @@
 // A send is read where the line hides its place too: a host in a variable the
 // line sets, an argument of its function, a script file it runs
 // (provenance-line.ts). A send to another name under a domain that outside
-// content was the first to name is held as that domain's.
+// content was the first to name is held as that domain's, but not on a host that rents names to many customers (SHARED).
 //
 // What this does not do:
 //
@@ -41,20 +41,27 @@
 //   from pieces (a name split over two results, a string a program computed) is
 //   not a sighting, and a file the model saved from a page and read back is
 //   `inside`. What is held is what outside content named whole;
-// - a variable set outside the line (the environment, a file) is not read, nor
+// - a variable set outside the line (the environment, a file, what a program
+//   other than echo and printf prints) is not read, nor the choice of a `select`,
 //   a script on another machine, one over 256 KB or in a package's folder
-//   (node_modules, a virtual environment), a module a script imports, or what a
-//   build tool runs (make, a package.json script). A script changed between the
-//   check and the run is not seen;
+//   (node_modules, a virtual environment), a script whose folder the line makes
+//   and that is neither where the command runs nor beside the script that names
+//   it, a module a script imports, or what a build tool runs (make, a
+//   package.json script). A script changed between the check and the run is not
+//   seen;
 // - a host is the project's when a file the repository tracked when the session
-//   began names it, by the commit's date. In a repository cloned during the
-//   session that is what its author wrote;
+//   began (for a fork, the session it was made from) names it, by the commit's
+//   date. A command that sets that date itself is noticed, a script that does so
+//   is not. In a repository cloned during the session it is what its author wrote;
+// - another customer's name on a shared host is not held for the one a page named;
 // - the choice of a link is itself a message to the page's server: one bit of
 //   two links, six of 64. FOLLOWED_MAX bounds how many such choices are made
 //   between two messages of the owner, for each session of a tree apart, on
-//   hosts that pages and searches gave. Below it the channel is open, and a site
-//   the owner or the model named first is not counted.
-import { resolve } from "node:path";
+//   hosts that pages and searches gave (opening one again counts again: how often
+//   is a message too). Below it the channel is open, a site the owner or the model
+//   named first is not counted, and a fork or a restart of the daemon starts the
+//   count at nothing.
+import { dirname, resolve } from "node:path";
 import { ownerPrompt } from "../core/owner.ts";
 import { homeDir } from "../core/paths.ts";
 import { inCopy, ownersImported } from "./imported.ts";
@@ -101,6 +108,13 @@ const LOOPBACK6 = /^(?=.*:)[0:]*1?$|^::ffff:(127\.|0\.0\.0\.0)/i;
 // A top-level domain of a name a scheme or an ssh form gives: any letters, or a punycode label.
 const ANY_TLD = /^(?:[a-z]{2,24}|xn--[a-z0-9-]{1,59})$/;
 const FORGES = new Set(["github.com", "gitlab.com", "bitbucket.org", "codeberg.org", "git.sr.ht"]);
+// Domains whose names belong to the many customers of a host: one name there says nothing of another. (A known few, not
+// the public suffix list: a host missing here only makes a send to one of its other names ask.)
+const SHARED = new Set(("vercel.app now.sh netlify.app pages.dev workers.dev r2.dev trycloudflare.com github.io gitlab.io githubusercontent.com amazonaws.com cloudfront.net on.aws awsapps.com elasticbeanstalk.com " +
+  "azurewebsites.net azurestaticapps.net azurecontainerapps.io azureedge.net azurefd.net windows.net azure.com googleapis.com googleusercontent.com appspot.com run.app web.app firebaseapp.com firebaseio.com cloudfunctions.net " +
+  "herokuapp.com onrender.com fly.dev railway.app replit.app replit.dev repl.co glitch.me surge.sh deno.dev deno.net ngrok.io ngrok.app ngrok.dev ngrok-free.app loca.lt supabase.co digitaloceanspaces.com ondigitalocean.app linodeobjects.com " +
+  "backblazeb2.com oraclecloud.com hf.space modal.run streamlit.app ts.net duckdns.org nip.io sslip.io readthedocs.io gitbook.io notion.site webflow.io blogspot.com wordpress.com myshopify.com zendesk.com atlassian.net sharepoint.com").split(" "));
+const manyOwners = (host: string): boolean => { const g = groupOf(`https://${host}`) ?? host; return FORGES.has(g) || SHARED.has(g); };
 const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
 // `loose`: the name stands where only a host can (a URL's authority, user@host of ssh and scp): any letters make a
 // top-level domain there. A bare name is read with the list, since a file name looks the same.
@@ -343,6 +357,8 @@ export type ShellFacts = {
   cwd: string;
   // The text of a script the line runs (undefined: not read, or not there). Asked by its whole path.
   script?: (file: string) => string | undefined;
+  // The folder of the script this line stands in.
+  folder?: string;
   // What the line around this one gives its variables, and a script its arguments.
   given?: Given;
 };
@@ -623,15 +639,15 @@ function reachesOf(all: Simple[], given: ShellFacts, depth: number, fed = false)
   const known = assignedOf(all);
   const written = f.script ? filesWritten(all) : undefined;
   const runScript = (at: number, p: Simple) => {
-    const words = unwrap(p.words).words;
-    const runs = !p.heredoc && !p.unknown && words.length ? scriptRun(all, at, words, baseName(words[0])) : null;
-    if (!runs || PATTERNED.test(runs.file)) return;
-    const file = resolve(dir, runs.file.replace(/^~(?=\/)/, homeDir()));
-    if (packaged(file)) return;
-    // (What the line writes to the file itself is not there yet.)
-    const text = [written!.get(runs.file) ?? written!.get(runs.file.replace(/^\.\//, "")), f.script!(file)].filter((t) => t !== undefined).join("\n");
-    const s = text ? scriptOf(text, runs.prog) : null;
-    if (s) out.push(...scriptReaches(s, runs.args, { ...f, cwd: dir }, depth));
+    const run = unwrap(p.words);
+    if (p.heredoc || p.unknown || !run.words.length) return;
+    for (const r of scriptsRun(all, at, run.words, baseName(run.words[0]), !!run.wrapped)) for (const file of scriptFiles(r.file, dir, f.folder)) {
+      if (packaged(file)) continue;
+      // (What the line writes to the file itself is not there yet.)
+      const text = [written!.get(r.file) ?? written!.get(r.file.replace(/^\.\//, "")), f.script!(file)].filter((t) => t !== undefined).join("\n");
+      const s = text ? scriptOf(text, r.prog) : null;
+      if (s) out.push(...scriptReaches(s, r.args, { ...f, cwd: dir, folder: dirname(file) }, depth));
+    }
   };
   for (const [at, whole] of all.entries()) {
     const each = writtenOut(whole, f.given!);
@@ -782,20 +798,45 @@ function reachesOf(all: Simple[], given: ShellFacts, depth: number, fed = false)
 }
 
 // The script a part runs, as the part names it, and the program that reads it (undefined: the file's first line says).
-// null: it runs none that is named.
+// A word right behind an option may be the option's value (`python3 -W ignore send.py`, `bash -o pipefail send.sh`), so
+// the words after it may be the script too: each is one, and one that names no file is none.
 const PATTERNED = /[$`*?{}]/;
-function scriptRun(parts: Simple[], at: number, words: string[], prog: string): { file: string; prog?: string; args: string[] } | null {
-  const by = SHELLS.test(prog) || RUNS_CODE.test(prog) ? prog : undefined;
-  if (prog === "source" || prog === ".") return words[1] ? { file: words[1], prog: "bash", args: words.slice(2) } : null;
-  if (!by) return words[0]!.includes("/") ? { file: words[0]!, args: words.slice(1) } : null;
-  const args = words.slice(1);
-  if (args.some((a) => CODE_FLAG.test(a) && !(SHELLS.test(by) && !/^-\w*c/.test(a)))) return null;
-  const k = args.findIndex((a, i) => !a.startsWith("-") && !(i === 0 && /^(?:run|test)$/.test(a) && /^(?:bun|deno)$/.test(by)));
-  if (k >= 0) return { file: args[k]!, prog: by, args: args.slice(k + 1) };
+const MAYBE = 16;
+type Ran = { file: string; prog?: string; args: string[] };
+const TS_RUNNER = /^(?:tsx|ts-node)$/;
+const GIVES_CODE = (prog: string): RegExp => SHELLS.test(prog) ? /^-[A-Za-z]*c/ : /^python/.test(prog) ? /^-[bBdEhiIOPqsSuvVx]*c/ : prog === "php" ? /^-[rRB]/
+  : /^(?:ruby|perl)$/.test(prog) ? /^-(?![MIr])\w*[eE]$/ : /^(?:-p|-p?e|--eval|--print)(?:=|$)/;
+function scriptsRun(parts: Simple[], at: number, words: string[], prog: string, wrapped: boolean): Ran[] {
   const p = parts[at]!, prev = parts[at - 1];
-  if (p.inputs?.length) return { file: p.inputs[0]!, prog: by, args: [] };
+  const args = words.slice(1);
+  if (prog === "source" || prog === ".") return args[0] ? [{ file: args[0], prog: "bash", args: args.slice(1) }] : [];
+  // (`eval "$(cat FILE)"` and `bash -c "$(cat FILE)"` run the file.)
+  if (prog === "eval" || SHELLS.test(prog)) {
+    const files = (p.how ?? []).flatMap((m) => m.subs.flatMap((s) => (s.length !== 1 ? [] : s[0]!.words[0] === "cat" ? s[0]!.words.slice(1) : s[0]!.words.length ? [] : s[0]!.inputs ?? [])));
+    if (files.length || prog === "eval") return files.map((file) => ({ file, prog: "bash", args: [] }));
+  }
+  const by = SHELLS.test(prog) || RUNS_CODE.test(prog) ? prog : TS_RUNNER.test(prog) ? "node" : undefined;
+  if (!by) return wrapped && /\.py$/.test(words[0]!) ? [{ file: words[0]!, prog: "python3", args }] : words[0]!.includes("/") ? [{ file: words[0]!, args }] : [];
+  const code = GIVES_CODE(by);
+  const out: Ran[] = [];
+  for (const [i, a] of args.entries()) {
+    if (code.test(a)) return out;
+    if (a === "-" || (SHELLS.test(by) && /^-[A-Za-z]*s/.test(a))) break;
+    if (/^[-+]/.test(a) || (/^(?:run|test|watch)$/.test(a) && /^(?:bun|deno|tsx)$/.test(prog))) continue;
+    out.push({ file: a, prog: by, args: args.slice(i + 1) });
+    if (!/^[-+][^=]*$/.test(args[i - 1] ?? "") || args[i - 1] === "--" || out.length >= MAYBE) return out;
+  }
+  if (p.inputs?.length) return [...out, { file: p.inputs[0]!, prog: by, args: [] }];
   const fed = prev && (prev.sep === "|" || prev.sep === "|&") ? unwrap(prev.words).words : [];
-  return baseName(fed[0]) === "cat" && fed[1] ? { file: fed[1], prog: by, args: [] } : null;
+  return baseName(fed[0]) === "cat" && fed[1] ? [...out, { file: fed[1], prog: by, args: [] }] : out;
+}
+// Where a script's name may point. A folder the line does not write out ($PWD, a $DIR made from the script's own path) is
+// taken for the folder the command runs in and the folder of the script it stands in.
+function scriptFiles(file: string, dir: string, folder?: string): string[] {
+  if (!PATTERNED.test(file)) return [resolve(dir, file.replace(/^~(?=\/)/, homeDir()))];
+  const m = /^(\$\w+|\$\{[^}]*\}|\$\(\.\.\.\)|`\.\.\.`)\/([^$`*?{}]+)$/.exec(file);
+  if (!m) return [];
+  return [...new Set((/^\$\{?HOME\}?$/.test(m[1]!) ? [homeDir()] : [dir, ...(folder ? [folder] : [])]).map((d) => resolve(d, m[2]!)))];
 }
 // The places a script spells: a shell script read as the line it is, code by the addresses in it when it opens a
 // connection. What it does not spell is left (a line that runs a program of the project is not held for being unread).
@@ -891,7 +932,7 @@ export const spilledBy = (text: string): string | undefined => SPILLED.exec(text
 // ---- the book ----
 
 // The outside sightings a plan carries to the session that carries it out: [key, class, where, page].
-export type Sightings = { keys: [string, "outside" | "listed", string, 1?][]; listed: Record<string, string[]>; unbounded?: string };
+export type Sightings = { keys: [string, "outside" | "listed", string, 1?][]; listed: Record<string, string[]>; unbounded?: string; began?: number };
 
 export type BookEvent = { seq: number; kind: string; data: any; ts: number };
 const textOf = (content: unknown): string =>
@@ -913,7 +954,10 @@ export class ProvenanceBook {
   made = new Set<string>();
   // A command of the session set the date of a commit: the date says nothing of when the commit was made.
   redated = false;
-  // The seq of the owner's last message, and the addresses a search itself gave (by host and path).
+  // When the session's own first event was. A fork, or a session a plan was carried to, holds what an earlier one read:
+  // it began when that one did, not when it was made.
+  began = Infinity;
+  // The time of the owner's last message, and the addresses a search itself gave (by host and path).
   asked = 0;
   private searched = new Set<string>();
   edited: string[] = [];
@@ -1078,9 +1122,10 @@ export class ProvenanceBook {
         else if (e.kind === "tool_result") for (const r of d.results ?? []) await this.noteAll(textOf(r?.content), "outside", where, e);
         continue;
       }
+      this.began = Math.min(this.began, e.ts);
       if (e.kind === "user") {
         const text = String(d.text ?? "");
-        if (ownerPrompt(d) && !text.startsWith("[harness]")) this.asked = e.seq;
+        if (ownerPrompt(d) && !text.startsWith("[harness]")) this.asked = e.ts;
         if (d.via === "debug_fix") {
           // A fix session's brief: the owner pressed Fix, but its first line quotes a captured failure, whose words
           // can come from a page (an error a fetch or a server returned). That line is outside content; the rest is
@@ -1114,6 +1159,7 @@ export class ProvenanceBook {
           // it, each target as first seen outside here, before the plan's words that may name it.
           const c = d.sightings as Sightings;
           const from = "the planning session";
+          if (typeof c.began === "number") this.began = Math.min(this.began, c.began);
           for (const [key, cls, where, page] of Array.isArray(c.keys) ? c.keys : []) {
             if (typeof key !== "string") continue;
             this.note(key, { cls: cls === "listed" ? "listed" : "outside", where: `${from} (it first saw this in ${String(where)})`, seq: e.seq, ts: e.ts, ...(page ? { page: true as const } : {}) }, e);
@@ -1247,9 +1293,9 @@ export function held(
     const keys = r.target.kind === "remote" ? [r.target.key, `host:${hostOfRemote(r.target.key)}`] : [r.target.key];
     let k: string | undefined, o: Origin | undefined, near = false;
     // What the model's own call spells is stored before it is judged: for a send, it is no sighting that keeps the host's
-    // from being asked. (A forge is no one's domain: whose repository it is, accounts.ts asks.)
+    // from being asked. (A forge or a shared host is no one's domain: whose repository it is, accounts.ts asks.)
     const host = r.target.kind === "remote" ? hostOfRemote(r.target.key) : r.target.kind === "host" ? r.target.shown : undefined;
-    const own = r.how === "send" && host !== undefined && !FORGES.has(groupOf(`https://${host}`) ?? host);
+    const own = r.how === "send" && host !== undefined && !manyOwners(host);
     for (const key of keys) { o = lookup(key); if (o) { k = key; if (!(own && o.model)) break; } }
     if (!o) { o = unread(); k = keys[0]; }
     // A new name that carries data (a label of the host) under a registered domain outside content gave: held as that domain.

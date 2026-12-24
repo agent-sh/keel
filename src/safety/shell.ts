@@ -12,6 +12,7 @@ import { name, unwrap } from "./risk-words.ts";
 // alone: it runs only if the command it feeds runs it, and that one is judged.
 // `doc`: on the first part of a here-document, its text, number of parts and whether only its prefix could be read.
 // `here`: the word of its here-string (`<<< WORD`), its quotes taken off and its expansions left as written.
+// `after`: on the last command of a loop or a group, the word of the here-string that stands behind its end.
 // `loop`: on the first command after a `for NAME in WORDS` header, the name and the words it takes in turn.
 // A redirect is kept wherever it stands: one after a group, a loop or a
 // conditional, or with no command at all, is a part with no words.
@@ -25,7 +26,7 @@ import { name, unwrap } from "./risk-words.ts";
 // `|&` or `&`, whatever it follows (a command, a group, a subshell): it runs only when that failed, as one side of a
 // pipe, or after what stands before it was sent to the background. `def`: its words are a function's name, with the
 // `()` of a definition right after them (`cd () ...`, `function cd () ...`): they run nothing.
-export type Simple = { words: string[]; text: string; redirects: boolean; nested?: true; unknown?: true; heredoc?: true; doc?: string; docSpan?: number; docUnread?: true; here?: string; loop?: { name: string; items: string[] }; dyn?: number[]; splits?: true; how?: Made[]; inputs?: string[]; targets?: Made["vars"]; quotes?: number[]; sep?: string; led?: string; flow?: true; def?: true };
+export type Simple = { words: string[]; text: string; redirects: boolean; nested?: true; unknown?: true; heredoc?: true; doc?: string; docSpan?: number; docUnread?: true; here?: string; after?: string; loop?: { name: string; items: string[] }; dyn?: number[]; splits?: true; how?: Made[]; inputs?: string[]; targets?: Made["vars"]; quotes?: number[]; sep?: string; led?: string; flow?: true; def?: true };
 
 // What is known of a word an expansion makes. `one`: it stays one word (every
 // expansion in it is inside double quotes, and no glob or brace is). `lead`:
@@ -43,7 +44,7 @@ const PLAIN = /^[a-z_][a-z0-9_]*$/;
 const ARRAY_NAME = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=$/;
 // The elements of an array assignment's body when each is a plain word (a letter, a digit or one of the characters of a path, in
 // quotes or not), else null.
-function literalElements(body: string): string[] | null {
+export function literalElements(body: string): string[] | null {
   const items = body.trim().split(/\s+/).filter(Boolean);
   if (!items.length || items.length > 32) return null;
   const out: string[] = [];
@@ -268,6 +269,7 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
         ...(sep && sep !== ";" && sep !== "\n" ? { sep } : {}), ...(led === "||" || led === "|" || led === "|&" || led === "&" ? { led } : {}), ...(flow ? { flow: true as const } : {}),
         ...(def && (words.length === 1 || (words.length === 2 && words[0] === "function")) ? { def: true as const } : {}),
       });
+    else if (here !== undefined && out.length) out[out.length - 1] = { ...out.at(-1)!, after: here };
     if (words.length) loop = undefined;
     words = [];
     dyn = [];
@@ -1099,6 +1101,9 @@ export function resolveVariables(parts: Simple[]): Simple[] {
     const prog = body(p.words).words[0] ?? "";
     const names = ASSIGNS.test(prog);
     if (names && (p.dyn || /^(eval|source|\.)$/.test(prog))) { known.clear(); break; }
+    // Arithmetic gives a name a value with no word of its own: (( x = y )), $(( x++ )).
+    const sum = p.unknown ? 0 : p.text.indexOf("$((");
+    if (sum >= 0 && p.text.includes("((") && /[^=!<>]=(?!=)|\+\+|--/.test(p.text.slice(sum))) { known.clear(); break; }
     for (const w of p.words) {
       const given = /^([A-Za-z_][A-Za-z0-9_]*)(\+?=|\[)/.exec(w)?.[1];
       if (given !== undefined && known.get(given)?.at !== at) known.delete(given);

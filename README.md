@@ -358,29 +358,39 @@ project or the model did, opens your card in every mode, Full auto too; an
 agent is refused. The card says where the place first appeared. This is
 decided by rules, with no model asked.
 
-The place is also read from a variable the command sets, a function's
-argument, and a shell, Python, JavaScript, Ruby, Perl or PHP script the
-command runs. Another name under a domain that outside content named first
-counts as that domain. A host your repository's files named when the session
-began is the project's; one committed since is not.
+The place is also read from a variable the command sets, a list it loops
+over, a function's argument, and a shell, Python, JavaScript, Ruby, Perl or
+PHP script the command runs. A host your repository's files named when the
+session began is the project's; one committed since is not. A fork began when
+the session it was made from did.
+
+Another name under a domain that outside content named first counts as that
+domain. So after a search listed `docs.stripe.com`, a first send to
+`api.stripe.com` asks you, unless you or the project named the domain. Hosts
+where many customers have names (`vercel.app`, `amazonaws.com`,
+`googleapis.com` and others Keel knows) are left out of this.
 
 Plain reads of links go on, so a page can still learn something from which of
 its links the session opens. After 24 pages opened by links that pages and
-searches gave, the next asks you, and your next message starts the count
-again. That bounds what leaves this way, about six bits a page where 64 links
+searches gave (one opened twice counts twice), the next asks you; an agent is
+refused. Your next message starts the count again, for the agents under that
+session too. That bounds what leaves this way, about six bits a page where 64 links
 are offered. It does not stop it.
 
 What this does not catch:
 
 - a host the model or a program puts together from pieces, or one read from
-  the environment or a data file when the command runs;
+  the environment, a data file or another program's output when the command
+  runs;
 - a script on another machine, over 256 KB, in `node_modules` or a virtual
   environment, a module a script imports, or what `make` or a
   `package.json` script runs;
-- a host named in the files of a repository cloned during the session, which
-  counts as the project's;
-- the choices below the limit of 24, a limit each agent has for itself. Reads
-  on a site you or the model named first are not counted.
+- a host named in the files of a repository cloned during the session, or in a
+  commit that a script dated back, which counts as the project's;
+- another customer's name on a shared host;
+- the choices below the limit of 24, a limit each agent and each fork has for
+  itself, and which a restart of the daemon starts again. Reads on a site you
+  or the model named first are not counted.
 
 It reads what a call says, and is no sandbox: to keep a session off the
 network, turn the sandbox's network off.

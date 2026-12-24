@@ -20,7 +20,7 @@ export class Provenance {
   private books = new Map<string, ProvenanceBook>();
   // The targets the owner answered a card for, by session: theirs from then on (a restart asks again).
   private cleared = new Map<string, Set<string>>();
-  // The pages a session opened by following links since the owner's last message (`since`: its seq), while the daemon runs.
+  // The pages a session opened by following links since the owner's last message (`since`: its time), while the daemon runs.
   private followed = new Map<string, { since: number; n: number }>();
   // The agents of the sessions read, by agent id: the session each one is.
   private kids = new Map<string, string>();
@@ -62,7 +62,7 @@ export class Provenance {
   // (src/server/routes/plan.ts): the fresh session's book takes it from its first prompt, so a page's host stays held
   // there whatever becomes of the planning session.
   async outside(session: Session): Promise<Sightings> {
-    const { books } = await this.chain(session);
+    const { ids, books } = await this.chain(session);
     const keys: Sightings["keys"] = [];
     const listed: Record<string, string[]> = {};
     let unbounded: string | undefined;
@@ -75,7 +75,13 @@ export class Provenance {
       }
       if (b.unbounded) unbounded ??= b.unbounded.where;
     }
-    return { keys, listed, ...(unbounded ? { unbounded } : {}) };
+    const began = this.began(session, ids, books);
+    return { keys, listed, began, ...(unbounded ? { unbounded } : {}) };
+  }
+
+  // When the tree of sessions began, or the ones whose history it holds (a fork's source, a plan's session).
+  private began(session: Session, ids: string[], books: ProvenanceBook[]): number {
+    return Math.min(...ids.map((id) => this.store.session(id)?.created ?? session.created), ...books.map((b) => b.began));
   }
 
   clear(ids: string[], hits: Hit[]) {
@@ -122,8 +128,7 @@ export class Provenance {
     const { ids, books } = await this.chain(session);
     if (!reaches.length || !books.some((b) => b.hasOutside())) return { hits: [], ids };
     // (The repository is asked as it was when the tree of sessions began: an agent's parent may have committed since.)
-    const began = Math.min(...ids.map((id) => this.store.session(id)?.created ?? session.created));
-    const repo = dir && !session.machine ? new Repo(dir, began, books.some((b) => b.redated)) : null;
+    const repo = dir && !session.machine ? new Repo(dir, this.began(session, ids, books), books.some((b) => b.redated)) : null;
     const own = books[0]!;
     const asked = (workspace: (t: Target) => boolean) => held(
       reaches,
@@ -165,7 +170,9 @@ export class Provenance {
     if (!links.length) return [];
     const own = books[0]!;
     const was = this.followed.get(id);
-    const now = was && was.since >= own.asked ? was : { since: own.asked, n: 0 };
+    // (An agent's owner writes in the session above it.)
+    const asked = Math.max(...books.map((b) => b.asked));
+    const now = was && was.since >= asked ? was : { since: asked, n: 0 };
     if (now.n + links.length > FOLLOWED_MAX) {
       const out: Hit[] = [];
       for (const { reach, origin } of links) if (!(await repo?.holds(reach.target, own))) out.push({ target: reach.target, how: reach.how, origin, followed: now.n || links.length });
