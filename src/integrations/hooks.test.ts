@@ -331,3 +331,17 @@ test("no hook runs for an outside session, a session of Keel's beside it is told
     if (before === undefined) delete process.env.KEEL_HOOKS; else process.env.KEEL_HOOKS = before;
   }
 });
+
+test("a hook group with matcher * runs on every tool, and a matcher that is no expression is named", async () => {
+  const repo = scratch("keel-hooks-star-");
+  mkdirSync(join(repo, ".keel"));
+  const group = (matcher: string) => ({ matcher, hooks: [{ type: "command", command: "echo no >&2; exit 2" }] });
+  const text = JSON.stringify({ hooks: { PreToolUse: [group("*")] } });
+  expect(parseHooks(text)).toMatchObject({ problems: [], groups: { PreToolUse: [{ matcher: "*" }] } });
+  expect(parseHooks(JSON.stringify({ hooks: { PreToolUse: [group("*x")] } }))).toMatchObject({ problems: ["PreToolUse: matcher *x is not a regular expression"], groups: {} });
+  writeFileSync(join(repo, ".keel/hooks.json"), text);
+  const h = new Hooks(new Store(scratch("keel-hooks-state-")));
+  expect(h.pin(repo, h.sources(repo).find((s) => s.scope === "project")!.sha256)).toBeNull();
+  const r = await h.run("PreToolUse", { id: "s", workspace: repo, model: "x:y" } as any, { tool_name: "Bash", tool_input: {} }, ["Bash"]);
+  expect(r.block).toContain("no");
+});

@@ -330,7 +330,8 @@ export function parseHooks(text: string): { groups: Partial<Record<HookEvent, Gr
     if (!Array.isArray(list)) { problems.push(`${event}: must be a list`); continue; }
     const out: Group[] = [];
     for (const g of list) {
-      if (g?.matcher !== undefined) {
+      // ("*" matches all, as matches() reads it, and is no regular expression.)
+      if (g?.matcher !== undefined && g.matcher !== "*") {
         try { new RegExp(g.matcher); } catch { problems.push(`${event}: matcher ${g.matcher} is not a regular expression`); continue; }
       }
       const hooks = (Array.isArray(g?.hooks) ? g.hooks : []).filter((h: any) => {
