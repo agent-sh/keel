@@ -18,7 +18,9 @@ fi
 # or a scratch folder for everything else it would reach on the machine (gh, the
 # other harnesses' stores, the MCP registry, tacit, mail, voice, the phone, ssh).
 # The list is scripts/scratch-env.ts, the same one a spec's own daemon gets;
-# each name is kept when already set.
+# each name is kept when already set. Keys saved in the owner's Keel are not read
+# (KEEL_KEYRING_SERVICE is a scratch one): a provider's key comes from the
+# environment, the Bedrock file above or cred-get.
 standins=$(bun "$(dirname "$0")/../scripts/scratch-env.ts" "$DEV")
 eval "$standins"
 cd "$(dirname "$0")/.."

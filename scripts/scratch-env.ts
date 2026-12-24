@@ -1,6 +1,6 @@
 // The stand-ins of a scratch daemon: for each thing a daemon would otherwise
 // reach on the machine (gh and the GitHub API, the other harnesses' sessions
-// and setups, the MCP registry, the memory store, voice, the phone, mail, ssh),
+// and setups, the MCP registry, the keyring, the memory store, voice, the phone, mail, ssh),
 // the stand-in or the scratch folder it gets instead. The one list:
 // scripts/dev.sh exports it (and so scripts/smoke.sh), and a daemon a spec
 // starts gets it with an environment made from nothing (test/e2e/own-daemon.ts).
@@ -22,6 +22,8 @@ export function standIns(dir: string, { host = false } = {}): Record<string, str
   return {
     KEEL_CONFIG_DIR: join(dir, "config"),
     KEEL_DESKTOP_NOTIFY: "off",
+    // Keys saved or removed in a scratch daemon, and those it reads, are entries of this service, never the owner's own.
+    KEEL_KEYRING_SERVICE: "keel-scratch",
     KEEL_SCRIPTED_PROVIDER: "1",
     KEEL_GH_BIN: fixture("gh-standin.sh"),
     // The pull request watcher's API: nothing answers there unless a spec names its stand-in.
