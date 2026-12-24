@@ -1856,7 +1856,7 @@ export class Engine {
         // replace is stopped: nothing else starts in its place. The queue waits for the owner, who sees why.
         if (failed && stops && !this.running.has(id)) { this.hold(id, "owner"); this.emitQueue(id); }
         else if (!this.running.has(id)) {
-          this.next(id);
+          this.nextOrLater(id);
           for (const h of allHooks()) try { h.closingOver?.(id); } catch (e) { this.errors.capture("server", e, { hook: "closingOver", session: id }); }
         }
       }
@@ -2008,6 +2008,12 @@ export class Engine {
     this.settleOwed(id);
     this.start(id);
     this.emitQueue(id);
+  }
+
+  // The same where nobody is told that it failed: a store that takes no writes is owed the start, and it is
+  // given when the store takes writes again.
+  private nextOrLater(id: string) {
+    if (this.store.queue(id).length) this.store.orLater("the start of a queued prompt", () => this.next(id));
   }
 
   // Whether a dev hot reload put another engine in charge of this process while this one drains.
@@ -2185,7 +2191,7 @@ export class Engine {
           this.store.phaseOwed(id, "idle");
           this.emitSession(id);
         }
-        try { this.next(id); } catch (e) { if (!refusedWrite(e)) throw e; }
+        this.nextOrLater(id);
       });
     this.running.set(id, { abort, done });
   }

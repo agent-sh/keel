@@ -130,3 +130,22 @@ test.each([["a note", "note", 2], ["a prompt", "user", 1]] as const)("%s stored 
   await r.quiet();
   expect(r.seen.requests).toBe(requests);
 });
+
+test("a prompt queued behind a turn that ends while the store takes no writes starts when it takes them again", async () => {
+  const r = rig(async (n) => {
+    if (n === 1) {
+      r.engine.send(r.id, "queued", { mode: "queue" });
+      r.store.db.exec("PRAGMA query_only = ON");
+      r.store.refuse(true);
+    }
+    return text(`r${n}`);
+  });
+  r.engine.send(r.id, "one");
+  await r.quiet();
+  expect(r.queued()).toEqual(["queued"]);
+  r.store.db.exec("PRAGMA query_only = OFF");
+  r.store.refuse(false);
+  await r.quiet();
+  expect(r.queued()).toEqual([]);
+  expect(r.seen.requests).toBe(2);
+});
