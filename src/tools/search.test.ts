@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ripgrep, type RgOpts } from "./files.ts";
+import { geminiTools } from "./gemini.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "keel-search-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -55,4 +56,13 @@ test("a search keeps its matches when some paths could not be read", async () =>
 test.skipIf(!rgHere || process.getuid?.() === 0)("a real unreadable file", async () => {
   put("real/a", "hit\n"); put("real/b", "hit\n"); chmodSync(join(root, "real/b"), 0);
   try { expect((await search({ path: join(root, "real") })).text).toContain("[1 path could not be read, so matches there are missing: real/b]"); } finally { chmodSync(join(root, "real/b"), 0o600); }
+});
+
+test.skipIf(!rgHere)("grep_search's no_ignore reads ignored files but no credential, and max_matches_per_file limits each file", async () => {
+  put("g/.ignore", "out\n.env\n"); put("g/a", "hit\nhit\n"); put("g/out", "hit\nhit\n"); put("g/.env", "hit\n");
+  const grep = geminiTools.find((t) => t.name === "grep_search")!;
+  const run = async (o: object) => (await grep.run({ pattern: "hit", dir_path: join(root, "g"), ...o }, ctx({ credential: (p: string) => (p.endsWith(".env") ? { what: "x" } : null) }))).content;
+  for (const o of [{}, { no_ignore: "false" }]) expect(await run(o)).toBe("g/a:1:hit\ng/a:2:hit");
+  const all = await run({ no_ignore: true, max_matches_per_file: 1 });
+  expect(all).toStartWith("g/a:1:hit\ng/out:1:hit\n[Left out 1 file");
 });

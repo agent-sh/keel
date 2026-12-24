@@ -212,15 +212,16 @@ const grep_search: Tool = {
     case_sensitive: { type: "boolean", description: "Case-sensitive search (default false)." },
     fixed_strings: { type: "boolean", description: "Treat pattern as a literal string." },
     context: { type: "integer" }, after: { type: "integer" }, before: { type: "integer" },
-    no_ignore: { type: "boolean" },
-    max_matches_per_file: { type: "integer" },
+    no_ignore: { type: "boolean", description: "Also search the files that ignore files (.gitignore, .ignore) leave out." },
+    max_matches_per_file: { type: "integer", description: "Maximum matching lines to return from each file." },
     total_max_matches: { type: "integer", description: "Maximum total matches to return (default 100)." },
   }, ["pattern"]),
   async run(input, ctx) {
     const r = await ripgrep({
       pattern: String(input.pattern ?? ""), path: input.dir_path, glob: input.include_pattern, fixed: input.fixed_strings,
       mode: input.names_only ? "files_with_matches" : "content", ignoreCase: input.case_sensitive !== true,
-      context: input.context, after: input.after, before: input.before, headLimit: Number(input.total_max_matches) || 100,
+      context: input.context, after: input.after, before: input.before,
+      noIgnore: String(input.no_ignore) === "true", perFile: input.max_matches_per_file, headLimit: Number(input.total_max_matches) || 100,
     }, ctx);
     let text = r.text;
     if (input.exclude_pattern && !r.error) {
