@@ -2409,12 +2409,26 @@ async function finish(a: AgentRecord, status: AgentStatus, how: { stopped_by: St
   // the task up (src/automation/successor.ts), or the report says why not. Not
   // while its provider's outage is open, nor when the provider asked for a wait
   // longer than a turn waits: a successor would fail the same way at once.
-  const loss = a.machine || defOf(a.id)?.silent ? undefined
-    : lossOf({ status, end_reason: how.end_reason, cls, ...(status === "failed" ? await providerState(a.model, got.events) : {}), successor: !!a.lost?.length });
-  if (loss) {
-    const r = await succeed(a, loss, got, cls).catch((e) => { capture(e, { at: "agent successor", agent: a.id }); return undefined; });
-    if (r === "started" || r === "gone") return;
-    if (r) result += `${result ? "\n\n" : ""}${r.note}`;
+  // Until that is decided the agent has not finished: a stop meanwhile is its own (losing), and it ends stopped here.
+  if (!a.machine && !defOf(a.id)?.silent) {
+    losing.add(a.session_id);
+    try {
+      const loss = lossOf({ status, end_reason: how.end_reason, cls, ...(status === "failed" ? await providerState(a.model, got.events) : {}), successor: !!a.lost?.length });
+      const r = loss && await succeed(a, loss, got, cls).catch((e) => { capture(e, { at: "agent successor", agent: a.id }); return undefined; });
+      if (r === "started") return;
+      const by = stopping.get(a.id);
+      if (by) {
+        stopping.delete(a.id);
+        stopBelow(a, by);
+        status = "stopped";
+        how = { stopped_by: by, end_reason: "interrupted" };
+        result = collect(a).text;
+        cause = "";
+      } else if (r === "gone") return;
+      else if (r) result += `${result ? "\n\n" : ""}${r.note}`;
+    } finally {
+      losing.delete(a.session_id);
+    }
   }
   const row = D().store.db.query<{ output_schema: string | null; schema_tries: number }, [string]>("SELECT output_schema, schema_tries FROM agents WHERE id = ?").get(a.id);
   if (!row) return; // deleted since its turn ended: nothing is owed

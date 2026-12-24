@@ -423,6 +423,27 @@ test("a context that declines while its own agent works hands the task and the a
   expect([agents.get(c.id)!.status, agents.get(c.id)!.stopped_by, agents.get(c.id)!.session_id, agents.get(c.id)!.lost, agents.get(third.id)!.status]).toEqual(["stopped", "owner", c.session_id, undefined, "stopped"]);
 });
 
+test("a stop while an agent with nothing below it is handed to a successor ends it stopped", async () => {
+  const a = await spawn();
+  let release!: () => void;
+  const eng = engine as { reword: (...x: any[]) => Promise<undefined> };
+  const reword = eng.reword;
+  eng.reword = () => new Promise((r) => (release = () => r(undefined)));
+  try {
+    store.append(a.session_id, "assistant", { blocks: [{ type: "text", text: "I will not" }], stop: "refusal" });
+    store.append(a.session_id, "turn_end", { reason: "refusal" });
+    agents.onTurnEnd(a.session_id, "refusal");
+    await settled();
+    agents.stop(a.id, "owner");
+    const from = sends.length;
+    release();
+    await agents.waitAll(parent.id, [a.id], 5_000);
+    const now = agents.get(a.id)!;
+    expect([now.status, now.stopped_by, now.session_id, now.lost]).toEqual(["stopped", "owner", a.session_id, undefined]);
+    expect(sends.slice(from).filter((x) => x.text.includes("do it"))).toEqual([]);
+  } finally { eng.reword = reword; }
+});
+
 test("a lost context gets a successor, but not a step budget, an open outage or a wait the provider asked for", async () => {
   const fail = (a: agents.AgentRecord, data: Record<string, unknown>) => {
     store.append(a.session_id, "error", { message: "HTTP 500: Internal Server Error", ...data });
