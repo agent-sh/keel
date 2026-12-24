@@ -1,7 +1,6 @@
 import { FileCheck2, FileWarning, GitBranch, GitMerge, Package, RotateCcw, ShieldCheck, Trash2, Webhook } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { Session } from "../../../src/core/types.ts";
-import type { Source as HookSource } from "../../../src/integrations/hooks.ts";
 import type { Batch } from "../../../src/safety/quarantine.ts";
 import type { ProjectFile } from "../../../src/safety/trust.ts";
 import { machineApi, ownId } from "../lib/fleet-ids.ts";
@@ -10,6 +9,7 @@ import { cn, when } from "../lib/utils.ts";
 import { confirmAction } from "./Confirm.tsx";
 import { Status } from "./settings/kit.tsx";
 import { DiffView } from "./DiffView.tsx";
+import { HookReach, type HookFile } from "./HookReach.tsx";
 
 type File = ProjectFile & { rel: string };
 type View = { root: string | null; new_files: "auto" | "ask"; files: File[] };
@@ -22,7 +22,7 @@ const ICON = { instructions: FileCheck2, skill: Package };
 // moved to quarantine.
 export function TrustPanel({ session }: { session: Session }) {
   const [view, setView] = useState<View | null>(null);
-  const [hooks, setHooks] = useState<Omit<HookSource, "groups">[]>([]);
+  const [hooks, setHooks] = useState<HookFile[]>([]);
   const [hookErr, setHookErr] = useState("");
   const [batches, setBatches] = useState<Batch[]>([]);
   const [err, setErr] = useState("");
@@ -31,7 +31,7 @@ export function TrustPanel({ session }: { session: Session }) {
   const on = (path: string) => machineApi(session.id, path);
   const load = useCallback(() => {
     api<View>(on(`/api/trust?cwd=${cwd}`)).then(setView).catch((e) => setErr(failed(e, { at: "TrustPanel" })));
-    api<{ sources: Omit<HookSource, "groups">[] }>(on(`/api/hooks?cwd=${cwd}`)).then((r) => setHooks(r.sources)).catch(reportError);
+    api<{ sources: HookFile[] }>(on(`/api/hooks?cwd=${cwd}`)).then((r) => setHooks(r.sources)).catch(reportError);
     api<{ batches: Batch[] }>(on(`/api/permissions/quarantine?session=${ownId(session.id)}`)).then((r) => setBatches(r.batches)).catch(reportError);
   }, [cwd, session.id]);
   useEffect(() => {
@@ -106,10 +106,11 @@ export function TrustPanel({ session }: { session: Session }) {
                 {h.problems.map((p: string, i: number) => <p key={i} className="mt-0.5 text-warn">{p}</p>)}
                 {h.scope === "project" && !h.active && h.sha256 && (
                   <>
+                    <HookReach s={h} />
                     <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap">{h.text}</pre>
-                    <button data-testid="trust-hooks"
+                    {h.whole !== false && <button data-testid="trust-hooks"
                       onClick={() => api(on("/api/hooks/trust"), { method: "POST", body: JSON.stringify({ cwd: session.workspace, sha256: h.sha256 }) }).then(load).catch((e) => setHookErr(failed(e, { at: "TrustPanel" })))}
-                      className="mt-2 h-7 rounded-lg bg-accent px-2.5 text-caption font-medium text-accent-fg hover:opacity-90">Trust this version</button>
+                      className="mt-2 h-7 rounded-lg bg-accent px-2.5 text-caption font-medium text-accent-fg hover:opacity-90">Trust this version</button>}
                     {hookErr && <p className="mt-1 text-danger">{hookErr}</p>}
                   </>
                 )}

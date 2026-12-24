@@ -3,34 +3,12 @@
 // repository's runs only once you read and pin exactly that file.
 import { useCallback, useEffect, useState } from "react";
 import { api, reportError, failed } from "../../lib/store.ts";
+import { HookReach, type HookFile as Source } from "../HookReach.tsx";
 import { Blank, FileEditor, FolderLine, Ledger, ReaderHead, tilde, type Group } from "./kit.tsx";
 import { navigate } from "../../lib/ui.ts";
 import { fmtMs } from "../../lib/observe.ts";
 import { ago } from "../../lib/utils.ts";
 
-// `whole`: the text is all of the file (a longer one is not pinned). `notes`: what loads and never runs here.
-// `reaches`: where its hooks send what they are given.
-type Source = { path: string; scope: "owner" | "project" | "plugin"; plugin?: string; root: string; text: string; sha256: string; active: boolean; events: Record<string, number>; problems: string[]; covers?: string[]; whole?: boolean; notes?: string[]; reaches?: { urls: string[]; tools: string[] }; unheld?: string[] };
-
-const host = (url: string) => { try { return new URL(url).host; } catch { return url; } };
-
-// What a file's hooks reach outside the machine's own commands, and what loads without running: read before a pin.
-function Reach({ s }: { s: Source }) {
-  return (
-    <>
-      {s.reaches?.urls.map((u) => (
-        <p key={u} className="k-issue mt-3" data-tone="need" data-testid="hook-sends">Sends your prompts, tool inputs and tool results to <b>{host(u)}</b>: <code className="font-mono text-micro">{u}</code></p>
-      ))}
-      {s.reaches?.tools.map((t) => (
-        <p key={t} className="k-issue mt-3" data-tone="quiet" data-testid="hook-calls">Calls the MCP tool <code className="font-mono text-micro">{t}</code> with values of the event, without asking.</p>
-      ))}
-      {s.unheld?.map((f) => (
-        <p key={f} className="k-issue mt-3" data-tone="need" data-testid="hook-unheld">Runs <code className="font-mono text-micro">{f}</code>, which the pin does not hold: it runs as it is on disk when its hook fires. Keel asks you before a session changes it. Keep a script under <code className="font-mono text-micro">.keel/</code> to pin it with the file.</p>
-      ))}
-      {!!s.notes?.length && <ul className="k-issue mt-3" data-tone="quiet" data-testid="hook-notes">{s.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
-    </>
-  );
-}
 type Owner = { path: string; text: string | null; template: string };
 type Run = { hook: string; event: string; file: string; runs: number; p95_ms: number; failures: number; last_ms: number; last_outcome: string };
 
@@ -124,7 +102,7 @@ export default function Hooks() {
               facts={mine ? Object.entries(mine.events).map(([e, n]) => [e, `${n}`] as [string, string]) : []}
             >
               {mine && mine.problems.length > 0 && <ul className="k-issue mt-3" data-testid="hook-problems">{mine.problems.map((p) => <li key={p}>{p}</li>)}</ul>}
-              {mine && <Reach s={mine} />}
+              {mine && <HookReach s={mine} />}
               {mine && <Runs file={mine.path} runs={runs} />}
             </ReaderHead>
             <FileEditor
@@ -148,7 +126,7 @@ export default function Hooks() {
               facts={Object.entries(cur.events).map(([e, n]) => [e, `${n}`] as [string, string])}
             >
               {cur.problems.length > 0 && <ul className="k-issue mt-3" data-testid="hook-problems">{cur.problems.map((p) => <li key={p}>{p}</li>)}</ul>}
-              <Reach s={cur} />
+              <HookReach s={cur} />
               <Runs file={cur.path} runs={runs} />
             </ReaderHead>
             <FileEditor name="its hooks" text={cur.text} readOnly="a plugin's hooks change with the plugin: update it in Customize > Plugins" testid="hook-text" />
@@ -164,10 +142,8 @@ export default function Hooks() {
             >
               {err && <p className="k-issue mt-3">{err}</p>}
               {cur.problems.length > 0 && <ul className="k-issue mt-3" data-tone={cur.active ? undefined : "need"} data-testid="hook-problems">{cur.problems.map((p) => <li key={p}>{p}</li>)}</ul>}
-              {cur.whole === false && <p className="k-issue mt-3" data-testid="hook-too-long">This file is longer than Keel shows whole, so it cannot be pinned: you would pin hooks you were not shown.</p>}
-              <Reach s={cur} />
+              <HookReach s={cur} />
               <Runs file={cur.path} runs={runs} />
-              {!!cur.covers?.length && <p className="mt-3 text-caption text-muted" data-testid="hook-covers">The pin also covers what it runs: {cur.covers.map((f, i) => <span key={f}>{i ? ", " : ""}<code className="font-mono text-micro">{f}</code></span>)}</p>}
             </ReaderHead>
             <FileEditor name="hooks.json" text={cur.text} readOnly="a repository's file is pinned, not edited here" testid="hook-text" />
           </>

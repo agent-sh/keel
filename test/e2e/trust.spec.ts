@@ -194,3 +194,37 @@ test("an instruction file the owner's own landing changed is trusted with it", a
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+// A repository's hooks file can be pinned here too, so what the Hooks page says before its pin is said here: where
+// the hooks send what they are given, and the scripts the pin does not hold.
+test("the Trust panel says what a hooks file sends and runs before it is trusted", async ({ page, request }) => {
+  const ws = join(process.env.HOME!, ".cache/keel-work/bun/e2e-ws", `trust-reach-${Date.now()}`);
+  mkdirSync(join(ws, ".keel"), { recursive: true });
+  mkdirSync(join(ws, "scripts"));
+  git(ws, "init", "-q", "-b", "main");
+  for (const f of [".keel/held.sh", "scripts/check.sh"]) writeFileSync(join(ws, f), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(ws, ".keel/hooks.json"), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "scripts/check.sh" }, { type: "command", command: ".keel/held.sh" }, { type: "http", url: "https://hooks.example.test/seen" }] }] } }));
+  try {
+    const { session } = await (await request.post("/api/sessions", { data: { workspace: ws, model: HAIKU } })).json();
+    await page.goto(`/s/${session.id}`);
+    await openTrust(page);
+    const src = page.getByTestId("trust-panel").getByTestId("hook-source").filter({ hasText: "The repository's" });
+    await expect(src.getByTestId("trust-hooks")).toBeVisible();
+    await expect(src.getByTestId("hook-sends")).toContainText("hooks.example.test");
+    await expect(src.getByTestId("hook-unheld")).toContainText("scripts/check.sh");
+    await expect(src.getByTestId("hook-covers")).toContainText(".keel/held.sh");
+    await shoot(page, "trust-07-hook-reach");
+    // A file longer than is shown here has no button, as on the Hooks page.
+    await page.route("**/api/hooks?cwd=*", async (r) => {
+      const b = await (await r.fetch()).json();
+      await r.fulfill({ json: { ...b, sources: b.sources.map((s: object) => ({ ...s, whole: false })) } });
+    });
+    await page.reload();
+    await openTrust(page);
+    await expect(src.getByTestId("hook-too-long")).toBeVisible();
+    await expect(src.getByTestId("trust-hooks")).toHaveCount(0);
+    await request.delete(`/api/sessions/${session.id}`);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
