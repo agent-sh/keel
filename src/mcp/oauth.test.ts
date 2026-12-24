@@ -369,3 +369,16 @@ test("a sign-in page that is not a web address is refused before anything is reg
     m.dispose();
   }
 });
+
+test("metadata that names another resource is not signed in with; one at the server's origin or a parent path is", async () => {
+  const store = fresh();
+  for (const other of [() => "https://vendor.example/mcp", (base: string) => `${base}/team/mc`, (base: string) => `${base}/other`, () => "not an address"]) {
+    resourceOf = other;
+    await expect(store.begin("s", ownUrl(), null, redirect)).rejects.toThrow(`the server at ${ownUrl()} says it is `);
+  }
+  expect(asked).toEqual([]);
+  for (const good of ["", "/", "/team", "/team/mcp/"]) {
+    resourceOf = (base) => base + good;
+    expect(new URL(await store.begin("s", ownUrl(), null, redirect)).searchParams.get("resource")).toBe(`http://127.0.0.1:${own.port}${good}`);
+  }
+});

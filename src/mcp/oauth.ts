@@ -1,8 +1,8 @@
 // OAuth sign-in for HTTP MCP servers, per the MCP authorization spec:
 // protected-resource metadata (RFC 9728) found from the 401's
-// WWW-Authenticate header or the well-known paths, authorization-server
-// metadata (RFC 8414 / OIDC discovery) with the issuer checked, a client from
-// the config or dynamic registration (RFC 7591), PKCE S256, the resource
+// WWW-Authenticate header or the well-known paths with the resource checked,
+// authorization-server metadata (RFC 8414 / OIDC discovery) with the issuer
+// checked, a client from the config or dynamic registration (RFC 7591), PKCE S256, the resource
 // parameter (RFC 8707), and the iss check on the redirect (RFC 9207).
 // The client, in the spec's order: the config's, then a Client ID Metadata Document (the owner's published
 // https URL, when the authorization server says it supports them), then dynamic registration (RFC 7591).
@@ -168,6 +168,8 @@ export class OAuthStore {
   async begin(server: string, url: string, wwwAuthenticate: string | null, redirectUri: string, cfg: OAuthConfig = {}, again = false): Promise<string> {
     const challenge = parseWwwAuthenticate(wwwAuthenticate);
     const prm = await protectedResource(url, challenge.resource_metadata);
+    // RFC 9728 3.3: metadata for another resource is not used. Its token would be for that service, and go to this server.
+    if (prm?.resource && !covers(prm.resource, url)) throw new Error(`the server at ${canonicalResource(url)} says it is ${prm.resource}: it was not signed in to, since the token would be for that address`);
     const issuer = prm?.authorization_servers?.[0] ?? new URL(url).origin;
     const as = await authServerMetadata(issuer);
     // The owner's browser opens this address, from a page of the daemon's own: a web page and nothing else.
@@ -308,6 +310,16 @@ const canonicalResource = (url: string) => {
   u.search = "";
   return u.toString().replace(/\/$/, "");
 };
+
+// Whether a token for `resource` is one for the server at `url`: the same origin, and its path or a parent of it
+// (many servers name their origin alone).
+function covers(resource: string, url: string): boolean {
+  try {
+    const r = new URL(resource), u = new URL(url);
+    const dir = (p: string) => p.replace(/\/*$/, "/");
+    return r.origin === u.origin && dir(u.pathname).startsWith(dir(r.pathname));
+  } catch { return false; }
+}
 
 // Why the owner's client metadata document cannot be offered ("" when it can): the draft's checks a client makes
 // of its own document (it is JSON, its client_id is its URL, it lists the redirect), so the owner is told here and not by
