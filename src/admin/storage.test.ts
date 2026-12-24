@@ -518,6 +518,42 @@ test("a backup carries uploaded files and a restore reads as the backup did", as
   }
 });
 
+test("a restore replaces an uploaded file an earlier restore left cut, and backups made after it restore", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-backup-"));
+  try {
+    const src = new Store(join(root, "src"));
+    setAttachmentsRoot(src.stateDir);
+    const bytes = new TextEncoder().encode("depot ledger 7781 ".repeat(400));
+    const ref = saveAttachment(bytes, "note.txt", "text/plain");
+    const s = src.createSession({ model: "p:m", workspace: root });
+    src.append(s.id, "user", { text: "read it", attachments: [ref] });
+    const b = await new Storage(src, {} as any, new Bus(), {} as any).backup("test");
+    src.db.close();
+    const dst = join(root, "dst"), file = join(dst, "attachments", ref.id, "note.txt");
+    // The copy fails: no file has the content's name, and nothing is left on its way in.
+    fault = (to) => to.includes("/attachments/");
+    expect(() => restore(dst, b.path)).toThrow("the restore failed and the state is as it was");
+    fault = null;
+    expect([existsSync(file), readdirSync(join(dst, "attachments", ".tmp"))]).toEqual([false, []]);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, bytes.slice(0, 10));
+    expect(restore(dst, b.path).ok).toBe(true);
+    expect(hashFile(file)).toBe(ref.id);
+    expect(readdirSync(join(dst, "attachments", ".tmp"))).toEqual([]);
+    // A whole one is left as it is.
+    const ino = statSync(file).ino;
+    restore(dst, b.path);
+    expect(statSync(file).ino).toBe(ino);
+    const back = new Store(dst);
+    const again = await new Storage(back, {} as any, new Bus(), {} as any).backup("after");
+    back.db.close();
+    expect(restore(join(root, "dst2"), again.path).ok).toBe(true);
+  } finally {
+    fault = null;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // A file of several chunks: the same hash as reading it whole gives, no read
 // larger than a chunk; a backup carries it, and a byte changed at its very end
 // (in the last chunk) fails the check.

@@ -11,7 +11,7 @@ import { rm } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GRANT_FILES, writeOwnFile } from "../core/ownfile.ts";
-import { CHECKED, checkDatabase, checkedOf, configFiles, DB_FILES, listBackups, materialize, syncPath, verify, verifyFiles, type Backup, type BackupDone, type BackupJob, type CheckDone, type CheckJob, type CheckResult, type Checked } from "./backup.ts";
+import { CHECKED, checkDatabase, checkedOf, configFiles, DB_FILES, hashFile, listBackups, materialize, syncPath, verify, verifyFiles, type Backup, type BackupDone, type BackupJob, type CheckDone, type CheckJob, type CheckResult, type Checked } from "./backup.ts";
 import type { Bus } from "../core/bus.ts";
 import type { ErrorTracker } from "../core/errors.ts";
 import type { Store } from "../core/store.ts";
@@ -929,6 +929,7 @@ export function restore(stateDir: string, backupDir: string, config?: string) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const aside = `before-restore-${stamp}`, stage = `.restore-${stamp}.partial`;
   const at = (...p: string[]) => join(stateDir, ...p);
+  const part = at("attachments", ".tmp", `restore-${stamp}`);
   const copied = readdirSync(backupDir).filter((f) => f !== "manifest.json" && f !== CHECKED && f !== "attachments" && f !== "config" && !DB_FILES.has(f) && !GRANT_FILES.has(f));
   const inBackup = held ? [...copied, "keel.db"] : copied;
   try {
@@ -940,15 +941,24 @@ export function restore(stateDir: string, backupDir: string, config?: string) {
       if (check.ok && (check.sessions !== files.manifest!.sessions || check.events !== files.manifest!.events)) check = { ok: false, why: `it holds ${check.sessions} sessions and ${check.events} events, its manifest says ${files.manifest!.sessions} and ${files.manifest!.events}` };
       if (!check.ok) throw new NotRestorable(check.why);
     }
-    // Attachments are stored by content: one already present is the same
-    // bytes, and one more changes nothing the state reads.
+    // Attachments are stored by content: one more changes nothing the state
+    // reads, and one already present is left when its bytes are its folder's
+    // name (a copy that was cut is not). Each gets its name whole and synced,
+    // from where uploads on their way in are kept (src/engine/attachments.ts).
     const att = join(backupDir, "attachments");
     if (existsSync(att)) for (const id of readdirSync(att)) for (const name of readdirSync(join(att, id))) {
-      if (existsSync(at("attachments", id, name))) continue;
+      const to = at("attachments", id, name);
+      if (existsSync(to) && hashFile(to) === id) continue;
       mkdirSync(at("attachments", id), { recursive: true });
-      copyFileSync(join(att, id, name), at("attachments", id, name));
+      mkdirSync(at("attachments", ".tmp"), { recursive: true });
+      copyFileSync(join(att, id, name), part);
+      syncPath(part);
+      renameSync(part, to);
+      syncPath(at("attachments", id));
     }
+    if (existsSync(att)) syncPath(at("attachments"));
   } catch (e) {
+    rmSync(part, { force: true });
     rmSync(at(stage), { recursive: true, force: true });
     if (e instanceof NotRestorable) throw new Error(`the backup cannot be restored: ${e.message}`);
     throw new Error(`the restore failed and the state is as it was: ${(e as Error).message}`, { cause: e });
