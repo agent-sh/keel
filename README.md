@@ -819,9 +819,10 @@ A command that runs into the read-only top, the read-only config or a
 network that is off is told so in its result, with the way its tool asks to
 run outside the sandbox: Claude Code's Bash takes
 `dangerouslyDisableSandbox: true`, Codex's shell takes
-`sandbox_permissions: "require_escalated"`. Each such call is approved
-first: by you on a card, and in full auto by what settles a high-risk call
-there, which reads the command whole or refuses it.
+`sandbox_permissions: "require_escalated"`. You approve each such call on a
+card first, except in Full auto: there it runs outside the sandbox without
+review, and the activity list names it as "ran unreviewed" (a command that
+cannot be parsed still asks you).
 
 `git submodule update` of a submodule that is already checked out writes in
 that submodule's git directory, which is read-only: it fails in a sandboxed
