@@ -3602,6 +3602,14 @@ export class Engine {
         try {
         // (What a step writes waits for a long hold of the store's write lock to be over: Store.clear.)
         if (this.store.pacing?.()) await this.store.clear(signal);
+        // The owner's step budget for one turn (none by default). Asked before a steer is taken: one sent
+        // during the last step stays queued, and starts the next turn.
+        const budget = this.store.session(id)!.settings.max_steps ?? 0;
+        if (budget > 0 && steps >= budget && !signal.aborted) {
+          this.append(id, "note", { kind: "max_steps", text: `Stopped after ${steps} model steps: the step budget of this session. Resume to go on.` });
+          reason = "max_steps";
+          break;
+        }
         // Steers sent while the last step ran join here, after its tool results.
         // The owner's own words (a steer with no meta) release a held queue, as
         // a prompt typed while idle does: the turn they joined may be one a wait
@@ -3624,13 +3632,6 @@ export class Engine {
         if (chosen) { ownModel = session.model; movedOn = false; }
         want = await this.turnWant(id, session, fellBack || movedOn, told);
         if ((want.model !== st.info.id && (chosen || !movedOn)) || effectiveEffort(st.info, want.effort) !== st.effort) st = await this.step(session, movedOn ? st.info.id : want.model, want.effort);
-        // The owner's step budget for one turn (none by default).
-        const budget = session.settings.max_steps ?? 0;
-        if (budget > 0 && steps >= budget) {
-          this.append(id, "note", { kind: "max_steps", text: `Stopped after ${steps} model steps: the step budget of this session. Resume to go on.` });
-          reason = "max_steps";
-          break;
-        }
         // A drain stops the turn here, between its steps: its results are stored and its next request is
         // not sent yet, so the park that follows loses nothing (src/engine/drain-wait.ts).
         if (this.draining && !signal.aborted) await this.atBoundary(id, signal);
@@ -3890,8 +3891,9 @@ export class Engine {
         cuts = 0;
         if (res.stop === "pause_turn") continue; // a server tool paused; the same request goes on
         if (res.stop === "tool_use" && uses.length) continue;
-        // The model is done, but a steer arrived during its last reply: go on.
-        if (this.liveSteers(id).length) continue;
+        // The model is done, but a steer arrived during its last reply: go on
+        // (in the next turn when the step budget is spent).
+        if (this.liveSteers(id).length && (budget <= 0 || steps < budget)) continue;
         reason = res.stop;
         break;
         } catch (e) {
