@@ -1644,14 +1644,20 @@ export class McpManager {
   private async callRaw(name: string, tool: string, input: unknown, ctx: ToolContext, meta?: Record<string, unknown>, app?: AppCall, watch?: Movable): Promise<ToolOutput> {
     const e = this.entries.get(name);
     const shown = e?.label ?? name; // the name the session knows it by
-    const config = e?.config;
+    let config = e?.config;
     let tools = e?.tools;
-    const asleep = !!e?.cold;
+    const asleep = !!e?.cold, had = e?.client;
     let client: McpClient;
     try {
-      client = await this.ensure(name);
-      // A server that started for this call: the listing it gave is the one this call is checked against (the kept one was not its own).
-      if (asleep && e) tools = e.tools;
+      const up = this.ensure(name);
+      config = e?.config; // (A start asks a server Keel brings for its config again.)
+      client = await up;
+      // A server that connected for this call: the listing it gave is the one this call is checked against, unless the
+      // tool was listed by its last connection and is another now (a sleeping server's kept listing was not its own).
+      if (e && client !== had) {
+        const before = asleep ? undefined : tools?.find((t) => t.name === tool);
+        if (!before || canon(before) === canon(e.tools.find((t) => t.name === tool))) tools = e.tools;
+      }
     } catch (err) {
       const msg = e?.state === "needs_auth" ? (e.session ? `${shown} asks for a sign-in, which a server the editor passed cannot do here: the editor passes its credentials in the server's headers.` : `${shown} needs sign-in: the owner signs in from the MCP servers panel.`) : e?.state === "error" ? this.withEnvHint(e, (err as Error).message) : (err as Error).message;
       return { content: `MCP server ${shown} is not available: ${msg}`, is_error: true };

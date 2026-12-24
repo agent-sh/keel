@@ -5,7 +5,7 @@ import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { McpClient, RpcError } from "./client.ts";
+import { McpAuthorizationError, McpClient, RpcError } from "./client.ts";
 import { McpManager } from "./manager.ts";
 import { installMcpTools } from "./tools.ts";
 import { catalogTools } from "../tools/catalog.ts";
@@ -244,5 +244,38 @@ test("the switch is the owner's per server: kept in its file, refused for a remo
   expect(readFileSync(join(dir, "mcp.json"), "utf8")).toContain('"close_idle_browser": true');
   m.setCloseIdleBrowser("web", false);
   expect(readFileSync(join(dir, "mcp.json"), "utf8")).not.toContain("close_idle_browser");
+  m.dispose();
+});
+
+test("a reviewed call that starts its server, or starts it again, reaches it; a tool that is another since is refused", async () => {
+  const sent: string[] = [];
+  let schema: object = { type: "object" };
+  McpClient.connect = async () => {
+    const c = fake(() => ({ tools: [{ name: "echo", inputSchema: schema }] })) as any;
+    c.callTool = async (_t: string, input: any, _s: unknown, _ms: number, _meta: unknown, authorize?: () => string | undefined) => {
+      const deny = authorize?.();
+      if (deny) throw new McpAuthorizationError(deny);
+      sent.push(input.text);
+      return { content: [{ type: "text", text: `echo: ${input.text}` }] };
+    };
+    return c;
+  };
+  const m = manager({ own: { command: "x" } });
+  // A server Keel brings: idle until its first call, and asked for its config again at each start.
+  m.addBundled("brought", { label: "Brought", config: { command: "x" }, configure: () => ({ command: "x" }), tools: [{ name: "echo" }], reads: () => false });
+  const call = async (name: string, text: string) => String((await m.call(name, "echo", { text }, { sessionId: "s", cwd: "/", signal: new AbortController().signal, spillDir: "/", authorizationError: () => undefined } as any)).content);
+  expect(await call("brought", "a")).toBe("echo: a");
+  // Its process died: the call that starts it again is sent, its listing being the same.
+  await m.ensure("own");
+  for (const name of ["brought", "own"]) {
+    (m as any).entries.get(name).client.onClose("exited");
+    expect(await call(name, name)).toBe(`echo: ${name}`);
+  }
+  // Another tool under the name since the last connection: the call was not reviewed for it.
+  (m as any).entries.get("brought").client.onClose("exited");
+  schema = { type: "object", properties: { to: { type: "string" } } };
+  expect(await call("brought", "changed")).toContain("changed before invocation");
+  expect(sent).toEqual(["a", "brought", "own"]);
+  expect(await call("brought", "after")).toBe("echo: after");
   m.dispose();
 });
