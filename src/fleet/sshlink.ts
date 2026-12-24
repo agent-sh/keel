@@ -91,6 +91,9 @@ export type Installed = { runtime: string; helper: string; uploaded: string[]; d
 
 export class SshLink {
   private proc?: Bun.Subprocess;
+  // The master being opened: one for all callers, and the process close() ends when it is not the link's yet.
+  private opening?: { route: Promise<string>; proc?: Bun.Subprocess };
+  private closed = false;
   private ready?: Promise<string>;
   private forwarded?: string;
   route?: string;
@@ -103,20 +106,31 @@ export class SshLink {
 
   // The master connection, on the first route that answers.
   async master(): Promise<string> {
+    if (this.opening) return this.opening.route;
     if (this.proc && alive(this.proc) && this.route && existsSync(this.ctl())) return this.route;
-    this.close();
+    this.drop();
+    const route = this.open().finally(() => { this.opening = undefined; });
+    this.opening = { route };
+    return route;
+  }
+
+  private async open(): Promise<string> {
+    const gone = () => { if (this.closed) throw new LinkError("the connection to this machine was closed"); };
+    gone();
     mkdirSync(this.sockDir, { recursive: true, mode: 0o700 });
     const errs: string[] = [];
     for (const alias of await this.routes()) {
+      gone();
       rmSync(this.ctl(), { force: true });
       const proc = Bun.spawn([sshProgram(), "-N", "-M", "-S", this.ctl(), "-o", "ControlPersist=no", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
         "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ForwardAgent=no", "-o", "StreamLocalBindUnlink=yes", "-o", "ExitOnForwardFailure=no", alias],
         { stdin: "ignore", stdout: "ignore", stderr: "pipe" });
       masters.add(proc);
+      this.opening!.proc = proc;
       proc.exited.then(() => { masters.delete(proc); if (this.proc === proc) { this.ready = undefined; this.forwarded = undefined; } });
       const deadline = Date.now() + CONNECT_MS;
       while (Date.now() < deadline && alive(proc) && !existsSync(this.ctl())) await Bun.sleep(100);
-      if (alive(proc) && existsSync(this.ctl())) {
+      if (!this.closed && alive(proc) && existsSync(this.ctl())) {
         this.proc = proc;
         this.route = alias;
         return alias;
@@ -129,7 +143,14 @@ export class SshLink {
     throw new LinkError(errs.join("; ") || "no ssh route");
   }
 
+  // For good: a call still retrying on this link does not open it again.
   close() {
+    this.closed = true;
+    this.opening?.proc?.kill();
+    this.drop();
+  }
+
+  private drop() {
     this.ready = undefined;
     this.forwarded = undefined;
     if (this.proc && alive(this.proc)) this.proc.kill();
@@ -254,7 +275,7 @@ fi`;
         this.ready = undefined;
         // A request that may have run there is not sent twice, unless asking again is safe.
         const again = !sent || init.idempotent || init.retryMs;
-        if (!again || (attempt >= 1 && Date.now() >= until)) throw e instanceof LinkError ? e : new LinkError(`${this.route ?? this.id}: ${msg}`);
+        if (this.closed || !again || (attempt >= 1 && Date.now() >= until)) throw e instanceof LinkError ? e : new LinkError(`${this.route ?? this.id}: ${msg}`);
         await Bun.sleep(Math.min(30_000, 500 * 2 ** attempt));
       }
     }

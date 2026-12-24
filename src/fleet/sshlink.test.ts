@@ -114,3 +114,38 @@ test("a master connection that a signal ended is opened again, though its contro
     process.env.KEEL_SSH = "/bin/false";
   }
 });
+
+test("callers that find no master open one between them, and none is left or opened again after a close", async () => {
+  const at = tempTree("sshone-");
+  const ssh = join(at, "ssh"), starts = join(at, "starts"), go = join(at, "go");
+  // Stands in for ssh: a master opens its control socket once `go` is there; a command over it ends at once.
+  writeFileSync(ssh, `#!/bin/sh\n[ "$1" = -N ] || exit 0\necho $$ >> '${starts}'\nwhile [ ! -e '${go}' ]; do sleep 0.02; done\ntouch "$4"\nexec sleep 60\n`, { mode: 0o755 });
+  process.env.KEEL_SSH = ssh;
+  const pids = () => { try { return readFileSync(starts, "utf8").trim().split("\n").map(Number); } catch { return []; } };
+  const runs = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const until = async (done: () => boolean) => { for (let i = 0; i < 300 && !done(); i++) await Bun.sleep(10); };
+  const link = new SshLink("m1", async () => ["box"], join(at, "ctl"));
+  const early = new SshLink("m2", async () => ["box", "box2"], join(at, "ctl"));
+  try {
+    // Closed while its master is being opened: that process ends, and the next route is not tried.
+    const opening = early.master().catch((e) => e);
+    await until(() => pids().length > 0);
+    early.close();
+    expect(String(await opening)).toContain("was closed");
+    expect(pids()).toHaveLength(1);
+
+    writeFileSync(go, "");
+    const said = await Promise.all([link.run("true"), link.run("true"), link.run("true")]);
+    expect(said.map((r) => r.code)).toEqual([0, 0, 0]);
+    expect(pids()).toHaveLength(2);
+    link.close();
+    await until(() => !pids().some(runs));
+    expect(pids().filter(runs)).toEqual([]);
+    await expect(link.run("true")).rejects.toThrow("was closed");
+    expect(pids()).toHaveLength(2);
+  } finally {
+    link.close();
+    early.close();
+    process.env.KEEL_SSH = "/bin/false";
+  }
+});
