@@ -2,7 +2,7 @@
 // the counts on the real usage schema, where a deleted record also changes
 // the usage rollup through its triggers.
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
@@ -132,6 +132,51 @@ test("nothing goes until a retention is set; then what a listing named, by its s
 // at the next start, with no save to check it and no settings event. One
 // that is not a whole number of days must remove nothing, and a valid one
 // gets the same day's notice as one saved on the page.
+test("a link in a session's spill folder is not followed: what it names is neither listed nor removed", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-retention-"));
+  try {
+    const store = new Store(join(root, "s"));
+    loadSettings(store.stateDir, () => {});
+    const now = Date.now();
+    const file = (path: string) => {
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, "x".repeat(1000));
+      utimesSync(path, (now - 90 * DAY) / 1000, (now - 90 * DAY) / 1000);
+      return path;
+    };
+    const session = (title: string) => {
+      const s = store.createSession({ model: "p:m", workspace: root, title });
+      store.db.run("UPDATE sessions SET updated = ? WHERE id = ?", [now - 90 * DAY, s.id]);
+      return join(store.stateDir, "spill", s.id);
+    };
+    const mine = [file(join(root, "project/src/a.ts")), file(join(root, "project/b.ts"))];
+    const spill = session("links"), whole = session("its folder is a link"), swapped = session("swapped");
+    const own = file(join(spill, "tmp/deep/out.txt"));
+    symlinkSync(join(root, "project"), join(spill, "tmp/repo"));
+    symlinkSync(join(root, "project"), whole);
+    const ret = new Retention(store, { isRunning: () => false } as any, { capture: () => ({}) as any });
+    expect(patchSettings({ retention: PROPOSED }).ok).toBe(true);
+    expect((await ret.due(now)).spill).toMatchObject({ files: 1, bytes: 1000, sessions: 1 });
+    expect(await ret.remove({ spill_before_ms: now }, now)).toMatchObject({ spill_files: 1, spill_bytes: 1000 });
+    expect([existsSync(own), existsSync(join(spill, "tmp/deep")), ...mine.map((p) => existsSync(p))]).toEqual([false, false, true, true]);
+    // A folder that became a link after the files were listed.
+    file(join(swapped, "tmp/b.ts"));
+    const list = (ret as any).spillBefore.bind(ret);
+    (ret as any).spillBefore = async (...a: unknown[]) => {
+      const found = await list(...a);
+      rmSync(join(swapped, "tmp"), { recursive: true });
+      symlinkSync(join(root, "project"), join(swapped, "tmp"));
+      return found;
+    };
+    expect(await ret.remove({ spill_before_ms: now }, now)).toMatchObject({ spill_files: 0 });
+    expect(mine.map((p) => existsSync(p))).toEqual([true, true]);
+    ret.stop();
+    store.db.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a retention edited into settings.json by hand: a value that is not days removes nothing and is named once; a valid one waits its day", async () => {
   const root = mkdtempSync(join(tmpdir(), "keel-retention-"));
   try {

@@ -22,9 +22,8 @@
 // (src/tools/spill.ts), so a later read of a removed file says what became
 // of it. Usage records of the running month are never removed: the monthly
 // spend limit is counted from them.
-import type { Dirent } from "node:fs";
-import { readdir, rmdir, stat, unlink } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { lstat, readdir, realpath, rmdir, unlink } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
 import type { ErrorTracker } from "../core/errors.ts";
 import type { Store } from "../core/store.ts";
 import type { Engine } from "../engine/turn.ts";
@@ -175,20 +174,34 @@ export class Retention {
       if (s.pinned) { out.pinned++; continue; }
       if (this.busy(id)) { out.busy++; continue; }
       const dir = join(this.spillRoot, id);
-      let entries: Dirent[] = [];
-      try { entries = await readdir(dir, { recursive: true, withFileTypes: true }); } catch { continue; } // not a folder, or gone meanwhile
-      for (const e of entries) {
-        if (!e.isFile()) continue;
-        const path = join(e.parentPath ?? (e as unknown as { path: string }).path, e.name);
+      for (const path of await this.filesUnder(dir)) {
         const rel = relative(dir, path);
         if (rel === REMOVED_NOTE || rel.startsWith("cleared/") || /^jobs\/([^/]+\.json|settled\.tsv)$/.test(rel)) continue;
         try {
-          const st = await stat(path);
+          const st = await lstat(path);
           if (st.mtimeMs < before) { out.files.push({ session: id, path, bytes: st.size }); out.sessions.add(id); }
         } catch {} // gone meanwhile
       }
     }
     return out;
+  }
+
+  // Whether a folder under the spill root is really there: no part of its path below the root is a link.
+  private async inSpill(dir: string) {
+    try { return (await realpath(dir)) === join(await realpath(this.spillRoot), relative(this.spillRoot, dir)); } catch { return false; } // gone
+  }
+
+  // The regular files under a folder. No link is followed: a session's commands write in its folder
+  // (tmp/ is their /tmp), and what a link of theirs names is not spilled output. (A recursive readdir
+  // goes through links to folders.)
+  private async filesUnder(dir: string): Promise<string[]> {
+    if (!(await this.inSpill(dir))) return [];
+    const files: string[] = [];
+    for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) { // not a folder, or gone meanwhile
+      if (e.isDirectory()) files.push(...await this.filesUnder(join(dir, e.name)));
+      else if (e.isFile()) files.push(join(dir, e.name));
+    }
+    return files;
   }
 
   // What is past the settings now, or past `as` (what the page proposes).
@@ -232,6 +245,7 @@ export class Retention {
       for (const f of found.files) {
         const root = join(this.spillRoot, f.session);
         try {
+          if (!(await this.inSpill(dirname(f.path)))) continue; // a folder on the way became a link since the listing
           await unlink(f.path);
           done.spill_files++;
           done.spill_bytes += f.bytes;
@@ -249,7 +263,7 @@ export class Retention {
         try { noteRemoved(join(this.spillRoot, id), g.names, g.bytes, s.spill_days, now); } catch (e) { this.errors.capture("server", e, { at: "retention note", session: id }); }
       }
       // Folders the removal emptied, deepest first; one that still holds a file stays.
-      for (const d of [...dirs].sort((a, b) => b.length - a.length)) await rmdir(d).catch(() => {});
+      for (const d of [...dirs].sort((a, b) => b.length - a.length)) if (await this.inSpill(d)) await rmdir(d).catch(() => {});
     }
     if (usageCut !== null) {
       for (const [t, key] of [[TABLES[0], "usage_calls"], [TABLES[1], "usage_tools"]] as const) {
