@@ -37,6 +37,9 @@ object Wire {
         "[${jsString(k)},$value]"
     }
 
+    /** A question's answer as it is sent: one alone as itself; a pick and the words typed beside it (or several picks) as a list. */
+    fun answerOf(multi: Boolean, given: List<String>): Any = if (multi || given.size > 1) given else given.first()
+
     /** A string as JavaScript's JSON.stringify writes it. */
     fun jsString(s: String): String {
         val b = StringBuilder("\"")

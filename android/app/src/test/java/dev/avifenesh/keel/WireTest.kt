@@ -97,6 +97,12 @@ class WireTest {
         assertNull(ErrorList.row(JSONObject()))
     }
 
+    @Test fun wordsTypedBesideAPickGoWithIt() {
+        assertEquals("Postgres", Wire.answerOf(false, listOf("Postgres")))
+        assertEquals(listOf("Postgres", "but only for the new tables"), Wire.answerOf(false, listOf("Postgres", "but only for the new tables")))
+        assertEquals(listOf("Unit"), Wire.answerOf(true, listOf("Unit")))
+    }
+
     @Test fun aSendKeepsItsIdForTheSameWords() {
         var n = 0
         val fresh = { "id-${++n}" }

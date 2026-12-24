@@ -1633,6 +1633,11 @@ describe("the wire contract", () => {
     await Bun.sleep(0);
     expect(a.answer()).toEqual({ build: { picked: ["Debug"] }, checks: { picked: ["Unit", "Integration"] } });
     expect(b.answer().build.picked).toEqual([]);
+    // A choice of one with words typed beside it: both are taken.
+    const c = asks(s.id, "call-z");
+    expect((await approve(`q-${s.id}.call-z`, { choice: "once", answers: { build: ["Debug", "but only for the new tables"], checks: ["Unit"] } })).status).toBe(200);
+    await Bun.sleep(0);
+    expect(c.answer()).toEqual({ build: { picked: ["Debug"], other: "but only for the new tables" }, checks: { picked: ["Unit"] } });
   });
 });
 
