@@ -18,9 +18,12 @@ const set = (patch: Partial<State>) => {
   state = { ...state, ...patch };
   subs.forEach((f) => f());
 };
+export const secretsState = () => state;
 export const useSecrets = <T,>(sel: (s: State) => T): T => useSyncExternalStore((f) => (subs.add(f), () => subs.delete(f)), () => sel(state));
 
 const loaded = new Set<string>();
+// The frames that came while a session's load is on its way: newer than its answer, applied on top of it.
+const since = new Map<string, SecretFrame[]>();
 const upsert = (list: SecretMeta[] = [], m: SecretMeta) => [...list.filter((x) => x.id !== m.id), m];
 
 export const secrets = {
@@ -31,8 +34,13 @@ export const secrets = {
   },
   async load(sessionId: string) {
     loaded.add(sessionId);
-    const r = await api<{ secrets: SecretMeta[]; requests: SecretRequest[] }>(`/api/sessions/${sessionId}/secrets`);
-    set({ secrets: { ...state.secrets, [sessionId]: r.secrets }, requests: { ...state.requests, [sessionId]: r.requests } });
+    const mine: SecretFrame[] = [];
+    since.set(sessionId, mine);
+    const r = await api<{ secrets: SecretMeta[]; requests: SecretRequest[] }>(`/api/sessions/${sessionId}/secrets`).catch((e) => { if (since.get(sessionId) === mine) since.delete(sessionId); throw e; });
+    if (since.get(sessionId) !== mine) return; // a newer load took its place
+    since.delete(sessionId);
+    const now = mine.reduce(step, { requests: { [sessionId]: r.requests.map((q) => ({ ...q, session_id: sessionId })) }, secrets: { [sessionId]: r.secrets }, fresh: {} });
+    set({ secrets: { ...state.secrets, [sessionId]: now.secrets[sessionId]! }, requests: { ...state.requests, [sessionId]: now.requests[sessionId]! } });
   },
   // `confirm`: keep a value the daemon said ordinary text holds (a 409 with `ordinary`).
   give: (sessionId: string, id: string, value: string, confirm = false) => api(`/api/sessions/${sessionId}/secrets/${id}`, { method: "POST", body: JSON.stringify({ value, ...(confirm && { confirm }) }) }),
@@ -44,28 +52,36 @@ export const secrets = {
   },
 };
 
+// A "secret" frame over what the page holds.
+type SecretFrame = { session_id?: string; data?: any };
+function step(s: State, f: SecretFrame): State {
+  const d = f.data;
+  const sid = f.session_id;
+  if (d.request && sid) {
+    const list = (s.requests[sid] ?? []).filter((r) => r.id !== d.request.id);
+    return { ...s, requests: { ...s.requests, [sid]: d.state === "open" ? [...list, d.request] : list } };
+  }
+  if (d.found && sid) {
+    const m = d.found as SecretMeta;
+    // A secret the owner gave on a card needs no notice; one found in text does.
+    const fresh = m.source === "card" ? s.fresh[sid] ?? [] : [...(s.fresh[sid] ?? []).filter((x) => x !== m.id), m.id];
+    return { ...s, secrets: { ...s.secrets, [sid]: upsert(s.secrets[sid], m) }, fresh: { ...s.fresh, [sid]: fresh } };
+  }
+  if (d.changed) {
+    const m = d.changed as SecretMeta;
+    const next = { ...s.secrets };
+    for (const id of m.sessions) if (next[id]) next[id] = upsert(next[id], m);
+    return { ...s, secrets: next };
+  }
+  if (d.forgotten) return { ...s, secrets: Object.fromEntries(Object.entries(s.secrets).map(([k, v]) => [k, v.filter((x) => x.id !== d.forgotten)])) };
+  return s;
+}
+
 onFeature({
   frame(f) {
     if (f.name !== "secret") return;
-    const d = f.data;
-    const sid = f.session_id as string | undefined;
-    if (d.request && sid) {
-      const list = (state.requests[sid] ?? []).filter((r) => r.id !== d.request.id);
-      set({ requests: { ...state.requests, [sid]: d.state === "open" ? [...list, d.request] : list } });
-    } else if (d.found && sid) {
-      const m = d.found as SecretMeta;
-      // A secret the owner gave on a card needs no notice; one found in text does.
-      const fresh = m.source === "card" ? state.fresh[sid] ?? [] : [...(state.fresh[sid] ?? []).filter((x) => x !== m.id), m.id];
-      set({ secrets: { ...state.secrets, [sid]: upsert(state.secrets[sid], m) }, fresh: { ...state.fresh, [sid]: fresh } });
-    } else if (d.changed) {
-      const m = d.changed as SecretMeta;
-      const next = { ...state.secrets };
-      for (const s of m.sessions) if (next[s]) next[s] = upsert(next[s], m);
-      set({ secrets: next });
-    } else if (d.forgotten) {
-      const next = Object.fromEntries(Object.entries(state.secrets).map(([k, v]) => [k, v.filter((x) => x.id !== d.forgotten)]));
-      set({ secrets: next });
-    }
+    for (const l of since.values()) l.push(f);
+    set(step(state, f));
   },
   reconnect() {
     for (const id of loaded) secrets.load(id).catch((e) => reportUnlessGone(e, { at: "secrets" }));

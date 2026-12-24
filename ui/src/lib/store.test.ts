@@ -718,3 +718,37 @@ test("a session read ahead of a press that does not come is let go of, and no la
   expect(sock.sent[0].op).toBe("resume");
   expect(sock.sent[0].cursors).not.toHaveProperty("ra");
 });
+
+test("what is asked or found while a session's secrets are read stands over the older answer", async () => {
+  const { secrets, secretsState } = await import("./secrets.ts");
+  const held = (sid: string) => { const s = secretsState(); return { requests: s.requests[sid]!, secrets: s.secrets[sid], fresh: s.fresh[sid] }; };
+  const ask = (id: string) => ({ id, session_id: "sx", name: "TOKEN", created: 1 });
+  const tell = (data: unknown, session_id = "sx") => frame({ t: "feature", name: "secret", session_id, data } as Frame);
+  const meta = { id: "m1", source: "text", sessions: ["sx"] };
+  const url = "/api/sessions/sx/secrets";
+  let load = secrets.load("sx");
+  await settle();
+  await tell({ state: "open", request: ask("new") });
+  await tell({ state: "closed", request: ask("old") });
+  await tell({ found: meta });
+  secrets.dismiss("sx", "m1");
+  expect(await answer(url, { secrets: [], requests: [ask("old")] })).toBe(true);
+  await load;
+  expect(held("sx")).toMatchObject({ requests: [{ id: "new" }], secrets: [{ id: "m1" }], fresh: [] });
+  // The answer of a load that a newer one replaced is not taken.
+  load = secrets.load("sx");
+  const newer = secrets.load("sx");
+  await settle();
+  const [first, second] = waiting.splice(0).filter((w) => w.url === url);
+  second!.done({ secrets: [], requests: [ask("now")] });
+  await newer;
+  first!.done({ secrets: [], requests: [] });
+  await load;
+  expect(held("sx").requests).toMatchObject([{ id: "now" }]);
+  // Another machine's request is answered in its session there.
+  load = secrets.load("m1--sx");
+  await settle();
+  expect(await answer("/api/fleet/machines/m1/api/sessions/sx/secrets", { secrets: [], requests: [ask("far")] })).toBe(true);
+  await load;
+  expect(held("m1--sx").requests[0]!.session_id).toBe("m1--sx");
+});
