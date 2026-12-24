@@ -94,7 +94,7 @@ export function classify(label: string, status: number, headers: Headers, body: 
   }
   const text = `${label}: HTTP ${status}: ${said}`;
   const kind = statusKind(status, low, envelope, startsHtml(body), gatewayDown(status, body));
-  return new ProviderError(kind, text, status, kind === "quota" || kind === "unreachable" || kind === "overloaded" || kind === "server" ? wait : undefined);
+  return new ProviderError(kind, text, status, kind === "quota" || kind === "unreachable" || kind === "overloaded" || kind === "server" || kind === "network" ? wait : undefined);
 }
 
 // An overflow's own phrases, then with the ones a throttle or a rate limit can say too.
@@ -125,6 +125,9 @@ export function statusKind(status: number, low: string, envelope: boolean, html 
   // gateway's HTML page) is a server fault with the bounded retries.
   if (status === 529 || /overloaded/.test(low) || (status >= 500 && /capacity/.test(low)) || (status === 503 && (envelope || /unable to process|serviceunavailable/.test(low)))) return "overloaded";
   if (status >= 500) return "server";
+  // A request timeout and a conflict pass, as RETRY_STATUS (src/engine/retry.ts) has them.
+  if (status === 408) return "network";
+  if (status === 409) return "server";
   return "invalid";
 }
 
