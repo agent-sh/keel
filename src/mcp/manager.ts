@@ -668,7 +668,9 @@ export class McpManager {
           ...(opts.project && c.headers_helper ? { headers_helper: String(c.headers_helper), ...(opts.cwd ? { cwd: opts.cwd } : {}) } : {}) };
       const had = mine().find((e) => e.given === s.name && !keep.has(e.name) && same(e.config, config));
       if (had) { keep.add(had.name); had.holder = opts.holder; out.push({ name: s.name, label: had.label }); continue; }
-      const label = sessionLabel(s.name, (n) => [...this.entries.values()].some((e) => (e.label ?? e.name) === n && (!e.session || e.session === session)));
+      // One whose config changed gives its name to the one that replaces it.
+      const old = mine().find((e) => e.given === s.name && !keep.has(e.name));
+      const label = sessionLabel(s.name, (n) => [...this.entries.values()].some((e) => e !== old && (e.label ?? e.name) === n && (!e.session || e.session === session)));
       // An editor is told Keel takes its servers over Streamable HTTP (ACP's mcpCapabilities); a project's SSE server is spoken to.
       const bad = config.transport === "sse" && !opts.project ? "it uses the older SSE transport, which Keel does not take from an editor (its ACP capabilities say so): give its Streamable HTTP address"
         // The session's tools run on another machine: the command would start on this one, outside what the session reaches.
@@ -682,6 +684,7 @@ export class McpManager {
       if (held && "refuse" in held) { out.push({ name: s.name, error: held.refuse }); continue; }
       const key = `${label}@${session}`;
       const spec = config.command ? this.specOf(config, held, session) : undefined;
+      if (old) this.drop(old.name);
       const e = this.addEntry(key, config, undefined, { session, label, given: s.name, holder: opts.holder, ...(spec ? { spec } : {}), ...(opts.project ? { project: opts.project } : {}) });
       keep.add(key);
       out.push({ name: s.name, label });
