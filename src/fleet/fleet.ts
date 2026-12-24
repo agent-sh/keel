@@ -476,6 +476,13 @@ export class Fleet {
       if (r) { r.retry = 0; r.cut = undefined; }
       this.links.set(id, { state: "offline", reason, retry_at_ms: r?.retryAt });
       if (!(e instanceof LinkError)) this.errors.capture("server", e, { at: "fleet check", machine: id });
+      // Its stream still runs: the machine is there and only this measurement failed. Nothing else would ask again, so it is measured again.
+      if (r?.live) {
+        clearTimeout(r.timer);
+        r.timer = setTimeout(() => {
+          if (this.relays.get(id) === r && r.live && this.row(id)?.state === "offline") this.check(id).catch((e) => this.errors.capture("server", e, { at: "fleet check", machine: id }));
+        }, relayRetry(Date.now() - (this.row(id)?.offline_since ?? Date.now())));
+      }
     }
     this.emitMachines();
     return this.row(id)!;

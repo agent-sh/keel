@@ -652,6 +652,43 @@ test("a machine that comes back is found by its relay after a check that failed 
   }
 });
 
+test("a machine whose check failed once while its stream runs is measured again and comes back", async () => {
+  const { Store } = await import("../core/store.ts");
+  const { Bus } = await import("../core/bus.ts");
+  const { Fleet } = await import("./fleet.ts");
+  const key = "k", daemon_id = "far";
+  let failing = 0, streams = 0;
+  const srv = Bun.serve({
+    port: 0, hostname: "127.0.0.1", idleTimeout: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/api/fleet/pair") return Response.json({ daemon_id, key });
+      const headers = { "x-keel-proof": proof(key, req.headers.get("x-keel-nonce")!, daemon_id) };
+      if (path === "/api/fleet/identity") return Response.json({ daemon_id, server_name: "far", version: "t" }, { headers });
+      if (path === "/api/fleet/facts") return failing-- > 0 ? Response.json({ error: "busy" }, { status: 503, headers }) : Response.json({ hostname: "far", os: "linux", arch: "x64", cpus: 8, load1: 0, mem_total_mb: 1, tools: [], sandbox: false, keel_version: "t" }, { headers });
+      streams++;
+      return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ t: "snapshot", sessions: [] })}\n\n`)); } }), { headers });
+    },
+  });
+  const store = new Store(mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "keel-relay-")));
+  const f = new Fleet(store, new Bus(), { capture: (_s: string, e: unknown) => { throw e; } } as any);
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 500 && !ok(); i++) await Bun.sleep(10); return ok(); };
+  try {
+    const m = f.add({ name: "far box", source: "daemon", daemon_url: `http://127.0.0.1:${srv.port}` });
+    await f.check(m.id);
+    expect(await until(() => f.relayLive(m.id))).toBe(true);
+    failing = 2;
+    expect((await f.check(m.id)).state).toBe("offline");
+    expect(await until(() => f.row(m.id)!.state === "ready")).toBe(true);
+    expect(f.view(f.row(m.id)!).daemon.state).toBe("linked");
+    expect([f.relayLive(m.id), streams]).toEqual([true, 1]);
+  } finally {
+    f.stop();
+    srv.stop(true);
+    store.db.close();
+  }
+});
+
 test("a tunnel opens where the system does not say who listens (no /proc)", async () => {
   const { Store } = await import("../core/store.ts");
   const { Bus } = await import("../core/bus.ts");
