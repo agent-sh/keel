@@ -25,16 +25,22 @@ export type RunTool = (tool: Tool, input: unknown, id: string) => Promise<ToolRe
 
 const fail = (message: string, code = -32000) => Object.assign(new Error(message), { code });
 
+// One command of plain words (`npm test`): variables written before it are its own, and the owner's rules read it as
+// that command. Any other line (an operator, a quote, an expansion, a word of the shell's grammar) is not.
+const PLAIN = /^\s*(?!(?:if|for|while|until|case|select|function|time|coproc)\s)[\w./@%+:,=-]+(?:[ \t]+[\w./@%+:,=-]+)*\s*$/;
+
 // The command line a terminal runs, as one text for bash: the agent's
 // variables first, then the program and its arguments, each word quoted.
 // A program with no arguments is taken as the command line it is
-// (`npm test`), as editors run it.
+// (`npm test`), as editors run it: one of more than a plain command has the
+// variables exported on a line before it, so that all of it sees them.
 export function commandLine(p: { command?: unknown; args?: unknown; env?: unknown }): string {
   const command = typeof p.command === "string" ? p.command : "";
   if (!command.trim()) throw fail("command is required", -32602);
   const args = Array.isArray(p.args) ? p.args.map(String) : [];
   const env = Array.isArray(p.env) ? p.env.filter((v: Json) => v && typeof v.name === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v.name)) : [];
   const vars = env.map((v: Json) => `${v.name}=${shq(String(v.value ?? ""))}`);
+  if (!args.length && vars.length && !PLAIN.test(command)) return `export ${vars.join(" ")}\n${command}`;
   const line = args.length ? shellText({ command: [command, ...args] })! : command;
   return [...vars, line].join(" ");
 }

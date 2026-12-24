@@ -13,6 +13,17 @@ test("a terminal's command is judged as the one text that runs, its variables fi
   expect(() => commandLine({ command: " " })).toThrow("command is required");
 });
 
+test("a command line's variables reach all of it, whatever shell syntax it is made of", () => {
+  const run = (command: string) => { const p = Bun.spawnSync(["bash", "-c", commandLine({ command, env: [{ name: "FOO", value: "a b" }, { name: "BAR", value: "2" }] })]); return p.stdout.toString() + p.stderr.toString(); };
+  expect(run("true && sh -c 'echo $FOO $BAR'")).toBe("a b 2\n");
+  expect(run("for i in 1; do echo $i $FOO; done")).toBe("1 a b\n");
+  expect(run("(cd / && sh -c 'echo $FOO')")).toBe("a b\n");
+  expect(run("if true; then sh -c 'echo $FOO'; fi")).toBe("a b\n");
+  expect(run("printenv BAR")).toBe("2\n");
+  // One plain command stays that command to the owner's rules.
+  expect(commandLine({ command: "npm run test:unit", env: [{ name: "CI", value: "1" }] })).toBe("CI='1' npm run test:unit");
+});
+
 test("a terminal's output keeps its end within the limit, cut at a character", () => {
   expect(keepEnd("abc", 10)).toEqual({ output: "abc", truncated: false });
   expect(keepEnd("abcdef", 3)).toEqual({ output: "def", truncated: true });
