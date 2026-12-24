@@ -171,3 +171,32 @@ test("every edit of a file is checked with a server whose pushes name no version
     rmSync(ws, { recursive: true, force: true });
   }
 }, 25_000);
+
+test("two servers of one file are each compared with their own earlier answer", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "keel-lsp-two-"));
+  const own = (...mode: string[]) => ({ command: [process.execPath, standin, ...mode], extensions: { ".one": "plaintext" } });
+  const m = manager({ overrides: () => ({ fast: own("plain"), slow: own("slow", "1500") }) });
+  const s = { id: "s1", workspace: ws }, path = join(ws, "a.one");
+  try {
+    // Both servers run before the edits that count.
+    await edit(m, ws, "warm.one", "c0");
+    const lines: string[] = [];
+    for (const id of ["c1", "c2"]) {
+      await m.before(s, perm, id, [path]);
+      lines.push(`${id} ERROR`);
+      writeFileSync(path, lines.join("\n") + "\n");
+      const r = (await m.after(s, id, 400))!;
+      // The fast one names what this edit added, never what the slow one still owes.
+      expect(r.pending).toEqual(["a.one"]);
+      expect(r.files.map((f) => f.diff.added.map((d) => d.line))).toEqual([[lines.length]]);
+    }
+    // The slow one's answer is still owed for both edits.
+    await Bun.sleep(3500);
+    const late = m.takeLate(s);
+    expect(late.servers).toEqual(["slow"]);
+    expect(late.files.map((f) => f.diff.added.map((d) => d.line))).toEqual([[1, 2]]);
+  } finally {
+    m.dispose();
+    rmSync(ws, { recursive: true, force: true });
+  }
+}, 25_000);
