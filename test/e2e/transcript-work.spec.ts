@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "./isolate.ts";
+import { expect, test, type APIRequestContext, type Page } from "./isolate.ts";
 import { daemon, exited, ROOT } from "./own-daemon.ts";
 import { calls, create, drop, folder, open, pane, scripted } from "./answering.ts";
 import { ask, HAIKU, openFolds, shoot } from "./shots.ts";
@@ -390,6 +390,27 @@ test("the run of a turn the owner moved past is one line, with what failed in it
   await expect(page.getByTestId("work-fold")).toHaveCount(0);
   await expect(work).toHaveCount(2);
   await expect(work.first().locator('[data-testid="tool-call"][data-state="error"]')).toHaveCount(1);
+});
+
+// A command of a new session, opened while it runs.
+async function openRunning(page: Page, request: APIRequestContext, command: string) {
+  // (The stand-in's reply quotes the result: the card stays in view above it.)
+  await page.setViewportSize({ width: 1920, height: 2400 });
+  const { session } = await (await request.post("/api/sessions", { data: { model: HAIKU } })).json();
+  await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto" } });
+  await page.goto(`/s/${session.id}`);
+  await request.post(`/api/sessions/${session.id}/messages`, { data: { text: calls([{ name: "Bash", input: { command } }]) } });
+  const call = page.locator('[data-testid="tool-call"][data-tool="Bash"]');
+  await expect(call).toHaveAttribute("data-state", "running", { timeout: 30_000 });
+  await call.locator(".k-line").click();
+  return call;
+}
+
+test("an opened command that ends on a large output shows its end", async ({ page, request }) => {
+  const call = await openRunning(page, request, "echo started; sleep 4; seq 1 300000; echo the-last-line");
+  await expect(call.getByTestId("live-output")).toContainText("started", { timeout: 15_000 });
+  await expect(call).toHaveAttribute("data-state", "ok", { timeout: 30_000 });
+  await expect(call.getByTestId("live-output")).toContainText("299999\n300000\nthe-last-line", { timeout: 10_000 });
 });
 
 test("a failed command's output opens at its first error line, and its line quotes it", async ({ page, request }) => {

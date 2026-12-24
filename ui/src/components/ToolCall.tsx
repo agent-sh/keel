@@ -658,6 +658,8 @@ function CallLog({ sessionId, callId, endAt, follow, ended, failed, onLeave, qui
       t = undefined;
       // Not while the page is hidden: it goes on when the page shows again.
       if (document.hidden) return;
+      // A pull that began after the end and reached the log's end is the last.
+      let more = !over.current, skipped = false;
       try {
         // Caught up in a few reads; far behind, the newest part is what a follower shows.
         for (let n = 0; !stop && n < 8; n++) {
@@ -666,19 +668,21 @@ function CallLog({ sessionId, callId, endAt, follow, ended, failed, onLeave, qui
           if (r.none) { wait = Math.min(wait * 2, POLL_MAX_MS); break; }
           wait = POLL_MS;
           if (r.to > at) {
-            const add = r.text, to = r.to;
-            setText((m) => { const next = bounded(m + add, 64 * 1024).text; if (tails.size > 24) tails.clear(); tails.set(callId, { text: next, at: to }); return next; });
+            const add = r.text, to = r.to, fresh = skipped;
+            skipped = false;
+            setText((m) => { const next = bounded(fresh ? add : m + add, 64 * 1024).text; if (tails.size > 24) tails.clear(); tails.set(callId, { text: next, at: to }); return next; });
             at = r.to;
           }
           if (r.to >= r.size) break;
-          if (n === 7) at = Math.max(at, r.size - 32 * 1024);
+          if (n === 6 && r.size - 32 * 1024 > at) { at = r.size - 32 * 1024; skipped = true; }
+          if (n === 7) more = true;
         }
       } catch (e) {
         // No command of this call yet (it has not started, or it is not a command of this machine): asked again later, each time later.
         if ((e as { status?: number }).status === 404) wait = Math.min(wait * 2, POLL_MAX_MS);
         else { reportError(e, { at: "call log" }); return; }
       }
-      if (!stop && !over.current) t = setTimeout(pull, wait);
+      if (!stop && more) t = setTimeout(pull, wait);
     };
     const shown = () => { if (!document.hidden && !stop && t === undefined) t = setTimeout(pull, 0); };
     document.addEventListener("visibilitychange", shown);
