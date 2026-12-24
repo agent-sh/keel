@@ -3,7 +3,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Store } from "../core/store.ts";
+import { tempTree } from "../../test/env.ts";
 import { summarizeChecks, Worktrees } from "./manager.ts";
+import { setupHook } from "./setup.ts";
 
 // Each test here runs git a dozen times or more, and on a busy disk one git
 // command takes half a second: the 5 s default was passed in whole-suite runs.
@@ -192,4 +194,60 @@ test("a worktree whose .worktreeinclude copy fails is removed with its branch", 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// A repository with one commit and its worktrees, for the cases below.
+function scratch(name: string) {
+  const root = tempTree(`keel-wt-${name}-`);
+  const repo = join(root, "repo");
+  mkdirSync(repo, { recursive: true });
+  const g = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8" }).trim();
+  g(repo, "init", "-q", "-b", "main");
+  writeFileSync(join(repo, "a"), "a\n");
+  writeFileSync(join(repo, "b"), "b\n");
+  g(repo, "add", "-A");
+  g(repo, "commit", "-qm", "init");
+  const store = new Store(join(root, "state"));
+  const wts = new Worktrees(store, join(root, "wts"));
+  const made = async (title: string) => {
+    const s = store.createSession({ workspace: repo, model: "m", title });
+    const { wt, cwd } = await wts.create(s.id, repo, title);
+    wts.adopt(s.id, wt);
+    return { s: store.updateSession(s.id, { workspace: cwd })!, w: () => wts.get(s.id)! };
+  };
+  const commit = (dir: string, file: string) => { writeFileSync(join(dir, file), `${file}\n`); g(dir, "add", "-A"); g(dir, "commit", "-qm", file); return g(dir, "rev-parse", "HEAD"); };
+  // The refs, and the worktrees' HEADs, that hold a commit.
+  const heldBy = (sha: string) => [...g(repo, "for-each-ref", "--contains", sha, "--format=%(refname)").split("\n").filter(Boolean),
+    ...g(repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("HEAD ")).map((l) => l.slice(5)).filter((h) => g(repo, "rev-list", h).split("\n").includes(sha))];
+  return { root, repo, g, store, wts, made, commit, heldBy };
+}
+
+test("the .worktreeinclude copy writes nothing through links the checkout holds, nor over its files", async () => {
+  const t = scratch("carry");
+  const out = join(t.root, "out");
+  mkdirSync(out);
+  writeFileSync(join(out, "file"), "ORIGINAL\n");
+  // The head of another person: links where the owner's ignored files go, and a file of its own.
+  t.g(t.repo, "checkout", "-q", "-b", "head");
+  symlinkSync(join(out, "file"), join(t.repo, ".env"));
+  symlinkSync(out, join(t.repo, "conf"));
+  writeFileSync(join(t.repo, "own.key"), "theirs\n");
+  t.g(t.repo, "add", "-A");
+  t.g(t.repo, "commit", "-qm", "head");
+  t.g(t.repo, "checkout", "-q", "main");
+  writeFileSync(join(t.repo, ".worktreeinclude"), ".env\nconf/\nkeys/\n*.key\n");
+  mkdirSync(join(t.repo, "conf"));
+  mkdirSync(join(t.repo, "keys", "deep"), { recursive: true });
+  for (const f of [".env", "conf/key", "own.key", "keys/deep/k"]) writeFileSync(join(t.repo, f), "SECRET\n");
+  const said: string[][] = [];
+  setupHook.notCopied = (_id, files) => said.push(files);
+  try {
+    const { wt } = await t.wts.create("s1", t.repo, "at head", "head");
+    t.wts.adopt("s1", wt);
+    expect(readdirSync(out)).toEqual(["file"]);
+    expect(readFileSync(join(out, "file"), "utf8")).toBe("ORIGINAL\n");
+    expect(readFileSync(join(wt.path, "own.key"), "utf8")).toBe("theirs\n");
+    expect(readFileSync(join(wt.path, "keys/deep/k"), "utf8")).toBe("SECRET\n");
+    expect(said).toEqual([[".env", "conf/key", "own.key"]]);
+  } finally { setupHook.notCopied = undefined; }
 });

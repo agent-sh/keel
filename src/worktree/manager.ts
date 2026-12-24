@@ -2,7 +2,7 @@
 // repository on its own branch, be parked (its working state saved to a ref,
 // the directory removed) and restored, open a pull request from its branch,
 // and show the branch's diff for review.
-import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import type { Store } from "../core/store.ts";
 import type { Session } from "../core/types.ts";
@@ -26,6 +26,8 @@ export type Worktree = {
   updated: number;
   // What the repository's setup for new worktrees came to (src/worktree/setup.ts); none when it names none.
   setup?: SetupOutcome | null;
+  // Said once when it is adopted, not kept: the files .worktreeinclude names that were not copied (see carry).
+  not_copied?: string[];
 };
 // exists: the folder is on disk; branch_missing: the branch ref is gone;
 // unknown: git could not say what the branch holds (then nothing is removed);
@@ -156,6 +158,20 @@ export function summarizeChecks(rows: any[]) {
 // A branch name from the first words of the title.
 const slug = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 4).join("-").slice(0, 28).replace(/-$/, "") || "session";
 
+// Copies the ignored files a repository carries into a new checkout of it, and gives back the ones left out. The
+// checkout can be another person's tree (a pull request's head): a file it tracks at that name stays as it is, and
+// nothing is written through a link it has in the way.
+function carry(from: string, to: string, files: string[]): string[] {
+  const left: string[] = [];
+  for (const f of files) {
+    const dirs = f.split("/").slice(0, -1).map((_, i, all) => lstatSync(join(to, ...all.slice(0, i + 1)), { throwIfNoEntry: false }));
+    if (dirs.some((d) => d && !d.isDirectory()) || lstatSync(join(to, f), { throwIfNoEntry: false })) { left.push(f); continue; }
+    mkdirSync(dirname(join(to, f)), { recursive: true });
+    copyFileSync(join(from, f), join(to, f), constants.COPYFILE_EXCL);
+  }
+  return left;
+}
+
 // The branches Keel makes for its worktrees start with this.
 export const BRANCH_PREFIX = "keel/";
 
@@ -223,20 +239,18 @@ export class Worktrees {
     // Ignored files the repository asks to carry (.worktreeinclude, as Claude Code reads it): .env and the like.
     // The checkout and the branch exist now and no caller has recorded them: a step that throws removes both, so
     // nothing is left that no row names.
+    let left: string[] = [];
     try {
       if (existsSync(join(repo.top, ".worktreeinclude"))) {
         const list = (await git(repo.top, ["ls-files", "-z", "--others", "--ignored", "--exclude-from=.worktreeinclude"], { ok: true })).split("\0").filter(Boolean);
-        for (const f of list) {
-          mkdirSync(dirname(join(path, f)), { recursive: true });
-          copyFileSync(join(repo.top, f), join(path, f));
-        }
+        left = carry(repo.top, path, list);
       }
     } catch (e) {
-      const left: string[] = [];
-      try { await git(repo.root, ["worktree", "remove", "--force", path]); } catch (f) { left.push(`the checkout ${path} (${(f as Error).message})`); }
-      try { await git(repo.root, ["branch", "-D", branch]); } catch (f) { left.push(`the branch ${branch} (${(f as Error).message})`); }
+      const kept: string[] = [];
+      try { await git(repo.root, ["worktree", "remove", "--force", path]); } catch (f) { kept.push(`the checkout ${path} (${(f as Error).message})`); }
+      try { await git(repo.root, ["branch", "-D", branch]); } catch (f) { kept.push(`the branch ${branch} (${(f as Error).message})`); }
       const was = (e as Error).message ?? String(e);
-      throw new GitError(left.length ? `${was}; the new worktree could not be removed, left: ${left.join(", ")}` : `${was}; the new worktree and its branch ${branch} were removed`, (e as GitError).status ?? 500);
+      throw new GitError(kept.length ? `${was}; the new worktree could not be removed, left: ${kept.join(", ")}` : `${was}; the new worktree and its branch ${branch} were removed`, (e as GitError).status ?? 500);
     }
     // The repository's own setup (.keel/worktree.json), as the session that asked for the worktree is allowed to run commands.
     // `o.setup` false: the caller runs it itself (settleSetup) once it has decided whose files these are (a pull request's head).
@@ -245,7 +259,7 @@ export class Worktrees {
       : await runSetup({ path, dir: setupDir(this.root, path), madeFor, pins: this.pins }).catch((e): SetupOutcome => ({ state: "failed", ms: 0, steps: 0, note: `the setup could not start: ${(e as Error).message}` }));
     const now = Date.now();
     return {
-      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(setup ? { setup } : {}) },
+      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(setup ? { setup } : {}), ...(left.length ? { not_copied: left } : {}) },
       cwd: join(path, relative(repo.top, workspace)),
     };
   }
@@ -348,6 +362,7 @@ export class Worktrees {
 
   adopt(sessionId: string, wt: Omit<Worktree, "session_id">) {
     this.put({ ...wt, session_id: sessionId });
+    if (wt.not_copied?.length) try { setupHook.notCopied?.(sessionId, wt.not_copied); } catch {}
     // A setup that did not run well is told on the session (what the owner and its model need to know first).
     if (wt.setup && wt.setup.state !== "ok" && !wt.setup.pending) try { setupHook.told?.(sessionId, wt.setup, wt.branch); } catch {}
   }

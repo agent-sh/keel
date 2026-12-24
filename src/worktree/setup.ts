@@ -116,6 +116,8 @@ export const setupHook: {
   // `skip`: why none may run; no wrap: the session's commands run unconfined.
   confine?: (sessionId: string, path: string, tool: string) => { wrap?: (argv: string[]) => string[]; skip?: string };
   told?: (sessionId: string, o: SetupOutcome, cause: string) => void;
+  // Files .worktreeinclude names that a new worktree did not get: its checkout has something of its own there.
+  notCopied?: (sessionId: string, files: string[]) => void;
   // The file of variables a session's worktree setup chose.
   envOf?: (sessionId: string) => string | undefined;
   // The head of a pull request was trusted by the owner (src/safety/head-trust.ts calls this where it records that): a setup

@@ -59,6 +59,9 @@ export const worktreeRoutes: RouteModule = (deps: Deps) => {
     bus.emit({ t: "event", event: store.append(id, "note", { kind: "worktree-setup", text }) });
     if (o.state === "failed") deps.errors.capture("server", new Error(text), { session: id, at: "worktree setup" });
   };
+  setupHook.notCopied = (id, files) => {
+    bus.emit({ t: "event", event: store.append(id, "note", { kind: "worktree-setup", text: `Not copied from .worktreeinclude, because the checkout has a file or a link of its own there: ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}.` }) });
+  };
   const managed = (id: string) => {
     const s = store.session(id);
     if (!s) return { error: bad("no such session", 404) };
