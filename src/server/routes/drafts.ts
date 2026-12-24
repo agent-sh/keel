@@ -263,8 +263,8 @@ export const draftRoutes: RouteModule = ({ store, bus }) => {
           const keys = keyed.get(id) ?? new Map<string, number>();
           keys.set(page, Date.now());
           keyed.set(id, keys);
+          touch(id); // (not at a box that only holds a message: that is no use of the session)
         }
-        touch(req.params.id);
         return json({ ok: true });
       },
     },
