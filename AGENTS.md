@@ -694,6 +694,13 @@ under `~/.cache/keel-work/bun/research/`.
   it), to one that waits on its own at its next step, and of a finished one
   to its parent's failures notice (kind `check`, riding its next input): it
   never gives a finished agent new work. A green one says nothing.
+- A goal's verifier only reads, so Keel answers the repository's named checks for it before it starts
+  (`src/automation/proofs.ts`): from the ledger on the goal session's tree, else one run each on a copy of the
+  files (`runNamed` in `src/checks/beside-run.ts`), in that session's own sandbox and only a command it could run
+  now without a card (`Gate.runsUnasked`), within the first third of the verification's time. A result is an exit
+  status, kept in the goal's row and shown on its card whatever the model says; a met over a red check that is
+  neither flaky nor red on the base is asked about once, then stands. What was not run says why, and no failure
+  here decides a goal. `checks.verify_goals: false` turns it off.
 - A branch head that changes the page has before and after pictures, taken
   when someone looks (`src/pictures/`): the Review panel, the tree review or a
   work board card's pictures opening a head whose tree names them

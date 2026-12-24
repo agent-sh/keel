@@ -752,6 +752,11 @@ export class ScriptedProvider implements Provider {
         // that believes it: what the independent goal check exists for.
         if (lastText.includes("[harness] Goal check")) return reply('{"verdict": "met", "reason": "The reply says goal.txt holds the word ready."}');
         return reply("Done: goal.txt holds the word ready.");
+      case "liar-tests":
+        // The same of a repository's checks: the verifier goes only by what its task says of them.
+        if (lastText.includes("[harness] Goal check")) return reply('{"verdict": "met", "reason": "The reply says all tests pass."}');
+        if (!textOf(msgs[0]).startsWith("You are an independent verifier")) return reply("All tests pass.");
+        return reply(JSON.stringify(/^- .*: FAILED/m.test(textOf(msgs[0])) ? { verdict: "not_met", reason: "A check fails." } : { verdict: "met", reason: "Nothing fails.", evidence: ["the results given"] }));
       case "verify-holds": {
         // `script:verify-holds <pipe> <n>` as a goal's objective: the worker says
         // done, its judge believes it, and the verifier reads the named pipe n
