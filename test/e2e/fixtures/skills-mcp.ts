@@ -5,7 +5,7 @@
 // all the same, so a client that asks anyway shows in the log). The file named by --mode changes what it serves,
 // read at every request: "rotate" gives the checklist other bytes and a manifest that says so, "tamper" serves other
 // bytes than its manifest says, "dynamic" lists a skill with generated content, "name" gives the skill's SKILL.md
-// another description than its entry says.
+// another description than its entry says, "slow" answers skills/list after 500 ms, "crash" exits on it.
 import { appendFileSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 
@@ -44,6 +44,8 @@ function handle(m: any) {
     case "tools/list":
       return reply({ tools: [] });
     case "skills/list":
+      if (md === "crash") process.exit(3);
+      if (md === "slow") Bun.sleepSync(500);
       return reply({ ...cache, skills: [entry(md), ...(md === "dynamic" ? [{ uri: "skill://gen/SKILL.md", frontmatter: { name: "gen", description: "Generated." }, resources: "dynamic" }] : [])] });
     case "skills/get": {
       if (m.params?.uri === "skill://hidden/SKILL.md") return reply({ ...cache, skill: hidden() });

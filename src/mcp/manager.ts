@@ -1333,13 +1333,19 @@ export class McpManager {
           client.close();
           throw err;
         }
-        if (stale()) {
-          client.close();
-          throw new Error(`${name} was changed while it connected`);
-        }
-        if (gone !== undefined || client.isClosed) throw new Error(`${name} closed during discovery: ${gone ?? "the connection is closed"}`);
+        // Asked after each wait: nothing of a client that is nobody's, or is gone, is taken.
+        const usable = () => {
+          if (stale()) {
+            client.close();
+            throw new Error(`${name} was changed while it connected`);
+          }
+          if (gone !== undefined || client.isClosed) throw new Error(`${name} closed during discovery: ${gone ?? "the connection is closed"}`);
+        };
+        usable();
+        const skills = e.bundled?.remote ? undefined : await this.skillsListed(name, client);
+        usable();
         e.tools = tools;
-        e.skills = e.bundled?.remote ? undefined : await this.skillsListed(name, client);
+        e.skills = skills;
         e.cold = false;
         e.firstCall = true;
         this.settle(e, client.instructions);
