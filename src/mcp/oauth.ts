@@ -37,7 +37,7 @@ const rand = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
 
 // The refresh under way per token file and server, shared by every store of
 // the same file.
-const refreshing = new Map<string, Promise<string | undefined>>();
+const refreshing = new Map<string, Promise<void>>();
 
 export class OAuthStore {
   private path: string;
@@ -62,8 +62,15 @@ export class OAuthStore {
     writeOwnFile(this.path, JSON.stringify(f, null, 2), { mode: 0o600, prev: false });
   }
 
-  signedIn(server: string) {
-    return !!this.read().servers[server]?.tokens;
+  // What a server's name holds is for the address it was signed in at: a name that points elsewhere now (its entry was
+  // edited, or its source changed) is not signed in, and the tokens are never sent there.
+  private held(server: string, url: string): ServerAuth | undefined {
+    const a = this.read().servers[server];
+    return a?.tokens && covers(a.resource, url) ? a : undefined;
+  }
+
+  signedIn(server: string, url: string) {
+    return !!this.held(server, url);
   }
 
   // Both forget the tokens at once and hand back what they held: `revoke` of it
@@ -117,8 +124,8 @@ export class OAuthStore {
   // it, so a rotating refresh token is never sent twice. What the refresh
   // brings is written only if the server still holds the tokens it was made
   // from: a sign-out, a removal or a newer sign-in while it was out wins.
-  async token(server: string): Promise<string | undefined> {
-    const a = this.read().servers[server];
+  async token(server: string, url: string): Promise<string | undefined> {
+    const a = this.held(server, url);
     if (!a?.tokens) return undefined;
     if (!a.tokens.expires_at || a.tokens.expires_at - Date.now() > 60_000) return a.tokens.access_token;
     if (!a.tokens.refresh_token) return a.tokens.access_token;
@@ -128,10 +135,11 @@ export class OAuthStore {
       p = this.refresh(server, a, a.tokens).finally(() => refreshing.delete(key));
       refreshing.set(key, p);
     }
-    return p;
+    await p;
+    return this.held(server, url)?.tokens?.access_token;
   }
 
-  private async refresh(server: string, a: ServerAuth, from: Tokens): Promise<string | undefined> {
+  private async refresh(server: string, a: ServerAuth, from: Tokens): Promise<void> {
     let t: Tokens;
     try {
       t = await tokenRequest(a.token_endpoint, a.client, {
@@ -143,16 +151,15 @@ export class OAuthStore {
       // A refused refresh means a new sign-in; the 401 that follows says so. A client the server no longer knows
       // is dropped, so that sign-in registers anew.
       if (e instanceof ClientGone) this.dropClient(a.client.client_id);
-      return this.read().servers[server]?.tokens?.access_token;
+      return;
     }
     const f = this.read();
     const now = f.servers[server];
     const same = now?.tokens && now.token_endpoint === a.token_endpoint
       && now.tokens.access_token === from.access_token && now.tokens.refresh_token === from.refresh_token;
-    if (!same) return now?.tokens?.access_token;
+    if (!same) return;
     now.tokens = { ...t, refresh_token: t.refresh_token ?? from.refresh_token };
     this.write(f);
-    return now.tokens.access_token;
   }
 
   // Forget the registrations made with this client id (never a client the config names: it is not in the file).

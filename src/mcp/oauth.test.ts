@@ -59,32 +59,32 @@ beforeEach(() => {
 test("three concurrent calls send one refresh and get the same token", async () => {
   const store = new OAuthStore(dir);
   const came = hold();
-  const calls = [store.token("s"), new OAuthStore(dir).token("s"), store.token("s")];
+  const calls = [store.token("s", "https://r/mcp"), new OAuthStore(dir).token("s", "https://r/mcp"), store.token("s", "https://r/mcp")];
   await came;
   release();
   expect(await Promise.all(calls)).toEqual(["at-1", "at-1", "at-1"]);
   expect(refreshes).toEqual(["rt-0"]);
   expect(file().servers.s.tokens.refresh_token).toBe("rt-1");
   // The next call uses the stored token and sends nothing.
-  expect(await store.token("s")).toBe("at-1");
+  expect(await store.token("s", "https://r/mcp")).toBe("at-1");
   expect(refreshes).toEqual(["rt-0"]);
 });
 
 test("a sign-out during a refresh stays signed out", async () => {
   const store = new OAuthStore(dir);
   const came = hold();
-  const call = store.token("s");
+  const call = store.token("s", "https://r/mcp");
   await came;
   store.signOut("s");
   release();
   expect(await call).toBeUndefined();
-  expect(store.signedIn("s")).toBe(false);
+  expect(store.signedIn("s", "https://r/mcp")).toBe(false);
 });
 
 test("a removal during a refresh keeps the server and its client forgotten", async () => {
   const store = new OAuthStore(dir);
   const came = hold();
-  const call = store.token("s");
+  const call = store.token("s", "https://r/mcp");
   await came;
   store.forget("s");
   release();
@@ -96,7 +96,7 @@ test("a removal during a refresh keeps the server and its client forgotten", asy
 test("a newer sign-in during a refresh keeps its tokens", async () => {
   const store = new OAuthStore(dir);
   const came = hold();
-  const call = store.token("s");
+  const call = store.token("s", "https://r/mcp");
   await came;
   await store.finish(new URLSearchParams({ state: "st", code: "k" }));
   release();
@@ -130,7 +130,7 @@ test("a sign-out revokes the refresh token, then the access token, as the client
   signedIn(`http://127.0.0.1:${rev.port}/revoke`, "sec");
   const store = new OAuthStore(dir);
   const gone = store.signOut("s");
-  expect(store.signedIn("s")).toBe(false);
+  expect(store.signedIn("s", "https://r/mcp")).toBe(false);
   expect(await store.revoke(gone!)).toEqual([]);
   expect(revoked.map((r) => r.form)).toEqual([
     { token: "rt-0", token_type_hint: "refresh_token", client_id: "c" },
@@ -155,7 +155,7 @@ test("a server that names no revocation endpoint is only forgotten", async () =>
   signedIn("");
   const store = new OAuthStore(dir);
   const gone = store.signOut("s");
-  expect(store.signedIn("s")).toBe(false);
+  expect(store.signedIn("s", "https://r/mcp")).toBe(false);
   expect(await store.revoke(gone!)).toEqual([]);
   expect(revoked).toEqual([]);
   expect(store.signOut("s")).toBeUndefined();
@@ -253,7 +253,7 @@ test("a refresh the server refuses as invalid_client drops the cached registrati
   await store.finish(new URLSearchParams({ state: stateOf(first), code: "k" }));
   expect(Object.keys(file().clients)).toHaveLength(1);
   tokenAnswer = { status: 400, body: { error: "invalid_client" } };
-  await store.token("s");
+  await store.token("s", url);
   expect(file().clients).toEqual({});
   expect(clientOf(await store.begin("s", url, null, redirect))).toBe("reg-2");
 });
@@ -381,4 +381,48 @@ test("metadata that names another resource is not signed in with; one at the ser
     resourceOf = (base) => base + good;
     expect(new URL(await store.begin("s", ownUrl(), null, redirect)).searchParams.get("resource")).toBe(`http://127.0.0.1:${own.port}${good}`);
   }
+});
+
+test("a sign-in is for the address it was made at: a name that points elsewhere sends no token and needs a sign-in", async () => {
+  const seen: (string | null)[][] = [[], []];
+  const at = (i: number) => Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => {
+    seen[i]!.push(req.headers.get("authorization"));
+    return new Response(null, { status: 401 });
+  } });
+  const a = at(0), b = at(1);
+  const conf = join(dir, "mcp.json"), url = (s: typeof a) => `http://127.0.0.1:${s.port}/mcp`;
+  const point = (s: typeof a) => writeFileSync(conf, JSON.stringify({ servers: { s: { url: url(s) } } }));
+  writeFileSync(join(dir, "mcp-oauth.json"), JSON.stringify({ servers: { s: { issuer: "x", token_endpoint: endpoint, resource: url(a), client, tokens: { access_token: "for-a" } } } }));
+  point(a);
+  const m = new McpManager({ capture() {} } as any, dir, "/", conf);
+  const row = () => m.list().find((s) => s.name === "s")!;
+  try {
+    m.reload();
+    expect(row().signed_in).toBe(true);
+    await m.ensure("s").catch(() => {});
+    expect(new Set(seen[0])).toEqual(new Set(["Bearer for-a"]));
+    point(b);
+    m.reload();
+    await m.ensure("s").catch(() => {});
+    expect(new Set(seen[1])).toEqual(new Set([null]));
+    expect([row().state, row().signed_in]).toEqual(["needs_auth", false]);
+  } finally {
+    m.dispose();
+    a.stop(true);
+    b.stop(true);
+  }
+});
+
+test("a caller waiting on a refresh is not given the token of a sign-in made meanwhile for another address", async () => {
+  const f = file();
+  f.pending.st.resource = "https://other/mcp";
+  writeFileSync(join(dir, "mcp-oauth.json"), JSON.stringify(f));
+  const store = new OAuthStore(dir);
+  const came = hold();
+  const call = store.token("s", "https://r/mcp");
+  await came;
+  await store.finish(new URLSearchParams({ state: "st", code: "k" }));
+  release();
+  expect(await call).toBeUndefined();
+  expect(await store.token("s", "https://other/mcp")).toBe("at-signin");
 });

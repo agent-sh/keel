@@ -1183,7 +1183,7 @@ export class McpManager {
       kind: "http",
       url: expand(c.url!),
       headers,
-      token: e.bundled?.remote ? () => e.bundled!.remote!.token() : bearer ? async () => bearer : () => this.oauth.token(e.name),
+      token: e.bundled?.remote ? () => e.bundled!.remote!.token() : bearer ? async () => bearer : () => this.oauth.token(e.name, expand(c.url!)),
       ...(c.transport === "sse" || e.sse ? { sse: true } : {}),
     };
   }
@@ -2116,7 +2116,7 @@ export class McpManager {
       ...(twins.get(e.name) ? { same_as: twins.get(e.name) } : {}),
       ...(this.twinOf(e) ? { twin_of: this.twinOf(e) } : {}),
       ...(e.config.offer_twin ? { offer_twin: true } : {}),
-      ...(e.bundled ? {} : { class: classify(shown, !!e.config.url && this.oauth.signedIn(e.name)) }),
+      ...(e.bundled ? {} : { class: classify(shown, this.signedIn(e)) }),
       last_connected: e.last,
       ...(e.state === "connecting" && e.startedAt ? { started_at: e.startedAt } : {}),
       ...(e.readyMs !== undefined ? { ready_ms: e.readyMs } : {}),
@@ -2131,7 +2131,7 @@ export class McpManager {
       ...(e.plugin ? { plugin: e.plugin } : {}),
       ...(e.retry && e.state === "error" ? { retry: { attempt: e.retry.attempt, next_ms: e.retry.next, until_ms: e.retry.since + RETRY.giveUp } } : {}),
       sync: e.config.sync ? { ...e.config.sync, label: this.labels.get(e.config.sync.source) ?? e.config.sync.source, gone: this.gone.has(e.name) } : undefined,
-      signed_in: !!e.config.url && this.oauth.signedIn(e.name),
+      signed_in: this.signedIn(e),
       bundled: e.bundled?.label,
       ...(e.bundled?.optIn ? { opt_in: true as const } : {}),
       resources: !e.bundled?.remote && !!(e.client ? e.client.capabilities.resources : e.cold && e.caps?.resources),
@@ -2550,7 +2550,7 @@ export class McpManager {
   classOf(name: string): ServerClass | undefined {
     const e = this.entries.get(name);
     if (!e || e.bundled) return;
-    return classify(e.shown ?? e.config, !!e.config.url && !e.session && this.oauth.signedIn(e.name));
+    return classify(e.shown ?? e.config, !e.session && this.signedIn(e));
   }
 
   // The owner answers what kind of server it is; null forgets an answer (the config's reading stands again).
@@ -2757,6 +2757,10 @@ export class McpManager {
     else { delete this.cfg.servers[only]; delete this.base[only]; }
     this.fileText = undefined;
     return { servers: out };
+  }
+
+  private signedIn(e: Entry) {
+    return !!e.config.url && this.oauth.signedIn(e.name, expand(e.config.url));
   }
 
   async signIn(name: string, redirectUri: string): Promise<string> {
