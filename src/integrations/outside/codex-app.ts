@@ -498,7 +498,11 @@ export class CodexApp {
       return;
     }
     const send = this.byId(id);
-    if (!send || send.state !== "stored") return;
+    if (!send || send.state !== "stored") {
+      // Stopped or deleted before it was given, and nothing else for this child: it ends (its writer lock with it).
+      if (!run.turn && !run.given.size && !this.sends(sessionId).some((s) => s.state === "stored")) void this.end(run);
+      return;
+    }
     const input = [{ type: "text", text: send.text, text_elements: [] }];
     let size = 0;
     try { size = statSync(run.path).size; } catch {}

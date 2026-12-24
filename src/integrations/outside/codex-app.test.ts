@@ -621,6 +621,32 @@ describe("a Codex session answered in place", () => {
     } finally { w.done(); }
   }, 40_000);
 
+  test("a row deleted while its child is being prepared leaves no child and no writer lock", async () => {
+    const lock = (r: ReturnType<typeof rig>) => PROC ? lockHolder(join(r.codex, "thread-writer-locks", `${r.thread}.lock`), readLocks()) : undefined;
+    // Deleted while the rollout is read: no child starts.
+    const r = rig();
+    try {
+      const s = await r.session();
+      r.app().send(s.id, "fix the build", "k1");
+      r.store.deleteSession(s.id);
+      r.bus.emit({ t: "session", session: s, deleted: true });
+      await until(() => !r.app().ours(s.id));
+      expect(existsSync(`${r.rollout}.standin.log`)).toBe(false);
+      expect(lock(r)).toBeUndefined();
+    } finally { r.done(); }
+    // Its sends gone as the resume answers, with no frame yet: the child ends.
+    let gone = false;
+    const w = rig({ retold: (id) => { if (!gone) { gone = true; w.store.deleteSession(id); } } });
+    try {
+      const s = await w.session();
+      w.app().send(s.id, "fix the build", "k1");
+      await until(() => gone, 15_000);
+      await until(() => !w.app().ours(s.id), 15_000);
+      expect(lock(w)).toBeUndefined();
+      expect(readFileSync(`${w.rollout}.standin.log`, "utf8")).not.toContain("turn/start");
+    } finally { w.done(); }
+  }, 40_000);
+
   test("a send that lands while the child ends goes with one new child, never two", async () => {
     const r = rig();
     try {
