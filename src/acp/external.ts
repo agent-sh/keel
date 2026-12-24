@@ -194,8 +194,9 @@ export const optionFor = (options: Json[], allow: boolean): string | undefined =
   (options.find((o) => o.kind === (allow ? "allow_once" : "reject_once")) ?? options.find((o) => (allow ? ALLOW : REJECT).includes(o.kind)))?.optionId;
 
 // `choices`: what the agent's session offers now (its setup result, then its updates).
-// `under`: the sandbox and network its process was started with.
-type Live = { agent: AcpAgent; under?: string; conn: AcpConnection; acpSession: string; sid: string; caps: Json; choices: AgentChoices; missed?: string; turn?: TurnState;
+// `under`: the sandbox and network its process was started with. `cost`: the running total the agent last reported on
+// this connection; `billed`: how much of its conversation's total the session's usage holds (kept in acp_links).
+type Live = { agent: AcpAgent; under?: string; cost?: number; billed?: number; conn: AcpConnection; acpSession: string; sid: string; caps: Json; choices: AgentChoices; missed?: string; turn?: TurnState;
   // The children the agent announced on this connection, by their ids in its conversation; and the session messages
   // it sent in chunks that are not whole yet.
   children: Map<string, Child>;
@@ -227,8 +228,6 @@ type TurnState = {
   calls: Map<string, Json>;   // toolCallId -> merged tool call
   stored: Set<string>;        // calls whose tool_use is stored
   done: Set<string>;          // calls whose result is stored
-  cost?: number;              // the agent's cumulative cost when the turn began
-  lastCost?: number;
   last?: string;              // the newest reply text stored
   watch?: Watch;              // v2: what ends this turn (an idle state), told by the agent's state updates
   ended?: (r: { stop: string; error?: { code?: number; message?: string } }) => void;
@@ -277,7 +276,8 @@ export class AcpRunner {
     // (No agent of an earlier daemon runs now: the folders it served tools in go.)
     try { clearServed(store.stateDir); } catch (e) { capture(e, { at: "acp served tools" }); }
     this.keys = new PromptKeys(store.db);
-    store.migrate("CREATE TABLE IF NOT EXISTS acp_links (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, agent TEXT NOT NULL, acp_session TEXT NOT NULL, ts INTEGER NOT NULL)");
+    store.migrate("CREATE TABLE IF NOT EXISTS acp_links (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, agent TEXT NOT NULL, acp_session TEXT NOT NULL, ts INTEGER NOT NULL, cost REAL NOT NULL DEFAULT 0)");
+    if (!store.columnExists("acp_links", "cost")) store.migrate("ALTER TABLE acp_links ADD COLUMN cost REAL NOT NULL DEFAULT 0");
   }
 
   // (A child the agent announced is shown from its session: the agent runs it, not a turn of Keel's.)
@@ -347,11 +347,12 @@ export class AcpRunner {
         }
       } else init = await conn.request("initialize", this.initV1());
       live.caps = (live.v === 2 ? init?.capabilities : init?.agentCapabilities) ?? {};
-      const link = this.store.db.query<{ agent: string; acp_session: string }, [string]>("SELECT agent, acp_session FROM acp_links WHERE session_id = ?").get(s.id);
+      const link = this.store.db.query<{ agent: string; acp_session: string; cost: number }, [string]>("SELECT agent, acp_session, cost FROM acp_links WHERE session_id = ?").get(s.id);
       const mcp = live.served ? [live.v === 2 ? v2Server(live.served.config()) : live.served.config()] : [];
       const base = { cwd: s.workspace, mcpServers: mcp };
       if (link && link.agent === id) {
         // The same conversation again after a restart: resumed without replay where offered, else loaded (its replay is not stored again).
+        live.billed = link.cost;
         try {
           let r: Json;
           if (live.v === 2) { live.acpSession = link.acp_session; r = await conn.request("session/resume", { ...base, sessionId: link.acp_session }); }
@@ -372,6 +373,7 @@ export class AcpRunner {
           throw e;
         }
         live.acpSession = String(r.sessionId);
+        live.cost = live.billed = undefined;
         this.setup(live, r);
         this.store.db.run("INSERT OR REPLACE INTO acp_links (session_id, agent, acp_session, ts) VALUES (?, ?, ?, ?)", [s.id, id, live.acpSession, Date.now()]);
       }
@@ -469,7 +471,7 @@ export class AcpRunner {
     // (A server that connected or changed since the agent listed Keel's tools: it is told to list them again.)
     void live.served?.refresh().catch((e) => this.capture(e, { session: s.id, at: "acp served tools" }));
     await this.settleChoices(live, s, io);
-    const t: TurnState = { io, session: s, text: "", thinking: "", calls: new Map(), stored: new Set(), done: new Set(), cost: live.turn?.lastCost };
+    const t: TurnState = { io, session: s, text: "", thinking: "", calls: new Map(), stored: new Set(), done: new Set() };
     live.turn = t;
     // (The owner's Stop also stops what its terminals still run.)
     const cancel = () => {
@@ -494,7 +496,7 @@ export class AcpRunner {
       const usage = emptyUsage();
       const u = r?.usage;
       if (u) { usage.input = Number(u.inputTokens ?? 0); usage.output = Number(u.outputTokens ?? 0); usage.cache_read = Number(u.cachedReadTokens ?? 0); usage.cache_write = Number(u.cachedWriteTokens ?? 0); }
-      if (t.lastCost !== undefined) usage.cost = Math.max(0, t.lastCost - (t.cost ?? 0));
+      this.bill(live, usage);
       const stop = String(r?.stopReason ?? "end_turn");
       return { reason: stop === "max_turn_requests" ? "max_steps" : stop === "cancelled" ? "interrupted" : stop, usage };
     } finally {
@@ -536,7 +538,7 @@ export class AcpRunner {
     for (const [cid, tc] of t.calls) if (!t.done.has(cid) && !live.book.isBackground(cid)) this.finish(t, { ...tc, status: "failed", content: [{ type: "content", content: { type: "text", text: r.stop === "cancelled" ? "Interrupted by the user while this tool ran." : "The agent ended its turn without finishing this call." } }] });
     if (r.stop === "error") throw Object.assign(new Error(r.error?.message ?? `${live.agent.name} reported an error`), r.error?.code === -32000 ? { expected: true } : {});
     const usage = emptyUsage();
-    if (t.lastCost !== undefined) usage.cost = Math.max(0, t.lastCost - (t.cost ?? 0));
+    this.bill(live, usage);
     return { reason: turnStop(r.stop), usage, ...(r.messageId ? { extra: { acp_message_id: r.messageId } } : {}) };
   }
 
@@ -718,12 +720,27 @@ export class AcpRunner {
     // The agent changed a choice itself, in a turn or between them: what is current follows it.
     if (u.sessionUpdate === "config_option_update" && Array.isArray(u.configOptions)) live.choices = withOptions(live.choices, u.configOptions);
     if (u.sessionUpdate === "current_mode_update" && live.choices.modes?.via === "mode" && typeof u.currentModeId === "string") live.choices.modes = { ...live.choices.modes, current: u.currentModeId };
+    if (u.sessionUpdate === "usage_update" && typeof u.cost?.amount === "number" && (!u.cost.currency || u.cost.currency === "USD")) {
+      // (A conversation resumed by an agent that counts from zero again reports less than what is billed of it.)
+      if (live.cost === undefined && u.cost.amount < (live.billed ?? 0)) live.billed = 0;
+      live.cost = u.cost.amount;
+    }
     if (!t) return;
     this.apply(t, u, (live.plans ??= new Map()));
   }
 
+  // What the agent's running total grew by since it was last billed, as the turn's cost. (The total holds its
+  // children's: a child's own is never added to it.)
+  private bill(live: Live, usage: Usage) {
+    if (live.cost === undefined) return;
+    usage.cost = Math.max(0, live.cost - (live.billed ?? 0));
+    if (!usage.cost) return;
+    live.billed = live.cost;
+    this.store.db.run("UPDATE acp_links SET cost = ? WHERE session_id = ?", [live.billed, live.sid]);
+  }
+
   // One update of a session's work as keel events (the turn's own, or a child's).
-  private apply(t: TurnState, u: Json, plans: Map<string, Json[]>, child = false) {
+  private apply(t: TurnState, u: Json, plans: Map<string, Json[]>) {
     switch (u.sessionUpdate) {
       case "agent_message_chunk":
         if (u.content?.type === "text") { t.text += u.content.text; t.io.delta("text", 1, u.content.text); t.io.status({ kind: "idle" }); }
@@ -767,12 +784,6 @@ export class AcpRunner {
         break;
       }
       case "usage_update":
-        // (A session's cost holds its descendants': a child's own is never added to its parent's.)
-        if (!child && u.cost && typeof u.cost.amount === "number" && (!u.cost.currency || u.cost.currency === "USD")) {
-          if (t.cost === undefined) t.cost = t.lastCost ?? 0;
-          t.lastCost = u.cost.amount;
-        }
-        break;
       case "config_option_update":
       case "current_mode_update":
       case "session_info_update":
@@ -945,7 +956,7 @@ export class AcpRunner {
   // The child's own work, as the keel events of its session.
   private kidUpdate(c: Child, u: Json) {
     c.turn.session = this.store.session(c.session) ?? c.turn.session;
-    this.apply(c.turn, u, (c.plans ??= new Map()), true);
+    this.apply(c.turn, u, (c.plans ??= new Map()));
   }
 
   // A session message: what its recipient's transcript shows of it. A parent's words to a child are the child's task

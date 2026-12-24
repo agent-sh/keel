@@ -51,7 +51,7 @@ function world(o: { wait?: number; costs?: number[] } = {}) {
     return t;
   };
   const asked = (method: string) => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []).filter((l) => l.endsWith(` ${method}`)).map((l) => l.split(" ")[0]!);
-  return { make, turn, asked, perm, confined, store, s };
+  return { make, turn, asked, perm, confined, agent };
 }
 
 test("an agent started under another sandbox or network than the session has now is started again, in its conversation", async () => {
@@ -70,4 +70,24 @@ test("an agent started under another sandbox or network than the session has now
   expect(w.asked("session/new")).toHaveLength(1);
   expect(w.asked("session/resume")).toEqual([c!]);
   r.dispose();
+});
+
+test("an agent's running total is billed once, by what each turn added, also after a restart", async () => {
+  const w = world({ costs: [0.1, 0.25, 0.3] });
+  const r = w.make();
+  const billed: number[] = [];
+  for (const text of ["one", "two", "three", "four"]) billed.push((await w.turn(r, text)).usage?.cost ?? 0);
+  expect(billed.map((c) => +c.toFixed(4))).toEqual([0.1, 0.15, 0.05, 0]);
+  r.dispose();
+  // The conversation goes on in another process, whose first total holds what was billed before...
+  (w.agent.run.args as string[]).splice(3, 3, "0.4", "0.45");
+  const again = w.make();
+  expect((await w.turn(again, "five")).usage?.cost).toBeCloseTo(0.1);
+  again.dispose();
+  // ...and in one that counts from zero again.
+  w.agent.run.args.splice(3, 2, "0.02", "0.05");
+  const fresh = w.make();
+  expect((await w.turn(fresh, "six")).usage?.cost).toBeCloseTo(0.02);
+  expect((await w.turn(fresh, "seven")).usage?.cost).toBeCloseTo(0.03);
+  fresh.dispose();
 });
