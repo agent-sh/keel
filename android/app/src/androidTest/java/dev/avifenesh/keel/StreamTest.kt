@@ -64,6 +64,32 @@ class StreamTest {
         assertEquals(1, d.asked("/v1/approvals/ap-1").size)
     }
 
+    @Test fun aPairingOverAnotherLeavesNothingOfTheFirst() = runBlocking<Unit> {
+        val a = daemon { if (it.path.startsWith("/v1/events")) it.stream(hello(50, "of-a")) else it.json(200, "{}") }
+        var takes = false
+        val b = daemon {
+            when {
+                it.path == "/v1/pair" -> if (takes) it.json(200, """{"token":"t-2","device_id":"d-2","server":{"name":"b"}}""") else it.json(403, """{"error":"invalid or expired code"}""")
+                it.path.startsWith("/v1/events") -> it.stream(hello(3, "of-b"))
+                else -> it.json(200, "{}")
+            }
+        }
+        pairedWith(a)
+        Hub.start()
+        until("the first daemon's sessions") { Hub.chats.value.keys == setOf("of-a") }
+        Unsent.put("of-a", "half a thought")
+        // A code that is refused changes nothing.
+        assertTrue(runCatching { Hub.pair(Wire.PairLink(b.base, "c", "b")) }.isFailure)
+        assertEquals(setOf("of-a"), Hub.chats.value.keys)
+        takes = true
+        Hub.pair(Wire.PairLink(b.base, "c", "b"))
+        assertEquals(emptySet<String>(), Hub.chats.value.keys)
+        assertEquals("", Unsent.of("of-a"))
+        Hub.start()
+        until("the second daemon's sessions") { Hub.chats.value.keys == setOf("of-b") }
+        assertEquals("0", b.asked("/v1/events").first().path.substringAfter("since=").substringBefore('&'))
+    }
+
     // The clocks were apart for a moment, and the daemon knew the phone all the time.
     @Test fun aRefusedSignatureIsTriedAgainAndAnUnknownPhoneIsNot() {
         val refusals = ArrayDeque(listOf("bad signature"))

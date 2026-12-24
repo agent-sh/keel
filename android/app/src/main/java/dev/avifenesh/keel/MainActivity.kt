@@ -138,6 +138,8 @@ class MainActivity : FragmentActivity() {
     /** Starts the live connection and push; asks for the notification permission once paired. */
     fun onPaired(first: Boolean) {
         Ui.paired.value = true
+        // What was open belongs to the pairing before.
+        if (first) Ui.route.value = Route.Tabs(0)
         Hub.start(); Hub.nudge()
         Hub.scope.launch {
             val on = runCatching { Push.refresh(applicationContext) }.getOrDefault(false)

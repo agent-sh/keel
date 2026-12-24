@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.sp
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
-import dev.avifenesh.keel.Api
 import dev.avifenesh.keel.Hub
 import dev.avifenesh.keel.MainActivity
 import dev.avifenesh.keel.Route
@@ -174,7 +173,7 @@ fun PairScreen(act: MainActivity) {
     fun pair(l: Wire.PairLink) {
         busy = true; error = ""; Ui.unpaired.value = null
         scope.launch {
-            val r = runCatching { Api.pair(l) }
+            val r = runCatching { Hub.pair(l) }
             busy = false
             r.onSuccess { Ui.link.value = null; act.onPaired(first = true) }
                 .onFailure { error = when ((it as? dev.avifenesh.keel.ApiError)?.code) {

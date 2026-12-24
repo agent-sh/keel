@@ -91,6 +91,9 @@ object Hub {
         note.value = ""; conn.value = Conn.OFF
     }
 
+    /** Pairs with a link. What was held of the daemon paired before goes with it, its stream too; a pairing that fails leaves both. */
+    suspend fun pair(link: Wire.PairLink) { Api.pair(link); reset(); Attach.reset() }
+
     // The stream opens from the cursor and brings what was missed with it
     // (`hello` with `sync`), so there is no second request to race the live
     // frames. When it ends, for any reason, the next one starts from the cursor.
@@ -123,6 +126,8 @@ object Hub {
         val src = EventSources.createFactory(Api.sse).newEventSource(req, object : EventSourceListener() {
             override fun onOpen(eventSource: EventSource, response: Response) { conn.value = Conn.LIVE; opened() }
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+                // (A frame read as the stream was closed here is of what was let go.)
+                if (!k.isActive) return
                 when (val step = feed.take(data)) {
                     is Took.Applied -> { if (step.synced) { note.value = ""; readAway(); readErrors() }; changed() }
                     is Took.CatchUp -> catchUp(eventSource)
