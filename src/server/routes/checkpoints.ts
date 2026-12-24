@@ -207,7 +207,9 @@ export const checkpointRoutes: RouteModule = (deps: Deps) => {
         if (!s) return bad("no such session", 404);
         const b = ((await req.json().catch(() => ({}))) ?? {}) as any;
         if (s.workspace_gone) return bad("the session's folder is gone; move the session to a folder that exists first", 409);
-        if (typeof b.undo_rewind === "string") return undoRewind(s, b);
+        // From the check that nothing runs to the head's move, no turn starts: what is sent meanwhile waits in the queue.
+        const still = (work: () => Promise<Response>) => (b.preview ? work() : engine.whileRewinding(s.id, work));
+        if (typeof b.undo_rewind === "string") return still(() => undoRewind(s, b));
         const paths = Array.isArray(b.paths) ? b.paths.filter((p: unknown) => typeof p === "string") : undefined;
         const confirm = Array.isArray(b.confirm?.paths) && b.confirm.versions && typeof b.confirm.versions === "object"
           ? { paths: b.confirm.paths.filter((p: unknown) => typeof p === "string"), versions: b.confirm.versions as Record<string, string> } : undefined;
@@ -219,17 +221,19 @@ export const checkpointRoutes: RouteModule = (deps: Deps) => {
           b.prompt_event = prompt.id;
         }
         // From a prompt of the branch shown: the chat, the files, or both go back to before it.
-        if (typeof b.prompt_event === "string") return rewindPrompt(s, b, paths, confirm);
+        if (typeof b.prompt_event === "string") return still(() => rewindPrompt(s, b, paths, confirm));
         if ((typeof b.step === "string" || typeof b.call === "string") && b.mode && b.mode !== "files") return bad("a step is not a prompt: only the files go back to before it, the chat stays");
-        const h = b.preview ? null : await held(s, !!b.stop_shells);
-        if (h) return h;
-        const res = await c.rewind(s, { turn: b.turn, step: typeof b.step === "string" ? b.step : undefined, call: typeof b.call === "string" ? b.call : undefined, checkpoint: b.checkpoint, paths, preview: !!b.preview, includeOutside: !!b.include_outside, confirm });
-        // A preview of a revert to before a turn: what that turn and the ones after it did that no restore takes back.
-        if (b.preview && Number.isInteger(b.turn)) {
-          const said = await reach.fromPrompt(s, b.turn - 1).catch((e) => (void errors.capture("server", e, { at: "rewind not undone" }), undefined));
-          if (said) return json({ ...res, not_undone: said.not_undone });
-        }
-        return json(res);
+        return still(async () => {
+          const h = b.preview ? null : await held(s, !!b.stop_shells);
+          if (h) return h;
+          const res = await c.rewind(s, { turn: b.turn, step: typeof b.step === "string" ? b.step : undefined, call: typeof b.call === "string" ? b.call : undefined, checkpoint: b.checkpoint, paths, preview: !!b.preview, includeOutside: !!b.include_outside, confirm });
+          // A preview of a revert to before a turn: what that turn and the ones after it did that no restore takes back.
+          if (b.preview && Number.isInteger(b.turn)) {
+            const said = await reach.fromPrompt(s, b.turn - 1).catch((e) => (void errors.capture("server", e, { at: "rewind not undone" }), undefined));
+            if (said) return json({ ...res, not_undone: said.not_undone });
+          }
+          return json(res);
+        });
       }),
     },
   };
