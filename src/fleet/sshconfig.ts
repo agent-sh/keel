@@ -70,10 +70,11 @@ export async function sshReach(alias: string): Promise<{ ok: true; detail: strin
 }
 
 // The hosts of the configuration grouped by the box they reach: aliases whose
-// `ssh -G` gives the same user and host key name (HostKeyAlias, else HostName)
-// are routes to one machine. The machine is named by the alias that names it
-// directly (its HostName is the key), else the first alias that is not an
-// address. `ssh -G` reads the configuration only; nothing connects.
+// `ssh -G` gives the same user and host key name (HostKeyAlias, else HostName
+// and port: two ports of one address may be two boxes) are routes to one
+// machine. The machine is named by the alias that names it directly (its
+// HostName is the key), else the first alias that is not an address. `ssh -G`
+// reads the configuration only; nothing connects.
 export type HostGroup = { key: string; alias: string; routes: string[]; user?: string; hostname?: string; port?: number };
 
 const isAddress = (a: string) => /^\d+(\.\d+){3}$/.test(a) || a.includes(":");
@@ -96,7 +97,7 @@ function grouped(hosts: string[], resolved: Resolved[]): HostGroup[] {
   const byKey = new Map<string, HostGroup & { direct?: string }>();
   hosts.forEach((a, n) => {
     const r = resolved[n]!;
-    const key = `${r.user ?? ""}@${(r.hostkeyalias ?? r.hostname ?? a).toLowerCase()}`;
+    const key = `${r.user ?? ""}@${(r.hostkeyalias ?? `${r.hostname ?? a}${r.port ? `:${r.port}` : ""}`).toLowerCase()}`;
     const g = byKey.get(key) ?? { key, alias: a, routes: [], user: r.user, hostname: r.hostname, port: r.port };
     g.routes.push(a);
     if (!r.hostkeyalias && !g.direct && !isAddress(a)) g.direct = a;
