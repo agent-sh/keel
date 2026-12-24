@@ -274,13 +274,22 @@ export class McpClient {
   }
 
   private async handshake(known?: "modern" | "legacy") {
-    if (known !== "legacy") await this.probe();
+    const answered = known === "legacy" || await this.probe();
     if (this.era === "modern") return;
-    const r = await this.rpc("initialize", {
-      protocolVersion: LEGACY_VERSION,
-      capabilities: offered(this.t, "legacy"),
-      clientInfo: CLIENT_INFO,
-    });
+    let r: any;
+    try {
+      r = await this.rpc("initialize", {
+        protocolVersion: LEGACY_VERSION,
+        capabilities: offered(this.t, "legacy"),
+        clientInfo: CLIENT_INFO,
+      });
+    } catch (e) {
+      // Refused by a server that was too slow for the probe: it is up now, and may be a modern one.
+      if (answered || !(e instanceof RpcError)) throw e;
+      await this.probe();
+      if ((this.era as string) === "modern") return;
+      throw e;
+    }
     this.version = r?.protocolVersion ?? LEGACY_VERSION;
     this.capabilities = r?.capabilities ?? {};
     this.instructions = r?.instructions;
@@ -289,7 +298,9 @@ export class McpClient {
     this.listen();
   }
 
-  private async probe() {
+  // Finds the era; false when the server said nothing in time.
+  private async probe(): Promise<boolean> {
+    let answered = true;
     // Probe for a modern server first; a short wait, since legacy servers often
     // answer an unknown method quickly and some never answer at all.
     try {
@@ -301,7 +312,7 @@ export class McpClient {
         this.capabilities = r.capabilities ?? {};
         this.instructions = r.instructions;
         this.serverInfo = r._meta?.["io.modelcontextprotocol/serverInfo"];
-        return;
+        return true;
       }
     } catch (e) {
       if (e instanceof AuthRequired) throw e;
@@ -313,8 +324,10 @@ export class McpClient {
         throw new Error(`the server speaks MCP ${Array.isArray(sup) ? sup.join(", ") : "versions"} only; keel speaks ${MODERN_VERSION} and ${LEGACY_VERSION}`);
       }
       // any other error (or none in time): a legacy server
+      answered = e instanceof RpcError;
     }
     this.era = "legacy";
+    return answered;
   }
 
   // ---- stdio ----

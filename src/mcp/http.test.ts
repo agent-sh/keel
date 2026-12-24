@@ -129,6 +129,26 @@ test("a modern stdio server is told when a request times out or is cancelled", a
   }
 });
 
+test("a modern-only stdio server too slow for the probe is asked again when it refuses initialize; a legacy refusal stands", async () => {
+  const slow = (modern: boolean) => `
+await Bun.sleep(5500);
+const send = (o) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
+require("node:readline").createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  if (${modern} && m.method === "server/discover") return send({ id: m.id, result: { supportedVersions: ["2026-07-28"], capabilities: { tools: {} } } });
+  if (m.id !== undefined) send({ id: m.id, error: { code: -32601, message: "method not found: " + m.method } });
+});
+process.stdin.on("end", () => process.exit(0));`;
+  const at = (modern: boolean) => McpClient.connect({ kind: "stdio", command: "bun", args: ["-e", slow(modern)], env: process.env as Record<string, string> }, 30_000);
+  const [m, l] = await Promise.all([at(true), at(false).catch((e: Error) => e)]);
+  try {
+    expect([m.era, m.version]).toEqual(["modern", "2026-07-28"]);
+    expect((l as Error).message).toContain("method not found: initialize");
+  } finally {
+    m.close();
+  }
+}, 30_000);
+
 // The older HTTP with SSE transport (2024-11-05): one event stream for the
 // life of the client, whose first event names where messages are posted.
 test("the older SSE transport: answers and the server's own messages come on its stream, and its end ends the client", async () => {
