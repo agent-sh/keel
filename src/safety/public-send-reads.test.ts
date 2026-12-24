@@ -178,10 +178,27 @@ test("what gh publishes besides pr and issue is read: release, merge, api, publi
     ["gh gist create -p -d 'buildbox notes' notes.md", "gh gist create title"],
     ["gh repo edit acme/open -d 'a tool for buildbox'", "gh repo edit title"],
     ["gh repo edit --homepage https://buildbox.example/x", "gh repo edit title"],
+    ["gh issue close 3 --comment 'on buildbox'", "gh issue close body"],
+    ["gh issue close 3 -r completed -c 'on buildbox'", "gh issue close body"],
+    ["gh issue reopen 3 -c 'on buildbox'", "gh issue reopen body"],
+    ["gh pr close 3 -dc 'on buildbox'", "gh pr close body"],
+    ["gh pr reopen 3 -c 'on buildbox'", "gh pr reopen body"],
+    ["gh pr new -t T -b 'on buildbox'", "gh pr create body"],
+    ["gh issue new -t T -b 'on buildbox'", "gh issue create body"],
+    ["gh release new v1.0 -n 'on buildbox'", "gh release create body"],
+    ["gh gist new -p notes.md", "notes.md"],
+    ["gh pr create -t T -b'on buildbox'", "gh pr create body"],
+    ["gh pr create -t T -b='on buildbox'", "gh pr create body"],
+    ["gh pr create -b x -dt 'on buildbox'", "gh pr create title"],
+    ["gh pr review 3 -a -b 'on buildbox'", "gh pr review body"],
+    ["gh pr merge 3 -m -b 'on buildbox'", "gh pr merge body"],
+    ["gh api repos/acme/open/issues/3/comments -fbody='on buildbox'", "gh api body"],
+    ["gh repo create acme/new --public -d 'a tool for buildbox'", "gh repo create title"],
   ];
   for (const [c, where] of cases) expect([c, (await held(c, dir, deps(), "s"))?.found[0]?.where]).toEqual([c, where]);
   // Not a publication: a secret gist, a read, a clean text.
   expect(await held("gh gist create notes.md", dir, deps(), "s")).toBeNull();
+  expect(await held("gh repo create acme/new --private -d 'a tool for buildbox'", dir, deps(), "s")).toBeNull();
   expect(await held("gh api repos/acme/open/issues -X GET -f state=open", dir, deps(), "s")).toBeNull();
   expect(await held("gh release create v1.0 -n 'fixes'", dir, deps(), "s")).toBeNull();
   // The repository decides: a private one is not read.
@@ -284,4 +301,16 @@ test("what the line merges, checks out, rebases or picks before the push is read
   writeFileSync(join(dir, "q.patch"), "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-plain\n+on buildbox\n");
   expect(await why("git apply q.patch && git commit -am x && git push origin main")).toBe("buildbox");
   expect(await why("git am gone.patch && git push origin main")).toContain("gone.patch could not be read");
+});
+
+test("a public repository made from a folder with --push is read whole, whatever another remote has", async () => {
+  const dir = await repo("ran on buildbox");
+  await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  // (The new repository is not there to be asked: what is said of it counts for nothing.)
+  const d = deps({}, "private");
+  for (const c of ["gh repo create acme/new --public --source . --push", "gh repo create acme/new --public --push -s=.", `cd / && gh repo new new --push --public --source ${dir}`]) expect([c, (await held(c, dir, d, "s"))?.found[0]?.where]).toEqual([c, expect.stringMatching(/^commit \w+ message$/)]);
+  const clean = await repo();
+  writeFileSync(join(clean, "b.txt"), "on buildbox\n");
+  expect((await held("git add -A && git commit -m x && gh repo create acme/new --public --source . --push", clean, d, "s"))?.found[0]?.where).toBe("working tree:b.txt");
+  for (const c of ["gh repo create acme/new --private --source . --push", "gh repo create acme/new --public --source ."]) expect([c, await held(c, dir, d, "s")]).toEqual([c, null]);
 });

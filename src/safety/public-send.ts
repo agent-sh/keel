@@ -80,12 +80,13 @@ type Written = Map<string, Maybe>;
 // (line-makes.ts). Such a repository is not on the disk when the line is read.
 // `added`: the remotes the line gave an address before the push, in the folder the push runs in. `rewired`: the line
 // changes where remotes lead in a way that is not followed, so where the push goes is not read.
+// `fills`: the push is of `gh repo create --public --push`: HEAD goes to the repository it makes, which has nothing yet.
 // What a line gives a remote: `how` it does (`git remote add`, `set-url`, `set-url --push`). `sure`: the push runs only
 // when that command worked, with nothing but git's own plain commands between (a remote it added is then new, and one
 // it gave another address has it). `again`: the line gave the name an address before this one too.
 type Given = { url: string; how: "add" | "url" | "push"; sure?: true; again?: true };
 type Act =
-  | { is: "push"; dir: string | null; args: string[]; moves: Move[]; loose?: true; over?: Over; added?: ReadonlyMap<string, Given>; rewired?: true }
+  | { is: "push"; dir: string | null; args: string[]; moves: Move[]; fills?: { repo: Repo | null }; loose?: true; over?: Over; added?: ReadonlyMap<string, Given>; rewired?: true }
   | { is: "gh"; dir: string | null; send: GhSend; part: Simple; made: Msg[]; doc?: string; feed: () => Promise<Maybe>; written: Written };
 
 type Spec = { valued: string[]; title: string[]; body: string[]; file: string[]; tag?: true; files?: true; repo?: true; open?: string[] };
@@ -95,12 +96,18 @@ const PR: Spec = {
   title: ["-t", "--title"], body: ["-b", "--body"], file: ["-F", "--body-file"],
 };
 const RELEASE: Spec = { valued: [...BASE, "-t", "--title", "-n", "--notes", "-F", "--notes-file", "--target", "--discussion-category", "--notes-start-tag"], title: ["-t", "--title"], body: ["-n", "--notes"], file: ["-F", "--notes-file"], tag: true };
+// (A review's -a and -r, and a merge's -m and -r, say how, and take no value.)
+const REVIEW: Spec = { ...PR, valued: [...BASE, "-b", "--body", "-F", "--body-file"], title: [] };
+const CLOSE: Spec = { valued: [...BASE, "-c", "--comment", "-r", "--reason", "--duplicate-of"], title: [], body: ["-c", "--comment"], file: [] };
 const GH: Record<string, Record<string, Spec>> = {
-  pr: { create: PR, comment: PR, edit: PR, review: PR, merge: { ...PR, valued: [...PR.valued, "--subject", "-A", "--author-email", "--match-head-commit"], title: ["-t", "--subject"] } },
-  issue: { create: PR, comment: PR, edit: PR },
+  pr: { create: PR, comment: PR, edit: PR, review: REVIEW, close: CLOSE, reopen: CLOSE, merge: { ...REVIEW, valued: [...REVIEW.valued, "-t", "--subject", "-A", "--author-email", "--match-head-commit"], title: ["-t", "--subject"] } },
+  issue: { create: PR, comment: PR, edit: PR, close: CLOSE, reopen: CLOSE },
   release: { create: RELEASE, edit: RELEASE },
   gist: { create: { valued: [...BASE, "-d", "--description", "-f", "--filename"], title: ["-d", "--description", "-f", "--filename"], body: [], file: [], files: true, open: ["-p", "--public"] } },
-  repo: { edit: { valued: [...BASE, "-d", "--description", "-h", "--homepage", "--default-branch", "--add-topic", "--remove-topic", "--visibility", "--template"], title: ["-d", "--description", "-h", "--homepage", "--add-topic"], body: [], file: [], repo: true } },
+  repo: {
+    create: { valued: [...BASE, "-d", "--description", "-h", "--homepage", "-s", "--source", "-r", "--remote", "-t", "--team", "-g", "--gitignore", "-l", "--license", "-p", "--template"], title: ["-d", "--description", "-h", "--homepage"], body: [], file: [], repo: true, open: ["--public"] },
+    edit: { valued: [...BASE, "-d", "--description", "-h", "--homepage", "--default-branch", "--add-topic", "--remove-topic", "--visibility", "--template"], title: ["-d", "--description", "-h", "--homepage", "--add-topic"], body: [], file: [], repo: true },
+  },
 };
 const API_VALUED = [...BASE, "-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q", "--jq", "-t", "--template", "--cache", "-p", "--preview"];
 
@@ -117,12 +124,17 @@ function ghParse(words: string[]): GhSend | null {
       if (!a.startsWith("-") || a === "-") { pos.push(a); continue; }
       const eq = a.startsWith("--") ? a.indexOf("=") : -1;
       if (eq > 0) { opts?.push({ flag: a.slice(0, eq), value: a.slice(eq + 1) }); continue; }
-      if (valued.has(a) && k + 1 < words.length) { opts?.push({ flag: a, value: words[++k]! }); continue; }
-      opts?.push({ flag: a, value: "" });
+      // (Short flags stand together too, the last with its value attached or after it: `-dt T`, `-b"text"`, `-fbody=x`.)
+      const flags = a.startsWith("--") ? [a] : [...a.slice(1)].map((c) => `-${c}`);
+      const n = flags.findIndex((f) => valued.has(f));
+      for (const f of n < 0 ? flags : flags.slice(0, n)) opts?.push({ flag: f, value: "" });
+      if (n < 0) continue;
+      const rest = a.startsWith("--") ? "" : a.slice(n + 2).replace(/^=/, "");
+      opts?.push({ flag: flags[n]!, value: rest || (words[++k] ?? "") });
     }
     return pos;
   };
-  const [group, verb] = plain(new Set(BASE));
+  const [group, said] = plain(new Set(BASE)), verb = said === "new" ? "create" : said;
   if (!group) return null;
   if (group === "api") {
     const opts: Opt[] = [];
@@ -512,6 +524,10 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
       const next = parts[i + 1];
       const made: Msg[] = [];
       for (const v of valuesOf(send.opts, send.spec ? [...send.spec.title, ...send.spec.body] : ["-f", "--raw-field", "-F", "--field"])) made.push(...await madeInto(v, `gh ${send.group}${send.verb ? ` ${send.verb}` : ""}`, parts, i, dir, written));
+      if (send.group === "repo" && send.verb === "create" && send.opts.some((o) => o.flag === "--public") && send.opts.some((o) => o.flag === "--push")) {
+        const from = place(dir, valuesOf(send.opts, ["-s", "--source"])[0] ?? ".") || null;
+        out.push({ is: "push", dir: from, args: [], moves: [...same.moves], fills: { repo: slug(send.pos[0] ?? "") }, ...madeAt(from) });
+      }
       out.push({ is: "gh", dir, send, part, made, doc: docAt[i] ?? (next?.heredoc ? next.doc : undefined), feed: () => fedBy(parts, i, dir ?? cwd, docAt), written });
     }
   }
@@ -1175,9 +1191,9 @@ export async function held(command: string, cwd: string, deps: Deps, session: st
         if (!(await aside(a))) unread.push(`git push: the same line makes a repository where it runs (${a.dir}), which is not on the disk yet: what it would send could not be read`);
         continue;
       }
-      const t = await pushTarget(a.dir, a.args, a.added, !!a.rewired);
+      const t: Sent = a.fills ? { repo: a.fills.repo, remotes: null, refs: [], wide: [], fresh: true } : await pushTarget(a.dir, a.args, a.added, !!a.rewired);
       // (To a folder of this machine, or to a private repository: and so is the other place it may go, when there is one.)
-      const goes = t.local ? false : await publicly(t.repo), other = t.also === undefined ? false : await publicly(t.also);
+      const goes = a.fills ? true : t.local ? false : await publicly(t.repo), other = t.also === undefined ? false : await publicly(t.also);
       if (!goes && !other) continue;
       sends = true;
       if (!t.del && !(t.refs.length && !t.wide.length && t.refs.every((x) => x.startsWith(":")))) pushes = true;
@@ -1195,16 +1211,19 @@ export async function held(command: string, cwd: string, deps: Deps, session: st
     const { send } = a;
     let repo: Repo | null = null;
     const named = valuesOf(send.opts, ["-R", "--repo"])[0];
-    if (send.group === "gist") {
-      if (!send.opts.some((o) => send.spec!.open!.includes(o.flag))) continue; // (a gist is secret unless it is made public)
-    } else if (named) repo = slug(named);
+    // (A gist is secret unless it is made public, and so is a new repository, which is not there to be asked.)
+    if (send.spec?.open && !send.opts.some((o) => send.spec!.open!.includes(o.flag))) continue;
+    const makes = send.group === "repo" && send.verb === "create";
+    if (send.group === "gist") repo = null;
+    else if (makes) repo = slug(send.pos[0] ?? "");
+    else if (named) repo = slug(named);
     else if (send.spec?.repo && send.pos[0] && slug(send.pos[0])) repo = slug(send.pos[0]);
     else if (send.group === "api") {
       const m = /^\/?repos\/([^/{]+)\/([^/{]+)/.exec(send.pos[0] ?? "");
       if (m) repo = { host: "github.com", path: [m[1]!.toLowerCase(), m[2]!.toLowerCase()] };
       else if (/^\/?repos\/\{owner\}/.test(send.pos[0] ?? "")) { const r = await remotesAt(a.dir); repo = r ? ghBase(r) : null; }
     } else { const r = await remotesAt(a.dir); repo = r ? ghBase(r) : null; }
-    if (!(await publicly(repo))) continue;
+    if (!makes && !(await publicly(repo))) continue;
     const r = await ghUnits(a);
     if (send.group === "api" && !r.units.length && !r.unread.length) continue; // (a read)
     sends = true;

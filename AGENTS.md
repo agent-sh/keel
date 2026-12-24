@@ -507,8 +507,11 @@ under `~/.cache/keel-work/bun/research/`.
 - Text bound for a public place under the owner's name is read for private words before it leaves
   (`src/safety/public-send.ts`, the words in `private-words.ts`): the commits a `git push` sends (messages, authors,
   file names, branch and tag names, added lines), what a commit made on the same command line will hold (its `-m`/`-F`
-  messages, the index and working tree against HEAD), and the text of the `gh` writes that publish (pr, issue, release,
-  gist when public, repo edit, api, with a body file the line writes itself). Public is asked of the remote (`gh repo
+  messages, the index and working tree against HEAD, the ignored files a `git add -f` names), the commits the line merges,
+  checks out, rebases or picks before the push (`moveOf`, `movedInto`; a pull from elsewhere than the push goes is not
+  read), and the text of the `gh` writes that publish (pr, issue, release, gist when public, repo create when public,
+  repo edit, api, with a body file the line writes itself). A message or body a substitution or a variable makes is read
+  from what makes it (a here-document, `cat FILE`, a value the line sets), else it counts as not read (`madeInto`). Public is asked of the remote (`gh repo
   view`, else an anonymous `git ls-remote`, kept ten minutes, each probe cut at its end with its process group); a
   private repository is not read. A push after the same line changes where a remote leads in a way that is not
   followed (a second address, a rename, a setting or a config of the line's own) is read as going to a public place,
