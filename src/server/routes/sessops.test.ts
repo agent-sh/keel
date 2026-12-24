@@ -81,7 +81,7 @@ describe("a summary is bound to the branch it was written from", async () => {
     const held = new Promise<void>((r) => (release = r));
     const hold = async () => { started(); await held; };
     (engine as any).ask = async () => { await hold(); return answer; };
-    (engine as any).step = async () => ({ info: { id: "p:m" } });
+    (engine as any).step = async () => ({ info: { id: "p:m", context: 200_000 }, provider: {}, tools: [] });
     (engine as any).call = async () => { await hold(); return answer; };
     const deps = { store, bus, engine, providers: {}, errors } as any;
     const routes = { ...(convoRoutes(deps) as any), ...(turnRoutes(deps) as any) };
