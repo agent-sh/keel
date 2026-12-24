@@ -58,6 +58,8 @@ const ROWS: [string, unknown, string, Record<string, string>?, number?][] = [
   ["quota words that say nothing else, a retry-after of 0", { error: { message: "Quota exceeded" } }, "quota / 0 / - / quota", { "retry-after": "0" }],
   ["an overflow's own code", { error: { code: "context_length_exceeded", message: "This model's maximum context length is 8192 tokens" } }, "context / - / - / rate_limit"],
   ["an overflow", { error: { message: "prompt is too long: 215000 tokens > 200000 maximum" } }, "context / - / - / context_overflow", {}, 400],
+  // (Written here: a rate limit of 0 left is not Gemini's limit of 0.)
+  ["a rate limit with nothing left, and a wait", { error: { message: "Rate limit: 0 requests remaining. Retry in 5s" } }, "rate / 5000 / - / rate_limit"],
   ["no JSON", "<html>slow down</html>", "rate / - / - / rate_limit"],
   ["fields of the wrong type", { error: { code: 5, type: {}, details: { reason: 1 } }, __type: 3 }, "rate / - / - / rate_limit"],
 ];

@@ -9,7 +9,7 @@ import { goDuration } from "./limits.ts";
 const SHORT_WAIT_MS = 5 * 60_000;
 const SPENT_CODE = /^(?:usage_limit_reached|usage_not_included|insufficient_g1_credits_balance)$/i;
 // A period or a cap that no wait within a turn outlasts. Not in SPENT_WORDS: they shut no route.
-const SPENT_PERIOD = /too many tokens per day|\bspend(?:ing)? (?:cap|limit)\b|used all available credits|\blimit:\s*0(?!\d|\.\d)/i;
+const SPENT_PERIOD = /too many tokens per day|\bspend(?:ing)? (?:cap|limit)\b|used all available credits|(?<!rate[-_\s]?)\blimit:\s*0(?!\d|\.\d)/i;
 export const NO_ACCESS = /(does not|doesn't) (yet )?include access|not (available|included) (on|in|with) your (current )?(subscription|plan)/i;
 const PLAN_WORDS = /usage limit|plan limit|(?<!rate[-_\s]?)limit exhausted/i;
 // Anthropic's `rate_limit_error` is not here: gateways send it for a spent plan too, and the words decide.
