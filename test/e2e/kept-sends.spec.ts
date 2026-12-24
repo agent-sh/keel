@@ -378,3 +378,25 @@ test("a full store leaves the message box and its text", async ({ page, request 
   await expect(composer(page)).toHaveValue("newer words");
   await request.delete(`/api/sessions/${a}`);
 });
+
+// What was pointed at belongs to its own message: a restored draft goes without it, and the draft
+// set aside for it keeps it, one of points alone too.
+test("a restored draft leaves the other draft's points with that draft", async ({ page, request }) => {
+  const a = (await (await request.post("/api/sessions", { data: { model: HAIKU, title: "Points of two drafts" } })).json()).session.id as string;
+  await page.addInitScript((sid) => {
+    if (sessionStorage.getItem("seeded")) return;
+    sessionStorage.setItem("seeded", "1");
+    localStorage.setItem(`keel.sends.${sid}`, JSON.stringify([{ id: "parked-one", text: "The parked message.", images: [], queue: false, state: "parked" }]));
+    localStorage.setItem(`keel.points.${sid}`, JSON.stringify([{ id: "p1", name: "blue-button", facts: [["box", "1 x 1 px at 0, 0"]] }]));
+  }, a);
+  await page.goto(`/s/${a}`);
+  await expect(page.getByTestId("point-chip")).toHaveCount(1);
+  await saved(page).getByRole("button", { name: "Restore draft" }).click();
+  await expect(composer(page)).toHaveValue("The parked message.");
+  await expect(page.getByTestId("point-chip")).toHaveCount(0);
+  await expect(saved(page)).toContainText('[Pointed at "blue-button"]');
+  const sent = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith(`/api/sessions/${a}/messages`));
+  await composer(page).press("Enter");
+  expect((await sent).postDataJSON().text).toBe("The parked message.");
+  await request.delete(`/api/sessions/${a}`);
+});

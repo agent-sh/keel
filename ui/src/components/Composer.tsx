@@ -294,6 +294,17 @@ const SessionComposer = memo(function SessionComposer({
     commitPoints(pointed.current = typeof next === "function" ? next(pointed.current) : next);
     try { if (pointed.current.length) localStorage.setItem(pointsKey, JSON.stringify(pointed.current)); else localStorage.removeItem(pointsKey); } catch { /* a full store keeps them for this page only */ }
   };
+  // Another message takes the box: the one in it goes to the shelf whole, its attachments and points too.
+  const setAside = () => {
+    const now = readDraft();
+    if (now.text.trim() || now.images.length) {
+      const id = crypto.randomUUID();
+      setSendDraft(shelf, id, { id, ...now, queue: false, state: "parked" });
+    }
+    setText("");
+    setImages([]);
+    setPoints([]);
+  };
   const mounted = useRef(false);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [menu, setMenu] = useState<Menu | null>(null);
@@ -1108,7 +1119,7 @@ const SessionComposer = memo(function SessionComposer({
       const words = failed(e, { at: "send", ...(sid && { session_id: sid }) });
       // A request the network dropped has no words of the daemon's to show.
       const error = e instanceof TypeError ? "The daemon's answer did not arrive." : words;
-      if (refused && fromBox && mounted.current && !draft.current.text.trim() && !draft.current.images.length) {
+      if (refused && fromBox && mounted.current && !draft.current.text.trim() && !draft.current.images.length && !pointed.current.length) {
         // Preserve the old quick repair when the entire box is still empty.
         // Never restore just one part or restore after unconfirmed delivery.
         setText(text);
@@ -1270,11 +1281,7 @@ const SessionComposer = memo(function SessionComposer({
   const restore = (id: string) => {
     const entry = sendDrafts(shelf).find((d) => d.id === id);
     if (!newFilesReady || !entry || !shown(entry) || entry.images.some(unread)) return;
-    const { text, images } = draft.current;
-    if (text.trim() || images.length) {
-      const swap = { id: crypto.randomUUID(), text, images, queue: false, state: "parked" } as const;
-      setSendDraft(shelf, swap.id, swap);
-    }
+    setAside();
     setText(entry.text);
     setImages(entry.images);
     setMenu(null);
