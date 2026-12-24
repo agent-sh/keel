@@ -1218,6 +1218,8 @@ function* scanJobs(spillRoot: string, refused?: AdoptionRefusal): Generator<void
 
   // `verified`: its scope runs and a process there carries its mark (scopeWhy).
   function take(m: Meta, dir: string, f: string, verified = false) {
+    // The end of a job is told to the session its record names: the one whose folder the record lies in, or none.
+    if (m.sessionId !== basename(dirname(dir)) || `${m.id}.json` !== f) { refused?.(join(dir, f), "it names another session or job than the place it lies in"); return; }
     // A program of run_code that was running when its daemon went down: it ends with its daemon (its calls
     // came over that daemon's channel). It is told as interrupted, once, and never run again.
     if (m.kind === "code" && !m.reported && m.ended === undefined) {

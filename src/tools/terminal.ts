@@ -96,7 +96,12 @@ function recordsOf(spillRoot: string, sessionId: string): { c: Seen; dir: string
     if (k && k.m.ended !== undefined) continue;
     try {
       const st = io.statSync(join(dir, f));
-      if (!k || k.size !== st.size || k.mtime !== st.mtimeMs || k.ino !== st.ino) c.metas.set(f, { m: JSON.parse(io.readFileSync(join(dir, f))), size: st.size, mtime: st.mtimeMs, ino: st.ino });
+      if (!k || k.size !== st.size || k.mtime !== st.mtimeMs || k.ino !== st.ino) {
+        const m: Meta = JSON.parse(io.readFileSync(join(dir, f)));
+        // (Its log is opened by the id it names: a record under another name is no job's.)
+        if (`${m.id}.json` === f) c.metas.set(f, { m, size: st.size, mtime: st.mtimeMs, ino: st.ino });
+        else c.metas.delete(f);
+      }
     } catch { c.metas.delete(f); }
   }
   return { c, dir };

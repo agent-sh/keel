@@ -1154,3 +1154,19 @@ test("a named pipe among the records is passed over: a list and a start go on", 
   const p = Bun.spawn(["bun", "-e", code], { stdout: "pipe", stderr: "inherit", timeout: 10_000, killSignal: "SIGKILL" });
   expect(JSON.parse((await new Response(p.stdout).text()) || "null")).toEqual([["whole"], ["whole"], "", ["c"]]);
 });
+
+test("a record that names another session or another job than its place is refused, and nothing is told for it", () => {
+  const root = mkdtempSync(join(RUN, "jobs-named-"));
+  const dir = join(root, "spill", "s-writer", "jobs");
+  mkdirSync(dir, { recursive: true });
+  const at = Date.now() - 1000;
+  const base = { num: 9400, command: "p", cwd: root, started: at, background: true, pid: 987900002, ended: at + 1, exit_code: 0, kind: "code", code_result: "words for another session" };
+  writeFileSync(join(dir, "bzz1.json"), JSON.stringify({ ...base, id: "bzz1", sessionId: "s-other" }));
+  writeFileSync(join(dir, "bzz2.json"), JSON.stringify({ ...base, id: "../../../elsewhere", sessionId: "s-writer" }));
+  const told: string[] = [], refused: string[] = [];
+  jobEnded.tell = (job) => void told.push(job.sessionId);
+  try { adoptJobs(join(root, "spill"), (file) => refused.push(file)); } finally { jobEnded.tell = undefined; }
+  expect(refused.sort()).toEqual([join(dir, "bzz1.json"), join(dir, "bzz2.json")]);
+  expect([told, drainNotices("s-other"), drainNotices("s-writer"), jobsOf("s-other"), jobsOf("s-writer")]).toEqual([[], [], [], [], []]);
+  expect(listJobs(join(root, "spill"), "s-writer").map((j) => j.id)).toEqual(["bzz1"]);
+});
