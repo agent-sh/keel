@@ -7,11 +7,12 @@
 // whichever comes first; Read, Write and Edit are in its tools. Turning
 // Claude Code's auto memory off (the `autoMemoryEnabled` setting, or
 // CLAUDE_CODE_DISABLE_AUTO_MEMORY) turns this off too, as there.
-import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { importHome } from "../mcp/sources.ts";
 import { rootOf } from "../safety/trust.ts";
 import { withoutHidden } from "../core/hidden-chars.ts";
+import { openRegular } from "../core/regular.ts";
 
 export type MemoryScope = "user" | "project" | "local";
 export const SCOPES: readonly MemoryScope[] = ["user", "project", "local"];
@@ -110,7 +111,7 @@ export function agentMemory(scope: MemoryScope, agent: string, cwd: string): { d
   // Only its start is read: past the byte bound nothing of it is given.
   let memory: string | null = null, more = false;
   try {
-    const fd = openSync(join(dir, "MEMORY.md"), "r");
+    const fd = openRegular(join(dir, "MEMORY.md"));
     try {
       const buf = Buffer.alloc(MEMORY_BYTES + 1);
       const n = readSync(fd, buf, 0, buf.length, 0);

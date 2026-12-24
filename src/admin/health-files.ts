@@ -5,8 +5,9 @@
 // holds the loop. The folders come from the daemon in the order its readers
 // walk them (src/tools/skills.ts, src/automation/agents.ts); nothing here
 // writes, and nothing runs what a file says.
-import { closeSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, fstatSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { openRegular } from "../core/regular.ts";
 import { readPlugin } from "../plugins/manifest.ts";
 import { foreignSkill, frontmatter, skillDescription } from "../tools/skill-text.ts";
 import { fileFindings, type FileKind } from "./health-file-rules.ts";
@@ -69,9 +70,9 @@ const nameOf = (text: string): string | undefined => {
 
 // A file's size and its first `max` bytes: a file larger than that is never read whole.
 export function readHead(file: string, max = READ_MAX): { text: string; size: number } {
-  const size = statSync(file).size;
-  const fd = openSync(file, "r");
+  const fd = openRegular(file);
   try {
+    const size = fstatSync(fd).size;
     const buf = Buffer.alloc(Math.min(size, max));
     let got = 0;
     while (got < buf.length) {
@@ -123,7 +124,7 @@ export function scanFiles(ask: FilesAsk): FilesResult {
     read++;
     const t = text(it.file);
     if ("error" in t) {
-      findings.push({ group: "files", level: "broken", kind: it.kind, path: it.file, name: it.fallback, layer: it.layer, why: `it cannot be read: ${t.error}`, fix: "fix the file's permissions, or delete it" });
+      findings.push({ group: "files", level: "broken", kind: it.kind, path: it.file, name: it.fallback, layer: it.layer, why: `it cannot be read: ${t.error}`, fix: isFile(it.file) ? "fix the file's permissions, or delete it" : "delete it, or put a file in its place" });
       return undefined;
     }
     counts[it.kind === "codex agent" ? "agent" : it.kind]++;

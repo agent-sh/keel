@@ -52,10 +52,11 @@
 //
 // Other families have no memory of their own harness here. A Keel session never
 // writes what another harness generates.
-import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { locate } from "../core/git.ts";
 import { ownerEnv, ownerHome } from "../core/paths.ts";
+import { openRegular } from "../core/regular.ts";
 import type { Session } from "../core/types.ts";
 import type { Family } from "../providers/types.ts";
 import { memoryHead, neutralMemory, MEMORY_BYTES, MEMORY_LINES } from "../automation/agent-memory.ts";
@@ -373,7 +374,7 @@ export function nativeMemory(family: Family, cwd: string, o: { top: boolean; sto
     let index: string | null = null, more = false;
     try {
       const buf = Buffer.alloc(MEMORY_BYTES + 1);
-      const fd = openSync(file, "r");
+      const fd = openRegular(file);
       try { const n = readSync(fd, buf, 0, buf.length, 0); more = n > MEMORY_BYTES; index = buf.subarray(0, n).toString("utf8"); } finally { closeSync(fd); }
     } catch {}
     return { family, system: "claude", dir: m.dir, text: claudeBlock(m.dir, index, more, !!o.store), data: index ?? "", writes: [m.dir], files: index === null ? [] : [file] };

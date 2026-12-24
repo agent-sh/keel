@@ -2,7 +2,7 @@ import { mcpFields } from "../core/mcp-call.ts";
 import { crossingIn, routeOf, RouteRefused, sayCrossing } from "../safety/content-routes.ts";
 import { allowedOnly, allows, providerOf } from "../safety/route-rule.ts";
 import type { Database } from "bun:sqlite";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { bareBy } from "../core/bare-index.ts";
 import { git as gitRun } from "../core/git.ts";
 import { basename, dirname, join, resolve } from "node:path";
@@ -71,6 +71,7 @@ import { lookup as earlierLookup } from "./earlier.ts";
 import { yamlWithin } from "../core/yaml-bound.ts";
 import { ifHolds } from "../integrations/hooks.ts";
 import { AGENT_FILE_MAX } from "../core/agent-file.ts";
+import { openRegular } from "../core/regular.ts";
 import { choiceOf as turnChoiceOf } from "../tools/skill-turn.ts";
 import { isApiGrant, listReach, type ApiGrant } from "./api-grant.ts";
 import { codexIntegrations, pluginSkillsBlock, type PluginSkill } from "./codex-agent.ts";
@@ -586,13 +587,20 @@ function readDir(dir: string, source: string, plugin = false): AgentDef[] {
   return readFiles(readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => join(dir, f)), source, plugin);
 }
 
+// A definition file's text; undefined for one past the bound.
+function readAgentFile(path: string): string | undefined {
+  const fd = openRegular(path);
+  try { return fstatSync(fd).size > AGENT_FILE_MAX ? undefined : readFileSync(fd, "utf8"); } finally { closeSync(fd); }
+}
+
 function readFiles(files: string[], source: string, plugin = false): AgentDef[] {
   const out: AgentDef[] = [];
   for (const p of files) {
     const f = basename(p);
     try {
-      if (statSync(p).size > AGENT_FILE_MAX) continue;
-      const fm = frontMatter(readFileSync(p, "utf8"));
+      const text = readAgentFile(p);
+      if (text === undefined) continue;
+      const fm = frontMatter(text);
       if (!fm) continue;
       const name = String(fm.meta.name ?? f.slice(0, -3));
       const tools = listOf(fm.meta.tools);
@@ -628,8 +636,9 @@ function readCodexDir(dir: string, source: string): AgentDef[] {
     if (!f.endsWith(".toml")) continue;
     const p = join(dir, f);
     try {
-      if (statSync(p).size > AGENT_FILE_MAX) continue;
-      const t = Bun.TOML.parse(readFileSync(p, "utf8")) as Record<string, any>;
+      const text = readAgentFile(p);
+      if (text === undefined) continue;
+      const t = Bun.TOML.parse(text) as Record<string, any>;
       const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
       const name = str(t.name), description = str(t.description), body = str(t.developer_instructions);
       if (!name || !description || !body) throw new Error("a Codex agent file needs name, description and developer_instructions");
