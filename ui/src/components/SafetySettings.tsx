@@ -7,7 +7,7 @@ import type { WorktreeStatus } from "../lib/worktree.ts";
 import { useStore } from "../lib/store.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { enroll, passkeyBlock } from "../lib/presence.ts";
-import { Cell, Disclosure, Empty, Group, Item, List, Notice, Page, SettingRow, Status, Table, Row, type Col } from "./settings/kit.tsx";
+import { Cell, Disclosure, Empty, Group, Item, List, Notice, NumberField, Page, SettingRow, Status, Table, Row, type Col } from "./settings/kit.tsx";
 import { useSettings } from "./StoragePanel.tsx";
 import { AccountsCard } from "./AccountsCard.tsx";
 import { RuleTrialCard } from "./RuleTrialCard.tsx";
@@ -276,11 +276,9 @@ function WorktreesCard() {
       actions={<>{note && <span className="text-caption text-muted" data-testid="worktree-prune-note">{note}</span>}<button type="button" data-testid="worktree-prune" onClick={() => api<{ removed: string[] }>("/api/worktrees/prune", { method: "POST", body: "{}" }).then((r) => { setNote(r.removed.length ? `Removed ${r.removed.length}, working state saved.` : "Nothing to prune."); load(); }).catch((e) => setNote(failed(e, { at: "SafetySettings" })))} className="k-btn k-btn-lg">Prune now</button></>}
     >
         <SettingRow label="Keep" hint="Past this many, the worktrees of archived or deleted sessions are removed, each with its working state saved so it can be restored. Running and open sessions keep theirs.">
-          <input
-            type="number" min={0} max={1000} data-testid="worktree-keep" value={keep ?? ""}
-            onChange={(e) => setKeep(Number(e.target.value))}
-            onBlur={() => keep !== null && api<{ keep: number }>("/api/worktrees/settings", { method: "PUT", body: JSON.stringify({ keep }) }).then((r) => setKeep(r.keep)).catch(reportError)}
-            className="k-field w-20 text-right tabular-nums"
+          <NumberField
+            min={0} max={1000} label="Worktrees to keep" testid="worktree-keep" value={keep} className="k-field w-20 text-right tabular-nums"
+            onSave={(n) => api<{ keep: number }>("/api/worktrees/settings", { method: "PUT", body: JSON.stringify({ keep: n }) }).then((r) => setKeep(r.keep))}
           />
         </SettingRow>
         {live.length === 0 ? <Empty>No managed worktrees.</Empty> : (

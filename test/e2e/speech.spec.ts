@@ -287,6 +287,21 @@ test("the Speech settings say which way is used now", async ({ page, request }) 
   void request;
 });
 
+test("the silence that ends a message is typed whole, and held to its range when the field is left", async ({ page }) => {
+  await page.goto("/settings/speech");
+  const field = page.getByTestId("speech-silence");
+  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("keel.speech") ?? "{}").silenceMs);
+  const type = async (text: string) => { await field.fill(""); await field.pressSequentially(text); await field.press("Tab"); };
+  await type("2500");
+  await expect(field).toHaveValue("2500");
+  expect(await saved()).toBe(2500);
+  await type("5");
+  await expect(field).toHaveValue("400");
+  await type("");
+  await expect(field).toHaveValue("400");
+  expect(await saved()).toBe(400);
+});
+
 
 test("a speech model of a provider hears the dictation and speaks the reply when the browser has none", async ({ page, request, context }) => {
   const fake = await startSpeechEndpoint();
