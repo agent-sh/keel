@@ -777,6 +777,26 @@ test("the pass rule with three arms, a task the winner never passed, equal costs
   // The control is cheaper than both and passes less often than one of them: a choice, whatever the third arm did.
   expect(decide(three, passRuns("on", 500, 38), passRuns("cheapest", 600, 45), passRuns("second", 700, 38))).toMatchObject({ verdict: "inconclusive", winner: null });
 
+  // One variant fails and the other passes more often than the control: the failing one goes, and the control does not win.
+  for (const [dear, on, failing] of [[1000, 36, 26], [1300, 36, 26], [1000, 38, 28]] as const) {
+    const r = decide(three, passRuns("on", 1000, on), passRuns("cheapest", dear, failing), passRuns("second", 1000, 45));
+    expect(r).toMatchObject({ verdict: "inconclusive", winner: null, remove: "Drop arm cheapest (without a); nothing else is removed by this result." });
+    expect(r.text).toContain(`on fails more: second passed 45 of 45 runs against ${on} of 45`);
+    expect(r.text).toMatch(new RegExp(`cheapest passed ${failing} of 45 runs against ${on} of 45 \\(.*\\): dropped\\.$`));
+  }
+  // The same when the primary metric is not known for every run.
+  const unpriced = passRuns("second", 1000, 45);
+  delete unpriced[0]!.metrics.prompt_tokens;
+  const part = decide(three, passRuns("on", 1000, 36), passRuns("cheapest", 1000, 26), unpriced);
+  expect(part).toMatchObject({ verdict: "inconclusive", winner: null, remove: "Drop arm cheapest (without a); nothing else is removed by this result." });
+  expect(part.text).toContain("on fails more: second passed 45 of 45 runs against 36 of 45");
+  // A guard that flags the failing one decides first, and still says so.
+  const flagged = decide(three, passRuns("on", 1000, 38), passRuns("cheapest", 1000, 10), passRuns("second", 1000, 45));
+  expect(flagged.verdict).toBe("regression");
+  expect(flagged.text).toContain("on fails more: second passed 45 of 45 runs against 38 of 45");
+  // With no arm above the control, it stays.
+  expect(decide(three, passRuns("on", 1000, 36), passRuns("cheapest", 1000, 26), passRuns("second", 1000, 36))).toMatchObject({ verdict: "regression", winner: "on" });
+
   // An average hides a broken task: the winner stands and the text names the task, whichever arm it is.
   const broke = decide(codeMode, passRuns("on", 1000, 68, 75), passRuns("off", 700, 72, 75, "t3"));
   expect(broke).toMatchObject({ verdict: "won", winner: "off" });

@@ -304,11 +304,15 @@ export function decide(e: Experiment, effects: Effect[], guards: Report["guards"
   const control = e.arms[0]!;
   const ts = Date.now();
   const label = METRICS[e.primary].label, nothing = "Nothing proven: the variant does not ship, and the current path stays.";
+  const passed = (q: Quality) => `${q.arm} passed ${q.pass[1]} of ${q.n[1]} runs against ${q.pass[0]} of ${q.n[0]} (95% interval of the change ${fmtValue("ok", q.lo)} to ${fmtValue("ok", q.hi)})`;
+  // The variants that pass more often than the control.
+  const above = (quality ?? []).filter((q) => q.control === "worse");
+  const more = above.length ? ` ${control.name} fails more: ${above.map(passed).join("; ")}.` : "";
   const hurt = guards.find((g) => g.worse);
   if (hurt) {
     const a = e.arms.find((x) => x.name === hurt.arm)!;
     return { winner: control.name, verdict: "regression", ts,
-      text: `${hurt.arm} made ${METRICS[hurt.metric].label} worse (${e.mode === "live" ? "sequential evidence" : "likelihood ratio"} ${hurt.lr >= 1000 ? "above 1000" : hurt.lr.toFixed(1)}): ${control.name} stays.`,
+      text: `${hurt.arm} made ${METRICS[hurt.metric].label} worse (${e.mode === "live" ? "sequential evidence" : "likelihood ratio"} ${hurt.lr >= 1000 ? "above 1000" : hurt.lr.toFixed(1)}): ${control.name} stays.${more}`,
       remove: `Drop arm ${hurt.arm} (${describe(a)}).` };
   }
   if (e.mode === "live" && !capReached(e, arms)) {
@@ -325,7 +329,6 @@ export function decide(e: Experiment, effects: Effect[], guards: Report["guards"
   // The arms the control is compared with.
   const compared = e.arms.slice(1).filter((a) => e.mode === "offline" || (a.weight ?? 1) > 0);
   const drop = (names: string[]) => `${names.length > 1 ? "arms" : "arm"} ${names.map((n) => `${n} (${describe(e.arms.find((x) => x.name === n)!)})`).join(", ")}`;
-  const passed = (q: Quality) => `${q.arm} passed ${q.pass[1]} of ${q.n[1]} runs against ${q.pass[0]} of ${q.n[0]} (95% interval of the change ${fmtValue("ok", q.lo)} to ${fmtValue("ok", q.hi)})`;
   // The variants that pass less often than the control: none of them wins, whatever it saves.
   const failed = (quality ?? []).filter((q) => q.variant === "worse");
   const fails = failed.map(passed).join("; "), failedArms = drop(failed.map((q) => q.arm));
@@ -333,6 +336,7 @@ export function decide(e: Experiment, effects: Effect[], guards: Report["guards"
   if (failed.length && failed.length === compared.length) return regression();
   // What a result about the other arms adds on them.
   const also = failed.length ? ` ${fails}: dropped.` : "";
+  const kept = failed.length ? `Drop ${failedArms}; nothing else is removed by this result.` : "Nothing is removed by this result.";
   const unless = (text: string) => (failed.length ? `Drop ${failedArms}; nothing else is proven, and the current path stays.` : text);
   // A winner is named only on a primary metric every unit of the arms has. A
   // unit without it (a cost with no price) is left out of the mean, and the
@@ -348,10 +352,10 @@ export function decide(e: Experiment, effects: Effect[], guards: Report["guards"
       return r && n < all ? [`${n} of ${all} ${FAMILY_METRICS.has(m) ? "families" : e.mode === "live" ? "turns" : "runs"} of ${a.name}`] : [];
     });
     if (!lacking.length) continue;
-    if (failed.length) return regression();
+    if (failed.length && !above.length) return regression();
     return { winner: null, verdict: "inconclusive", ts,
-      text: `No winner is named: ${METRICS[m].label} is known for ${lacking.join(" and ")} only, and an arm is not judged on a part of it.`,
-      remove: nothing };
+      text: `No winner is named: ${METRICS[m].label} is known for ${lacking.join(" and ")} only, and an arm is not judged on a part of it.${more}${also}`,
+      remove: more ? kept : nothing };
   }
   const of = (arm: string) => quality?.find((q) => q.arm === arm);
   // `cheap` is better, and neither shown to pass as often as the other arm nor to pass less often.
@@ -384,30 +388,28 @@ export function decide(e: Experiment, effects: Effect[], guards: Report["guards"
   // variant that lost says nothing about one not measured yet or not told apart.
   const lost = effects.filter((f) => f.metric === e.primary && f.better === false && compared.some((a) => a.name === f.arm));
   const by = (f: Effect) => `${f.arm} is worse by ${fmtValue(e.primary, Math.abs(f.diff.estimate))} (95% interval of the change ${fmtValue(e.primary, f.diff.lo)} to ${fmtValue(e.primary, f.diff.hi)})`;
-  // The variants that pass more often than the control.
-  const above = (quality ?? []).filter((q) => q.control === "worse");
   if (lost.length && lost.length === compared.length) {
     if (above.length) return { winner: null, verdict: "inconclusive", ts,
       text: `${control.name} is better on ${label} but fails more: ${above.map(passed).join("; ")}. No arm wins: it is a choice between them.${also}`,
-      remove: failed.length ? `Drop ${failedArms}; nothing else is removed by this result.` : "Nothing is removed by this result." };
+      remove: kept };
     const open = quality?.find((q) => q.control === "open");
     if (open) return unproven(control.name, open);
     return { winner: control.name, verdict: "won", ts,
       text: `${control.name} is better on ${label}: ${lost.map(by).join("; ")}.${never(control.name)}`,
       remove: `Drop ${drop(lost.map((f) => f.arm))}; ${control.name} stays as it is.` };
   }
-  if (failed.length) return regression();
-  const more = above.length ? ` ${control.name} fails more: ${above.map(passed).join("; ")}.` : "";
+  // The control does not win over a failing variant while another passes more often than it does.
+  if (failed.length && !above.length) return regression();
   if (lost.length) {
     const open = compared.filter((a) => !lost.some((f) => f.arm === a.name)).map((a) => `${a.name} ${effects.some((f) => f.metric === e.primary && f.arm === a.name) ? "does not differ beyond chance" : "is not measured yet"}`);
     const can = drop(lost.map((f) => f.arm));
     return { winner: null, verdict: "inconclusive", ts,
-      text: `${lost.map(by).join("; ")} on ${label}, but ${open.join(" and ")}: no arm has won.${more}`,
-      remove: more ? "Nothing is removed by this result." : `${can[0]!.toUpperCase()}${can.slice(1)} can be dropped; nothing else is proven, and the current path stays.` };
+      text: `${lost.map(by).join("; ")} on ${label}, but ${open.join(" and ")}: no arm has won.${more}${also}`,
+      remove: more ? kept : `${can[0]!.toUpperCase()}${can.slice(1)} can be dropped; nothing else is proven, and the current path stays.` };
   }
   return { winner: null, verdict: "inconclusive", ts,
-    text: `No arm differs from ${control.name} on ${label} beyond chance at this sample size.${more}`,
-    remove: nothing };
+    text: `No arm differs from ${control.name} on ${label} beyond chance at this sample size.${more}${also}`,
+    remove: failed.length ? kept : nothing };
 }
 // A value in the metric's unit.
 export function fmtValue(m: Metric, v: number): string {
