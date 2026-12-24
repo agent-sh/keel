@@ -491,3 +491,27 @@ test("a conflict its agent calls substantive goes to the session that started it
   expect(t.rows()[0]).toMatchObject({ state: "left" });
   expect(t.told[0]!.message).toContain("its agent found the conflict substantive: keep MAIN or DELTA on line 5?");
 });
+
+test("a pass writes no branch where the owner's git moves stacked branches with a rebase", async () => {
+  const conf = join(root, "gitconfig"), was = readFileSync(conf, "utf8");
+  writeFileSync(conf, `${was}[rebase]\n\tupdateRefs = true\n`);
+  try {
+    const t = setup({ files: { "check.sh": "exit 1\n" } });
+    const a = t.session("a", t.coord);
+    t.branch("keel/low", 1, "line 1 LOW", a);
+    g(t.repo, "checkout", "-q", "-b", "keel/top", "keel/low");
+    writeFileSync(join(t.repo, "top.txt"), "top\n");
+    g(t.repo, "add", "top.txt");
+    g(t.repo, "commit", "-qm", "top");
+    g(t.repo, "checkout", "-q", "main");
+    writeFileSync(join(t.repo, "marker.txt"), "moved on\n");
+    g(t.repo, "commit", "-qam", "main moves");
+    t.ov.committed(t.repo, "keel/top", a);
+    const refs = () => g(t.repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads");
+    const before = refs();
+    await t.land(["keel/top"]);
+    expect(t.rows()[0]).toMatchObject({ state: "left" });
+    expect(t.rows()[0]!.why).toContain("test");
+    expect(refs()).toBe(before);
+  } finally { writeFileSync(conf, was); }
+});

@@ -465,6 +465,7 @@ const KEYS: [string, string][] = [
   ["status.submoduleSummary", "false"],
   ["fetch.recurseSubmodules", "false"],
   ["push.recurseSubmodules", "no"],
+  ["rebase.updateRefs", "false"],          // a rebase moves no other branch than the one it is asked to
   ["log.showSignature", "false"],          // no gpg program on a log
   ["gc.auto", "0"],                        // nothing is started in the background
   ["maintenance.auto", "false"],
