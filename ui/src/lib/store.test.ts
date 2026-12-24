@@ -699,3 +699,22 @@ test("a fork, a clone and a change of another machine's session are kept under t
   expect(await answer("/api/fleet/machines/aa/api/sessions/s1/clone", { session: row("s3", "e1"), events_copied: 1 })).toBe(true);
   expect((await clone).session.id).toBe("aa--s3");
 });
+
+test("a session read ahead of a press that does not come is let go of, and no later socket asks for it", async () => {
+  const { restOff, restOn } = await import("./open-ahead.ts");
+  const s = row("ra", "ra-e1");
+  await frame({ t: "session", session: s });
+  const at = timers.length;
+  restOn("ra");
+  timers.splice(at).forEach((f) => f()); // the hand rested
+  await settle();
+  await answer("/api/sessions/ra/has-agents", { agents: false });
+  expect(await answer(`/api/sessions/ra?page=${PAGE}`, snapshot(s, [event("ra", 1)], 9500))).toBe(true);
+  restOff();
+  expect(getState().events.ra).toHaveLength(1);
+  timers.splice(at).forEach((f) => f()); // the short time after is over
+  expect(getState().events.ra).toBeUndefined();
+  await reconnect();
+  expect(sock.sent[0].op).toBe("resume");
+  expect(sock.sent[0].cursors).not.toHaveProperty("ra");
+});

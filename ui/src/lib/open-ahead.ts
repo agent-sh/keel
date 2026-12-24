@@ -5,7 +5,7 @@
 // reads nothing.
 import { lensAhead } from "./lens-data.ts";
 import { agentsOf, viewOf } from "./lens-view.ts";
-import { actions, getState } from "./store.ts";
+import { actions, getState, scope } from "./store.ts";
 import { getUI } from "./ui.ts";
 
 const DWELL_MS = 90;
@@ -28,5 +28,9 @@ async function readAhead(session: string) {
   if (!s || s.machine || s.outside) return;
   const view = viewOf(session, await agentsOf(session));
   if (view === "conversation") lensAhead(session);
-  else if (!getState().events[session]) await actions.openSession(session).catch(() => {});
+  else if (!getState().events[session]) {
+    // Held as a view holds it (lib/scope.ts): one that is not opened is let go of a short time after.
+    const off = scope.show(session);
+    await actions.openSession(session).then(() => scope.loaded(session), () => {}).finally(off);
+  }
 }
