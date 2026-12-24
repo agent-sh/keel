@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpManager } from "./manager.ts";
 import { ClientRefused, OAuthStore } from "./oauth.ts";
+import { RETRY } from "./retry.ts";
 
 // The server rotates refresh tokens (each works once) and holds every
 // refresh until the test lets it answer.
@@ -458,6 +459,65 @@ test("a caller waiting on a refresh is not given the token of a sign-in made mea
   release();
   expect(await call).toBeUndefined();
   expect(await store.token("s", "https://other/mcp")).toBe("at-signin");
+});
+
+test("an authorization server that is down for a while signs no server out: the call says so, and it connects again by itself", async () => {
+  let down: number | undefined = 503, valid = "at-0";
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    if (new URL(req.url).pathname === "/token") {
+      if (down) return Response.json({ error: "temporarily_unavailable" }, { status: down });
+      return Response.json({ access_token: (valid = "at-1"), refresh_token: "rt-1", expires_in: 3600 });
+    }
+    if (req.headers.get("authorization") !== `Bearer ${valid}`) return new Response(null, { status: 401 });
+    if (req.method !== "POST") return new Response(null, { status: 405 });
+    const q = (await req.json()) as any;
+    if (q.id === undefined) return new Response(null, { status: 202 });
+    const result = ({ initialize: { protocolVersion: "2025-11-25", capabilities: { tools: {} } }, "tools/list": { tools: [{ name: "echo", inputSchema: { type: "object" } }] }, "tools/call": { content: [{ type: "text", text: "echoed" }] } } as any)[q.method];
+    return Response.json({ jsonrpc: "2.0", id: q.id, ...(result ? { result } : { error: { code: -32601, message: "Method not found" } }) });
+  } });
+  const url = `http://127.0.0.1:${s.port}/mcp`;
+  const expires = (at: number) => writeFileSync(join(dir, "mcp-oauth.json"), JSON.stringify({ servers: { s: { issuer: "x", token_endpoint: `http://127.0.0.1:${s.port}/token`, resource: url, client, tokens: { access_token: valid, refresh_token: "rt-0", expires_at: at } } } }));
+  const was = { ...RETRY };
+  Object.assign(RETRY, { first: 100, cap: 100 });
+  const m = new McpManager({ capture() {} } as any, dir, "/", join(dir, "mcp.json"));
+  const row = () => m.list().find((x) => x.name === "s")!;
+  const call = async () => String((await m.call("s", "echo", {}, { sessionId: "s", cwd: "/", signal: new AbortController().signal, spillDir: dir } as any)).content);
+  try {
+    // About to expire and still good: the token goes out as it is.
+    expires(Date.now() + 30_000);
+    (m as any).addEntry("s", { url });
+    await m.ensure("s");
+    // Expired: the call fails without a word that it may have run, and the server is not signed out.
+    expires(Date.now() - 1000);
+    valid = "";
+    for (const status of [503, 500, 429]) {
+      down = status;
+      expect(await call()).toBe(`s__echo failed: the sign-in could not be renewed at http://127.0.0.1:${s.port}: token request failed: HTTP ${status} temporarily_unavailable`);
+      expect(row().state).toBe("ready");
+    }
+    // A connect meanwhile is tried again, with no call made.
+    await m.reconnect("s");
+    expect([row().state, row().retry?.attempt]).toEqual(["error", 1]);
+    down = undefined;
+    for (let i = 0; i < 100 && row().state !== "ready"; i++) await Bun.sleep(20);
+    expect(row().state).toBe("ready");
+    expect(await call()).toBe("echoed");
+  } finally {
+    Object.assign(RETRY, was);
+    m.dispose();
+    s.stop(true);
+  }
+});
+
+test("a refresh refused by its OAuth error is a sign-in to make again, a server error included", async () => {
+  const store = fresh();
+  const url = `http://127.0.0.1:${authSrv.port}/mcp`;
+  for (const status of [400, 500]) {
+    tokenAnswer = { status, body: { error: "invalid_grant" } };
+    writeFileSync(join(dir, "mcp-oauth.json"), JSON.stringify({ servers: { s: { issuer: "x", token_endpoint: `http://127.0.0.1:${authSrv.port}/token`, resource: url, client, tokens: { access_token: "at-0", refresh_token: "rt-0", expires_at: 1 } } } }));
+    // (The expired token goes out: the server's 401 asks for the sign-in.)
+    expect(await store.token("s", url)).toBe("at-0");
+  }
 });
 
 test("a token answer is read to a bound", async () => {

@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeOwnFile } from "../core/ownfile.ts";
 import { textWithin } from "../core/proc.ts";
+import { RenewalFailed } from "./retry.ts";
 
 type Client = { client_id: string; client_secret?: string; redirect_uri: string };
 type Tokens = { access_token: string; refresh_token?: string; expires_at?: number; scope?: string; token_type?: string };
@@ -21,9 +22,12 @@ type PendingSignIn = { again?: boolean; server: string; verifier: string; issuer
 export type Forgotten = ServerAuth & { tokens: Tokens };
 type File = { servers: Record<string, ServerAuth>; clients: Record<string, Client>; pending: Record<string, PendingSignIn> };
 
+// The token endpoint's answer was no: a 4xx, or an OAuth error by its name. Asked again it says the same, unlike a
+// request that got no answer, a server error (5xx) or one asked to wait (408, 429).
+class Refused extends Error {}
 // The authorization server does not know the client Keel presented (RFC 6749 5.2 invalid_client, or a registration
 // the service retired: HTTP 410). The cached registration is dropped when this is told; the next sign-in registers anew.
-class ClientGone extends Error {}
+class ClientGone extends Refused {}
 
 // A sign-in's redirect came back with a registration the server had retired. `again` is true when the sign-in was
 // already the second try: it is told to the owner, never started a third time.
@@ -139,7 +143,11 @@ export class OAuthStore {
       p = this.refresh(server, a, a.tokens).finally(() => refreshing.delete(key));
       refreshing.set(key, p);
     }
-    await p;
+    try { await p; } catch (e) {
+      // A token that is still good, or a sign-in made meanwhile, goes out as it is.
+      const now = this.held(server, url)?.tokens;
+      if (now?.expires_at && now.expires_at <= Date.now()) throw e;
+    }
     return this.held(server, url)?.tokens?.access_token;
   }
 
@@ -152,6 +160,7 @@ export class OAuthStore {
         resource: a.resource,
       });
     } catch (e) {
+      if (!(e instanceof Refused)) throw new RenewalFailed(`the sign-in could not be renewed at ${new URL(a.token_endpoint).origin}: ${(e as Error).message}`);
       // A refused refresh means a new sign-in; the 401 that follows says so. A client the server no longer knows
       // is dropped, so that sign-in registers anew.
       if (e instanceof ClientGone) this.dropClient(a.client.client_id);
@@ -299,7 +308,8 @@ async function tokenRequest(endpoint: string, client: Client, params: Record<str
   try { d = JSON.parse(text); } catch { d = Object.fromEntries(new URLSearchParams(text)); }
   if (!r.ok || !d.access_token) {
     const why = `token request failed: HTTP ${r.status} ${d.error ?? ""} ${d.error_description ?? ""}`.trim();
-    throw new (r.status === 410 || d.error === "invalid_client" ? ClientGone : Error)(why);
+    const later = r.status >= 500 || r.status === 408 || r.status === 429;
+    throw new (r.status === 410 || d.error === "invalid_client" ? ClientGone : later && !/^(invalid_|unauthorized_)/.test(d.error) ? Error : Refused)(why);
   }
   return {
     access_token: d.access_token,

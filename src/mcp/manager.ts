@@ -14,7 +14,7 @@ import { detached, type ErrorTracker } from "../core/errors.ts";
 import { registerCatalog, sessionOff, unregisterCatalog, type CatalogTool } from "../tools/catalog.ts";
 import type { CallClass } from "../safety/policy.ts";
 import type { ToolContext, ToolOutput } from "../tools/types.ts";
-import { networkFailure, RETRY, retryDelay } from "./retry.ts";
+import { networkFailure, RenewalFailed, RETRY, retryDelay } from "./retry.ts";
 import { AuthRequired, McpAuthorizationError, McpClient, pause, RpcError, SessionExpired, TOOL_CEILING_MS, type InputHandler, type InputRequest, type McpCallResult, type McpTool, type Transport } from "./client.ts";
 import { formOf, linkOf, linksRequired, plain, URL_REQUIRED, type ElicitResult, type Link } from "./elicit.ts";
 import { cardText, samplingOf, stopReason, type SampleRequest } from "./sampling.ts";
@@ -1754,7 +1754,7 @@ export class McpManager {
       // A call that went out and got no answer (a timeout, a connection that ended) may have done its work, or
       // part of it: what its server says of calling it again is the model's to weigh (src/mcp/hints.ts). A
       // server's error answer and the owner's stop say nothing of the kind.
-      const again = err instanceof RpcError || ctx.signal.aborted || call.readOnly ? ""
+      const again = err instanceof RpcError || err instanceof RenewalFailed || ctx.signal.aborted || call.readOnly ? ""
         : hintsOf(def?.annotations)?.idempotent
           ? " It may have run before it failed. Its server says a second call with the same arguments changes nothing more (idempotentHint)."
           : " It may have run, or run in part, before it failed: check what it did before calling it again.";
