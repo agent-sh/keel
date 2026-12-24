@@ -134,7 +134,7 @@ struct Inner {
     questions: RefCell<HashMap<u64, Box<dyn FnOnce(bool)>>>,
     /// A line for the app's own record of what it did: a file saved, the Qt and Chromium the windows run on.
     note: Box<dyn Fn(&str, Value)>,
-    /// The other program stopped before it drew anything: the app draws its windows itself from here.
+    /// The other program cannot draw here: the app draws its windows itself from here.
     give_up: Box<dyn Fn()>,
 }
 
@@ -525,19 +525,22 @@ fn lost(inner: &Rc<Inner>, how: &str) {
     let (next, quick) = after_stop(drew, inner.started.get().elapsed(), inner.quick.get());
     inner.quick.set(quick);
     if next == Next::GiveUp {
-        if !inner.gave_up.replace(true) {
-            let why = if drew { "again soon after it was started" } else { "before it drew anything" };
-            eprintln!("keel-desktop: the program that draws the windows with Qt WebEngine {how} {why}: using the system web view");
-            if drew {
-                (inner.note)("engine-stopped", json!({ "how": how, "again": false }));
-            }
-            (inner.give_up)();
+        if drew && !inner.gave_up.get() {
+            (inner.note)("engine-stopped", json!({ "how": how, "again": false }));
         }
-        return;
+        return give_up(inner, &format!("{how} {}", if drew { "again soon after it was started" } else { "before it drew anything" }));
     }
     eprintln!("keel-desktop: the program that draws the windows {how}; starting it again");
     (inner.note)("engine-stopped", json!({ "how": how, "again": true }));
     revive(inner);
+}
+
+/// The other program cannot draw here any more: the app is told, once, to draw its windows itself.
+fn give_up(inner: &Rc<Inner>, why: &str) {
+    if !inner.gave_up.replace(true) {
+        eprintln!("keel-desktop: the program that draws the windows with Qt WebEngine {why}: using the system web view");
+        (inner.give_up)();
+    }
 }
 
 /// Starts the other program again and puts every window back.
@@ -549,6 +552,7 @@ fn revive(inner: &Rc<Inner>) -> bool {
         return false;
     }
     if !inner.spawn() {
+        give_up(inner, "stopped and could not be started again");
         return false;
     }
     for w in inner.windows() {
@@ -1053,6 +1057,23 @@ esac; done"#;
             let loads = Rc::new(Cell::new(0));
             let _win = filled(qt, &loads);
             assert!(turn(&|| loads.get() > FAILS_SAID + 1), "asked for the page {} times", loads.get());
+        });
+    }
+
+    // The review's case: it drew, stopped, and could not be started again: the app was left with no window.
+    #[test]
+    fn a_program_that_cannot_be_started_again_is_given_up_on_once() {
+        let script = r#"[ -e "$0.ran" ] && exit 1
+touch "$0.ran"
+echo '{"t":"ready"}'
+while read -r m; do case "$m" in
+  *'"t":"load"'*) echo '{"t":"loaded","win":1,"url":"http://127.0.0.1:47960/","how":"ok"}'; exit ;;
+esac; done"#;
+        stand_in("gone", script, |qt, turn, gave_up| {
+            let win = filled(qt, &Rc::new(Cell::new(0)));
+            assert!(turn(&|| gave_up.get() > 0), "never given up on");
+            win.present(None);
+            assert_eq!(gave_up.get(), 1);
         });
     }
 

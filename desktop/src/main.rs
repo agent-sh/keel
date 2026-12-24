@@ -213,8 +213,8 @@ impl Shell {
         self.engine.borrow().open(opening, Rc::new(|win, ask| with_shell(|s| s.asked(win, ask))))
     }
 
-    /// The Qt engine's program cannot draw here (it stopped before it drew anything, or keeps
-    /// stopping soon after it is started). The app draws its windows itself from now on, each
+    /// The Qt engine's program cannot draw here (it stopped before it drew anything, keeps
+    /// stopping soon after it is started, or cannot be started again). The app draws its windows itself from now on, each
     /// in the place it was asked for.
     fn fall_back(self: &Rc<Self>) {
         let engine: Box<dyn Engine> = Box::new(window::WebKit::new(&self.app, &prefs::dir(), |path| with_shell(|s| s.note_done("download", serde_json::json!({ "to": path })))));
@@ -618,7 +618,9 @@ fn engine_for(app: &gtk::Application, asked: Option<&str>, devtools: bool) -> Bo
     let dir = prefs::dir();
     let downloaded = |path: &std::path::Path| with_shell(|s| s.note_done("download", serde_json::json!({ "to": path })));
     if asked != Some("webkit") {
-        match qt::Qt::start(&dir, &instance::bus_name(), devtools, |what, v| with_shell(|s| s.note_done(what, v)), || with_shell(|s| s.fall_back())) {
+        // (On the next turn of the loop: the engine may be asked for a window or a question while it learns this.)
+        let give_up = || { glib::idle_add_local_once(|| with_shell(|s| s.fall_back())); };
+        match qt::Qt::start(&dir, &instance::bus_name(), devtools, |what, v| with_shell(|s| s.note_done(what, v)), give_up) {
             Some(engine) => return Box::new(engine),
             None if asked == Some("qt") => eprintln!("keel-desktop: Qt WebEngine is not there to draw the page (keel-desktop-qt beside the app, and the distribution's Qt WebEngine): using the system web view"),
             None => {}

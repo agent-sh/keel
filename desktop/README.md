@@ -248,9 +248,9 @@ decisions between them (`main.rs`). The engine sits behind two traits in
   every permission request is refused. When the app goes away the other
   program ends with it. When the other program stops under the app, or stops
   answering, the app starts it again and the windows come back where they
-  were (one that stops soon after its start twice in a row cannot draw here
-  either: the app draws its windows itself, as below, and never leaves you
-  with none); what a line or an ending of the other program means is tied to the
+  were (one that stops soon after its start twice in a row, or that does not
+  start again, cannot draw here either: the app draws its windows itself, as
+  below, and never leaves you with none); what a line or an ending of the other program means is tied to the
   start it came from, so a program that was replaced is heard no more. A
   program that stops before it drew anything cannot draw here: the app draws
   its windows itself for the rest of the run, and says so once. A page whose
