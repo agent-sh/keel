@@ -428,6 +428,8 @@ test.skipIf(!sandboxStatus().available || !Bun.which("nsenter"))("the owner's po
     expect(await (await fetch(`http://127.0.0.1:${local}/index.html`)).text()).toBe("hello-from-inside\n");
     // The same reach is used again for the next request.
     expect(await reachInto(scopeDir(sandboxScope(ws)), at!.pid, at!.port, at!.ns!)).toBe(local);
+    // A namespace that cannot be entered (this process's own, which it is in) says why.
+    await expect(reachInto(scopeDir(sandboxScope(ws)), process.pid, 8765, "net:[0]")).rejects.toThrow(/^the relay did not start inside the sandbox: nsenter: /);
   } finally {
     p.kill();
     await p.exited;
