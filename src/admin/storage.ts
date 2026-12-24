@@ -14,12 +14,12 @@ import { GRANT_FILES, writeOwnFile } from "../core/ownfile.ts";
 import { CHECKED, checkDatabase, checkedOf, configFiles, DB_FILES, listBackups, materialize, syncPath, verify, verifyFiles, type Backup, type BackupDone, type BackupJob, type CheckDone, type CheckJob, type CheckResult, type Checked } from "./backup.ts";
 import type { Bus } from "../core/bus.ts";
 import type { ErrorTracker } from "../core/errors.ts";
-import { gitSync } from "../core/git.ts";
 import type { Store } from "../core/store.ts";
 import type { OutsideMark } from "../core/types.ts";
 import { logOf, witnessed } from "../core/log-pages.ts";
 import { storeFd, storePath } from "../core/store-files.ts";
 import type { Engine } from "../engine/turn.ts";
+import type { Checkpoints } from "../safety/checkpoints.ts";
 import { jobsOf, leftText, jobLive, stopJob, stopJobs } from "../tools/jobs.ts";
 import { DEFAULT_RETENTION, retained } from "./retain.ts";
 import { daysOf } from "./retention.ts";
@@ -281,41 +281,13 @@ export class Storage {
   }
 
   // Drops the checkpoints of the given sessions (and those of sessions that no
-  // longer exist), then lets git drop what no checkpoint still needs: the trees
-  // of the checkpoints that stay are pinned by refs first. Objects younger than
-  // an hour are kept, so a snapshot written meanwhile is never cut.
-  async removeCheckpoints(sessionIds: string[]) {
-    const db = this.store.db;
+  // longer exist) and frees what no checkpoint still needs: the checkpoint
+  // store's own upkeep does it, off the loop (Checkpoints.forget). Objects
+  // younger than an hour are kept, so a snapshot written meanwhile is never cut.
+  async removeCheckpoints(sessionIds: string[], checkpoints: Checkpoints) {
     const busy = sessionIds.filter((id) => this.engine.isRunning(id));
     if (busy.length) throw Object.assign(new Error("a turn of that session is running; stop it first"), { status: 409 });
-    const before = this.checkpointRows();
-    const touched = new Set(before.filter((r) => r.gone || sessionIds.includes(r.session_id)).map((r) => r.workspace).filter(Boolean));
-    const removed = db.transaction(() => {
-      let n = 0;
-      for (const id of sessionIds) n += db.query("DELETE FROM checkpoints WHERE session_id = ?").run(id).changes;
-      n += db.query("DELETE FROM checkpoints WHERE session_id NOT IN (SELECT id FROM sessions)").run().changes;
-      return n;
-    })();
-    let freed = 0;
-    for (const ws of touched) {
-      const dir = shadowDir(this.dir, ws);
-      if (!existsSync(join(dir, "HEAD"))) continue;
-      const size0 = (await du([dir])).get(dir) ?? 0;
-      const trees = db.query<{ id: string; tree: string }, [string]>("SELECT c.id, c.tree FROM checkpoints c JOIN sessions s ON s.id = c.session_id WHERE s.workspace = ?").all(ws);
-      const git = (args: string[], input?: string) => {
-        const r = timed(() => `running git ${args[0]} on a checkpoint store`, () => gitSync(dir, args, { mode: "own", gitDir: dir, input, timeout: 600_000 }));
-        if (r.code !== 0) throw new Error(`git ${args[0]} in ${dir}: ${r.err.trim().slice(0, 300)}`);
-        return r.out;
-      };
-      const old = git(["for-each-ref", "--format=%(refname)", "refs/keel/keep/"]).split("\n").filter(Boolean);
-      // One command per ref: git refuses a delete and an update of the same ref
-      // (a ref kept by an earlier drop) in one transaction.
-      const keep = new Map(trees.map((t) => [`refs/keel/keep/${t.id}`, t.tree]));
-      const refs = [...old.filter((r) => !keep.has(r)).map((r) => `delete ${r}`), ...[...keep].map(([r, tree]) => `update ${r} ${tree}`)];
-      if (refs.length) git(["update-ref", "--stdin"], refs.join("\n") + "\n");
-      git(["-c", "gc.reflogExpire=now", "-c", "gc.reflogExpireUnreachable=now", "gc", "--quiet", "--prune=1.hour.ago"]);
-      freed += Math.max(0, size0 - ((await du([dir])).get(dir) ?? 0));
-    }
+    const { removed, freed } = await checkpoints.forget(sessionIds);
     this.last = undefined;
     return { removed_checkpoints: removed, freed_bytes: freed };
   }

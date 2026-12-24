@@ -37,6 +37,7 @@ import { Storage, shownReport } from "../../admin/storage.ts";
 import { PROPOSED, Retention, retentionOf } from "../../admin/retention.ts";
 import { configDir } from "../../providers/config.ts";
 import type { Tracer } from "../../admin/trace.ts";
+import { checkpoints } from "./checkpoints.ts";
 import { tracer } from "./observe.ts";
 import type { RouteModule } from "../app.ts";
 import { resources } from "./resources.ts";
@@ -273,7 +274,7 @@ export const adminRoutes: RouteModule = (deps) => {
         const ids: string[] = [...(b.sessions ?? [])];
         if (b.archived) ids.push(...store.sessions({ archived: true }).map((s) => s.id));
         for (const id of ids) if (!store.session(id)) return json({ error: `no such session ${id}` }, 404);
-        return json(await storage.removeCheckpoints(ids));
+        return json(await storage.removeCheckpoints(ids, checkpoints!));
       },
     },
 

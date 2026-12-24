@@ -396,22 +396,24 @@ export class Shadow {
   //   budget) or the last full pass was a while ago, because only a full one frees what the
   //   let-go trees held.
   // A store with no record of a last pass is read the same way: tidy stays as it is. Returns what it did.
-  maintain(trees: Map<string, string>, full = false): Promise<"skipped" | "packed" | "full"> {
+  // `full` "force": checkpoints were dropped that no pass may have seen (no ref tells), so the full pass is owed.
+  // Refs under refs/keel/keep/ are an earlier keel's, which pinned trees there that nothing let go: they go too.
+  maintain(trees: Map<string, string>, full: boolean | "force" = false): Promise<"skipped" | "packed" | "full"> {
     return this.lock(async () => {
       if (this.gitDir || !existsSync(join(this.dir, "HEAD"))) return "skipped";
       const sorted = [...trees].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-      const refs = createHash("sha1").update(sorted.map(([id, t]) => `${id} ${t}`).join("\n")).digest("hex");
+      const refs = createHash("sha1").update(["cp only", ...sorted.map(([id, t]) => `${id} ${t}`)].join("\n")).digest("hex");
       const last = this.gcState();
       const counts = await this.counts();
       const same = last?.refs === refs;
       const fullAt = last?.full_at ?? Date.now(); // (a store with no record was packed by the pass before this one)
       const due = Date.now() - fullAt > FULL_EVERY_MS;
       const clean = counts.loose === 0; // (a few packs are a geometric repack's own shape and a gc's cruft pack)
-      let owed = last?.owed ?? false; // a tree was let go and no full pass has freed what it held yet
+      let owed = full === "force" || (last?.owed ?? false); // a tree was let go and no full pass has freed what it held yet
       if (same && clean && !(owed && (full || due))) return "skipped";
       if (!same) {
-        const have = (await this.git(["for-each-ref", "--format=%(refname)", "refs/keel/cp/"])).split("\n").filter(Boolean);
-        const gone = have.filter((r) => !trees.has(r.slice("refs/keel/cp/".length)));
+        const have = (await this.git(["for-each-ref", "--format=%(refname)", "refs/keel/cp/", "refs/keel/keep/"])).split("\n").filter(Boolean);
+        const gone = have.filter((r) => !r.startsWith("refs/keel/cp/") || !trees.has(r.slice("refs/keel/cp/".length)));
         if (gone.length) owed = true;
         const lines = [...gone.map((r) => `delete ${r}`), ...sorted.map(([id, t]) => `update refs/keel/cp/${id} ${t}`)];
         if (lines.length) await this.git(["update-ref", "--stdin"], { input: lines.join("\n") + "\n", timeout: 120_000 });

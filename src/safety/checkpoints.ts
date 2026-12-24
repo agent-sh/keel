@@ -311,8 +311,28 @@ export class Checkpoints {
     return run;
   }
 
+  // The folders whose checkpoints were dropped since the last pass: it runs in full there, and there first.
+  private forced = new Set<string>();
+  // Drops every checkpoint of these sessions, and those of sessions that are gone, then tends the store
+  // with a full pass over the folders they were taken of. `freed`: what those folders' stores gave back.
+  async forget(sessionIds: string[]): Promise<{ removed: number; freed: number }> {
+    const db = this.store.db, ids = JSON.stringify(sessionIds);
+    const which = "(session_id IN (SELECT value FROM json_each(?)) OR session_id NOT IN (SELECT id FROM sessions))";
+    const folders = db.query<{ workspace: string | null }, [string]>(`SELECT DISTINCT COALESCE(workspace, (SELECT s.workspace FROM sessions s WHERE s.id = session_id)) AS workspace FROM checkpoints WHERE ${which}`)
+      .all(ids).map((r) => r.workspace).filter((w): w is string => !!w);
+    const sizes = () => Promise.all(folders.map((w) => sizeOf(this.shadow(w).dir)));
+    const before = await sizes();
+    const removed = db.query(`DELETE FROM checkpoints WHERE ${which}`).run(ids).changes;
+    for (const w of folders) this.forced.add(w);
+    await this.maintain();
+    const after = await sizes();
+    return { removed, freed: before.reduce((n, b, i) => n + Math.max(0, b - after[i]!), 0) };
+  }
+
   private async run(): Promise<{ removed: number; bytes: number }> {
     const db = this.store.db;
+    const forced = this.forced;
+    this.forced = new Set();
     let removed = 0;
     // The steps of a turn go with it: when its start was let go, or the step's own tree was.
     const settle = () => {
@@ -328,7 +348,7 @@ export class Checkpoints {
       const rows = db.query<{ id: string; tree: string; workspace: string }, []>("SELECT c.id, c.tree, COALESCE(c.workspace, s.workspace) AS workspace FROM checkpoints c JOIN sessions s ON s.id = c.session_id WHERE c.tree != ''").all();
       const by = new Map<string, Map<string, string>>();
       for (const r of rows) (by.get(r.workspace) ?? by.set(r.workspace, new Map()).get(r.workspace)!).set(r.id, r.tree);
-      for (const ws of new Set([...this.shadows.keys(), ...by.keys()])) await this.shadow(ws).maintain(by.get(ws) ?? new Map(), full);
+      for (const ws of new Set([...forced, ...this.shadows.keys(), ...by.keys()])) await this.shadow(ws).maintain(by.get(ws) ?? new Map(), forced.delete(ws) ? "force" : full);
     };
     await gcAll();
     // Over the budget: the oldest tenth goes, until it fits.

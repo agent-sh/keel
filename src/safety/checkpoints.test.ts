@@ -2,7 +2,7 @@
 // e2e cannot stage (a git step that fails, retention, an edit landing between
 // two tool calls of one turn, a restore cut before its result was recorded).
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownEnv } from "../../test/env.ts";
 
@@ -12,6 +12,7 @@ const { Store } = await import("../core/store.ts");
 const { Bus } = await import("../core/bus.ts");
 const { ErrorTracker } = await import("../core/errors.ts");
 const { Checkpoints } = await import("./checkpoints.ts");
+const { Storage } = await import("../admin/storage.ts");
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 let n = 0;
@@ -581,4 +582,72 @@ test("steps are not counted against the newest checkpoints a session keeps", asy
   const rows = t.c.list(t.s.id);
   expect(rows.filter((c) => c.at === "step")).toHaveLength(10);
   expect((await t.c.rewind(t.s, { turn: t1, preview: true })).files).toEqual(["a.txt"]);
+});
+
+// Storage's drop of a session's checkpoints, with every object older than git's prune window.
+const age = (d: string) => {
+  const old = new Date(Date.now() - 3 * 3600_000);
+  for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name); if (e.isDirectory()) age(p); else utimesSync(p, old, old); }
+};
+const has = (c: InstanceType<typeof Checkpoints>, ws: string, tree: string) => c.shadow(ws).git(["cat-file", "-e", `${tree}^{tree}`]).then(() => true, () => false);
+// Two sessions with a turn each in one folder: `other` works there too.
+async function two() {
+  const t = setup({ "base.txt": "b\n" });
+  const other = t.store.createSession({ model: "m", workspace: t.ws });
+  const fill = (name: string) => { for (let i = 0; i < 100; i++) t.write(`${name}-${i}`, crypto.randomUUID() + crypto.randomUUID()); };
+  const call = { id: "c", tool: { name: "Bash", readOnly: false, kind: "shell" }, input: { command: "x" }, ctx: { cwd: t.ws } } as any;
+  t.store.append(other.id, "turn_start", {});
+  await t.c.before(other, call); fill("other"); await t.c.after(other, call); await t.c.end(other);
+  for (let i = 0; i < 100; i++) rmSync(join(t.ws, `other-${i}`));
+  await t.turn(() => fill("own"));
+  const treeOf = (id: string) => t.c.list(id).find((x) => x.at === "end")!.tree;
+  const storage = new Storage(t.store, { isRunning: () => false } as any, new Bus(), {} as any);
+  return { ...t, other, storage, own: treeOf(t.s.id), others: treeOf(other.id), objects: join(t.c.shadow(t.ws).dir, "objects") };
+}
+
+test("dropping a session's checkpoints frees what the upkeep had pinned, and leaves no ref of its own behind", async () => {
+  const t = await two();
+  await t.c.maintain();
+  const sh = t.c.shadow(t.ws);
+  // What an earlier keel's drop left: a ref nothing let go.
+  await sh.git(["update-ref", "refs/keel/keep/old", t.own]);
+  age(t.objects);
+  const r = await t.storage.removeCheckpoints([t.s.id], t.c);
+  expect(r.removed_checkpoints).toBeGreaterThan(1);
+  expect(r.freed_bytes).toBeGreaterThan(5000);
+  expect([await has(t.c, t.ws, t.own), await has(t.c, t.ws, t.others)]).toEqual([false, true]);
+  expect(await sh.git(["for-each-ref", "refs/keel/keep/"])).toBe("");
+});
+
+test("dropping a session's checkpoints that no upkeep saw frees them, and keeps those of a session that moved away", async () => {
+  const t = await two();
+  const away = join(t.ws, "..", "away");
+  mkdirSync(away);
+  t.store.updateSession(t.other.id, { workspace: away });
+  age(t.objects);
+  await t.storage.removeCheckpoints([t.s.id], t.c);
+  expect([await has(t.c, t.ws, t.own), await has(t.c, t.ws, t.others)]).toEqual([false, true]);
+  // The one that moved is dropped where its checkpoints are, by the object that knows no folder yet.
+  const c = new Checkpoints(t.store, new Bus(), {} as any, join(t.store.stateDir, "checkpoints"));
+  age(t.objects);
+  await t.storage.removeCheckpoints([t.other.id], c);
+  expect(await has(c, t.ws, t.others)).toBe(false);
+});
+
+test("the daemon's loop turns while dropped checkpoints are freed", async () => {
+  const t = await two();
+  age(t.objects);
+  const bin = join(root, "slow-git"), path = process.env.PATH;
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = gc ] && sleep 1.5; done\nexec ${Bun.which("git")} "$@"\n`, { mode: 0o755 });
+  let last = Date.now(), gap = 0;
+  const began = last;
+  const tick = setInterval(() => { gap = Math.max(gap, Date.now() - last); last = Date.now(); }, 10);
+  try {
+    process.env.PATH = `${bin}:${path}`;
+    await t.storage.removeCheckpoints([t.s.id], t.c);
+  } finally { process.env.PATH = path; clearInterval(tick); }
+  gap = Math.max(gap, Date.now() - last);
+  expect(Date.now() - began).toBeGreaterThan(1400);
+  expect(gap).toBeLessThan(1000);
 });
