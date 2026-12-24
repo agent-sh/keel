@@ -149,3 +149,44 @@ test("import sheet: a machine that does not answer shows its last list, dated", 
     if (enabledHere) await request.delete(`/api/fleet/machines/${m.id}`);
   }
 });
+
+// A machine whose request is refused: a new search never shows the earlier words' rows as its result, and a failed
+// More keeps the rows it has. Both say what is wrong, with Retry.
+test("import sheet: a search a machine refuses shows the error, not the rows of the search before", async ({ page, request }) => {
+  const machines = (await (await request.get("/api/fleet/machines")).json()).machines as any[];
+  test.skip(!machines.some((m) => m.ssh_host === HOST), `the daemon's ssh configuration has no stand-in host ${HOST} (scripts/dev.sh adds it)`);
+  let m = machines.find((x) => x.ssh_host === HOST && x.enabled);
+  const enabledHere = !m;
+  if (!m) {
+    const r = await (await request.post("/api/fleet/machines", { data: { ssh_host: HOST } })).json();
+    m = r.machines.find((x: any) => x.id === r.id);
+  }
+  const root = join(m.facts.home as string, "work");
+  await request.patch(`/api/fleet/machines/${m.id}`, { data: { workspace_root: root } });
+  try {
+    const row = { harness: "claude", id: sid(8), path: `${root}/x/${sid(8)}.jsonl`, cwd: `${root}/x`, title: `Unfiltered ${tag}`, updated_ms: Date.now(), size_bytes: 2048, kind: "interactive" };
+    await page.route(`**/api/fleet/machines/${m.id}/transcripts?*`, (route) => {
+      const u = new URL(route.request().url()).searchParams;
+      if (u.get("q") || u.get("cursor")) return route.fulfill({ status: 500, json: { error: "the machine's reader failed" } });
+      return route.fulfill({ json: u.get("cached") ? { sessions: [], total: 0, none: true } : { machine_id: m.id, machine: m.name, sessions: [row], total: 2, harnesses: [], next_cursor: "2" } });
+    });
+    await page.route(`**/api/fleet/machines/${m.id}/running`, (route) => route.fulfill({ json: { sessions: [], supported: true } }));
+    await page.goto("/");
+    const sheet = await openSheet(page);
+    const far = sheet.locator(`[data-testid="import-machine"][data-machine="${m.id}"]`);
+    await expect(far.getByTestId("import-machine-row")).toContainText(`Unfiltered ${tag}`, { timeout: 15_000 });
+    await far.getByRole("button", { name: "More", exact: true }).click();
+    await expect(far.getByTestId("import-machine-error")).toContainText("reader failed");
+    await expect(far.getByTestId("import-machine-row")).toHaveCount(1);
+    await far.getByRole("button", { name: "Retry" }).click();
+    await expect(far.getByTestId("import-machine-error")).toHaveCount(0);
+    await page.getByTestId("import-search").fill("other words");
+    await expect(far.getByTestId("import-machine-error")).toContainText("reader failed");
+    await expect(far.getByTestId("import-machine-row")).toHaveCount(0);
+    await expect(far).toHaveAttribute("data-state", "failed");
+    await page.getByTestId("import-search").fill("");
+    await expect(far.getByTestId("import-machine-row")).toHaveCount(1);
+  } finally {
+    if (enabledHere) await request.delete(`/api/fleet/machines/${m.id}`);
+  }
+});
