@@ -345,3 +345,29 @@ test("a hook group with matcher * runs on every tool, and a matcher that is no e
   const r = await h.run("PreToolUse", { id: "s", workspace: repo, model: "x:y" } as any, { tool_name: "Bash", tool_input: {} }, ["Bash"]);
   expect(r.block).toContain("no");
 });
+
+test("links that lead back up a hook's folder are walked once, and a link that is pointed elsewhere unpins", () => {
+  const repo = scratch("keel-hooks-loop-");
+  mkdirSync(join(repo, ".keel/x/one"), { recursive: true });
+  mkdirSync(join(repo, ".keel/x/two"));
+  writeFileSync(join(repo, ".keel/hooks.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "run-parts .keel/x" }] }] } }));
+  writeFileSync(join(repo, ".keel/x/real.sh"), "true\n");
+  writeFileSync(join(repo, ".keel/x/one/lib.sh"), "true\n");
+  writeFileSync(join(repo, ".keel/x/two/lib.sh"), "false\n");
+  for (const n of ["a", "b"]) symlinkSync(".", join(repo, ".keel/x", n));
+  symlinkSync("one", join(repo, ".keel/x/use"));
+  const h = new Hooks(new Store(scratch("keel-hooks-state-")));
+  const project = () => h.sources(repo).find((s) => s.scope === "project")!;
+  const t0 = performance.now();
+  expect(project().covers).toEqual([".keel/x/a", ".keel/x/b", ".keel/x/one/lib.sh", ".keel/x/real.sh", ".keel/x/two/lib.sh", ".keel/x/use"]);
+  // A folder of nothing but such links (no file ends the walk).
+  mkdirSync(join(repo, ".keel/y"));
+  for (const n of ["a", "b"]) symlinkSync(".", join(repo, ".keel/y", n));
+  expect(coveredFiles(repo, parseHooks(readFileSync(join(repo, ".keel/hooks.json"), "utf8").replace(".keel/x", ".keel/y")).groups)).toHaveLength(2);
+  expect(performance.now() - t0).toBeLessThan(1_000);
+  expect(h.pin(repo, project().sha256)).toBeNull();
+  expect(project().active).toBe(true);
+  rmSync(join(repo, ".keel/x/use"));
+  symlinkSync("two", join(repo, ".keel/x/use"));
+  expect(project().active).toBe(false);
+});

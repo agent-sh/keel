@@ -186,18 +186,36 @@ export function projectRoot(cwd: string): string {
 // The files under <root>/.keel/ that hook commands name (a script, or a folder
 // of them): each named file, the rest of the folder it sits in when that is a
 // folder of .keel/ (what it sources), and every file under a named folder.
+// A walk enters a folder once, by its device and inode, so links to a folder above them end; a link to one
+// it was in already is covered as itself (where it points). Names are taken in order, so every checkout of
+// the same tree lists the same files.
 const COVER_MAX = 500;
 export function coveredFiles(root: string, groups: Partial<Record<HookEvent, Group[]>>): string[] {
   const keel = join(root, ".keel");
   const out = new Set<string>();
-  const walk = (d: string) => {
-    let names: string[] = [];
-    try { names = readdirSync(d); } catch { return; }
-    for (const n of names) {
-      if (out.size >= COVER_MAX) return;
-      const p = join(d, n);
-      try { if (statSync(p).isDirectory()) walk(p); else out.add(p); } catch {}
-    }
+  const roots = new Set<string>();
+  let dirs = 0;
+  const walk = (top: string) => {
+    if (roots.has(top)) return;
+    roots.add(top);
+    const been = new Set<string>();
+    const visit = (d: string) => {
+      let names: string[] = [];
+      try {
+        const st = statSync(d, { bigint: true });
+        const id = `${st.dev}:${st.ino}`;
+        if (been.has(id)) { if (lstatSync(d).isSymbolicLink()) out.add(d); return; }
+        been.add(id);
+        if (++dirs > COVER_MAX) return;
+        names = readdirSync(d).sort();
+      } catch { return; }
+      for (const n of names) {
+        if (out.size >= COVER_MAX || dirs > COVER_MAX) return;
+        const p = join(d, n);
+        try { if (statSync(p).isDirectory()) visit(p); else out.add(p); } catch {}
+      }
+    };
+    visit(top);
   };
   // Scripts a hook runs from .keel/ or, for hooks brought from Claude Code, from .claude/.
   for (const list of Object.values(groups)) for (const g of list ?? []) for (const h of g.hooks) {
