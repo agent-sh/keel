@@ -665,3 +665,19 @@ test("a picture kept in the draft of another machine's session is read from that
   expect(await answer(at, {})).toBe(true);
   expect(await read).toMatchObject({ type: "image", id: "img1", url: at });
 });
+
+test("a file attached to another machine's session is stored and read on that machine", async () => {
+  const { attachmentUrl, toAttachment } = await import("./images.ts");
+  const file = new File(["words"], "a b.txt", { type: "text/plain" });
+  const ref = { type: "attachment" as const, id: "blob1", name: "a b.txt", media_type: "text/plain", size: 5 };
+  const far = toAttachment(file, "m1--abc");
+  await settle();
+  expect(await answer("/api/fleet/machines/m1/api/attachments?name=a%20b.txt", ref, 201)).toBe(true);
+  expect((await far).file).toEqual(ref);
+  const here = toAttachment(file, "abc");
+  await settle();
+  expect(await answer("/api/attachments?name=a%20b.txt", ref, 201)).toBe(true);
+  await here;
+  expect(attachmentUrl("m1--abc", ref)).toBe("/api/fleet/machines/m1/api/attachments/blob1?name=a%20b.txt&type=text%2Fplain");
+  expect(attachmentUrl("abc", ref)).toBe("/api/attachments/blob1?name=a%20b.txt&type=text%2Fplain");
+});

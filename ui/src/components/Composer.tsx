@@ -369,7 +369,7 @@ const SessionComposer = memo(function SessionComposer({
       await openingNew.current;
       if (!mounted.current) return;
       if (got.crop && room() > 0) {
-        const a = await toAttachment(got.crop);
+        const a = await toAttachment(got.crop, sid);
         if (!mounted.current) return;
         setImages((cur) => [...cur, a]);
         void keep(a);
@@ -824,7 +824,7 @@ const SessionComposer = memo(function SessionComposer({
         await previous;
         if (!mounted.current) return;
         try {
-          const a = await toAttachment(f);
+          const a = await toAttachment(f, sid);
           if (!mounted.current) return;
           if (room() <= 0) {
             setNotice(held() ? `Not attached: the draft takes ${MAX_FILES} files, counting the kept messages above. Send or discard one first.` : `Not attached: a message takes at most ${MAX_FILES} files.`);

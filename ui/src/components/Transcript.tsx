@@ -9,6 +9,7 @@ import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, Copy
 import { undoRewindOrReport } from "../lib/rewind-act.ts";
 import { TurnNotes } from "./MemoryNote.tsx";
 import { createContext, Fragment, lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { attachmentUrl } from "../lib/images.ts";
 import { quoteParts } from "../lib/quote.ts";
 import { pointFrom, pointNote, pointPieces } from "../lib/point-note.ts";
 import { flushSync } from "react-dom";
@@ -195,7 +196,7 @@ function MessageRows({ on, e, lead }: { on: "user" | "assistant"; e: StoredEvent
 
 // Attachments in the order they were sent (the order the model reads them),
 // files and images interleaved, so "the second one" means one thing.
-function Images({ blocks }: { blocks: PromptBlock[] }) {
+function Images({ sid, blocks }: { sid: string; blocks: PromptBlock[] }) {
   const [big, setBig] = useState<number | null>(null);
   let n = 0;
   return (
@@ -205,7 +206,7 @@ function Images({ blocks }: { blocks: PromptBlock[] }) {
           const f = b as AttachmentBlock;
           const size = fmtSize(f.size);
           return (
-            <a key={i} href={`/api/attachments/${f.id}?name=${encodeURIComponent(f.name)}&type=${encodeURIComponent(f.media_type)}`} download={f.name} data-testid="message-file"
+            <a key={i} href={attachmentUrl(sid, f)} download={f.name} data-testid="message-file"
               aria-label={`Download ${f.name}, ${size}`} title={`Download ${f.name} (${f.media_type})`}
               className="flex min-h-10 max-w-[min(100%,22rem)] items-center gap-2 rounded-lg border border-line bg-raised px-3 py-1 text-ui shadow-1 hover:border-line-strong">
               <Download aria-hidden className="size-4 shrink-0 text-muted" />
@@ -282,7 +283,7 @@ function UserMessage({ e, sid, vs }: { e: StoredEvent; sid: string; vs: StoredEv
           : e.data.edited_from === "steer" ? <span className="k-label" data-testid="origin-edited-steer">An edited steer, sent as a new turn</span>
           : origin === "queued" ? <span className="k-label" data-testid="origin-queued">From the queue</span>
           : e.data.kind === "plan" && e.data.plan_from ? <span className="k-label" data-testid="origin-plan">The plan approved in <PlanLink id={e.data.plan_from} title={e.data.plan_from_title} testid="plan-from" /></span> : undefined}
-        attached={e.data.images?.length > 0 ? <Images blocks={e.data.images} /> : undefined}
+        attached={e.data.images?.length > 0 ? <Images sid={sid} blocks={e.data.images} /> : undefined}
       >
         {text && (
           <>
@@ -370,7 +371,7 @@ function EditPrompt({ e, sid, back, onDone }: { e: StoredEvent; sid: string; bac
       <div className="w-[min(85%,40rem)] rounded-xl border border-line-strong bg-raised p-2 shadow-2">
         {n > 0 && (
           <div className="mb-1.5 flex flex-col gap-1.5 px-1 pt-1" data-testid="edit-attachments">
-            <Images blocks={blocks} />
+            <Images sid={sid} blocks={blocks} />
           </div>
         )}
         <textarea
