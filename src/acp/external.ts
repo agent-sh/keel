@@ -194,7 +194,8 @@ export const optionFor = (options: Json[], allow: boolean): string | undefined =
   (options.find((o) => o.kind === (allow ? "allow_once" : "reject_once")) ?? options.find((o) => (allow ? ALLOW : REJECT).includes(o.kind)))?.optionId;
 
 // `choices`: what the agent's session offers now (its setup result, then its updates).
-type Live = { agent: AcpAgent; conn: AcpConnection; acpSession: string; sid: string; caps: Json; choices: AgentChoices; missed?: string; turn?: TurnState;
+// `under`: the sandbox and network its process was started with.
+type Live = { agent: AcpAgent; under?: string; conn: AcpConnection; acpSession: string; sid: string; caps: Json; choices: AgentChoices; missed?: string; turn?: TurnState;
   // The children the agent announced on this connection, by their ids in its conversation; and the session messages
   // it sent in chunks that are not whole yet.
   children: Map<string, Child>;
@@ -269,9 +270,10 @@ export class AcpRunner {
 
   // `confine`: how the agent's process starts, with what Keel gives it besides its own folders (the served tools' folder
   // and the program that reaches it). `shell`: terminals for the agent; with none it gets no terminal.
+  // `under`: the session's sandbox and network now, as one word: an agent started under another is started again.
   constructor(private store: Store, private agents: AcpAgents, private judge: Judge, private capture: (e: unknown, ctx: Json) => void,
     private confine: (s: Session, agent: AcpAgent, give: Give) => AgentConfinement = (_s, a) => ({ argv: [a.run!.command, ...a.run!.args], confined: false, note: `${a.name} runs unconfined.`, writable: [] }),
-    private shell?: Terminals, private kids?: ChildHost) {
+    private shell?: Terminals, private kids?: ChildHost, private under: (s: Session) => string | undefined = () => undefined) {
     // (No agent of an earlier daemon runs now: the folders it served tools in go.)
     try { clearServed(store.stateDir); } catch (e) { capture(e, { at: "acp served tools" }); }
     this.keys = new PromptKeys(store.db);
@@ -287,8 +289,14 @@ export class AcpRunner {
   private async connect(s: Session, io: ExternalIO): Promise<Live> {
     const id = agentOf(s.model);
     const have = this.live.get(s.id);
-    if (have && have.conn.alive && have.agent.id === id) return have;
-    if (have) { have.conn.close(); this.live.delete(s.id); }
+    if (have && have.conn.alive && have.agent.id === id && have.under === this.under(s)) return have;
+    if (have) {
+      // (It ends before the next one starts: that one takes up the same conversation, and Keel's tools at the same place.)
+      this.live.delete(s.id);
+      this.closeLive(have);
+      await have.conn.finish(2_000);
+      have.conn.close();
+    }
     const pending = this.starting.get(s.id);
     if (pending) return pending;
     const p = this.open(s, id, io).finally(() => this.starting.delete(s.id));
@@ -300,7 +308,7 @@ export class AcpRunner {
     const agent = this.agents.get(id);
     if (!agent?.run) throw Object.assign(new Error(`the ACP agent ${id} is not installed here`), { expected: true });
     // Keel's tools, served on a socket of the session's own: a server that cannot listen leaves the agent without them, said once.
-    const live = { agent, acpSession: "", sid: s.id, caps: {}, choices: {}, offered: new Set<string>(), terms: new AcpTerminals(this.store.stateDir), closed: new AbortController(), children: new Map(), chunks: new Map(), v: 1, book: new Book(), texts: new Map(), pending: new Map() } as Live;
+    const live = { agent, under: this.under(s), acpSession: "", sid: s.id, caps: {}, choices: {}, offered: new Set<string>(), terms: new AcpTerminals(this.store.stateDir), closed: new AbortController(), children: new Map(), chunks: new Map(), v: 1, book: new Book(), texts: new Map(), pending: new Map() } as Live;
     const served = new ServedTools(this.store.stateDir, s.id, {
       list: () => this.offer(s, live),
       call: (name, args, callId) => live.turn
