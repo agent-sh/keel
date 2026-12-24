@@ -4,7 +4,7 @@
 #   scripts/remote-verify.sh --host build-box            the commit at HEAD
 #   scripts/remote-verify.sh --host build-box COMMIT     another commit of this repository
 #   scripts/remote-verify.sh --e2e SPEC... [COMMIT]      also the named browser specs (--e2e alone: the smoke case)
-#   scripts/remote-verify.sh --only unit,cli             some stages only (install always runs)
+#   scripts/remote-verify.sh --only unit,cli             some stages only (install always runs; e2e goes with --e2e)
 #   scripts/remote-verify.sh --out DIR                   where the logs are copied to (a new folder under $TMPDIR by default)
 #   scripts/remote-verify.sh --dir PATH                  the folder on the host, from its home (.cache/keel-verify by default)
 #   scripts/remote-verify.sh --wait SECONDS              how long to wait for a free place on the host (1800 by default)
@@ -96,7 +96,15 @@ if [ "${1:-}" != "__remote" ]; then
   [ -n "$host" ] || { echo "remote-verify: no host. Name one with --host (anything ssh reaches), KEEL_VERIFY_HOST or git config keel.verifyHost." >&2; exit 2; }
   case "$dir" in /*|*..*|"") echo "remote-verify: --dir is a path from the home on the host, without ..: $dir" >&2; exit 2 ;; esac
   [[ "$wait_s" =~ ^[0-9]+$ ]] || { echo "remote-verify: --wait takes whole seconds" >&2; exit 2; }
-  [[ "$only" =~ ^[a-z0-9,]*$ ]] || { echo "remote-verify: --only takes stage names separated by commas" >&2; exit 2; }
+  [[ "$only" =~ ^([a-z0-9]+(,[a-z0-9]+)*)?$ ]] || { echo "remote-verify: --only takes stages separated by commas" >&2; exit 2; }
+  # A name no stage has would run nothing, and the run would read as passed.
+  for s in ${only//,/ }; do
+    case "$s" in
+      install|typecheck|unit|ui|scripts|cli|qt) ;;
+      e2e) [ "$e2e" = 1 ] || { echo "remote-verify: --only e2e goes with --e2e (and the specs to run)" >&2; exit 2; } ;;
+      *) echo "remote-verify: --only takes stages separated by commas (install, typecheck, unit, ui, scripts, cli, qt, e2e): '$s' is none" >&2; exit 2 ;;
+    esac
+  done
   cd "$TOP"
   if [ -z "$commit" ]; then
     # What is checked is a commit: changes that are not in one would not be.

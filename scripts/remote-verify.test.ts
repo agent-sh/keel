@@ -11,12 +11,27 @@ function run(args: string[], path = process.env.PATH ?? "") {
   const env: Record<string, string> = { PATH: path, HOME: process.env.HOME ?? tmpdir(), TMPDIR: tmpdir(), GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "keel.verifyhost", GIT_CONFIG_VALUE_0: "" };
   const p = Bun.spawnSync(["bash", script, ...args], { env, stdout: "pipe", stderr: "pipe" });
   const out = p.stdout.toString().trimEnd().split("\n");
-  return { code: p.exitCode, last: out.at(-1) ?? "" };
+  return { code: p.exitCode, last: out.at(-1) ?? "", err: p.stderr.toString() };
 }
 
 test("a refusal ends with the outcome line", () => {
-  expect(run([])).toEqual({ code: 2, last: "remote-verify: Summary: not run: refused (the reason is above) (exit 2)" });
-  expect(run(["--host", "x", "--wait", "soon"])).toEqual({ code: 2, last: "remote-verify: Summary: not run: refused (the reason is above) (exit 2)" });
+  expect(run([])).toMatchObject({ code: 2, last: "remote-verify: Summary: not run: refused (the reason is above) (exit 2)" });
+  expect(run(["--host", "x", "--wait", "soon"])).toMatchObject({ code: 2, last: "remote-verify: Summary: not run: refused (the reason is above) (exit 2)" });
+});
+
+test("--only takes the names of stages; e2e goes with --e2e", () => {
+  const bin = mkdtempSync(join(tmpdir(), "rv-only-"));
+  try {
+    writeFileSync(join(bin, "ssh"), "#!/bin/sh\nexit 255\n");
+    chmodSync(join(bin, "ssh"), 0o755);
+    const said = (args: string[]) => run(["--host", "x", ...args, "HEAD"], `${bin}:${process.env.PATH}`).err.split("\n")[0];
+    for (const only of ["typechek", "unit,tests", ",", "browser"]) expect(said(["--only", only])).toContain("--only takes stages separated by commas");
+    expect(said(["--only", "e2e"])).toContain("--only e2e goes with --e2e");
+    // Taken: the run goes on to the host.
+    for (const args of [["--only", "typecheck,unit,ui,scripts,cli,qt,install"], ["--only", "e2e", "--e2e"], []]) expect(said(args)).toContain("could not reach x");
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
 });
 
 test("a host that cannot be reached ends with the outcome line", () => {
@@ -25,7 +40,7 @@ test("a host that cannot be reached ends with the outcome line", () => {
     writeFileSync(join(bin, "ssh"), "#!/bin/sh\nexit 255\n");
     chmodSync(join(bin, "ssh"), 0o755);
     const r = run(["--host", "nowhere", "HEAD"], `${bin}:${process.env.PATH}`);
-    expect(r).toEqual({ code: 2, last: "remote-verify: Summary: not run: refused (the reason is above) (exit 2)" });
+    expect(r).toMatchObject({ code: 2, last: "remote-verify: Summary: not run: refused (the reason is above) (exit 2)" });
   } finally {
     rmSync(bin, { recursive: true, force: true });
   }
