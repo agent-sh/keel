@@ -191,6 +191,16 @@ test("a check that no longer fits after the ones before it is not started, and w
   expect(mine(g.s.id).map((r) => r.name)).toEqual(["unit"]);
 });
 
+test("a check that hung is not started again on the same files, and is on changed ones", async () => {
+  const g = repo({ "unit.sh": "exec sleep 60\n" });
+  await g.row("pass", { tree: "0".repeat(40) });
+  const prove = async (ms: number) => (await g.prove(undefined, Date.now() + ms))!.checks[0]!;
+  expect(await prove(3_000)).toMatchObject({ result: "not_run", why: expect.stringContaining("stopped after") });
+  expect(await prove(1_500)).toMatchObject({ result: "not_run", why: expect.stringContaining("more than the time left") });
+  g.write("unit.sh", "exit 0\n");
+  expect(await prove(30_000)).toMatchObject({ result: "pass", by: "Keel" });
+});
+
 test("a stopped install of the packages is not kept as one that failed", async () => {
   await bindCache(store);
   const g = repo({ "unit.sh": "exit 0\n", ".gitignore": "node_modules\n", "package.json": JSON.stringify({ name: "p", dependencies: { dep: "file:./dep" }, scripts: { postinstall: "sleep 60" } }) });

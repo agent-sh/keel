@@ -349,14 +349,13 @@ export function onTrees(key: string, trees: string[]): Run[] {
 export const run = (id: number): Run | undefined => db()?.query<Run, [number]>(`SELECT ${COLS} FROM check_runs WHERE id = ?`).get(id) ?? undefined;
 
 // About how long a check takes in a repository, by its newest run that ended by itself on any tree, whoever ran it,
-// and at least a quarter over what a newer one had when it was stopped. Undefined when it never ran.
-export function tookOf(repo: Repo, key: string): number | undefined {
-  let took: number | undefined;
-  for (const r of db()?.query<Pick<Run, "result" | "started" | "ended">, [string, string]>("SELECT result, started, ended FROM check_runs INDEXED BY check_runs_key_tree WHERE key = ? AND repo = ? AND result IN ('pass', 'fail', 'stopped') ORDER BY ended DESC LIMIT 20").all(key, repo.scope) ?? []) {
-    took = Math.max(took ?? 0, (r.ended - r.started) * (r.result === "stopped" ? 1.25 : 1));
-    if (r.result !== "stopped") break;
-  }
-  return took;
+// and at least a quarter over what a newer one had when it was stopped on these same files, or on any when none
+// ever ended (a stop on other files may have been a hang that is fixed since). Undefined when it never ran.
+export function tookOf(repo: Repo, key: string, tree: string): number | undefined {
+  const runs = db()?.query<Pick<Run, "result" | "tree" | "started" | "ended">, [string, string]>("SELECT result, tree, started, ended FROM check_runs INDEXED BY check_runs_key_tree WHERE key = ? AND repo = ? AND result IN ('pass', 'fail', 'stopped') ORDER BY ended DESC LIMIT 20").all(key, repo.scope) ?? [];
+  const at = runs.findIndex((r) => r.result !== "stopped"), whole = runs[at];
+  const cut = (whole ? runs.slice(0, at).filter((r) => r.tree === tree) : runs).map((r) => (r.ended - r.started) * 1.25);
+  return whole || cut.length ? Math.max(whole ? whole.ended - whole.started : 0, ...cut) : undefined;
 }
 
 // The runs of every check on one tree, whoever ran them, the newest first (an agent's lane: src/automation/lane.ts).

@@ -56,7 +56,7 @@ export async function proofs(s: Session, since: number, started: number, until: 
     const rank = (c: (typeof named)[number]) => (ran.has(c.name) ? 0 : c.beside ? 1 : 2);
     const checks = named.toSorted((a, b) => rank(a) - rank(b)).map((check) => {
       const key = keyOf(check.dir, check.run);
-      return { check, key, inputs: inputsOf(repo.top, check.inputs) ?? null, took: tookOf(repo, key) };
+      return { check, key, inputs: inputsOf(repo.top, check.inputs) ?? null, took: tookOf(repo, key, tree) };
     });
     // A pass stands, whoever ran it. A failure is run once more here, so what only the worker's shell or an
     // earlier moment had does not decide; one this verification found is not (a restart asks again).
