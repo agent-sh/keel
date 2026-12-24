@@ -28,6 +28,20 @@ export async function* chunks(s: ReadableStream<Uint8Array>): AsyncGenerator<Uin
   }
 }
 
+// A body held to a bound: past `max` bytes the read stops, the stream is cancelled and TooLarge is thrown.
+export class TooLarge extends Error {
+  constructor(what: string, max: number) { super(`${what} was too large to read: more than ${max} bytes`); }
+}
+export async function textWithin(res: Response, max: number, what = "the answer"): Promise<string> {
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  if (res.body) for await (const c of chunks(res.body)) {
+    if ((n += c.length) > max) throw new TooLarge(what, max);
+    parts.push(c);
+  }
+  return new TextDecoder().decode(Buffer.concat(parts));
+}
+
 // As chunks(), and it ends when `stop` settles: the reader is cancelled there, so a pipe that a process further
 // down still holds open is not waited for. The stop is not raced against each read: a race leaves a reaction on
 // `stop` for every read, which holds the chunk that read returned until `stop` settles, so a long, chatty

@@ -9,6 +9,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeOwnFile } from "../core/ownfile.ts";
+import { textWithin } from "../core/proc.ts";
 
 type Client = { client_id: string; client_secret?: string; redirect_uri: string };
 type Tokens = { access_token: string; refresh_token?: string; expires_at?: number; scope?: string; token_type?: string };
@@ -31,6 +32,9 @@ export class ClientRefused extends Error {
 }
 
 export type OAuthConfig = { client_id?: string; client_secret_env?: string; scopes?: string[] };
+
+// The most of an answer that is read here (metadata, a registration, tokens: each a few KB).
+const ANSWER_MAX = 1 << 20;
 
 const b64url = (b: ArrayBuffer | Uint8Array) => Buffer.from(b instanceof Uint8Array ? b : new Uint8Array(b)).toString("base64url");
 const rand = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
@@ -212,8 +216,8 @@ export class OAuthStore {
         }),
         signal: AbortSignal.timeout(20_000),
       });
-      if (!r.ok) throw new Error(`client registration at ${as.issuer} failed: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
-      const reg: any = await r.json();
+      if (!r.ok) throw new Error(`client registration at ${as.issuer} failed: HTTP ${r.status} ${(await textWithin(r, ANSWER_MAX)).slice(0, 200)}`);
+      const reg: any = JSON.parse(await textWithin(r, ANSWER_MAX));
       client = { client_id: reg.client_id, client_secret: reg.client_secret, redirect_uri: redirectUri };
       f.clients[key] = client; // credentials are bound to the issuer that made them
     }
@@ -288,7 +292,7 @@ const revokeRequest = (endpoint: string, client: Client, token: string, hint: st
 
 async function tokenRequest(endpoint: string, client: Client, params: Record<string, string>): Promise<Tokens> {
   const r = await clientPost(endpoint, client, params);
-  const text = await r.text();
+  const text = await textWithin(r, ANSWER_MAX);
   let d: any;
   try { d = JSON.parse(text); } catch { d = Object.fromEntries(new URLSearchParams(text)); }
   if (!r.ok || !d.access_token) {
@@ -350,7 +354,7 @@ async function metadataProblem(url: string, redirectUri: string): Promise<string
 async function getJson(url: string): Promise<any | null> {
   try {
     const r = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
-    return r.ok ? await r.json() : null;
+    return r.ok ? JSON.parse(await textWithin(r, ANSWER_MAX)) : null;
   } catch {
     return null;
   }

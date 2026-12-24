@@ -426,3 +426,10 @@ test("a caller waiting on a refresh is not given the token of a sign-in made mea
   expect(await call).toBeUndefined();
   expect(await store.token("s", "https://other/mcp")).toBe("at-signin");
 });
+
+test("a token answer is read to a bound", async () => {
+  const store = fresh();
+  tokenAnswer = { status: 200, body: { access_token: "x".repeat(2 << 20) } };
+  const url = await store.begin("s", ownUrl(), null, redirect);
+  await expect(store.finish(new URLSearchParams({ state: stateOf(url), code: "k" }))).rejects.toThrow("too large to read");
+});

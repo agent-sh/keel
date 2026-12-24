@@ -364,3 +364,43 @@ test("a refusal is not retried, and the waits double to the cap", () => {
   expect(networkFailure(new Error("HTTP 401"))).toBe(false);
   expect(networkFailure(new Error("the server sent a malformed reply"))).toBe(false);
 });
+
+// A stdio server's answer is a line held to a bound; an HTTP server's is held to the same, however it comes.
+test("an HTTP server's answer with no end is read to a bound, its request fails and the response is let go", async () => {
+  let sent = 0, cancelled = 0;
+  const part = new TextEncoder().encode("x".repeat(1 << 18));
+  const endless = (head: string) => {
+    let first = true;
+    return new ReadableStream({
+      async pull(c) {
+        if (first) { first = false; return c.enqueue(new TextEncoder().encode(head)); }
+        await Bun.sleep(1);
+        if ((sent += part.length) > 64 << 20) return c.close();
+        c.enqueue(part);
+      },
+      cancel() { cancelled++; },
+    });
+  };
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    const m = (await req.json()) as any;
+    if (m.method === "initialize") return Response.json({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-11-25", capabilities: { tools: {} } } });
+    if (m.id === undefined) return new Response(null, { status: 202 });
+    const kind = m.params.name;
+    if (kind === "wide") return new Response(`data: ${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "y".repeat(3 << 20) }] } })}\n\n`, { headers: { "content-type": "text/event-stream" } });
+    if (kind === "lines") return new Response(endless("data: \n".repeat(1 << 20)), { headers: { "content-type": "text/event-stream" } });
+    return new Response(endless(kind === "sse" ? "data: " : "{"), { status: kind === "error" ? 500 : 200, headers: { "content-type": kind === "sse" ? "text/event-stream" : "application/json" } });
+  } });
+  const c = await McpClient.connect({ kind: "http", url: `http://127.0.0.1:${s.port}/mcp`, headers: {} }, 5000, "legacy");
+  try {
+    for (const [i, kind] of ["json", "sse", "lines", "error"].entries()) {
+      sent = 0;
+      await expect(c.callTool(kind, {}, undefined, 10_000)).rejects.toThrow("the server's answer was too large to read: more than 4194304 bytes");
+      expect(sent).toBeLessThan(32 << 20);
+      await until(() => cancelled === i + 1, `the ${kind} response to be let go`);
+    }
+    expect(((await c.callTool("wide", {})).content![0] as { text: string }).text.length).toBe(3 << 20);
+  } finally {
+    c.close();
+    s.stop(true);
+  }
+});

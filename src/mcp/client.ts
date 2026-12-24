@@ -7,7 +7,7 @@
 // Mcp-Session-Id. We probe with server/discover and fall back to initialize on
 // any error that is not a recognized modern one, as the spec's dual-era client
 // section says. Most servers in use today are legacy.
-import { chunks, pumpLines, pumpText } from "../core/proc.ts";
+import { chunks, pumpLines, pumpText, textWithin, TooLarge } from "../core/proc.ts";
 import { CHANNEL_CAP, CHANNEL_METHOD } from "./channel.ts";
 import { APP_MIME, UI_EXTENSION } from "./apps.ts";
 import { SKILLS_EXTENSION } from "./skills.ts";
@@ -161,7 +161,6 @@ function moved(res: Response, url: string): Error | undefined {
   void res.body?.cancel().catch(() => {});
   return new Error(`${new URL(url).origin} answered with a redirect${to}, which is not followed: a server's headers go only to the address given. Give the address it redirects to, if that is the server's own.`);
 }
-class StreamOverrun extends Error {}
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>((res) => {
   const end = () => { clearTimeout(t); signal.removeEventListener("abort", end); res(); };
@@ -664,12 +663,12 @@ export class McpClient {
         // One event is held to a bound, whether it is one line with no end or
         // data lines with no blank line after them: this stream lives as long
         // as the client, and no timer of a request ends it.
-        if (held + buf.length > STREAM_EVENT_MAX) throw new StreamOverrun();
+        if (held + buf.length > STREAM_EVENT_MAX) throw new TooLarge("an event of the server", STREAM_EVENT_MAX);
       }
     };
     read().then(
       () => "the server closed its event stream",
-      (e) => (ac.signal.aborted ? "the connection is closed" : e instanceof StreamOverrun ? "the server sent an event too large to read" : `the event stream broke: ${(e as Error).message}`),
+      (e) => (ac.signal.aborted ? "the connection is closed" : e instanceof TooLarge ? "the server sent an event too large to read" : `the event stream broke: ${(e as Error).message}`),
     ).then((why) => {
       refused(new Error(why === "the connection is closed" && !this.endpoint && !this.closed ? `the event stream named no address for messages within ${Math.round(within / 1000)}s` : why));
       if (this.closed) return;
@@ -756,7 +755,7 @@ export class McpClient {
     }
     const ctype = res.headers.get("content-type") ?? "";
     if (!res.ok) {
-      const text = await res.text().catch(() => "");
+      const text = await textWithin(res, LINE_MAX, "the server's answer").catch((e) => { if (e instanceof TooLarge) throw e; return ""; });
       let body: any;
       try { body = JSON.parse(text); } catch {}
       if (body?.error && msg.id !== undefined) {
@@ -769,13 +768,13 @@ export class McpClient {
     // its body ("Accepted", an empty object) is no message.
     if (t.sse) return void res.body?.cancel().catch(() => {});
     if (ctype.includes("text/event-stream")) return this.readSse(res, undefined, msg.id);
-    const text = await res.text();
+    const text = await textWithin(res, LINE_MAX, "the server's answer");
     if (text.trim()) this.dispatch(JSON.parse(text), msg.id);
   }
 
   private async readSse(res: Response, st?: SseState, origin?: number | string) {
     const dec = new TextDecoder();
-    let buf = "";
+    let rest = ""; // the line being read
     let data: string[] = [];
     let held = 0; // the bytes of the event being read
     const value = (line: string, name: string) => line.slice(name.length + 1).replace(/^ /, "");
@@ -788,11 +787,12 @@ export class McpClient {
       try { this.dispatch(msg, origin); } catch {} // as before: a message that cannot be handled does not end the stream
     };
     for await (const chunk of chunks(res.body!)) {
-      buf += dec.decode(chunk, { stream: true });
-      let nl: number;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl).replace(/\r$/, "");
-        buf = buf.slice(nl + 1);
+      // Only what came is searched for a line's end: a long line is not read again at every chunk of it.
+      const lines = dec.decode(chunk, { stream: true }).split("\n");
+      lines[0] = rest + lines[0];
+      rest = lines.pop()!;
+      for (let line of lines) {
+        line = line.replace(/\r$/, "");
         if (line === "") event();
         else if (line.startsWith("data:")) {
           data.push(value(line, "data"));
@@ -800,8 +800,9 @@ export class McpClient {
         } else if (st && line.startsWith("id:")) st.id = value(line, "id");
         else if (st && line.startsWith("retry:") && /^\d+$/.test(value(line, "retry"))) st.retry = Number(value(line, "retry"));
       }
-      // A request's stream ends with its timer; the standalone one has this bound.
-      if (st && held + buf.length > STREAM_EVENT_MAX) throw new StreamOverrun();
+      // One event is held to a bound: an answer to what a stdio server's line may hold, the standalone stream to less.
+      const max = st ? STREAM_EVENT_MAX : LINE_MAX;
+      if (held + rest.length > max) throw new TooLarge(st ? "an event of the server" : "the server's answer", max);
     }
     event();
   }
@@ -852,7 +853,7 @@ export class McpClient {
             throw new Error(`HTTP ${res.status}`);
           }
           failed = 0;
-          await this.readSse(res, st).catch((e) => { overrun = e instanceof StreamOverrun; }); // a cut stream is an ended one
+          await this.readSse(res, st).catch((e) => { overrun = e instanceof TooLarge; }); // a cut stream is an ended one
         } catch {
           if (++failed > 2) return;
         }
