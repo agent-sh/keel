@@ -2,7 +2,7 @@
 // the top or inside the payload, names that daemon's session.
 import { expect, test } from "bun:test";
 import type { Frame, Session } from "../../../src/core/types.ts";
-import { asRemote, machineApi, ownId, relayed } from "./fleet-ids.ts";
+import { asRemote, besideId, machineApi, ownId, relayed } from "./fleet-ids.ts";
 
 test("queue and status frames of a peer session are kept, under its id here", () => {
   expect(relayed("aa", { t: "queue", session_id: "s", queue: [], held: true })).toEqual({ t: "queue", session_id: "aa--s", queue: [], held: true });
@@ -31,4 +31,13 @@ test("a path about a session's folder goes to the machine that holds it", () => 
   expect(machineApi("s1", "/api/trust?cwd=%2Fw")).toBe("/api/trust?cwd=%2Fw");
   expect(ownId("aa--s1")).toBe("s1");
   expect(ownId("s1")).toBe("s1");
+});
+
+test("a plan or a secret asked for in a peer's session names that session here", () => {
+  const plan = { t: "feature", name: "plan", session_id: "s1", data: { state: "open", card: { id: "c", session_id: "s1" } } } as Frame;
+  expect(relayed("aa", plan)).toMatchObject({ session_id: "aa--s1", data: { state: "open", card: { id: "c", session_id: "aa--s1" } } });
+  const secret = { t: "feature", name: "secret", session_id: "s1", data: { state: "open", request: { id: "q", session_id: "s1" } } } as Frame;
+  expect(relayed("aa", secret)).toMatchObject({ session_id: "aa--s1", data: { request: { id: "q", session_id: "aa--s1" } } });
+  expect(besideId("aa--s1", "s2")).toBe("aa--s2");
+  expect(besideId("s1", "s2")).toBe("s2");
 });

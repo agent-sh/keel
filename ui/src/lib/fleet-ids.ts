@@ -23,6 +23,9 @@ export const machineApi = (sessionId: string, path: string) => {
 // The session's id on the daemon that holds it.
 export const ownId = (sessionId: string) => splitId(sessionId)?.id ?? sessionId;
 
+// Another session of the machine that holds `sessionId`, as that machine's answer names it.
+export const besideId = (sessionId: string, id: string) => { const r = splitId(sessionId); return r ? remoteId(r.machine, id) : id; };
+
 // Its parent is a session of that daemon too: the backlink opens it there.
 export const asRemote = (machine: string, s: Session): Session => ({ ...s, id: remoteId(machine, s.id), machine, ...(s.parent_id ? { parent_id: remoteId(machine, s.parent_id) } : {}) });
 
@@ -56,9 +59,13 @@ export function relayed(machine: string, f: Frame): Frame | null {
         : f.data;
       // A session's state names the agent session its first ask waits in: that daemon's too.
       const state = f.name === "state" && f.data && typeof f.data === "object" && typeof (f.data as { child?: unknown }).child === "string" ? { ...f.data, child: map((f.data as { child: string }).child) } : null;
+      // A plan or a secret asked for is answered in its session, which its card names.
+      const c = f.data as { card?: { session_id: string }; request?: { session_id: string } } | null;
+      const ask = f.name === "plan" && c?.card ? { ...c, card: { ...c.card, session_id: map(c.card.session_id) } }
+        : f.name === "secret" && c?.request ? { ...c, request: { ...c.request, session_id: map(c.request.session_id) } } : null;
       // The unread counts on an inbox frame are that daemon's inbox, not this one's: they stay there.
       const own = d && inner && typeof inner === "object" && "counts" in inner ? (({ counts: _theirs, ...rest }) => rest)(inner as Record<string, unknown>) : inner;
-      return { ...f, session_id: map(f.session_id), data: state ?? own };
+      return { ...f, session_id: map(f.session_id), data: state ?? ask ?? own };
     }
     default: return null;
   }

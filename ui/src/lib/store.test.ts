@@ -681,3 +681,21 @@ test("a file attached to another machine's session is stored and read on that ma
   expect(attachmentUrl("m1--abc", ref)).toBe("/api/fleet/machines/m1/api/attachments/blob1?name=a%20b.txt&type=text%2Fplain");
   expect(attachmentUrl("abc", ref)).toBe("/api/attachments/blob1?name=a%20b.txt&type=text%2Fplain");
 });
+
+test("a fork, a clone and a change of another machine's session are kept under that machine's ids", async () => {
+  const fork = actions.fork("aa--s1", "ev");
+  await settle();
+  expect(await answer("/api/fleet/machines/aa/api/sessions/s1/fork", { session: row("s2", "e1", { parent_id: "s0" }) })).toBe(true);
+  expect(await fork).toMatchObject({ id: "aa--s2", machine: "aa", parent_id: "aa--s0" });
+  expect(getState().sessions["aa--s2"]?.id).toBe("aa--s2");
+  expect(getState().sessions.s2).toBeUndefined();
+  const patch = actions.patch("aa--s2", { title: "new" });
+  await settle();
+  expect(await answer("/api/fleet/machines/aa/api/sessions/s2", { session: row("s2", "e1", { title: "new", rev: 7 }) })).toBe(true);
+  expect((await patch).id).toBe("aa--s2");
+  expect(getState().sessions["aa--s2"]).toMatchObject({ id: "aa--s2", machine: "aa", title: "new" });
+  const clone = (await import("./sessops.ts")).cloneSession("aa--s1", {});
+  await settle();
+  expect(await answer("/api/fleet/machines/aa/api/sessions/s1/clone", { session: row("s3", "e1"), events_copied: 1 })).toBe(true);
+  expect((await clone).session.id).toBe("aa--s3");
+});
