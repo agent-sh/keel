@@ -392,6 +392,21 @@ data class Msg(
     }
 }
 
+/**
+ * What a session draws: the messages held (`held`, oldest first) and, in their place by time, its cards that no
+ * message names. Only a live frame and a read page carry a card's message; one raised while the stream was down
+ * comes with the catch-up as a card alone. A closed one is drawn too, so it stays where it was answered, unless
+ * it is older than what is held: its message comes with an earlier page.
+ */
+fun transcript(held: List<Msg>, cards: Collection<Card>): List<Msg> {
+    val msgs = held.filter { it.kind != "deleted" }
+    val named = msgs.mapNotNull { it.approvalId }.toSet()
+    val from = msgs.firstOrNull()?.ts ?: Double.MAX_VALUE
+    val bare = cards.filter { it.id !in named && (it.pending || it.ts >= from) }
+    // (The id is the one the daemon gives a card's message: v1.ts approvalMsg.)
+    return if (bare.isEmpty()) msgs else (msgs + bare.map { Msg("apr-${it.id}", it.chatId, "agent", "approval", it.description, it.ts, approvalId = it.id) }).sortedBy { it.ts }
+}
+
 private fun strings(a: JSONArray?): List<String> = if (a == null) emptyList() else (0 until a.length()).map { a.optString(it) }
 
 /** `details`: what each option means, as the model wrote it beside the label ("" for none); `header`: the question's short head. */

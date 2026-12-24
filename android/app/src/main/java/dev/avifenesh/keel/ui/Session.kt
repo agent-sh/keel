@@ -71,6 +71,7 @@ import dev.avifenesh.keel.elapsed
 import dev.avifenesh.keel.newestTs
 import dev.avifenesh.keel.sendArrived
 import dev.avifenesh.keel.stateOf
+import dev.avifenesh.keel.transcript
 import dev.avifenesh.keel.boxButtons
 import dev.avifenesh.keel.foldedLine
 import dev.avifenesh.keel.traceLine
@@ -143,7 +144,7 @@ fun SessionScreen(act: MainActivity, id: String, back: Route? = null) {
         usage?.let { Txt(it, T.meta, k.muted, Modifier.fillMaxWidth().background(k.panel).padding(horizontal = S.lg, vertical = 8.dp)) }
         // Offline is a state, not a failure: said in the quiet color.
         if (error.isNotBlank()) Notice(error, color = if (error.startsWith("Offline.")) k.muted else k.danger, modifier = Modifier.padding(S.md))
-        val items = msgs.filter { it.kind != "deleted" }
+        val items = transcript(msgs, cards.values.filter { it.chatId == id })
         val newest = items.lastOrNull()
         // The last reply, for the way to its start when a long one opens at its end.
         val replyAt = lastReplyAt(items.asReversed(), lead = if (isWorking || draft.isNotBlank()) 1 else 0)
