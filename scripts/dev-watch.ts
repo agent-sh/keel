@@ -20,7 +20,7 @@
 //   to it reload nothing. When a file under src/ appears, src/main.ts is
 //   poked: the reload that follows watches the whole module graph again.
 // - A changed package.json or bun.lock (a lane added a dependency) runs
-//   `bun install` first, one install at a time, so the reload finds the new
+//   the install (scripts/packages.ts) first, one at a time, so the reload finds the new
 //   package. A failed install is reported and reloads nothing.
 //
 // A poke writes the first byte of a file back in place through one
@@ -171,7 +171,7 @@ async function main() {
   const r = reloader({
     top,
     install: async () => {
-      installing = Bun.spawn(["bun", "install", "--silent"], { cwd: top, stdout: "inherit", stderr: "inherit" });
+      installing = Bun.spawn(["bun", "scripts/packages.ts"], { cwd: top, stdout: "inherit", stderr: "inherit" });
       try { return await installing.exited; } finally { installing = undefined; }
     },
   });

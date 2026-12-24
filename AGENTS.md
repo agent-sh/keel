@@ -918,6 +918,8 @@ scripts/dev.sh <port>          # dev daemon with hot reload on Bedrock, scratch 
                                #  one that was free can be taken before the bind; the daemon then exits and says so)
                                # (scripts/dev-watch.ts is its launcher: it reloads imported stylesheets and files a rebase
                                #  brought back, follows a daemon that restarted itself, and stopping it stops the daemon)
+                               # (a worktree's node_modules that links to another checkout's stays while it holds what
+                               #  this bun.lock names, else the worktree gets its own: scripts/packages.ts)
 bunx tsc --noEmit -p .          # typecheck
 KEEL_URL=http://127.0.0.1:<port> bunx playwright test   # e2e against that dev daemon (required)
 scripts/smoke.sh [SPEC...]       # browser specs with no credentials and no network: a daemon of its own on the

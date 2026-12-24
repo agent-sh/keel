@@ -26,8 +26,9 @@ cd "$(dirname "$0")/.."
 if [ -n "${KEEL_BIN:-}" ]; then
   exec "$KEEL_BIN" serve --bind "127.0.0.1:$PORT" --state-dir "$DEV/state" --workspace "$DEV/ws"
 fi
-# Lanes add dependencies; a stale node_modules breaks the bundle at load.
-bun install --silent
+# Lanes add dependencies; a stale node_modules breaks the bundle at load. Never through a link to another checkout's.
+# (KEEL_DEV_INSTALLED: scripts/smoke.sh installed them, or was told they are there.)
+[ -n "${KEEL_DEV_INSTALLED:-}" ] || bun scripts/packages.ts
 # The launcher starts the daemon and stays with whichever daemon holds the state
 # (one that restarted itself is a new process): imported stylesheets reload too,
 # and a source file that went missing and came back (see scripts/dev-watch.ts).
