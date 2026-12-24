@@ -17,6 +17,7 @@ process.stdin.on("data", async (d) => {
   for (let i; (i = buf.indexOf("\\n")) >= 0; ) {
     const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
     appendFileSync(log, process.pid + " " + m.method + "\\n");
+    if (m.method === "session/prompt") appendFileSync(log + ".prompts", JSON.stringify(m.params.prompt.map((b) => b.text)) + "\\n");
     if (m.method === "initialize") setTimeout(() => out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } } }), Number(wait));
     else if (m.method === "session/prompt") {
       const amount = costs.shift();
@@ -44,14 +45,15 @@ function world(o: { wait?: number; costs?: number[] } = {}) {
   const confined: string[] = [];
   const make = () => new AcpRunner(store, { get: () => agent, learn() {}, learnCommands() {}, learned: () => undefined } as any, (async () => undefined) as any, () => {},
     () => { confined.push(perm.now); return { argv: [agent.run.command, ...agent.run.args], confined: false, note: "", writable: [] }; }, undefined, undefined, () => perm.now);
-  const turn = async (r: AcpRunner, text: string, signal = new AbortController().signal) => {
+  const turn = async (r: AcpRunner, text: string, signal = new AbortController().signal, by?: string) => {
     store.append(s.id, "user", { text });
-    const t = await r.turn(store.session(s.id)!, { signal, events: () => store.events(s.id), append: (kind: any, data: any) => store.append(s.id, kind, data), delta() {}, status() {}, runTool: async () => ({}) } as any);
-    store.append(s.id, "turn_end", { reason: t.reason });
+    const t = await r.turn(store.session(s.id)!, { signal, stopper: () => by, events: () => store.events(s.id), append: (kind: any, data: any) => store.append(s.id, kind, data), delta() {}, status() {}, runTool: async () => ({}) } as any);
+    store.append(s.id, "turn_end", { reason: t.reason, ...t.extra });
     return t;
   };
   const asked = (method: string) => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []).filter((l) => l.endsWith(` ${method}`)).map((l) => l.split(" ")[0]!);
-  return { make, turn, asked, perm, confined, agent };
+  const prompts = (): string[][] => readFileSync(`${log}.prompts`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  return { make, prompts, turn, asked, perm, confined, agent };
 }
 
 test("an agent started under another sandbox or network than the session has now is started again, in its conversation", async () => {
@@ -90,4 +92,30 @@ test("an agent's running total is billed once, by what each turn added, also aft
   expect((await w.turn(fresh, "six")).usage?.cost).toBeCloseTo(0.02);
   expect((await w.turn(fresh, "seven")).usage?.cost).toBeCloseTo(0.03);
   fresh.dispose();
+});
+
+test("a turn stopped while its agent starts sends the agent nothing", async () => {
+  const w = world({ wait: 400 });
+  const r = w.make();
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 100);
+  expect((await w.turn(r, "one", stop.signal, "owner")).reason).toBe("interrupted");
+  // The agent is ready for the next turn, and that turn's words are all it is sent.
+  expect((await w.turn(r, "two")).reason).toBe("end_turn");
+  expect(w.prompts()).toEqual([["two"]]);
+  r.dispose();
+});
+
+test("words a restart cut before the agent was sent them go with the turn after it", async () => {
+  const w = world({ wait: 400 });
+  const r = w.make();
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 100);
+  await w.turn(r, "one", stop.signal);
+  r.dispose();
+  const again = w.make();
+  await w.turn(again, "the daemon restarted");
+  await w.turn(again, "two");
+  expect(w.prompts()).toEqual([["one", "the daemon restarted"], ["two"]]);
+  again.dispose();
 });

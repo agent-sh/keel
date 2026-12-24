@@ -140,7 +140,8 @@ export function resultOf(tc: Json, terminal: (id: string) => string | undefined 
   return { type: "tool_result", tool_use_id: tc.toolCallId, content: out.length ? out : tc.status === "cancelled" ? "Cancelled." : failed ? "Failed." : "Done.", is_error: failed || undefined };
 }
 
-// The owner's words since the agent last answered: the user events after the last turn_end.
+// The owner's words since the agent last answered: the user events after the last turn_end (but one whose words were
+// never sent: `unsent`).
 export function promptOf(events: readonly StoredEvent[]): Json[] {
   return promptParts(events).blocks;
 }
@@ -149,7 +150,7 @@ export function promptOf(events: readonly StoredEvent[]): Json[] {
 // sent again after a restart is made of the events it was first made of, and no restart note).
 export function promptParts(events: readonly StoredEvent[], only?: ReadonlySet<number>): { blocks: Json[]; seqs: number[] } {
   let from = events.length;
-  if (!only) while (from > 0 && events[from - 1]!.kind !== "turn_end") from--;
+  if (!only) while (from > 0 && (events[from - 1]!.kind !== "turn_end" || events[from - 1]!.data?.unsent)) from--;
   else from = 0;
   const blocks: Json[] = [];
   const seqs: number[] = [];
@@ -471,6 +472,14 @@ export class AcpRunner {
     // (A server that connected or changed since the agent listed Keel's tools: it is told to list them again.)
     void live.served?.refresh().catch((e) => this.capture(e, { session: s.id, at: "acp served tools" }));
     await this.settleChoices(live, s, io);
+    // Stopped while the agent started: nothing is sent to it, now or (a prompt an earlier restart cut) at the next
+    // turn. Cut by a restart (no one stopped it), the words go with the turn that goes on after it.
+    if (io.signal.aborted) {
+      io.status({ kind: "idle" });
+      if (!io.stopper?.()) return { reason: "interrupted", extra: { unsent: true } };
+      this.keys.clear(s.id);
+      return { reason: "interrupted" };
+    }
     const t: TurnState = { io, session: s, text: "", thinking: "", calls: new Map(), stored: new Set(), done: new Set() };
     live.turn = t;
     // (The owner's Stop also stops what its terminals still run.)
@@ -523,7 +532,7 @@ export class AcpRunner {
     const before = live.fg?.state;
     let r = await this.submit(live, s, io, t, sub, resent, before);
     // What the owner typed after the prompt that was sent again is a prompt of its own.
-    if (resent && !r.cut && r.stop !== "cancelled") {
+    if (resent && !r.cut && r.stop !== "cancelled" && !io.signal.aborted) {
       const have = new Set(sub.seqs);
       const rest = promptParts(events.filter((e) => !have.has(e.seq) && e.data?.origin !== "restart"));
       if (rest.blocks.length) {
