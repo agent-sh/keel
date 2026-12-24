@@ -18,7 +18,7 @@ import { conceal, concealDeep, secretPairs, streamConcealer } from "../core/conc
 import { incompleteUTF8 } from "../core/text.ts";
 import { contains, realOf, xdgStateDir } from "../core/paths.ts";
 import { tempEnv } from "../core/temp.ts";
-import { readStat } from "../core/pid.ts";
+import { pidState, readStat } from "../core/pid.ts";
 import { outputOf } from "../core/proc.ts";
 import { timed } from "../admin/stall.ts";
 import { RESTART_RAN } from "../core/stops.ts";
@@ -1089,8 +1089,12 @@ function notOurs(m: Meta, stateId: string | undefined, log?: string): string | u
     if (rowOf(m.pid)?.ended) return undefined;
     return `process ${m.pid} was not started as that job (it does not carry the job's mark)`;
   }
-  let env: Buffer;
-  try { env = procfs.environ(m.pid); } catch { return `process ${m.pid} cannot be read, so it cannot be told to be the job's`; }
+  let env: Buffer | undefined;
+  try { env = procfs.environ(m.pid); } catch {} // said below
+  // An ended command nobody has reaped yet (a container with no init never does) has no environment left to
+  // carry the mark. (Asked after the read: it may have ended just before it.)
+  if (!env?.length && pidState(m.pid) !== "live") return undefined;
+  if (!env) return `process ${m.pid} cannot be read, so it cannot be told to be the job's`;
   if (!hasEntry(env, `${MARK}=${markOf(m)}`)) return `process ${m.pid} was not started as that job (it does not carry the job's mark)`;
   if (m.state_id !== undefined && !hasEntry(env, `${STATE_MARK}=${m.state_id}`)) return `process ${m.pid} was not started over this state folder (it does not carry its id)`;
   if (m.state_id === undefined && hasKey(env, STATE_MARK)) return `its record names no state folder, and process ${m.pid} carries one`;

@@ -7,6 +7,7 @@ import { stopKind } from "../core/stops.ts";
 import { ackNotices, adoptJobs, adoptStats, awaited, cutCommand, drainNotices, endKey, hasNotice, jobEnded, findJob, jobsOf, procfs, running, startJob, stateIdFrom, stateIdOf, stopJob, takeUnread, toolEnv, UNREAD_CAP, waitJob, registerEnvDrop } from "./jobs.ts";
 import { sandboxStatus } from "../safety/sandbox.ts";
 import { ownEnv } from "../../test/env.ts";
+import { zombie } from "../../test/zombie.ts";
 
 // Every test's folder is in this run's own: the commands the tests start run there, and a test
 // looks among the machine's processes only for its own (another run of this file on the same
@@ -126,6 +127,28 @@ test("an adopted job whose process is a zombie has ended; one with a thread left
     procfs.stat = real.stat;
     procfs.environ = real.environ;
     procfs.darwinMark = real.darwinMark;
+  }
+});
+
+// A command that ended while no daemon ran stays as a zombie where nothing reaps it (a container with no
+// init). Its environment went with it, the job's mark in it: the job is taken back all the same, and its end told.
+test.skipIf(process.platform !== "linux")("a command that ended unreaped while the daemon was down is taken back, and its end is told", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-unreaped-"));
+  const dir = join(root, "spill", "s-unreaped", "jobs");
+  mkdirSync(dir, { recursive: true });
+  const z = await zombie();
+  try {
+    writeFileSync(join(dir, "unreaped.log"), "its output\n");
+    writeFileSync(join(dir, "unreaped.log.exit"), "3\n");
+    writeFileSync(join(dir, "unreaped.json"), JSON.stringify({ id: "unreaped", num: 902, sessionId: "s-unreaped", command: "exit 3", cwd: root, started: Date.now(), background: true, pid: z.pid, boot: procfs.stat(z.pid)!.start }));
+    const refused: string[] = [];
+    expect(adoptJobs(join(root, "spill"), (_f, why) => refused.push(why))).toBe(1);
+    expect(refused).toEqual([]);
+    const job = findJob("s-unreaped", "unreaped")!;
+    expect(await waitJob(job, 5000)).toBe(true);
+    expect(drainNotices("s-unreaped").map((n) => n.text).join("\n")).toContain("exited with code 3");
+  } finally {
+    z.parent.kill("SIGKILL");
   }
 });
 

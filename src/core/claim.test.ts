@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { readFile } from "../tools/files.ts";
 import { claimState, isClaimFile } from "./claim.ts";
 import { pidBorn, pidState, readStat } from "./pid.ts";
+import { zombie } from "../../test/zombie.ts";
 
 const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -98,23 +99,6 @@ test("the daemon a restart handed the folder to gets its claim when a start by h
 
 const linux = process.platform === "linux";
 const until = async (ok: () => boolean) => { for (let i = 0; i < 200 && !ok(); i++) await Bun.sleep(25); return ok(); };
-
-// A process that has ended and stays as a zombie: its parent (a sleep) never reads its end.
-// The shell prints the child's pid before the child has run, and a loaded machine may not run it for
-// seconds: the zombie is handed over once it is one, however long that takes. A shell that read the
-// child's end itself before it became the sleep leaves no zombie (the pid is gone): it is made again.
-async function zombie(withinMs = 60_000) {
-  const end = Date.now() + withinMs;
-  for (;;) {
-    const parent = Bun.spawn(["sh", "-c", "true & echo $!; exec sleep 60"], { stdout: "pipe", stderr: "ignore" });
-    const pid = Number(new TextDecoder().decode((await parent.stdout.getReader().read()).value).trim());
-    let state = pidState(pid);
-    while (state !== "ended" && state !== "gone" && Date.now() < end) { await Bun.sleep(25); state = pidState(pid); }
-    if (state === "ended") return { pid, parent };
-    parent.kill("SIGKILL");
-    if (Date.now() >= end) throw new Error(`no zombie within ${withinMs} ms: the child was ${state}`);
-  }
-}
 
 test.skipIf(!linux)("a daemon that has ended is replaced while its pid is still there, and a restart does not wait for it", async () => {
   const dir = scratch();
