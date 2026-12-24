@@ -404,3 +404,45 @@ test("an HTTP server's answer with no end is read to a bound, its request fails 
     s.stop(true);
   }
 });
+
+// 2025-11-25 transports, Resumability and Redelivery: a server may close a request's stream once it gave an event ID.
+test("a request whose stream ends after an event ID is resumed from it, and fails when the server refuses that", async () => {
+  const gets: (string | null)[] = [];
+  let answer: "result" | "refuse" = "result", call: any, posts = 0;
+  const sse = (body: string) => new Response(body, { headers: { "content-type": "text/event-stream" } });
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    if (req.method === "GET") {
+      gets.push(req.headers.get("last-event-id"));
+      if (answer === "refuse") return new Response(null, { status: 405 });
+      // Closed once more with nothing but a newer ID, then the answer.
+      return gets.length === 1 ? sse("id: 2\ndata: \n\n") : sse(`id: 3\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: call.id, result: { content: [{ type: "text", text: "late" }] } })}\n\n`);
+    }
+    const m = (await req.json()) as any;
+    if (m.method === "initialize") return Response.json({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-11-25", capabilities: { tools: {} } } });
+    if (m.id === undefined) return new Response(null, { status: 202 });
+    call = m;
+    posts++;
+    return m.params.name === "plain" ? sse(": nothing\n\n") : sse("id: 1\nretry: 50\ndata: \n\n");
+  } });
+  const c = await McpClient.connect({ kind: "http", url: `http://127.0.0.1:${s.port}/mcp`, headers: {} }, 5000, "legacy");
+  try {
+    expect((await c.callTool("slow", {})).content).toEqual([{ type: "text", text: "late" }]);
+    expect(gets).toEqual(["1", "2"]);
+    expect(posts).toBe(1);
+    answer = "refuse";
+    await expect(c.callTool("slow", {})).rejects.toThrow("tools/call: the server closed the response without an answer");
+    expect(gets).toEqual(["1", "2", "1"]);
+    // With no event ID there is nothing to resume from.
+    await expect(c.callTool("plain", {})).rejects.toThrow("the server closed the response without an answer");
+    expect(gets.length).toBe(3);
+    // The call's own timeout ends the wait.
+    answer = "result";
+    await expect(c.callTool("slow", {}, undefined, 200)).rejects.toThrow("timed out");
+    await Bun.sleep(1200);
+    expect(gets.length).toBe(3);
+    expect(c.inflight).toBe(0);
+  } finally {
+    c.close();
+    s.stop(true);
+  }
+}, 15_000);

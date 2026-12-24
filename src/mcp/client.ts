@@ -709,8 +709,8 @@ export class McpClient {
     return h;
   }
 
-  // POST one message; responses (JSON or an SSE stream) are dispatched.
-  private async post(msg: any, signal?: AbortSignal, authorize?: () => string | undefined): Promise<void> {
+  // POST one message; responses (JSON or an SSE stream) are dispatched. `st`: what the response's stream said, for a resume.
+  private async post(msg: any, signal?: AbortSignal, authorize?: () => string | undefined, st: SseState = { messages: 0 }): Promise<void> {
     const t = this.t as Extract<Transport, { kind: "http" }>;
     const headers = await this.headers(msg.method, msg.params);
     const deny = authorize?.();
@@ -767,12 +767,12 @@ export class McpClient {
     // The older transport answers on its stream: what an accepted POST says in
     // its body ("Accepted", an empty object) is no message.
     if (t.sse) return void res.body?.cancel().catch(() => {});
-    if (ctype.includes("text/event-stream")) return this.readSse(res, undefined, msg.id);
+    if (ctype.includes("text/event-stream")) return this.readSse(res, st, msg.id);
     const text = await textWithin(res, LINE_MAX, "the server's answer");
     if (text.trim()) this.dispatch(JSON.parse(text), msg.id);
   }
 
-  private async readSse(res: Response, st?: SseState, origin?: number | string) {
+  private async readSse(res: Response, st: SseState, origin?: number | string) {
     const dec = new TextDecoder();
     let rest = ""; // the line being read
     let data: string[] = [];
@@ -783,7 +783,7 @@ export class McpClient {
       if (!data.length) return;
       let msg: unknown;
       try { msg = JSON.parse(data.join("\n")); } catch { return; } finally { data = []; held = 0; }
-      if (st) st.messages++;
+      st.messages++;
       try { this.dispatch(msg, origin); } catch {} // as before: a message that cannot be handled does not end the stream
     };
     for await (const chunk of chunks(res.body!)) {
@@ -797,12 +797,12 @@ export class McpClient {
         else if (line.startsWith("data:")) {
           data.push(value(line, "data"));
           held += line.length;
-        } else if (st && line.startsWith("id:")) st.id = value(line, "id");
-        else if (st && line.startsWith("retry:") && /^\d+$/.test(value(line, "retry"))) st.retry = Number(value(line, "retry"));
+        } else if (line.startsWith("id:")) st.id = value(line, "id");
+        else if (line.startsWith("retry:") && /^\d+$/.test(value(line, "retry"))) st.retry = Number(value(line, "retry"));
       }
       // One event is held to a bound: an answer to what a stdio server's line may hold, the standalone stream to less.
-      const max = st ? STREAM_EVENT_MAX : LINE_MAX;
-      if (held + rest.length > max) throw new TooLarge(st ? "an event of the server" : "the server's answer", max);
+      const max = origin === undefined ? STREAM_EVENT_MAX : LINE_MAX;
+      if (held + rest.length > max) throw new TooLarge(origin === undefined ? "an event of the server" : "the server's answer", max);
     }
     event();
   }
@@ -830,38 +830,43 @@ export class McpClient {
     // (The older transport's own event stream carries what the server sends: there is no second one to open.)
     if (this.t.kind !== "http" || this.t.sse || this.era !== "legacy" || this.closed || this.stream) return;
     if (!c.tools?.listChanged && !c.prompts?.listChanged && !c.resources?.listChanged && !c.resources?.subscribe && !c.logging) return;
-    const url = this.t.url;
-    const ac = (this.stream = new AbortController());
-    const st: SseState = { messages: 0 };
-    void (async () => {
-      let failed = 0, quiet = 0, overrun = false;
-      while (!ac.signal.aborted) {
-        const before = st.messages;
-        try {
-          const h = await this.headers("", {});
-          delete h["content-type"];
-          delete h["mcp-method"];
-          h.accept = "text/event-stream";
-          if (st.id !== undefined) h["last-event-id"] = st.id;
-          // Bun ends a response that stays silent for five minutes; this one is silent by nature.
-          // (A redirect is not followed: it reads as no stream here, like any other answer below 500.)
-          const res = await fetch(url, { method: "GET", headers: h, signal: ac.signal, timeout: false, ...DIRECT } as RequestInit);
-          const stream = res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream");
-          if (!stream) {
-            void res.body?.cancel().catch(() => {});
-            if (res.status < 500) return;
-            throw new Error(`HTTP ${res.status}`);
-          }
-          failed = 0;
-          await this.readSse(res, st).catch((e) => { overrun = e instanceof TooLarge; }); // a cut stream is an ended one
-        } catch {
-          if (++failed > 2) return;
+    void this.follow({ messages: 0 }, (this.stream = new AbortController()).signal);
+  }
+
+  // Reads a stream by GET, again and again as above, until `signal` ends it or the server offers no more.
+  // `origin`: a request whose own response stream ended before its answer (2025-11-25 transports, Resumability and
+  // Redelivery: the server may close it once it gave an event ID, and the client comes back for the rest). It starts
+  // with the wait, and an event past the bound is thrown: it was the answer.
+  private async follow(st: SseState, signal: AbortSignal, origin?: number | string): Promise<void> {
+    const url = (this.t as Extract<Transport, { kind: "http" }>).url;
+    let failed = 0, quiet = 0;
+    for (let first = origin === undefined; ; first = false) {
+      if (!first) await pause(Math.max(st.retry ?? 0, Math.min(30_000, 1000 * 1.5 ** Math.max(0, quiet - 1))), signal);
+      if (signal.aborted) return;
+      const before = st.messages;
+      try {
+        const h = await this.headers("", {});
+        delete h["content-type"];
+        delete h["mcp-method"];
+        h.accept = "text/event-stream";
+        if (st.id) h["last-event-id"] = st.id;
+        // Bun ends a response that stays silent for five minutes; this one is silent by nature.
+        // (A redirect is not followed: it reads as no stream here, like any other answer below 500.)
+        const res = await fetch(url, { method: "GET", headers: h, signal, timeout: false, ...DIRECT } as RequestInit);
+        const stream = res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream");
+        if (!stream) {
+          void res.body?.cancel().catch(() => {});
+          if (res.status < 500) return;
+          throw new Error(`HTTP ${res.status}`);
         }
-        if (ac.signal.aborted || overrun) return;
-        quiet = st.messages > before ? 0 : quiet + 1;
-        await pause(Math.max(st.retry ?? 0, Math.min(30_000, 1000 * 1.5 ** Math.max(0, quiet - 1))), ac.signal);
+        failed = 0;
+        await this.readSse(res, st, origin).catch((e) => { if (e instanceof TooLarge) throw e; }); // a cut stream is an ended one
+      } catch (e) {
+        if (e instanceof TooLarge) { if (origin === undefined) return; throw e; }
+        if (++failed > 2) return;
       }
-    })();
+      quiet = st.messages > before ? 0 : quiet + 1;
+    }
   }
 
   // ---- requests ----
@@ -948,11 +953,16 @@ export class McpClient {
       // Over the older transport the POST is only accepted; the answer comes on the event stream.
       else if (this.t.sse) this.post(msg, ac.signal, opt.authorize).catch((e) => { if (this.pending.has(id)) fail(e); });
       else {
-        this.post(msg, ac.signal, opt.authorize).then(
-          // A stream that ended without our answer loses the request.
-          () => { if (this.pending.has(id)) fail(new Error(`${method}: the server closed the response without an answer`)); },
-          (e) => { if (this.pending.has(id)) fail(e); },
-        );
+        const st: SseState = { messages: 0 };
+        this.post(msg, ac.signal, opt.authorize, st)
+          // A legacy server's stream that ended, or was cut, after an event ID is taken up again from there.
+          .catch((e) => { if (!st.id || e instanceof TooLarge) throw e; })
+          .then(() => { if (st.id && this.era === "legacy" && !opt.modern && this.pending.has(id)) return this.follow(st, ac.signal, id); })
+          // One that ended without our answer loses the request.
+          .then(
+            () => { if (this.pending.has(id)) fail(new Error(`${method}: the server closed the response without an answer`)); },
+            (e) => { if (this.pending.has(id)) fail(e); },
+          );
       }
     });
   }
