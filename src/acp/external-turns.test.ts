@@ -32,12 +32,12 @@ process.stdin.on("end", () => process.exit(0));
 const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
-function world(o: { wait?: number; costs?: number[] } = {}) {
+function world(o: { wait?: number; costs?: number[]; code?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "keel-acp-turns-"));
   dirs.push(dir);
   const ws = join(dir, "ws"), log = join(dir, "log"), file = join(dir, "agent.cjs");
   mkdirSync(ws);
-  writeFileSync(file, AGENT);
+  writeFileSync(file, o.code ?? AGENT);
   const store = new Store(join(dir, "state"));
   const s = store.createSession({ model: "acp:a", workspace: ws, title: "T" });
   const agent = { id: "a", name: "A", source: "custom", run: { command: process.execPath, args: [file, log, String(o.wait ?? 0), ...(o.costs ?? []).map(String)] } };
@@ -53,7 +53,7 @@ function world(o: { wait?: number; costs?: number[] } = {}) {
   };
   const asked = (method: string) => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []).filter((l) => l.endsWith(` ${method}`)).map((l) => l.split(" ")[0]!);
   const prompts = (): string[][] => readFileSync(`${log}.prompts`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  return { make, prompts, turn, asked, perm, confined, agent };
+  return { store, s, make, prompts, turn, asked, perm, confined, agent };
 }
 
 test("an agent started under another sandbox or network than the session has now is started again, in its conversation", async () => {
@@ -118,4 +118,42 @@ test("words a restart cut before the agent was sent them go with the turn after 
   await w.turn(again, "two");
   expect(w.prompts()).toEqual([["one", "the daemon restarted"], ["two"]]);
   again.dispose();
+});
+
+// An agent whose prompt does what `body` says (`up` sends an update, `ask` a request, `end` answers the prompt).
+const scripted = (body: string, version = 1) => `
+const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+const up = (update) => out({ method: "session/update", params: { sessionId: "one", update } });
+const say = (text) => up({ sessionUpdate: "agent_message_chunk", messageId: "m", content: { type: "text", text } });
+let answered;
+const ask = (method, params) => new Promise((r) => { answered = r; out({ id: 900, method, params: { sessionId: "one", ...params } }); });
+const call = { toolCallId: "t1", title: "ls", kind: "execute", rawInput: { command: "ls" } };
+let buf = "";
+process.stdin.on("data", (d) => {
+  buf += d;
+  for (let i; (i = buf.indexOf("\\n")) >= 0; ) {
+    const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
+    const end = (r) => out({ id: m.id, ...r });
+    if (m.id === 900) answered(m.result);
+    else if (m.method === "initialize") end({ result: { protocolVersion: ${version}, agentCapabilities: {}, capabilities: {} } });
+    else if (m.method === "session/prompt") (async () => { ${body} })();
+    else if (m.id !== undefined) end({ result: m.method === "session/new" ? { sessionId: "one" } : {} });
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+const blocks = (w: ReturnType<typeof world>) => w.store.events(w.s.id).filter((e) => e.kind === "assistant").flatMap((e) => e.data.blocks as any[]);
+const results = (w: ReturnType<typeof world>) => w.store.events(w.s.id).filter((e) => e.kind === "tool_result").flatMap((e) => e.data.results as any[]);
+
+test("a call the agent asks permission for before it announces it is stored once", async () => {
+  const w = world({ code: scripted(`
+    await ask("session/request_permission", { toolCall: call, options: [{ optionId: "yes", kind: "allow_once" }] });
+    up({ sessionUpdate: "tool_call", ...call, status: "pending" });
+    up({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
+    end({ result: { stopReason: "end_turn" } });`) });
+  const r = w.make();
+  await w.turn(r, "go");
+  expect(blocks(w).filter((b) => b.type === "tool_use").map((b) => b.id)).toEqual(["t1"]);
+  expect(results(w)).toMatchObject([{ tool_use_id: "t1" }]);
+  r.dispose();
 });

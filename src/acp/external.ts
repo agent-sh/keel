@@ -761,7 +761,8 @@ export class AcpRunner {
         const tc = { ...u };
         t.calls.set(tc.toolCallId, tc);
         // A call announced before its input (some agents send it in the next update) is stored once it says what it does.
-        if (described(tc)) this.flush(t, [tc]);
+        // (One the agent asked permission for before it announced it is stored already.)
+        if (!t.stored.has(tc.toolCallId) && described(tc)) this.flush(t, [tc]);
         t.io.status({ kind: "tool", since: Date.now(), names: [asToolUse(tc).name] });
         if (tc.status === "completed" || tc.status === "failed") this.finish(t, tc);
         break;
