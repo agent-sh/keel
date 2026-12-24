@@ -326,6 +326,23 @@ test("the goal's session archived or deleted stops its checks, and starts no ver
   } } finally { alertHook.raise = raise; }
 });
 
+test("a pause taken back at once runs the checks again: what it stopped is no result", async () => {
+  const g = repo({ "unit.sh": "exec sleep 60\n" });
+  await judged(g.s);
+  await until(() => copies().some((n) => n.endsWith(".tool")));
+  const first = copies();
+  await goals.patch(g.s.id, { status: "paused" });
+  await goals.patch(g.s.id, { status: "pursuing" });
+  await until(() => copies().some((n) => n.endsWith(".tool") && !first.includes(n)));
+  expect(kids(g.s.id)).toEqual([]);
+  await g.row("pass");
+  await goals.patch(g.s.id, { status: "paused" });
+  await goals.patch(g.s.id, { status: "pursuing" });
+  await verifier(g.s.id);
+  expect(kids(g.s.id)).toHaveLength(1);
+  expect(goals.get(g.s.id)!.verify_checks!.checks).toEqual([expect.objectContaining({ result: "pass", by: "the worker" })]);
+});
+
 test("a restart while the checks run gives the goal one verifier, with what ran before from the ledger", async () => {
   const g = repo({ "unit.sh": "exit 0\n", "slow.sh": "[ -e go ] || exec sleep 60\n" }, { unit: { run: "sh unit.sh" }, slow: { run: "sh slow.sh" } });
   await judged(g.s);

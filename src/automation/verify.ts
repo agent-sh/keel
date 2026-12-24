@@ -207,9 +207,13 @@ export async function verify(sessionId: string, g: Checked, judged: string, watc
   const { info } = await providers.resolve(model);
   if (!watch.still()) return gone;
   const started = g.verify_started_ms ?? Date.now();
-  const stop = new AbortController();
-  proving.set(sessionId, stop);
-  const checks = await proofs(s, g.started_ms, started, started + WAIT_MS * PROOF_SHARE, stop.signal).finally(() => { if (proving.get(sessionId) === stop) proving.delete(sessionId); });
+  let checks: Proofs | undefined;
+  // Stopped by a pause the owner took back at once, they are asked again: what a stopped run left is no result.
+  for (let stop: AbortController | undefined; !stop || (stop.signal.aborted && watch.still());) {
+    const mine = stop = new AbortController();
+    proving.set(sessionId, mine);
+    checks = await proofs(s, g.started_ms, started, started + WAIT_MS * PROOF_SHARE, mine.signal).finally(() => { if (proving.get(sessionId) === mine) proving.delete(sessionId); });
+  }
   // A daemon on its way down starts no verifier: the next start does, or this one when its stop is called off.
   while (engine.isDraining?.()) await Bun.sleep(500);
   if (!watch.still()) return gone;
