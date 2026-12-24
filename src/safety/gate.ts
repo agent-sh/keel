@@ -1552,10 +1552,10 @@ export class Gate {
   // A read of where credentials are kept that is about to run (the owner allowed it, or Full auto runs it): the
   // values the files hold go to the secrets vault first, so what the read returns, stored or spilled, carries their
   // placeholders and reaches no model. Each file is read once here, at most a MiB of it, and a store's folder to a
-  // few levels and a few hundred files.
+  // few levels and a few hundred files. An edit of such a file too: what it answers is about the file.
   private async credentialValuesOf(session: Session, cls: CallClass): Promise<void> {
     let paths: string[] = [];
-    if (cls.kind === "read") paths = (cls.paths ?? []).map((p) => this.credentialOf(p)?.path).filter((p): p is string => !!p);
+    if (cls.kind === "read" || cls.kind === "edit") paths = (cls.paths ?? []).map((p) => this.credentialOf(p)?.path).filter((p): p is string => !!p);
     else if (cls.kind === "shell" && cls.interpreter === undefined) {
       const parts = splitCommand(cls.command);
       // (The folders it searches are looked through off the loop, as for the decision: the look is kept, so this is a stat of each.)
@@ -1713,7 +1713,7 @@ export class Gate {
     }
     const r = await this.check(session, call);
     if (!("cls" in r)) return r;
-    if (!session.machine && (r.cls.kind === "read" || r.cls.kind === "shell")) await this.credentialValuesOf(session, r.cls);
+    if (!session.machine && (r.cls.kind === "read" || r.cls.kind === "shell" || r.cls.kind === "edit")) await this.credentialValuesOf(session, r.cls);
     // An agent in a worktree Keel made: every git its command starts carries the hook that keeps the branches the
     // worktree shares where they are (ref-guard.ts).
     if (r.cls.kind === "shell" && session.parent_id && !session.machine) {
@@ -1754,8 +1754,9 @@ export class Gate {
       ctx = { ...ctx, judged: looks.map((l) => l.path), looked: Object.fromEntries(looks.map((l) => [l.path, l.id])), ...(links.length ? { links: Object.fromEntries(links.map((l) => [l.path, l.links!])) } : {}) };
       noteJudged(session.id, r.cls.kind === "read" ? "read" : "write", looks);
     }
-    // A reading tool's search of a folder leaves out what holds credentials, by the same list the gate reads (files.ts).
-    if (!session.machine && r.cls.kind === "read") ctx = { ...ctx, credential: (p: string) => this.credentialOf(p) };
+    // A reading tool's search of a folder leaves out what holds credentials, by the same list the gate reads, and an
+    // edit of such a file shows none of its text (files.ts).
+    if (!session.machine && (r.cls.kind === "read" || r.cls.kind === "edit")) ctx = { ...ctx, credential: (p: string) => this.credentialOf(p) };
     if (!r.authorization) return ctx ? { ctx } : undefined;
     const auth = r.authorization;
     const wrap = ctx?.wrapSpawn ?? call.ctx.wrapSpawn;

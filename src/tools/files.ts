@@ -610,6 +610,9 @@ export async function guardOverwrite(p: string, ctx: ToolContext): Promise<strin
   const seen = ctx.seen.get(p);
   if (seen === undefined) {
     ctx.seen.set(p, m);
+    const why = `${p} exists and ${reading ? "you have only a compiled reading of it, not its text" : "was not read in this session"}.`;
+    const next = "To replace it whole, send the same Write again now. To keep what it holds, Read it first, or use Edit to change part of it.";
+    if (secretFile(ctx, p)) return `${why} ${UNSHOWN} ${next}`;
     let head = "";
     const h = await hold(p, ctx, "read");
     if ("refused" in h) return h.refused;
@@ -618,7 +621,7 @@ export async function guardOverwrite(p: string, ctx: ToolContext): Promise<strin
       const fh = await open(h.io, "r");
       try { const buf = Buffer.alloc(8192); const { bytesRead } = await fh.read(buf, 0, buf.length, 0); head = buf.subarray(0, bytesRead).toString("utf8").slice(0, 2000); } finally { await fh.close(); }
     } catch {} finally { h.close(); }
-    return `${p} exists and ${reading ? "you have only a compiled reading of it, not its text" : "was not read in this session"}. Its start is below. To replace it whole, send the same Write again now. To keep what it holds, Read it first, or use Edit to change part of it.\n\n${head}`;
+    return `${why} Its start is below. ${next}\n\n${head}`;
   }
   if (seen !== m) return `${p} changed on disk since it was read. Read it again before replacing it, or use Edit to change part of it.`;
   return null;
@@ -692,8 +695,8 @@ export type EditResult = { text: string; count: number; note?: string } | { erro
 
 // Replace old with new in text. The exact text wins; then the same text
 // with CRLF line ends; then a match that differs only in curly quotes, whose
-// new text takes the file's quote style.
-export function applyEdit(text: string, oldS: string, newS: string, all = false): EditResult {
+// new text takes the file's quote style. `secret`: the file holds credentials, and a miss shows none of it.
+export function applyEdit(text: string, oldS: string, newS: string, all = false, secret = false): EditResult {
   if (oldS === newS) return { error: "old_string and new_string are the same; nothing to change." };
   if (oldS === "") return { error: "old_string is empty. To create or replace a whole file use the write tool." };
   const crlf = text.includes("\r\n") && !oldS.includes("\r\n");
@@ -716,7 +719,7 @@ export function applyEdit(text: string, oldS: string, newS: string, all = false)
     // single such match is safe to take.
     const loose = looseMatch(text, o);
     if (loose) return splice(text, [loose.at], loose.len, () => n, "matched ignoring trailing whitespace");
-    return { error: `old_string was not found in the file.${nearMiss(text, o)}` };
+    return { error: `old_string was not found in the file.${secret ? ` ${UNSHOWN} Read it first and copy the text exactly.` : nearMiss(text, o)}` };
   }
   if (hits.length > 1 && !all) {
     const lines = hits.slice(0, 5).map((at) => text.slice(0, at).split("\n").length);
@@ -811,7 +814,7 @@ async function editAlone(p: string, oldS: string, newS: string, all: boolean, ct
   // A UTF-8 byte-order mark stays (the decoder drops it from the text).
   const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
   const before = new TextDecoder().decode(bytes);
-  const r = applyEdit(before, oldS, newS, all);
+  const r = applyEdit(before, oldS, newS, all, secretFile(ctx, p));
   if ("error" in r) return r;
   // A file read through a reader: only the lines the reading showed as they are, or read since, are changed (refused, and applied when this same edit is sent again).
   { const no = editGuard(ctx, p, m, before, r.text, `${all ? 1 : 0}\0${oldS}\0${newS}`, form); if (no) return { error: no }; }
@@ -882,11 +885,16 @@ export type RgOpts = {
   fixed?: boolean; noIgnore?: boolean; perFile?: number; headLimit?: number; offset?: number;
 };
 
-// The credential a path found inside a searched folder is or is in: the gate's (with Keel's own folders), else the
-// home's stores and the names alone. What is inside a credential the call names by itself is not one here: the
+// The credential a path is or is in: the gate's answer (with Keel's own folders), else the home's stores and the names alone.
+const credentialOf = (ctx: Pick<ToolContext, "credential">) => ctx.credential ?? ((p: string) => credentialAt(p, placesOf(homeOf())) ?? credentialAt(realOf(p), placesOf(realOf(homeOf()))));
+// Whether a file an edit names holds credentials. An edit is not judged as a read, so nothing it answers shows the
+// file's text: that is asked for by a Read, which the gate refuses to an agent and asks the owner about.
+export const secretFile = (ctx: Pick<ToolContext, "credential">, p: string): boolean => !!credentialOf(ctx)(p);
+export const UNSHOWN = "It holds credentials, so none of its text is shown here.";
+// The credential a path found inside a searched folder is or is in. What is inside a credential the call names by itself is not one here: the
 // gate asked the owner for that path, and the vault was given its values.
 export function credentialFor(ctx: Pick<ToolContext, "credential" | "judged">): (path: string) => { what: string } | null {
-  const of = ctx.credential ?? ((p: string) => credentialAt(p, placesOf(homeOf())) ?? credentialAt(realOf(p), placesOf(realOf(homeOf()))));
+  const of = credentialOf(ctx);
   const asked = (ctx.judged ?? []).filter((j) => of(j));
   return (p) => (asked.some((j) => contains(j, p)) ? null : of(p));
 }

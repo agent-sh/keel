@@ -19,7 +19,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { buildDiff } from "./diff.ts";
 import { atCwd, contains, realOf } from "../core/paths.ts";
 import { heldWrite } from "../core/store-files.ts";
-import { changing, hold, noteSwap, type HoldContext } from "./files.ts";
+import { changing, hold, noteSwap, secretFile, UNSHOWN, type HoldContext } from "./files.ts";
+import type { ToolContext } from "./types.ts";
 
 export * from "./v4a-parse.ts";
 import { parsePatch, patchTargetPaths, type Chunk, type PatchFile, type PatchResult } from "./v4a-parse.ts";
@@ -117,9 +118,11 @@ function contextMiss(lines: string[], wanted: string[], head: string, cursor: nu
   return new Error(`${head}\nRead the file again and send the patch again.`);
 }
 
-function applyChunks(original: string, chunks: Chunk[], path: string): string {
+function applyChunks(original: string, chunks: Chunk[], path: string, secret: boolean): string {
   const src = parseSource(original);
   const lines = src.lines.map((l) => l.text);
+  // (A file that holds credentials: a miss shows none of it.)
+  const miss = (wanted: string[], head: string, what: string) => secret ? new Error(`${head}\n${UNSHOWN}`) : contextMiss(lines, wanted, head, cursor, what);
   const reps: [number, number, string[]][] = [];
   let cursor = 0;
 
@@ -128,7 +131,7 @@ function applyChunks(original: string, chunks: Chunk[], path: string): string {
     if (chunk.anchor !== null) {
       const at = seekSequence(lines, [chunk.anchor], cursor, false);
       if (at === null) {
-        throw contextMiss(lines, [chunk.anchor], `Failed to find context '${short(chunk.anchor)}' in ${path}: the \`@@\` line of hunk ${i + 1} of ${chunks.length}.`, cursor, "the `@@` line");
+        throw miss([chunk.anchor], `Failed to find context '${short(chunk.anchor)}' in ${path}: the \`@@\` line of hunk ${i + 1} of ${chunks.length}.`, "the `@@` line");
       }
       cursor = at + 1;
     }
@@ -146,7 +149,7 @@ function applyChunks(original: string, chunks: Chunk[], path: string): string {
       if (fresh[fresh.length - 1] === "") fresh = fresh.slice(0, -1);
       found = seekSequence(lines, pattern, cursor, chunk.is_end_of_file);
     }
-    if (found === null) throw contextMiss(lines, chunk.old_lines, `Failed to find expected lines in ${path}: ${name}.`, cursor, "the hunk");
+    if (found === null) throw miss(chunk.old_lines, `Failed to find expected lines in ${path}: ${name}.`, "the hunk");
     // Context lines stay exactly as they are in the file; only the spans
     // between them are replaced.
     let oldAt = 0, newAt = 0;
@@ -210,6 +213,7 @@ export type ApplyOptions = {
   looked?: Record<string, string | null>; // and the file each was at the gate's look (ToolContext.looked)
   sessionId?: string;        // the session the patch is applied for (what its gate cleared lately holds a call with no `judged`)
   instructionEdit?: (path: string) => ((before: string, after: string) => void) | undefined;
+  credential?: ToolContext["credential"]; // the credential a path is or is in, as the gate reads it
   signal?: AbortSignal;      // the call's stop: a patch still waiting for another change of its files is not applied
 };
 
@@ -279,7 +283,7 @@ async function applyHunks(cwd: string, hunks: ReturnType<typeof parsePatch>, opt
       const e = await entry(real);
       const before = e.current;
       if (before === null) throw new Error(`Failed to read file to update ${h.path}: it does not exist. Check the path, or use \`*** Add File: ${h.path}\` to create it.`);
-      const after = h.chunks.length ? applyChunks(before, h.chunks, h.path) : before;
+      const after = h.chunks.length ? applyChunks(before, h.chunks, h.path, secretFile(opts, real)) : before;
       if (h.move_to === null) { e.current = after; continue; }
       const destReal = await resolvePath(h.move_to);
       if (destReal === real) { e.current = after; continue; }

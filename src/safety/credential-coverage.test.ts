@@ -295,3 +295,31 @@ test("a link to a listed file in the session's folder is not the folder's own fi
   // (A link that lands in the hidden home reads nothing in the sandbox, named by its own name.)
   for (const c of ["cat plain.txt", "cat sym.txt", "cat .env"]) expect([c, await run(agent2, c)]).toEqual([c, "ran"]);
 });
+
+test("a refused edit of a file that holds credentials shows none of its text, whichever family's tool", async () => {
+  const env = join(ws, "db.env");
+  put(env, "DB_PASSWORD=correct-horse-battery\nDB_HOST=orchard-lane\nLAST=1\n");
+  const run = async (name: string, input: any) => {
+    const call = { id: `call-${name}`, tool: tool(name), input, ctx: { sessionId: agent.id, cwd: ws, seen: new Map(), signal: new AbortController().signal, spillDir: join(root, "spill") } } as any;
+    const judged = await gate.beforeTool(agent, call) as any;
+    expect(judged?.deny).toBeUndefined();
+    const r = await call.tool.run(input, { ...call.ctx, ...judged?.ctx });
+    expect([name, r.is_error]).toEqual([name, true]);
+    expect(String(r.content)).toContain("holds credentials");
+    expect(String(r.content)).not.toMatch(/correct-horse|orchard-lane/);
+  };
+  await run("Write", { file_path: env, content: "x\n" });
+  await run("write_file", { file_path: env, content: "x\n" });
+  await run("Edit", { file_path: env, old_string: "LAST=1\nDB_PASSWORD=x", new_string: "y" });
+  await run("Edit", { file_path: env, old_string: "DB_PASSWORD=x\nDB_HOST=x\nLAST=1", new_string: "y" });
+  await run("replace", { file_path: env, instruction: "i", old_string: "DB_PASSWORD=x\nDB_HOST=x\nLAST=1", new_string: "y" });
+  await run("apply_patch", { input: "*** Begin Patch\n*** Update File: db.env\n@@\n-DB_PASSWORD=x\n-DB_HOST=x\n-LAST=1\n+y\n*** End Patch" });
+});
+
+test("an edit of a file that holds credentials puts its values in the vault first", async () => {
+  const env = join(ws, "keys.env"), secret = "EDIT_TOKEN_" + "q7Rm2Xv9Lk";
+  put(env, `API_KEY=${secret}\n`);
+  const input = { file_path: env, old_string: "a", new_string: "b" };
+  await gate.beforeTool(agent, { id: "call-vault", tool: tool("Edit"), input, ctx: { sessionId: agent.id, cwd: ws, seen: new Map(), signal: new AbortController().signal, spillDir: join(root, "spill") } } as any);
+  expect(vault.redact(`the key is ${secret}`, agent.id, "output")).not.toContain(secret);
+});
