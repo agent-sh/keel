@@ -1150,6 +1150,59 @@ export function mobileApi(ctx: MobileCtx) {
     return sessionShown(sid);
   };
 
+  // A new session as POST /v1/chats asks for it. Kept under its `client_id` from the moment it is made.
+  const startChat = async (dev: Device, b: any, clientId: string): Promise<Response> => {
+    // Profiles are not a Keel notion; the one profile is "default". A
+    // remembered profile this daemon does not have is refused before a chat
+    // exists, so the app can show the choice it has.
+    if (b.profile !== undefined && b.profile !== null && b.profile !== "" && b.profile !== "default")
+      return json({ error: `this machine has no profile "${String(b.profile).slice(0, 80)}"; the profiles are: default`, profiles: ["default"] }, 409);
+    // The same id again: its session, and its message too where that was not stored then.
+    const fingerprint = sha256Hex(JSON.stringify(["start", b.title, b.text, b.model, b.workspace, b.machine]));
+    const prior = clientId ? mobile.sendOf(dev.id, clientId) : undefined;
+    if (prior && prior.fingerprint !== fingerprint) return err("this id was used for another start; send this one under a new id", 409);
+    const made = prior && chat(prior.session_id);
+    if (prior && !made) return err("the session this started is gone", 404);
+    const title = typeof b.title === "string" && b.title !== "New chat" ? b.title.slice(0, 200) : "";
+    const text = typeof b.text === "string" ? b.text.trim().slice(0, 100_000) : "";
+    let s: Session;
+    if (made) s = made;
+    else {
+      const model = (typeof b.model === "string" && b.model) || (await providers.defaultModel().catch(() => ""));
+      if (!model) return err("No model provider is set up.", 409);
+      try { await providers.resolve(model); } catch (e) { return err(`${(e as Error).message}: pick another model`, 409); }
+      const machine = typeof b.machine === "string" && b.machine && b.machine !== "local" ? b.machine : "";
+      if (machine) {
+        // Placed on a machine of the fleet: the page's own way, checks included.
+        const start = ctx.startFleetSession;
+        if (!start) return err("this daemon has no machines to start a session on", 409);
+        const r = await start({ machine, model, title, ...(typeof b.workspace === "string" && b.workspace ? { workspace: b.workspace } : {}) });
+        const out: any = await r.json();
+        if (!r.ok) return err(String(out.error ?? "the session was not started there"), r.status);
+        s = sessionShown(out.session.id)!;
+      } else {
+        const ws = typeof b.workspace === "string" && b.workspace ? b.workspace : ctx.workspace;
+        if (!isAbsolute(ws)) return err("give the folder as an absolute path on this machine", 400);
+        const folder = resolvePath(ws);
+        if (!existsSync(folder) || !statSync(folder).isDirectory()) return err(`not a folder on this machine: ${folder}`, 400);
+        s = store.createSession({ model, workspace: folder, title });
+        bus.emit({ t: "session", session: s });
+      }
+      if (clientId) mobile.recordSend(dev.id, clientId, { session_id: s.id, fingerprint, event_id: null, queue_id: null, receipt: "{}" });
+    }
+    if (text && !prior?.event_id && !prior?.queue_id) {
+      if (dev.nolock && UNASKED.has(ctx.gate()?.perm(s.id).mode ?? "ask"))
+        return json({ chat: chatFull(s), error: "This phone has no screen lock, so it can only prompt chats where every tool call asks" }, 403);
+      store.atomic(s.id, () => {
+        const r: any = engine.send(s.id, text, { mode: "send" });
+        if (clientId) mobile.startSent(dev.id, clientId, r.event?.id ?? null, r.queued?.id ?? null);
+      });
+    }
+    return json({ chat: chatFull(sessionShown(s.id)!) });
+  };
+  // The starts being made, by phone and id: the same one sent again waits for the first to end.
+  const starting = new Map<string, Promise<void>>();
+
   // The receipt of a prompt already stored, as it stands now: the committed
   // message, a queued prompt still waiting as it was first told, or the
   // message a queued prompt became (the same id). One the owner took off the
@@ -1334,41 +1387,17 @@ export function mobileApi(ctx: MobileCtx) {
       GET: signed(() => { const u = unread(); return json({ chats: sessionsShown().map((s) => chatFull(s, u)), working: working() }); }),
       // A new session: on the default model in the daemon's folder, or as the start sheet chose (`model`,
       // `workspace`, `machine`), and with its first message (`text`) when one is given.
+      // `client_id` names the start, as it names a send below: the same id again (the answer was lost)
+      // is the session already made, and its message is sent once. One without it is a new session.
       POST: signed(withBody(async (_r, dev, b) => {
-        // Profiles are not a Keel notion; the one profile is "default". A
-        // remembered profile this daemon does not have is refused before a chat
-        // exists, so the app can show the choice it has.
-        if (b.profile !== undefined && b.profile !== null && b.profile !== "" && b.profile !== "default")
-          return json({ error: `this machine has no profile "${String(b.profile).slice(0, 80)}"; the profiles are: default`, profiles: ["default"] }, 409);
-        const title = typeof b.title === "string" && b.title !== "New chat" ? b.title.slice(0, 200) : "";
-        const text = typeof b.text === "string" ? b.text.trim().slice(0, 100_000) : "";
-        const model = (typeof b.model === "string" && b.model) || (await providers.defaultModel().catch(() => ""));
-        if (!model) return err("No model provider is set up.", 409);
-        try { await providers.resolve(model); } catch (e) { return err(`${(e as Error).message}: pick another model`, 409); }
-        const machine = typeof b.machine === "string" && b.machine && b.machine !== "local" ? b.machine : "";
-        let s: Session;
-        if (machine) {
-          // Placed on a machine of the fleet: the page's own way, checks included.
-          const start = ctx.startFleetSession;
-          if (!start) return err("this daemon has no machines to start a session on", 409);
-          const r = await start({ machine, model, title, ...(typeof b.workspace === "string" && b.workspace ? { workspace: b.workspace } : {}) });
-          const out: any = await r.json();
-          if (!r.ok) return err(String(out.error ?? "the session was not started there"), r.status);
-          s = sessionShown(out.session.id)!;
-        } else {
-          const ws = typeof b.workspace === "string" && b.workspace ? b.workspace : ctx.workspace;
-          if (!isAbsolute(ws)) return err("give the folder as an absolute path on this machine", 400);
-          const folder = resolvePath(ws);
-          if (!existsSync(folder) || !statSync(folder).isDirectory()) return err(`not a folder on this machine: ${folder}`, 400);
-          s = store.createSession({ model, workspace: folder, title });
-          bus.emit({ t: "session", session: s });
-        }
-        if (text) {
-          if (dev.nolock && UNASKED.has(ctx.gate()?.perm(s.id).mode ?? "ask"))
-            return json({ chat: chatFull(s), error: "This phone has no screen lock, so it can only prompt chats where every tool call asks" }, 403);
-          engine.send(s.id, text, { mode: "send" });
-        }
-        return json({ chat: chatFull(sessionShown(s.id)!) });
+        const clientId = typeof b.client_id === "string" ? b.client_id.trim() : "";
+        if (!clientId) return startChat(dev, b, "");
+        if (clientId.length > CLIENT_ID_MAX) return err(`the start's id is longer than ${CLIENT_ID_MAX} characters`, 400);
+        const key = `${dev.id} ${clientId}`;
+        while (starting.has(key)) await starting.get(key);
+        const { promise, resolve } = Promise.withResolvers<void>();
+        starting.set(key, promise);
+        try { return await startChat(dev, b, clientId); } finally { starting.delete(key); resolve(); }
       })),
     },
     "/v1/chats/:cid": {

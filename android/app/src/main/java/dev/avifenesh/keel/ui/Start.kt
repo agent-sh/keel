@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import dev.avifenesh.keel.NewChat
 import dev.avifenesh.keel.Start
 import dev.avifenesh.keel.StartFolder
+import dev.avifenesh.keel.Wire
 import dev.avifenesh.keel.ago
 import dev.avifenesh.keel.modelName
 import kotlinx.coroutines.launch
@@ -50,6 +51,10 @@ fun StartHost() {
     var offer by remember { mutableStateOf<Start?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    // The start in hand: its id stays with what was asked for until the daemon answers, so starting
+    // again after a lost answer makes no second session.
+    var keptId by rememberSaveable { mutableStateOf("") }
+    var keptKey by rememberSaveable { mutableStateOf("") }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         runCatching { dev.avifenesh.keel.Hub.startOffer() }.onSuccess { offer = it }
             .onFailure { error = dev.avifenesh.keel.reach(it).let { w -> if (w == dev.avifenesh.keel.OUT_OF_REACH) "The computer is out of reach: a session starts when it is." else w } }
@@ -57,8 +62,10 @@ fun StartHost() {
     StartSheet(offer, busy, error, onStart = { n ->
         if (!busy) {
             busy = true; error = ""
+            val key = n.body().toString()
+            keptId = Wire.sendId(keptId, keptKey, key); keptKey = key
             scope.launch {
-                runCatching { dev.avifenesh.keel.Hub.newChat(n) }
+                runCatching { dev.avifenesh.keel.Hub.newChat(n.copy(clientId = keptId)) }
                     .onSuccess { dev.avifenesh.keel.Ui.starting.value = false; dev.avifenesh.keel.Ui.open(it) }
                     .onFailure { error = it.message ?: "The session did not start" }
                 busy = false

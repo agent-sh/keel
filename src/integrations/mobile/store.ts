@@ -224,6 +224,10 @@ export class MobileStore implements ReplayStore {
       .run(deviceId, clientId, r.session_id, r.fingerprint, r.event_id, r.queue_id, r.receipt, Date.now());
     this.db.query("DELETE FROM mobile_sends WHERE created_ms < ?").run(Date.now() - 30 * 86_400_000);
   }
+  // A start's first message was stored in the session made for it (the record of the start names neither until then).
+  startSent(deviceId: string, clientId: string, eventId: string | null, queueId: string | null) {
+    this.db.query("UPDATE mobile_sends SET event_id = ?, queue_id = ? WHERE device_id = ? AND client_id = ?").run(eventId, queueId, deviceId, clientId);
+  }
 
   // --- push ------------------------------------------------------------------
 

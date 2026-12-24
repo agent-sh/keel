@@ -755,6 +755,30 @@ describe("start", () => {
       expect((await call("POST", "/v1/chats", { machine: "m_9" })).body.error).toBe("no such machine");
     } finally { fleetStart = () => Response.json({ error: "no fleet in this test" }, { status: 409 }); }
   });
+
+  test("a start sent again under its id is the session already made, with its message sent once", async () => {
+    const before = sent.length, n = store.sessions().length;
+    const start = (b: any) => call("POST", "/v1/chats", { text: "Fix it", client_id: "start-1", ...b });
+    // Again after a lost answer, and again while the first is still being made.
+    const [a, b] = await Promise.all([start({}), start({})]);
+    const c = await start({});
+    expect([a.status, b.body.chat.id, c.body.chat.id]).toEqual([200, a.body.chat.id, a.body.chat.id]);
+    expect([store.sessions().length - n, sent.length - before]).toEqual([1, 1]);
+    expect(store.events(a.body.chat.id).filter((e) => e.kind === "user").length).toBe(1);
+    // The id names one start: another one under it is refused, as is one over the limit.
+    expect((await start({ text: "Something else" })).status).toBe(409);
+    expect((await start({ client_id: "x".repeat(201) })).status).toBe(400);
+    expect(store.sessions().length - n).toBe(1);
+    // A session made whose message was not stored: the message goes into that session.
+    sendBreaks = true;
+    await expect(start({ client_id: "start-2" })).rejects.toThrow("the daemon stopped here");
+    sendBreaks = false;
+    const again = (await start({ client_id: "start-2" })).body.chat;
+    expect([store.sessions().length - n, store.events(again.id).filter((e) => e.kind === "user").length]).toEqual([2, 1]);
+    // Without an id each is a start of its own.
+    await start({ client_id: undefined }); await start({ client_id: undefined });
+    expect(store.sessions().length - n).toBe(4);
+  });
 });
 
 describe("changes", () => {

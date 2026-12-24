@@ -130,7 +130,8 @@ The plus on the session list opens the start sheet: what the session should
 do, where (the folders this machine's sessions worked in, newest first, or
 another machine of the fleet, in the folder granted there), and on which
 model. Each starts on what the daemon would pick by itself, so a task can be
-typed and started at once. The first message is sent with it.
+typed and started at once. The first message is sent with it. Start tapped again
+after a lost answer opens the session already made.
 
 ## Agents
 

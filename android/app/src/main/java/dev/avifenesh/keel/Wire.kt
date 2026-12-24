@@ -750,13 +750,14 @@ data class Start(val model: String, val models: List<StartModel>, val folders: L
     }
 }
 
-/** A new session as the start sheet chose it (POST /v1/chats): what is left blank is the daemon's default. */
-data class NewChat(val model: String = "", val workspace: String = "", val machine: String = "", val text: String = "") {
+/** A new session as the start sheet chose it (POST /v1/chats): what is left blank is the daemon's default. clientId names the start: a retry under it makes no second session. */
+data class NewChat(val model: String = "", val workspace: String = "", val machine: String = "", val text: String = "", val clientId: String = "") {
     fun body(): JSONObject = JSONObject().apply {
         if (model.isNotBlank()) put("model", model)
         if (workspace.isNotBlank()) put("workspace", workspace)
         if (machine.isNotBlank() && machine != "local") put("machine", machine)
         if (text.isNotBlank()) put("text", text.trim())
+        if (clientId.isNotBlank()) put("client_id", clientId)
     }
 }
 

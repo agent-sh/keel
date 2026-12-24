@@ -15,7 +15,7 @@
   "A plan the model presents in plan mode is a card of kind `plan`: `command` is its title, `text` the whole plan, `hold` [\"plan\"] (approved only once all of it was on the screen, with `seen: \"whole\"` and the approval key). Its actions: `session` approves it with the work going on in auto edits, `once` in ask (each change asks; what a phone with no screen lock may start), `deny` sends it back to planning, with `feedback` in the answer when the owner wrote what to change. `fresh` says the plan may go on in a fresh session instead (the owner's own plan, not an agent's or another harness's): the answer then carries `fresh: true` and its approval signs the word `fresh` as its answer. A plan approved so names the new session as `fresh_chat`. A closed plan card says `approved` with the choice it was approved with, or `denied`, or `expired` when the turn ended under it.",
   "changes (GET /v1/chats/:id/changes) is what a session changed in its folder, read-only: `turns` newest first, each with its files (file_change: git's status letter, lines added and removed, `outside` for a write made outside the session's turns), and `session`, the files changed since its first turn. `n` is the turn's place among the session's turns, as the page numbers it; `turn` is what /changes/diff takes. file_diff (GET /v1/chats/:id/changes/diff?path=<path>[&turn=<turn>]) is one file's unified diff, of one turn or since the first; `truncated` says it was cut where the page cuts a diff. `unavailable` says why there is nothing to show (the session's files are on another machine, no checkpoints are kept).",
   "A session an agent works in has its starter's id in `parent_id`; an agent's agents have that agent's session there, so the rows make the tree. `agents` counts the agents at work below a session, at any depth; `state_word` is the state in the workbench's own words; `dot` is the state the row's dot draws (need, work, wait, fail, declined, resume, stop, done, idle: declined is a failure the model gave nothing for, wait is a session that nothing runs in and something will wake), `dot_ring` is `agents` or `command` when the session only waits on what it left going (the dot sits in a ring), and `dot_word` is the dot's word for a reader; `created` orders an agent among its siblings. A live agent's row says what it is doing now, as its line on the workbench does (src/automation/now.ts): `now` is the newest sentence of its thinking or the call it runs, `now_steps` its model steps, `now_since` when its task began (seconds), `now_usd` what it spent, `now_need` 1 when it waits on the owner. The daemon sends a row again with a new line at most every 15 s an agent.",
-  "start (GET /v1/start) is what a new session can start with: the default `model` and the `models` to pick from, the `folders` this machine's sessions worked in (newest first, the daemon's own folder marked `home`), and the `machines` of the fleet that take a session (`ready` while it answers; `root`, the folder granted there). new_chat is the body of POST /v1/chats: each field may be left out (the default model, the daemon's folder, this machine); `workspace` is an absolute folder here, or one inside `root` on another machine; `text` is the first message, sent at once.",
+  "start (GET /v1/start) is what a new session can start with: the default `model` and the `models` to pick from, the `folders` this machine's sessions worked in (newest first, the daemon's own folder marked `home`), and the `machines` of the fleet that take a session (`ready` while it answers; `root`, the folder granted there). new_chat is the body of POST /v1/chats: each field may be left out (the default model, the daemon's folder, this machine); `workspace` is an absolute folder here, or one inside `root` on another machine; `text` is the first message, sent at once; `client_id` names the start, so the same one sent again after a lost answer is the session already made.",
   "away (GET /v1/away) is the digest of the owner's last absence, the page's own, in words: `span` (when), `brief` (one line), `totals`, what the daemon went through (`daemon`), and the sessions in which something happened, the one that failed first, each with its facts and the part that went wrong (`bad`). Null when the owner was not away or nothing happened. DELETE /v1/away says it was seen: it is shown no more, here or on the page. POST /v1/presence with `idle_ms` says the owner touched the app that long ago: the phone in use ends an absence, as a page in use does.",
   "A push of kind `withdraw` takes notifications down. With `aid`, the one request's: it was answered elsewhere while its session still has something unread, and `c` is empty, so an app from before takes nothing down for it. Without `aid`, everything shown for the session `c`: nothing in it is unread any more.",
   "A push of kind `live` is the lasting notification's news: `w` sessions working, `q` cards waiting on the owner, `title` and `body` to show as they are, `since` (epoch milliseconds) when the longest turn started. The push service keeps only the newest (one collapse key). `w` and `q` of 0 take the notification down. The background check reads the same status from `live` in GET /v1/pulse, with the same fields.",
@@ -463,7 +463,8 @@
    "model": "string?",
    "workspace": "string?",
    "machine": "string?",
-   "text": "string?"
+   "text": "string?",
+   "client_id": "string?"
   },
   "away": {
    "away": "object|null",
@@ -2942,7 +2943,8 @@
    {
     "model": "fx:other",
     "workspace": "/home/me/projects/app",
-    "text": "Find why the build fails on main"
+    "text": "Find why the build fails on main",
+    "client_id": "7b1d4c0e-93a5-4f6b-8c57-2d9e60a1f3b8"
    },
    {
     "machine": "m_7",

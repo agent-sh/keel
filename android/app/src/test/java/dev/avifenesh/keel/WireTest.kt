@@ -116,6 +116,15 @@ class WireTest {
         assertEquals(listOf("ship it", "steer", "id-1"), listOf(body.getString("text"), body.getString("mode"), body.getString("client_id")))
     }
 
+    @Test fun aStartKeepsItsIdForTheSameChoices() {
+        val fix = NewChat(model = "fx:fast", text = "Fix it")
+        val id = Wire.sendId("", "", fix.body().toString()) { "id-1" }
+        assertEquals("id-1", fix.copy(clientId = id).body().getString("client_id"))
+        // The answer was lost: the same start goes under the same id. Another folder is another start.
+        assertEquals("id-1", Wire.sendId(id, fix.body().toString(), fix.copy().body().toString()) { "id-2" })
+        assertEquals("id-2", Wire.sendId(id, fix.body().toString(), fix.copy(workspace = "/w").body().toString()) { "id-2" })
+    }
+
     @Test fun wordsTypedWhileASendGoesStayInTheBox() {
         assertEquals("", Wire.leftOf("ship it\n", "ship it"))
         assertEquals("and the docs", Wire.leftOf(" ship it and the docs", "ship it"))
