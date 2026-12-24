@@ -210,7 +210,12 @@ export class Storage {
     // its share of that folder's checkpoints (an estimate: they share objects).
     const perShadow = new Map<string, number>();
     for (const c of cps) perShadow.set(c.shadow, (perShadow.get(c.shadow) ?? 0) + c.n);
-    const cpOf = new Map(cps.map((c) => [c.session_id, { count: c.n, bytes: Math.round(((sizes.get(c.shadow) ?? 0) * c.n) / (perShadow.get(c.shadow) || 1)) }]));
+    const shareOf = (c: (typeof cps)[number]) => Math.round(((sizes.get(c.shadow) ?? 0) * c.n) / (perShadow.get(c.shadow) || 1));
+    const cpOf = new Map<string, { count: number; bytes: number }>();
+    for (const c of cps) {
+      const had = cpOf.get(c.session_id);
+      cpOf.set(c.session_id, { count: (had?.count ?? 0) + c.n, bytes: (had?.bytes ?? 0) + shareOf(c) });
+    }
     // Every session with checkpoints is listed under its folder, so any of them
     // can be dropped, not only the largest sessions.
     const byId = new Map(rows.map((r) => [r.id, r]));
@@ -221,7 +226,7 @@ export class Storage {
       f.checkpoints += c.n;
       f.sessions++;
       const r = byId.get(c.session_id);
-      f.list.push({ id: c.session_id, title: r?.title ?? "", archived: !!r?.archived, subagent: !!r?.parent_id, checkpoints: c.n, checkpoint_bytes: cpOf.get(c.session_id)?.bytes ?? 0, updated_ms: r?.updated ?? 0 });
+      f.list.push({ id: c.session_id, title: r?.title ?? "", archived: !!r?.archived, subagent: !!r?.parent_id, checkpoints: c.n, checkpoint_bytes: shareOf(c), updated_ms: r?.updated ?? 0 });
       folders.set(c.shadow, f);
     }
     for (const f of folders.values()) f.list.sort((a, b) => b.updated_ms - a.updated_ms);
@@ -266,17 +271,18 @@ export class Storage {
     };
   }
 
-  // Checkpoint rows per session with the shadow repository they live in
+  // Checkpoints per session and folder they were taken of (a session that moved has some in
+  // each), with the shadow repository they live in
   // (src/safety/shadow.ts: <state>/checkpoints/<sha256(folder)[:16]>.git).
   private checkpointRows() {
     const db = this.store.db;
     if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'checkpoints'").get()) return [];
     return db
-      .query<{ session_id: string; workspace: string | null; n: number }, []>(
-        "SELECT c.session_id, s.workspace, COUNT(*) AS n FROM checkpoints c LEFT JOIN sessions s ON s.id = c.session_id GROUP BY c.session_id",
+      .query<{ session_id: string; workspace: string | null; gone: number; n: number }, []>(
+        "SELECT c.session_id, COALESCE(c.workspace, s.workspace) AS workspace, s.id IS NULL AS gone, COUNT(*) AS n FROM checkpoints c LEFT JOIN sessions s ON s.id = c.session_id WHERE c.tree != '' GROUP BY 1, 2",
       )
       .all()
-      .map((r) => ({ ...r, gone: r.workspace === null, workspace: r.workspace ?? "", shadow: r.workspace === null ? "" : shadowDir(this.dir, r.workspace) }))
+      .map((r) => ({ ...r, workspace: r.workspace ?? "", shadow: r.gone ? "" : shadowDir(this.dir, r.workspace ?? "") }))
       .filter((r) => r.gone || existsSync(r.shadow));
   }
 

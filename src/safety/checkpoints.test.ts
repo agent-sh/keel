@@ -651,3 +651,17 @@ test("the daemon's loop turns while dropped checkpoints are freed", async () => 
   expect(Date.now() - began).toBeGreaterThan(1400);
   expect(gap).toBeLessThan(1000);
 });
+
+test("the storage report lists a session's checkpoints under the folder they were taken of, and not those let go", async () => {
+  const t = await two();
+  const away = join(t.ws, "..", "away");
+  mkdirSync(away);
+  t.store.updateSession(t.other.id, { workspace: away });
+  t.store.db.query("UPDATE checkpoints SET tree = '' WHERE session_id = ? AND at = 'start'").run(t.s.id);
+  const left = t.c.list(t.s.id).filter((c) => c.tree).length, others = t.c.list(t.other.id).length;
+  t.store.migrate("ALTER TABLE sessions ADD COLUMN parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE");
+  const r = await t.storage.report();
+  expect(r.checkpoint_folders.map((f) => [f.workspace, f.checkpoints, f.session_list.map((x) => [x.id, x.checkpoints]).sort()]))
+    .toEqual([[t.ws, left + others, [[t.s.id, left], [t.other.id, others]].sort()]]);
+  expect(r.by_session.find((x) => x.id === t.other.id)!.checkpoint_bytes).toBeGreaterThan(0);
+});
