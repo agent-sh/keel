@@ -3,10 +3,9 @@ import { during, duringSync } from "../admin/activity.ts";
 import { outward } from "../safety/egress.ts";
 import { timed } from "../admin/stall.ts";
 import { pace, yieldLoop } from "./pace.ts";
-import { heldFile } from "../core/store-files.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { rootOf } from "../safety/trust.ts";
+import { rootOf, unloadable } from "../safety/trust.ts";
 import { crossing, crossingIn, routeOf, RouteRefused, sayCrossing } from "../safety/content-routes.ts";
 import { allowedOnly, type RoutePurpose } from "../safety/route-rule.ts";
 import { DeltaJoin } from "./deltas.ts";
@@ -380,7 +379,7 @@ export function expandMapped(text: string, from: string, depth = 0, seen = new S
     const m = /^@(\S+)[ \t]*$/.exec(cr ? line.slice(0, -1) : line);
     const ref = m?.[1];
     const p = ref ? (ref.startsWith("~/") ? join(homeDir(), ref.slice(2)) : resolve(dirname(from), ref)) : "";
-    if (ref && !seen.has(real(p)) && !rootOf(dirname(p)) && !heldFile(p)) {
+    if (ref && !seen.has(real(p)) && !rootOf(dirname(p)) && !unloadable(p)) {
       noteMark(marks, p);
       let t: string | undefined;
       try { t = readFileSync(p, "utf8"); } catch {}
@@ -526,8 +525,8 @@ function madeChain(cwd: string, window: number | undefined, marks: Marks | undef
     }
     let read: string;
     try {
-      const held = heldFile(p);
-      if (held) throw new Error(held);
+      const no = unloadable(p, scope === "owner");
+      if (no) throw new Error(no);
       read = readFileSync(p, "utf8");
       if (p === own) read = withoutPorted(read, ported);
     } catch (e) {

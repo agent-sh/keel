@@ -44,6 +44,8 @@ const stores: Set<string> = (g.__keelStores ??= new Set());
 export function holdStore(stateDir: string) {
   stores.add(resolve(stateDir));
 }
+// The state folders this process has a store open in.
+export const openStores = (): string[] => [...stores];
 
 // A read-only descriptor of one of the store's files, opened once and kept
 // for the life of the process: never close it. Throws when the file is not

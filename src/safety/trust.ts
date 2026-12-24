@@ -15,6 +15,9 @@ import { instructionNames } from "./instruction-files.ts";
 import { codexConfig, nativeRoots } from "../engine/native-memory.ts";
 import { headHold } from "./head-trust.ts";
 import { locate } from "../core/git.ts";
+import { heldFile, openStores } from "../core/store-files.ts";
+import { configDir } from "../providers/config.ts";
+import { credentialAt, homeOf, linkedCredential, realPlaces } from "./credentials.ts";
 
 export type TrustKind = "instructions" | "skill";
 export type ProjectFile = {
@@ -28,7 +31,7 @@ export type ProjectFile = {
   auto?: boolean;         // pinned on first sight, not by the owner
   landing?: string;       // the commit of the landing queue's landing the pin moved with (landed-trust.ts), not a press
   outside?: string[];     // a skill's links that land outside it: it does not load
-  refused?: string;       // why a skill cannot be pinned (more than the scan reads): it does not load, and is not trusted
+  refused?: string;       // why it cannot be pinned (a skill of more than the scan reads, an instruction file that is unloadable): it does not load, and is not trusted
 };
 
 const SCHEMA = `
@@ -55,6 +58,21 @@ export function rootOf(dir: string): string | null {
     if (d !== home && existsSync(join(d, ".git"))) return d;
     if (dirname(d) === d) return null;
   }
+}
+
+// Why an instruction file, or a file one imports, is not loaded, judged by where its path lands; undefined: it
+// may be. A repository's file is the repository's: a link out of it is not followed (as for a skill), so what a
+// clone holds never names a file of this machine for the prompt. No file that holds the owner's credentials, and
+// nothing the kernel makes up (/proc, /dev), is loaded from anywhere. `own`: a file of the owner's own config
+// folders, which he may link to where he keeps it (a repository of dotfiles).
+export function unloadable(path: string, own = false): string | undefined {
+  const landed = realOf(path);
+  const root = own ? null : rootOf(dirname(path));
+  if (root && !contains(realOf(root), landed)) return "it is a link to a file outside its repository";
+  if (/^\/(?:proc|dev|sys)\//.test(landed)) return "it is not a file on a disk";
+  const places = (openStores().length ? openStores() : [undefined]).map((state) => realPlaces(homeOf(), { state, config: configDir() }));
+  if (places.some((at) => credentialAt(path, at) ?? credentialAt(landed, at) ?? linkedCredential(landed, at))) return "it is a file that holds credentials, or a link to one";
+  return heldFile(path);
 }
 
 // The common Git directory identifies a repository across its worktrees.
@@ -229,6 +247,8 @@ export class Trust {
         const p = join(d, n);
         try {
           if (!statSync(p).isFile()) continue;
+          const no = unloadable(p);
+          if (no) { found.push({ path: p, kind: "instructions", digest: null, refused: `This file is not loaded and cannot be trusted: ${no}.` }); continue; }
           const text = readFileSync(p, "utf8");
           if (!text.trim()) continue;
           found.push({ path: p, kind: "instructions", digest: sha(text), content: text });
@@ -256,7 +276,7 @@ export class Trust {
     const auto = this.newFiles() === "auto" && !headHold.of?.(root);
     for (const f of found) {
       const p = this.pin(f.path);
-      // (A skill past what the scan reads is never trusted: not on first sight, not by its old pin.)
+      // (A skill past what the scan reads, or an instruction file that is not loaded, is never trusted: not on first sight, not by its old pin.)
       if (f.refused) { out.push({ path: f.path, kind: f.kind, root, sha256: f.digest, state: p ? "changed" : "new", pinned_sha256: p?.sha, trusted_ms: p?.trusted, auto: p ? !!p.auto : undefined, refused: f.refused }); continue; }
       if (!p && auto) {
         this.setPin({ path: f.path, kind: f.kind, root }, f.digest!, f.kind === "instructions" ? f.content! : null, true);
