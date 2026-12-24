@@ -187,11 +187,12 @@ export class Installer {
   }
 
   // `input`: a folder, a git URL or owner/repo. `entry`: the plugin to take from a marketplace.
+  // `from`: where an installed plugin came from, read again there whatever folder the update is asked in.
   // `signal`: the request's; when it goes away, a clone under way is ended.
-  prepare(o: { input: string; entry?: string; cwd: string; update?: string; offeredBy?: string; signal?: AbortSignal }): Promise<Plan | Market> {
+  prepare(o: { input: string; entry?: string; cwd: string; update?: string; from?: UnitSource; offeredBy?: string; signal?: AbortSignal }): Promise<Plan | Market> {
     return (async () => {
       this.sweep();
-      const src = parseSource(o.input, o.cwd);
+      const src: ReturnType<typeof parseSource> = o.from?.git ? { git: o.from.git, ...(o.from.ref ? { ref: o.from.ref } : {}) } : parseSource(o.from?.path ?? o.input, o.cwd);
       if ("error" in src) throw fail(400, src.error);
       const token = randomUUID();
       const dir = join(pluginsHome(), ".staging", token);
@@ -252,7 +253,7 @@ export class Installer {
         const version = plugin.version ?? (commit ? commit.slice(0, 12) : digest);
         const source: UnitSource = { input: o.input, ...("path" in src ? { path: src.path } : { git: src.git, ...(src.ref ? { ref: src.ref } : {}) }), ...(entry ? { entry: entry.name } : {}), ...(sub ? { sub } : {}) };
         // The same plugin from the same place is an update of the one installed.
-        const same = installedUnits().find((u) => u.id === o.update || (!o.update && u.name === plugin.name && u.source.input === o.input && u.source.entry === source.entry));
+        const same = installedUnits().find((u) => u.id === o.update || (!o.update && u.name === plugin.name && (["path", "git", "ref", "entry"] as const).every((k) => u.source[k] === source[k])));
         const others = new Set([...installedUnits().filter((u) => u !== same).map((u) => u.id), ...carriedPlugins().map((p) => p.name)]);
         const id = same?.id ?? chooseId(plugin.name, others);
         // (A record from before the digest was kept: the installed copy itself is read.)
@@ -468,7 +469,7 @@ export class Installer {
   update(id: string, cwd: string, signal?: AbortSignal): Promise<Plan | Market> {
     const u = unitOf(id);
     if (!u) return Promise.reject(fail(404, `no plugin ${id} is installed`));
-    return this.prepare({ input: u.source.input, entry: u.source.entry, cwd, update: id, signal });
+    return this.prepare({ input: u.source.input, entry: u.source.entry, cwd, update: id, from: u.source, signal });
   }
 
   remove(id: string): Promise<Unit> {

@@ -139,3 +139,27 @@ test("an update sees files that changed under the same version, and its server s
   writeRegistry({ plugins: [{ ...next, digest: undefined }] });
   expect((await w.prepare("kit")).update?.same).toBe(true);
 });
+
+test("an update reads the place a plugin was installed from, whatever folder it is asked in", async () => {
+  const w = world({});
+  const other = join(w.dir, "other");
+  mkdirSync(join(other, "kit", ".claude-plugin"), { recursive: true });
+  writeFileSync(join(other, "kit", ".claude-plugin", "plugin.json"), '{ "name": "kit", "version": "9.0.0" }');
+  const at = async (input: string, cwd: string) => (await w.inst.prepare({ input, cwd })) as Plan;
+  await w.inst.install((await at("./kit", w.dir)).token, null);
+  w.write(".claude-plugin/plugin.json", '{ "name": "kit", "version": "1.1.0" }');
+  for (const cwd of [other, join(w.dir, "config")]) {
+    expect((await w.inst.update("kit", cwd)) as Plan).toMatchObject({ version: "1.1.0", fetched: [`copied from the folder ${join(w.dir, "kit")}`] });
+  }
+  // The same words in another folder name another plugin; the same folder in other words is the same one.
+  expect((await at("./kit", other)).update).toBeUndefined();
+  expect((await at(join(w.dir, "kit"), other)).update?.id).toBe("kit");
+  // A repository named by a relative path is found again too.
+  const work = join(w.dir, "work");
+  mkdirSync(join(work, ".claude-plugin"), { recursive: true });
+  writeFileSync(join(work, ".claude-plugin", "plugin.json"), '{ "name": "repo", "version": "1.0.0" }');
+  git(work, "init", "-q"); git(work, "add", "-A"); git(work, "commit", "-qm", "one");
+  git(w.dir, "clone", "-q", "--bare", "work", "bare");
+  await w.inst.install((await at("./bare", w.dir)).token, null);
+  expect(((await w.inst.update("repo", other)) as Plan).update?.same).toBe(true);
+});
