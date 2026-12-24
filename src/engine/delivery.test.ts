@@ -816,6 +816,29 @@ test("another session's message waits in the queue while a hook holds it, and go
   expect(requests.at(-1)!.filter((t) => t.startsWith("peer"))).toEqual(["peer 1", "peer 2"]);
 });
 
+// Taking a steer releases the queue's hold, so a Stop during the wait for the owner's typing takes none.
+test("a Stop while the step waits for the owner's typing keeps the queue held", async () => {
+  let waiting!: () => void;
+  const typed = new Promise<void>((r) => (waiting = r));
+  const { store, engine, requests, session } = rig(scratch("stop-typing"), {
+    request: async () => {
+      if (requests.length !== 1) return;
+      engine.send(s.id, "a steer", { mode: "steer" });
+      engine.send(s.id, "queued", { mode: "queue" });
+    },
+  });
+  const s = session();
+  registerHooks({ ownerTyping: (x) => { if (x.id !== s.id) return undefined; waiting(); return { typed: Date.now(), emptied: 0 }; } });
+  engine.send(s.id, "start");
+  await typed;
+  await engine.interrupt(s.id, "owner");
+  await Bun.sleep(20);
+  expect(engine.isHeld(s.id)).toBe(true);
+  expect(store.queue(s.id).map((q) => q.text)).toEqual(["a steer", "queued"]);
+  expect(store.events(s.id).filter((e) => e.kind === "turn_start")).toHaveLength(1);
+  expect(requests).toHaveLength(1);
+});
+
 // The turn a restart cut and the turn that continues it are one turn, and so is whose it was.
 test("a continued turn counts as the owner's when the owner started the cut one", () => {
   const { store, engine, session } = rig(scratch("by-owner"));

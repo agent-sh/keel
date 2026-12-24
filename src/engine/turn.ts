@@ -3589,6 +3589,8 @@ export class Engine {
         // or a loop started in a session the owner had stopped.
         // While the owner types the next steer in this session's box, the step that would take his steer waits for it.
         await this.gatherSteers(id, st, signal);
+        // (Stopped meanwhile: the steers stay queued behind the Stop's hold, which taking one would release.)
+        if (signal.aborted) throw abortError();
         this.takeSteers(id);
         // Tool, approval and provider waits can outlive the bodies. Read
         // them again once any owner steer has joined this step.
