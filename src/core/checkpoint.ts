@@ -626,6 +626,8 @@ export class Checkpointer {
     this.failures++;
     this.off = true;
     this.stop();
+    // (It has said its failure or is gone: a lock it held is given up, so a store that was locked is not left without checkpoints.)
+    this.own(false);
     this.onError(e);
     // (A sync or a copy that found the disk full: the thread is started again when there is room.)
     if (noRoom(e)) { this.fullEnded = true; this.fullNow(); }

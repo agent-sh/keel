@@ -573,6 +573,41 @@ test("a turn that asks first holds its write off the loop while the thread holds
   } finally { r.end(); }
 }, 60_000);
 
+// The thread that held the lock too long then fails, and says so before the lock is looked at again.
+test("a thread that fails after its lock stopped the writes gives the checkpoints back to the daemon's connection", async () => {
+  const program = URL.createObjectURL(new Blob([`
+    import { Database } from "bun:sqlite";
+    self.onmessage = (ev) => {
+      const m = ev.data;
+      if (!m.open) return;
+      const cells = new Int32Array(m.cells);
+      const stamp = () => (Date.now() % 0x7fffffff) + 1;
+      const W = new Database(m.open);
+      Atomics.store(cells, 13, stamp());
+      Atomics.store(cells, 1, 1);
+      postMessage({ armed: true });
+      setTimeout(() => {
+        W.exec("BEGIN IMMEDIATE");
+        Atomics.store(cells, 14, stamp());
+        Bun.sleepSync(1_500);
+        W.exec("ROLLBACK");
+        W.close();
+        postMessage({ error: "disk I/O error" });
+      }, 20);
+    };`], { type: "application/javascript" }));
+  const r = rig({ deadlineMs: 60_000, goneMs: 100, lockedMs: 500 }, program);
+  try {
+    const id = r.store.createSession({ model: "p:m", workspace: "/" }).id;
+    r.c.start();
+    expect(await until(() => r.c.armed)).toBe(true);
+    await Bun.sleep(200);
+    expect(() => r.store.append(id, "note", { text: "waited" })).toThrow(/readonly/);
+    expect(await until(() => r.failures.some((e) => /disk I\/O error/.test(String((e as Error).message))))).toBe(true);
+    expect([r.c.armed, r.c.refusing, r.store.refusing, pragma(r.store, "wal_autocheckpoint")]).toEqual([false, false, false, NEAR]);
+    r.store.append(id, "note", { text: "taken again" });
+  } finally { r.end(); }
+}, 60_000);
+
 // A disk with no room: a write of the loop fails for it, or the thread's sync does. The store then takes
 // no writes, as with a disk that does not answer, and says so in its own words; with room again it
 // takes them, makes what it owed, and the thread that ended for it runs again.
