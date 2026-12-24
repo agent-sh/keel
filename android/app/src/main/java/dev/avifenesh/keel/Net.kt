@@ -52,6 +52,8 @@ object Prefs {
     var notified: String? get() = g("notified"); set(v) = s("notified", v)
     var theme: Int get() = sp.getInt("theme", 0); set(v) { sp.edit().putInt("theme", v).apply() }
     var noLock: Boolean get() = sp.getBoolean("nolock", false); set(v) { sp.edit().putBoolean("nolock", v).apply() }
+    /** Which approval key the pairing uses (Keys.APR, or Keys.APR_LOCKED once the phone got a screen lock). */
+    var aprKey: String get() = g("apr") ?: Keys.APR; set(v) = s("apr", v)
     /** The owner swiped the lasting notification away; cleared when the work it told of is over. */
     var liveSwiped: Boolean get() = sp.getBoolean("liveswiped", false); set(v) { sp.edit().putBoolean("liveswiped", v).apply() }
     val paired: Boolean get() = token != null && base != null
@@ -100,17 +102,30 @@ object Prefs {
 object Keys {
     const val REQ = "keel_req"
     const val APR = "keel_apr"
+    /** The approval key of a phone that got a screen lock after it had paired without one: a key cannot gain a lock. */
+    const val APR_LOCKED = "keel_apr_locked"
     private fun ks(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    fun reset() { val k = ks(); listOf(REQ, APR).forEach { if (k.containsAlias(it)) k.deleteEntry(it) } }
+    fun reset() { val k = ks(); listOf(REQ, APR, APR_LOCKED).forEach { if (k.containsAlias(it)) k.deleteEntry(it) } }
 
-    fun ensure() {
+    /** Makes what is missing, and says which approval key a pairing made now registers: the one in use, unless that one was made with no screen lock and the phone has one now. */
+    fun ensure(): String {
         val k = ks()
         if (!k.containsAlias(REQ)) gen(REQ, false)
-        if (!k.containsAlias(APR)) {
+        val apr = Prefs.aprKey
+        if (!k.containsAlias(apr)) {
             // No screen lock: the key cannot require one, and the daemon allows approving once only.
-            try { gen(APR, true); Prefs.noLock = false } catch (e: Exception) { gen(APR, false); Prefs.noLock = true }
+            try { gen(apr, true); Prefs.noLock = false } catch (e: Exception) { gen(apr, false); Prefs.noLock = true }
         }
+        return if (Prefs.noLock && runCatching { gen(APR_LOCKED, true) }.isSuccess) APR_LOCKED else apr
+    }
+
+    /** The daemon took a pairing with this approval key: the one it replaces goes. */
+    fun use(apr: String) {
+        val old = Prefs.aprKey
+        if (apr == old) return
+        Prefs.aprKey = apr; Prefs.noLock = false
+        ks().deleteEntry(old)
     }
 
     private fun gen(alias: String, auth: Boolean) {
@@ -138,7 +153,7 @@ object Keys {
         initSign(ks().getKey(REQ, null) as PrivateKey); update(data); Base64.encodeToString(sign(), Base64.NO_WRAP)
     }
 
-    fun approvalSignature(): Signature = Signature.getInstance("SHA256withECDSA").apply { initSign(ks().getKey(APR, null) as PrivateKey) }
+    fun approvalSignature(): Signature = Signature.getInstance("SHA256withECDSA").apply { initSign(ks().getKey(Prefs.aprKey, null) as PrivateKey) }
 }
 
 /** `body`: what the daemon answered, for a refusal that carries more than its words (a landing card as it is now). */
@@ -232,14 +247,15 @@ object Api {
 
     /** Pairs with a link's one-time code. Failure leaves the current pairing as it was. */
     suspend fun pair(link: Wire.PairLink): Unit = withContext(Dispatchers.IO) {
-        Keys.ensure()
+        val apr = Keys.ensure()
         val body = JSONObject().put("code", link.code).put("device_name", "${Build.MANUFACTURER} ${Build.MODEL}")
-            .put("pub", Keys.pub(Keys.REQ)).put("apub", Keys.pub(Keys.APR)).put("lock", !Prefs.noLock)
+            .put("pub", Keys.pub(Keys.REQ)).put("apub", Keys.pub(apr)).put("lock", !Prefs.noLock || apr != Prefs.aprKey)
         val req = Request.Builder().url(link.base + "/v1/pair").post(body.toString().toRequestBody(JSON)).build()
         val p = Paired.of(exec(req, plain))
         if (p.token.isBlank()) throw ApiError(0, "The daemon sent no token")
         if (p.deviceId.isBlank()) throw ApiError(0, "The daemon sent no device id")
         generation++
+        Keys.use(apr)
         Prefs.base = link.base
         Prefs.deviceId = p.deviceId
         Prefs.server = p.server.ifBlank { link.name }
