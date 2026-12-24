@@ -28,7 +28,7 @@ Health says so. To let it read them, start it with a `HOME` of its own, or set
 
 | In the backup | What it is |
 | --- | --- |
-| `keel.db` | Sessions, events, queues, telemetry and errors: a consistent copy made while the daemon runs. |
+| `keel.db.zst` or `keel.db.delta.zst` | The database: sessions, events, queues, telemetry and errors, as one consistent moment taken while the daemon runs. Whole, or as the pages that changed since a full backup, which it is read over. |
 | `*.json` of the state folder | Daemon settings and the saved listings, as they were (`settings.json`, `model-listings.json` and the like). |
 | `attachments/` | Files uploaded with prompts, stored by the hash of their content. |
 | `config/` | The files of the daemon's config folder: endpoints, MCP servers, hooks, skills, plugins, agents, instructions. Each at its own mode, in folders only the owner can open. |
@@ -82,7 +82,10 @@ keel backups --url http://127.0.0.1:47960
 ```
 
 The daemon keeps running. To keep a copy elsewhere, copy the whole
-`keel-<time>` folder; `manifest.json` lets the restore check it.
+`keel-<time>` folder; `manifest.json` lets the restore check it. When
+`keel backups` says a backup is "the changes since" another, copy that other
+folder too, and keep the two side by side under their own names: a restore
+of the one alone is refused, since most of the database is in the other.
 
 ## Restore
 

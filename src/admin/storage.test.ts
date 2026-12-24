@@ -5,7 +5,7 @@ import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, mock, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
@@ -191,6 +191,14 @@ test("a delta without its full backup is refused, and the next backup is whole a
     expect(deltas.map((d) => [d.kind, d.base])).toEqual(deltas.map(() => ["delta", full.name]));
     // Five are kept, and the full backup they are read over with them.
     expect(storage.backups().map((b) => b.reason)).toEqual(["delta 5", "delta 4", "delta 3", "delta 2", "delta 1", "full"]);
+
+    // A copy kept elsewhere (docs/backup-and-restore.md): the delta with its full backup beside it restores, alone it does not.
+    const away = join(root, "away"), kept = deltas.at(-1)!;
+    cpSync(kept.path, join(away, kept.name), { recursive: true });
+    expect((await restoredBy(join(away, kept.name), join(root, "from-away"))).said).toContain(`the pages that changed since the backup ${full.name}, and that one is gone`);
+    cpSync(full.path, join(away, full.name), { recursive: true });
+    expect(await restoredBy(join(away, kept.name), join(root, "from-away"))).toMatchObject({ code: 0 });
+    expect(textsOf(join(root, "from-away")).at(-1)).toBe("more 5".padEnd(12));
 
     const dst = join(root, "dst");
     const live = new Store(dst);
