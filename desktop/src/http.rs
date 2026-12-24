@@ -165,21 +165,23 @@ pub fn events(r: impl BufRead, mut on: impl FnMut(&str, &str) -> bool) -> io::Re
 }
 
 /// The daemon's event stream until it ends. `quiet` is how long it may say
-/// nothing (the daemon pings well inside it) before the stream counts as dead.
-pub fn stream(base: &str, path: &str, token: Option<&str>, quiet: Duration, on: impl FnMut(&str, &str) -> bool) -> io::Result<()> {
+/// nothing (the daemon pings well inside it) before the stream counts as dead. The status it
+/// was answered with: any but 200 is an answer and no stream.
+pub fn stream(base: &str, path: &str, token: Option<&str>, quiet: Duration, on: impl FnMut(&str, &str) -> bool) -> io::Result<u16> {
     let mut s = connect(base, Duration::from_secs(3))?;
     s.set_read_timeout(Some(quiet))?;
     s.write_all(head("GET", base, path, token, "Accept: text/event-stream\r\nCache-Control: no-store\r\n", None)?.as_bytes())?;
     let mut r = BufReader::new(s);
     let (status, headers) = read_head(&mut r)?;
     if status != 200 {
-        return Err(io::Error::new(io::ErrorKind::Other, format!("the daemon answered {status} to the shell's stream")));
+        return Ok(status);
     }
     if header(&headers, "transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
-        events(BufReader::new(Chunked::new(r)), on)
+        events(BufReader::new(Chunked::new(r)), on)?;
     } else {
-        events(r, on)
+        events(r, on)?;
     }
+    Ok(status)
 }
 
 #[cfg(test)]

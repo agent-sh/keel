@@ -366,7 +366,7 @@ pub fn watch(w: Where, engine: &'static str, tell: impl Fn(Event) + Send + 'stat
                 let path = format!("/api/shell/events?engine={engine}&version={}&acks=1", env!("CARGO_PKG_VERSION"));
                 // What this stream's hello gave it: an alert of this stream is acknowledged with it.
                 let mut stream = String::new();
-                let hello = http::stream(&found.url, &path, token.as_deref(), Duration::from_secs(20), |event, data| {
+                let answered = http::stream(&found.url, &path, token.as_deref(), Duration::from_secs(20), |event, data| {
                     if event == "hello" {
                         let v = serde_json::from_str::<Value>(data).unwrap_or_default();
                         stream = v.get("stream").and_then(Value::as_str).unwrap_or("").to_string();
@@ -381,7 +381,8 @@ pub fn watch(w: Where, engine: &'static str, tell: impl Fn(Event) + Send + 'stat
                     }
                     true
                 });
-                if hello.is_err() {
+                // (A stream that broke, or was silent too long, is none of this: it is attached again below.)
+                if answered.is_ok_and(|status| status != 200) {
                     // A daemon without the app's stream (an older build): it is followed by its
                     // health alone, and it goes on showing its notifications itself.
                     while healthy(&found.url) {
@@ -389,7 +390,7 @@ pub fn watch(w: Where, engine: &'static str, tell: impl Fn(Event) + Send + 'stat
                     }
                 }
                 last_up = Some(Instant::now());
-                // The daemon closed the stream but answers (it detached an app that said nothing in time): attach again, say nothing.
+                // The stream ended but the daemon answers (it detached an app that said nothing in time, or the connection broke): attach again, say nothing.
                 if healthy(&found.url) {
                     thread::sleep(Duration::from_millis(400));
                     continue;
@@ -633,6 +634,38 @@ mod tests {
         assert_eq!(start_plan(&Where { url: Some("http://10.0.0.9:44825".into()), ..Default::default() }, None, false, true, true), Plan::Refused);
         // A state folder from the environment is the daemon's to read; it still keeps the service out of it.
         assert_eq!(start_plan(&bare, None, true, true, false), Plan::Serve { args: vec!["serve".into()], scope: false });
+    }
+
+    // The review's case: one stream that broke left the app detached from a healthy daemon for good.
+    #[test]
+    fn a_stream_that_breaks_is_attached_again_and_a_daemon_without_one_is_not_asked_over_and_over() {
+        use std::io::{Read, Write};
+        // How often the stream is asked for within `secs`, by its answer the nth time.
+        let asked = |answer: fn(usize) -> &'static str, most: usize, secs: u64| {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let w = Where { url: Some(format!("http://{}", server.local_addr().unwrap())), ..Default::default() };
+            let (tx, rx) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let mut n = 0;
+                for c in server.incoming().flatten() {
+                    let (mut c, mut buf) = (c, [0u8; 4096]);
+                    let got = c.read(&mut buf).unwrap_or(0);
+                    let stream = buf[..got].starts_with(b"GET /api/shell/events");
+                    n += usize::from(stream);
+                    let _ = c.write_all(if stream { answer(n) } else { "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{\"pid\":1}" }.as_bytes());
+                    if stream && tx.send(()).is_err() {
+                        return;
+                    }
+                }
+            });
+            watch(w, "test", |_| {});
+            let until = Instant::now() + Duration::from_secs(secs);
+            (0..most).take_while(|_| rx.recv_timeout(until.saturating_duration_since(Instant::now())).is_ok()).count()
+        };
+        // Closed with no answer, then cut off in the middle after its hello.
+        let breaks = |n| if n == 1 { "" } else { "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1a\r\nevent: hello\ndata: {\"n\":1}\n\r\nbroken\r\n" };
+        assert_eq!(asked(breaks, 3, 10), 3);
+        assert_eq!(asked(|_| "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", 2, 2), 1);
     }
 
     #[test]
