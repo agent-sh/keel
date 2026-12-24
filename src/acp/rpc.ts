@@ -63,7 +63,7 @@ export class AcpConnection {
     this.proc = Bun.spawn(argv, { cwd: opts.cwd, env: opts.pass ? scrubbedEnv(process.env, opts.pass, opts.env) : { ...process.env, ...opts.env }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     const end = begin("acp_agents");
     void this.proc.exited.then(end, end);
-    void pumpLines(this.proc.stdout as ReadableStream<Uint8Array>, (l) => this.line(l), "acp agent stdout", {
+    const read = pumpLines(this.proc.stdout as ReadableStream<Uint8Array>, (l) => this.line(l), "acp agent stdout", {
       max: LINE_MAX,
       head: HEAD_CHARS,
       over: (n, head) => {
@@ -77,10 +77,14 @@ export class AcpConnection {
         }
         this.onOversize(n);
       },
-    });
+    }).catch((e: Error) => this.log(`the agent's output could not be read: ${e.message}`));
     // The tail of what the agent wrote to stderr: said when it ends early.
     void pumpText(this.proc.stderr as ReadableStream<Uint8Array>, (t) => { this.stderr = (this.stderr + t).slice(-4000); }, "acp agent stderr");
-    this.exited = this.proc.exited.then((code) => {
+    // (What it wrote last is taken before it counts as ended. A process it left may hold its output open: not waited for long.)
+    this.exited = this.proc.exited.then(async (code) => {
+      let t: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([read, new Promise<void>((r) => { t = setTimeout(r, 500); })]);
+      clearTimeout(t);
       const why = this.stderr.trim().split("\n").slice(-3).join(" ").slice(0, 400);
       for (const p of this.pending.values()) p.reject(Object.assign(new Error(`the agent exited (code ${code})${why ? `: ${why}` : ""}`), { code: -32603 }));
       this.pending.clear();

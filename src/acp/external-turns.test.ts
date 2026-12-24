@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { patchSettings } from "../admin/settings.ts";
 import { Store } from "../core/store.ts";
 import { AcpRunner } from "./external.ts";
 
@@ -30,7 +31,7 @@ process.stdin.on("data", async (d) => {
 process.stdin.on("end", () => process.exit(0));
 `;
 const dirs: string[] = [];
-afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+afterAll(() => { patchSettings({ acp: null }); for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
 function world(o: { wait?: number; costs?: number[]; code?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "keel-acp-turns-"));
@@ -122,7 +123,7 @@ test("words a restart cut before the agent was sent them go with the turn after 
 
 // An agent whose prompt does what `body` says (`up` sends an update, `ask` a request, `end` answers the prompt).
 const scripted = (body: string, version = 1) => `
-const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+const out = (m) => require("node:fs").writeSync(1, JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n"); // (all of it is out before an exit)
 const up = (update) => out({ method: "session/update", params: { sessionId: "one", update } });
 const say = (text) => up({ sessionUpdate: "agent_message_chunk", messageId: "m", content: { type: "text", text } });
 let answered;
@@ -155,5 +156,29 @@ test("a call the agent asks permission for before it announces it is stored once
   await w.turn(r, "go");
   expect(blocks(w).filter((b) => b.type === "tool_use").map((b) => b.id)).toEqual(["t1"]);
   expect(results(w)).toMatchObject([{ tool_use_id: "t1" }]);
+  r.dispose();
+});
+
+for (const [version, how, body] of [
+  [1, "ends its process", `process.exit(1);`],
+  [1, "fails the prompt", `end({ error: { code: -32603, message: "no more" } });`],
+  [2, "ends its process", `process.exit(1);`],
+  [2, "fails the prompt", `end({ error: { code: -32603, message: "no more" } });`],
+] as const) test(`an agent (v${version}) that ${how} in the middle of a turn leaves its words, and its open call ends as failed`, async () => {
+  patchSettings({ acp: { protocol: version === 2 ? "auto" : "v1" } });
+  const w = world({ code: scripted(`say("first"); up({ sessionUpdate: "tool_call_update", ...call, status: "in_progress" }); say("last words"); ${body}`, version) });
+  const r = w.make();
+  await expect(w.turn(r, "go")).rejects.toThrow(how === "fails the prompt" ? "no more" : "the agent exited");
+  expect(blocks(w).map((b) => b.text ?? b.id)).toEqual(["first", "t1", "last words"]);
+  expect(results(w)).toMatchObject([{ tool_use_id: "t1", is_error: true, content: [{ text: "The agent failed before finishing this call." }] }]);
+  r.dispose();
+});
+
+test("what an agent wrote just before it ended is read before the turn fails", async () => {
+  patchSettings({ acp: { protocol: "v1" } });
+  const w = world({ code: scripted(`for (let i = 0; i < 400; i++) say("x".repeat(1000)); process.exit(1);`) });
+  const r = w.make();
+  await expect(w.turn(r, "go")).rejects.toThrow("the agent exited");
+  expect(blocks(w)[0].text).toHaveLength(400_000);
   r.dispose();
 });

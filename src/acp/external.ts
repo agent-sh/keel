@@ -235,6 +235,10 @@ type TurnState = {
   seen?: Set<string>;         // v2: the user messages the agent reported for this prompt (a recognized retry reports none)
 };
 
+// Why a call the agent left open ended with its turn.
+const CUT = "Interrupted by the user while this tool ran.";
+const UNFINISHED = "The agent ended its turn without finishing this call.";
+
 const STEP = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[([ xX])\]\s+)?(.+?)\s*$/;
 // The steps of a Markdown plan: its checklist, bullet and numbered lines (a
 // `[x]` is done); a plan with none is one pending step, its first line.
@@ -498,16 +502,18 @@ export class AcpRunner {
       const stopped = new Promise<Json>((res) => io.signal.addEventListener("abort", () => setTimeout(() => res({ stopReason: "cancelled", forced: true }), 10_000), { once: true }));
       const r = await Promise.race([answer, stopped]);
       if (r?.forced) { live.conn.close(); this.live.delete(s.id); }
-      this.flush(t);
+      this.endWork(live, t, r?.stopReason === "cancelled" ? CUT : UNFINISHED);
       this.kidsOutlive(live);
-      // Calls the agent never finished end with the turn.
-      for (const [cid, tc] of t.calls) if (!t.done.has(cid)) this.finish(t, { ...tc, status: "failed", content: [{ type: "content", content: { type: "text", text: r?.stopReason === "cancelled" ? "Interrupted by the user while this tool ran." : "The agent ended its turn without finishing this call." } }] });
       const usage = emptyUsage();
       const u = r?.usage;
       if (u) { usage.input = Number(u.inputTokens ?? 0); usage.output = Number(u.outputTokens ?? 0); usage.cache_read = Number(u.cachedReadTokens ?? 0); usage.cache_write = Number(u.cachedWriteTokens ?? 0); }
       this.bill(live, usage);
       const stop = String(r?.stopReason ?? "end_turn");
       return { reason: stop === "max_turn_requests" ? "max_steps" : stop === "cancelled" ? "interrupted" : stop, usage };
+    } catch (e) {
+      // The agent failed or its process ended: what it said and began until then is kept.
+      this.endWork(live, t, io.signal.aborted ? CUT : "The agent failed before finishing this call.");
+      throw e;
     } finally {
       io.signal.removeEventListener("abort", cancel);
       live.turn = undefined;
@@ -543,8 +549,7 @@ export class AcpRunner {
     }
     // A prompt that was stopped or answered with an end is finished; a try the connection cut stays, to be sent again.
     if (!r.cut) this.keys.clear(s.id);
-    this.flush(t);
-    for (const [cid, tc] of t.calls) if (!t.done.has(cid) && !live.book.isBackground(cid)) this.finish(t, { ...tc, status: "failed", content: [{ type: "content", content: { type: "text", text: r.stop === "cancelled" ? "Interrupted by the user while this tool ran." : "The agent ended its turn without finishing this call." } }] });
+    this.endWork(live, t, r.stop === "cancelled" ? CUT : UNFINISHED);
     if (r.stop === "error") throw Object.assign(new Error(r.error?.message ?? `${live.agent.name} reported an error`), r.error?.code === -32000 ? { expected: true } : {});
     const usage = emptyUsage();
     this.bill(live, usage);
@@ -600,6 +605,12 @@ export class AcpRunner {
       io.signal.removeEventListener("abort", onAbort);
       t.watch = undefined; t.ended = undefined;
     }
+  }
+
+  // A turn is over: its last words are stored, and the calls the agent never finished end with it (but v2's background work).
+  private endWork(live: Live, t: TurnState, why: string) {
+    this.flush(t);
+    for (const [cid, tc] of t.calls) if (!t.done.has(cid) && !live.book.isBackground(cid)) this.finish(t, { ...tc, status: "failed", content: [{ type: "content", content: { type: "text", text: why } }] });
   }
 
   // Text and thinking so far as one assistant event, with the calls that follow it.
