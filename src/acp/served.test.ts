@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSy
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { LINE_MAX } from "./rpc.ts";
 import { clearServed, ServedTools, withoutMemory } from "./served.ts";
 
 const deps = { list: async () => [], call: async (_n: string, _a: unknown, id: string) => ({ type: "tool_result" as const, tool_use_id: id, content: "" }) };
@@ -73,3 +74,25 @@ test("a character cut between two chunks reaches the tool as it was sent", async
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a client that sends a line longer than Keel reads is cut off, and another is still answered", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-served-"));
+  const logged: string[] = [];
+  const a = new ServedTools(root, "sess-1", deps, (e) => logged.push((e as Error).message));
+  try {
+    await a.listen();
+    const c = await client(a.sock), other = await client(a.sock);
+    c.on("error", () => {}); // (what it still writes finds the connection closed)
+    const closed = new Promise<string>((r) => c.once("close", () => r("closed")));
+    c.write("a".repeat(LINE_MAX + 1));
+    expect(await Promise.race([closed, Bun.sleep(5000).then(() => "open")])).toBe("closed");
+    expect(logged).toHaveLength(1);
+    const answered = line(other);
+    other.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }) + "\n");
+    expect(await answered).toEqual({ jsonrpc: "2.0", id: 2, result: {} });
+    other.destroy();
+  } finally {
+    a.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15_000);

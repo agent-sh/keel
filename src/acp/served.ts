@@ -22,6 +22,7 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import type { ToolResultBlock } from "../core/types.ts";
+import { LINE_MAX } from "./rpc.ts";
 
 type Json = any;
 export const SERVED_NAME = "keel";
@@ -148,6 +149,12 @@ export class ServedTools {
           (r) => { if (r) c.write(JSON.stringify(r) + "\n"); },
           (e) => { this.log(e); c.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: (e as Error).message } }) + "\n"); },
         );
+      }
+      // (A message longer than Keel reads of an agent anywhere: held no further.)
+      if (buf.length > LINE_MAX) {
+        buf = "";
+        this.log(new Error(`a client of Keel's served tools sent a line of more than the ${LINE_MAX} characters Keel reads in one: its connection was closed`));
+        c.destroy();
       }
     });
   }
