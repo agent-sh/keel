@@ -8,6 +8,11 @@
 // bring text from somewhere Keel does not see (history, completion, the kill ring, a search, a quoted insert, an
 // Alt key) leave the line `unsure`: what runs is not what was typed, so the line is not read as a command.
 // Keys that touch no line (Ctrl-D on an empty line, Ctrl-Z, Ctrl-\, Ctrl-L) pass.
+// Two keys can run a line without Enter: Ctrl-O (bash, zsh), and Ctrl-D after text (vi mode). Either is a line whose
+// text is not known, and so is the one after it: another shell keeps the text, and Ctrl-O brings the next from history.
+//
+// A shell with no line editor (dash, sh) reads the terminal's own line, where most of these keys are text: a `#` and
+// Ctrl-A, Ctrl-K after a command remove nothing of it. `keyed` says a line such a shell runs held a key (typed.ts).
 
 export type Typing = {
   readonly text: readonly string[]; // the line so far, one code point each
@@ -15,10 +20,11 @@ export type Typing = {
   readonly unsure: boolean;
   readonly paste: boolean;          // inside a bracketed paste
   readonly esc: string;             // an escape sequence the last write left unfinished
+  readonly keyed: boolean;          // a control key other than Enter and Ctrl-C was typed since the last line ended
   readonly n: number;               // how many writes made it (a write is judged from one value of it)
 };
 
-export const EMPTY: Typing = { text: [], at: 0, unsure: false, paste: false, esc: "", n: 0 };
+export const EMPTY: Typing = { text: [], at: 0, unsure: false, paste: false, esc: "", keyed: false, n: 0 };
 
 export type TypedLine = { text: string; unsure: boolean };
 
@@ -47,15 +53,22 @@ function keyOfEscape(esc: string): Key | undefined {
 
 // `opens`: the write holds the start of a bracketed paste (or one was open before it). Only a line editor that honours the
 // markers (readline in bash, zsh and fish) holds Enter keys inside it as text; dash and sh read ESC [ 200 ~ as keys and
-// run what follows, so for any other shell a paste is a write that is asked about (typed.ts).
-export function step(from: Typing, chars: string): { lines: TypedLine[]; next: Typing; opens: boolean } {
+// run what follows, so for any other shell a paste is a write that is asked about (typed.ts). `keyed`: so is a line
+// that a shell with no line editor runs (at Enter, or at Ctrl-D after text) with a key in it.
+export function step(from: Typing, chars: string): { lines: TypedLine[]; next: Typing; opens: boolean; keyed: boolean } {
   let opens = from.paste;
   let text = [...from.text], at = from.at, unsure = from.unsure, paste = from.paste, esc = from.esc;
+  let raw = from.keyed, keyed = false;
   const lines: TypedLine[] = [];
   const insert = (c: string) => { text.splice(at, 0, c); at++; };
   const reset = () => { text = []; at = 0; unsure = false; };
   const done = () => { if (text.length || unsure) lines.push({ text: text.join(""), unsure }); reset(); };
+  // A key that may have run the line: what is in the line after it is not known.
+  const maybe = () => { if (text.length || unsure) lines.push({ text: text.join(""), unsure: true }); unsure = true; };
   for (const c of chars) {
+    if (c === "\r" || c === "\n") { keyed ||= raw; raw = false; }
+    else if (c === "\x03") raw = false;
+    else if (c < " " || c === "\x7f") { if (c === "\x04" && (raw || text.length)) keyed = true; raw = true; }
     if (esc) {
       esc += c;
       const key = keyOfEscape(esc);
@@ -86,7 +99,8 @@ export function step(from: Typing, chars: string): { lines: TypedLine[]; next: T
     if (c === "\r" || c === "\n") done();
     else if (c === "\x7f" || c === "\b") { if (at > 0) { text.splice(at - 1, 1); at--; } }
     else if (c === "\x03") reset();
-    else if (c === "\x04") { if (at < text.length) text.splice(at, 1); }
+    else if (c === "\x04") { if (text.length || unsure) maybe(); }
+    else if (c === "\x0f") maybe();
     else if (c === "\x15") { text.splice(0, at); at = 0; }
     else if (c === "\x0b") text.splice(at);
     else if (c === "\x17") {
@@ -104,5 +118,5 @@ export function step(from: Typing, chars: string): { lines: TypedLine[]; next: T
     else if (code < 0x20 || (code >= 0x80 && code < 0xa0)) unsure = true; // Tab (completion), Ctrl-Y, Ctrl-T, Ctrl-R, Ctrl-V...
     else insert(c);
   }
-  return { lines, next: { text, at, unsure, paste, esc, n: from.n + 1 }, opens };
+  return { lines, next: { text, at, unsure, paste, esc, keyed: raw, n: from.n + 1 }, opens, keyed };
 }

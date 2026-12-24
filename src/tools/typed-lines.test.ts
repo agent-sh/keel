@@ -46,6 +46,23 @@ test("keys that touch no line complete none", () => {
   for (const k of ["\x03", "\x04", "\x1a", "\x1c", "\x0c", "\x1b[A", "\x1b[C", "\x1bOD"]) expect(run(k)).toEqual([]);
 });
 
+test("a key that can run the line without Enter completes a line that is not known, and so is the next", () => {
+  expect(run("id\x0f")).toEqual(["id?"]);
+  expect(run("id\x04")).toEqual(["id?"]);
+  expect(run("id\x1b[D\x04")).toEqual(["id?"]);
+  expect(run("id\x0f", "\n")).toEqual(["id?", "id?"]);
+  expect(run("\x0f", "ls\n")).toEqual(["ls?"]);
+});
+
+test("a line that ends with a key in it is said to be keyed, also when the key came in an earlier write", () => {
+  expect(step(EMPTY, "id\n").keyed).toBe(false);
+  expect(step(EMPTY, "id #\x01\x0b\n").keyed).toBe(true);
+  const typed = step(EMPTY, "id #\x01\x0b");
+  expect([typed.keyed, step(typed.next, "\n").keyed, step(typed.next, "\x03\n").keyed]).toEqual([false, true, false]);
+  expect(step(typed.next, "\x04").keyed).toBe(true);
+  expect(step(EMPTY, "\x04").keyed).toBe(false);
+});
+
 test("a bracketed paste holds its Enter keys as text", () => {
   expect(run("\x1b[200~a\nb\x1b[201~\n")).toEqual(["a\nb"]);
   expect(run("\x1b[200~a\n", "b\x1b[201~", "\n")).toEqual(["a\nb"]);
