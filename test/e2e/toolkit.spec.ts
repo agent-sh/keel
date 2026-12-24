@@ -130,6 +130,58 @@ test("toolkit: agents", async ({ page, request }) => {
   rmSync(join(homes.owner, "toolkit-scout.md"), { force: true });
 });
 
+// The file read of an agent left meanwhile answers last: the open agent keeps its own text, which a save writes.
+test("toolkit: a late answer for another agent stays out of the editor", async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route(/\/api\/agents\/file\?.*name=diff-checker/, async (r) => { await held; await r.continue(); });
+  await open(page, "agents");
+  const asked = page.waitForRequest(/name=diff-checker/);
+  await page.locator('[data-testid="agent-entry"][data-name="diff-checker"]').click();
+  await asked;
+  await page.locator('[data-testid="agent-entry"][data-name="pr_explorer"]').click();
+  const text = page.getByTestId("editor-text");
+  await expect(text).toHaveValue(/Stay in exploration mode/);
+  const late = page.waitForResponse(/name=diff-checker/);
+  release();
+  await (await late).finished();
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 200)));
+  await expect(text).toHaveValue(/Stay in exploration mode/);
+});
+
+// The same for a skill of one name in two folders.
+test("toolkit: a late answer for another folder's skill stays out of the editor", async ({ page, request }) => {
+  const other = join(ws, "..", `elsewhere-${Date.now()}`);
+  put(join(other, ".agents/skills/ship-notes/SKILL.md"), "---\nname: ship-notes\ndescription: The other folder's.\n---\n\nThe other folder's text.\n");
+  execFileSync("git", ["init", "-q", other]);
+  const { session } = await (await request.post("/api/sessions", { data: { workspace: other, model: HAIKU } })).json();
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  const first = (u: URL) => u.pathname === "/api/skills/ship-notes" && u.searchParams.get("cwd") === other;
+  await page.route(first, async (r) => { await held; await r.continue(); });
+  try {
+    const asked = page.waitForRequest((r) => first(new URL(r.url())));
+    await page.goto("/customize/skills"); // (seen from the newest folder, the other one)
+    await page.locator('[data-testid="skill-entry"][data-name="ship-notes"]').click();
+    await asked;
+    await page.getByTestId("workspace-picker").click();
+    const field = page.getByTestId("workspace-popup").locator("input");
+    await field.fill(ws.split("/").pop()!);
+    await field.press("Enter");
+    await expect(page.getByTestId("workspace-picker")).toContainText(ws.split("/").pop()!);
+    const text = page.getByTestId("editor-text");
+    await expect(text).toHaveValue(/# ship-notes/);
+    const late = page.waitForResponse((r) => first(new URL(r.url())));
+    release();
+    await (await late).finished();
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 200)));
+    await expect(text).toHaveValue(/# ship-notes/);
+  } finally {
+    await request.delete(`/api/sessions/${session.id}`);
+    rmSync(other, { recursive: true, force: true });
+  }
+});
+
 test("toolkit: instructions", async ({ page, request }) => {
   await open(page, "instructions");
   const mine = page.locator('[data-testid="instruction-entry"]').filter({ hasText: ws.split("/").pop()! });
