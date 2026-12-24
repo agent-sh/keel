@@ -24,6 +24,8 @@ const statusOf = (x: unknown): number | undefined => (/^[45]\d\d$/.test(String(x
 const RATE_WORDS = /rate.?limit|too many requests|throttl|too many tokens(?:, please wait| per )/;
 // What the engine repairs and sends again (requestTooLarge, refusedTool): a retry of the same request would only repeat it.
 const REFUSED_SCHEMA = /invalid schema for function|input_schema|function_declarations\[/;
+// Words that say what it is even beside a throttle's: a tool can be named for a rate limit, an overflow can point to a page about them.
+const NOT_THROTTLED = new RegExp(`${REFUSED_SCHEMA.source}|overloaded|prompt is too long|maximum context|context.{0,20}(?:length|window)`);
 
 // `status`: the event's own. `errorType`: OpenRouter's stable name for the failure where it stands beside the
 // error (Responses); on a chat stream it is in the error's metadata.
@@ -34,7 +36,9 @@ export function streamFailure(error: unknown, at: { status?: unknown; errorType?
   const said = typeof e.message === "string" && e.message ? e.message : error ? JSON.stringify(error) : "the provider reported a failure in the stream";
   const low = [e.code, e.type, said, e.metadata?.raw].filter((x) => typeof x === "string").join(" ").toLowerCase();
 
-  const spoken = (): ErrorKind | undefined => (CONTEXT_WORDS.test(low) ? "context" : BILLING_WORDS.test(low) ? "rate" : undefined);
+  // (A throttle counts tokens too, so its words come before an overflow's, and before a status that says otherwise.)
+  const throttled = RATE_WORDS.test(low) && !NOT_THROTTLED.test(low);
+  const spoken = (): ErrorKind | undefined => (throttled ? "rate" : CONTEXT_WORDS.test(low) ? "context" : BILLING_WORDS.test(low) ? "rate" : undefined);
   // A name that says only whose fault it was leaves the words to say more ("server_error: prompt is too long").
   const byName = (x: unknown) => {
     const k = named(x);
@@ -47,21 +51,22 @@ export function streamFailure(error: unknown, at: { status?: unknown; errorType?
     const hidden = named(e.code) === "server" && status !== undefined && status < 500;
     const code = hidden ? undefined : byName(e.code);
     if (code) return code;
-    if (status) return status === 408 || status === 409 ? "server" : status === 429 ? "rate" : statusKind(status, low, true);
+    if (status) return status === 429 || (throttled && status !== 402) ? "rate" : status === 408 || status === 409 ? "server" : statusKind(status, low, true);
     const kind = byName(e.type);
     if (kind && kind !== "server") return kind;
-    // (A throttle counts tokens too, so its words come before an overflow's.)
-    return RATE_WORDS.test(low) ? "rate" : spoken() ?? (/overloaded|at capacity/.test(low) ? "overloaded"
+    return spoken() ?? (/overloaded|at capacity/.test(low) ? "overloaded"
       : REFUSED_SCHEMA.test(low) || requestTooLarge({ message: low }) ? "invalid" : "server");
   };
   const first = decide();
   // A limit of any kind but a named spent one: a rate that passes, or a quota that is spent, as in an HTTP answer.
   const { kind, waitMs } = first === "rate" ? read429(JSON.stringify({ error: e }), typeof type === "string" ? type : undefined) : { kind: first, waitMs: undefined };
 
-  // A passing failure under a 4xx: the status is wrong, and the stored text would be read by it (src/admin/classes.ts).
-  const wrong = status !== undefined && status < 500 && ![408, 409, 429].includes(status) && ["server", "overloaded", "network", "rate"].includes(kind);
+  // A passing failure under a 4xx, or a rate under any status but its own: the status is wrong, and the stored text would be read by it (src/admin/classes.ts).
+  const wrong = status !== undefined && (kind === "rate" ? status !== 429 : status < 500 && ![408, 409, 429].includes(status) && ["server", "overloaded", "network"].includes(kind));
   const names = [e.code, e.type === "error" ? undefined : e.type, type].filter((x) => (typeof x === "string" || typeof x === "number") && x !== "" && !statusOf(x));
   const name = wrong || !statusOf(e.code) ? names[0] : undefined;
-  const lead = name ?? (status && !wrong ? `HTTP ${status}` : "error");
-  return new ProviderError(kind, `${lead}: ${name === undefined ? rateLead(kind, status ?? 429, said) : ""}${scrub(said).slice(0, 400)}`, wrong ? undefined : status, waitMs);
+  const text = `${name ?? "error"}: ${scrub(said).slice(0, 400)}`;
+  // The marker goes before a name, where it follows the status that errorText (src/engine/retry.ts) puts in front.
+  const lead = rateLead(kind, status === 429 || /rate.?limit|too many requests|throttl/i.test(text.slice(0, 200)) ? 429 : 0, said);
+  return new ProviderError(kind, name === undefined && status && !wrong ? `HTTP ${status}: ${lead}${text.slice("error: ".length)}` : `${lead}${text}`, wrong ? undefined : status, waitMs);
 }

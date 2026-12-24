@@ -8,6 +8,7 @@ import { requestTooLarge } from "./image-limits.ts";
 import { streamFailure } from "./stream-failure.ts";
 
 const said = "Provider returned error";
+const tokens = "Too many tokens, please wait before trying again.";
 const ROWS: [unknown, { status?: unknown; errorType?: unknown } | undefined, string][] = [
   // An HTTP status, as a number or as text.
   [{ code: 502, message: said }, undefined, "server"],
@@ -50,6 +51,20 @@ const ROWS: [unknown, { status?: unknown; errorType?: unknown } | undefined, str
   [{ code: "1311", message: "Plan" }, undefined, "invalid"],
   [{ code: "1302", message: "Rate limit reached for requests" }, undefined, "rate"],
   [{ code: "1234", message: "Network error, please try again later" }, undefined, "server"],
+  // A throttle's words come before an overflow's, whatever name or status covers them.
+  [{ code: "server_error", message: tokens }, undefined, "rate"],
+  [{ type: "server_error", message: tokens }, undefined, "rate"],
+  [{ type: "invalid_request_error", message: tokens }, undefined, "rate"],
+  [{ code: 503, message: tokens }, undefined, "rate"],
+  [{ code: 500, message: `ThrottlingException: ${tokens}` }, undefined, "rate"],
+  [{ code: 400, type: "throttling_error", message: tokens }, undefined, "rate"],
+  [{ code: 500, message: "Too many tokens per day, please wait before trying again." }, undefined, "quota"],
+  // But not words that say what else it is.
+  [{ code: 503, message: "The model is overloaded: too many requests" }, undefined, "overloaded"],
+  [{ code: 402, message: "Free rate limit reached, payment required" }, undefined, "quota"],
+  [{ code: 400, message: "Invalid schema for function 'set_rate_limit'" }, undefined, "invalid"],
+  [{ message: "Invalid schema for function 'set_rate_limit'" }, undefined, "invalid"],
+  [{ code: 400, message: "maximum context length is 8192 tokens, see /docs/rate-limits" }, undefined, "context"],
   // Words alone, then nothing at all.
   ["Too many tokens, please wait before trying again.", undefined, "rate"],
   ["maximum context length is 8192 tokens", undefined, "context"],
@@ -70,6 +85,7 @@ test("a failure inside a stream is typed by its name, its status or its words, a
 
 test("a stream's failure keeps the wait, the words a repair reads, and no key", () => {
   expect(streamFailure({ code: "rate_limit_exceeded", message: "Please try again in 11.054s." }).retryAfterMs).toBe(11_054);
+  expect(streamFailure({ code: "server_error", message: "Rate limit reached. Try again in 9s" }).retryAfterMs).toBe(9_000);
   // What the engine repairs is told from what it retries.
   const large = streamFailure({ message: "Request entity too large" });
   expect([large.kind, requestTooLarge(large)]).toEqual(["invalid", true]);
@@ -86,5 +102,14 @@ test("a stream's failure reads back from its stored text", () => {
   expect(stored({ code: 429, message: "You exceeded your current quota. Please retry in 9s." })).toEqual(["HTTP 429: rate limit: You exceeded your current quota. Please retry in 9s.", "rate_limit"]);
   // The status it was contradicted on is left out: read back, it would be a bad request.
   expect(stored({ code: 400, message: "boom", metadata: { error_type: "provider_overloaded" } })).toEqual(["provider_overloaded: boom", "overloaded"]);
+  // A rate is one whatever name or status it came under.
+  const quota = "You exceeded your current quota. Please retry in 9s";
+  expect(stored({ code: "RESOURCE_EXHAUSTED", message: quota })).toEqual([`rate limit: RESOURCE_EXHAUSTED: ${quota}`, "rate_limit"]);
+  expect(stored({ code: "RESOURCE_EXHAUSTED", message: quota }, { status: 429 })).toEqual([`HTTP 429: rate limit: RESOURCE_EXHAUSTED: ${quota}`, "rate_limit"]);
+  expect(stored({ code: "too_many_requests", message: quota })[1]).toBe("rate_limit");
+  expect(stored({ code: "slow_down", message: "Slow down" })).toEqual(["rate limit: slow_down: Slow down", "rate_limit"]);
+  expect(stored("Too many tokens per minute")).toEqual(["rate limit: error: Too many tokens per minute", "rate_limit"]);
+  expect(stored({ code: "server_error", message: "Rate limit reached" }, { status: 500 })).toEqual(["server_error: Rate limit reached", "rate_limit"]);
+  expect(stored({ code: 503, message: tokens })).toEqual([`rate limit: error: ${tokens}`, "rate_limit"]);
   expect(stored("boom")[0]).toBe("error: boom");
 });
