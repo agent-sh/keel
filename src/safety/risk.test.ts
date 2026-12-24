@@ -673,3 +673,9 @@ test("the command behind a wrapper is read past the values its options take", ()
     "ionice --class 3", "ionice -tc 3", "ionice -c 2 --classdata 7", "watch -d", "watch -dn 5", "chrt -d -T 1000 0", "strace -fo t.log", "flock -xw 5 /tmp/l", "timeout -vk 5 10", "unshare -mw /", "npx -p rimraf"]) expect([by, how(`${by} rm -rf ~/x`)]).toEqual([by, "high:destroys"]);
   for (const c of ["ls | xargs --max-procs 4 wc -l", "/usr/bin/time -o t.log bun test", "taskset 1 make", "taskset -p 700", "taskset -pc 0,3 700"]) expect([c, how(c).startsWith("high")]).toEqual([c, false]);
 });
+
+test("a launcher is a wrapper: the command behind it is read", () => {
+  for (const by of ["caffeinate -i", "caffeinate -dit 60", "xvfb-run", "xvfb-run -as '-screen 0 1x1x24'", "gtimeout 5", "gtimeout -k 1 5", "gnice -n 5", "systemd-inhibit --what sleep", "setpriv --reuid 1000 --clear-groups", "prlimit --nofile=10",
+    "numactl -N 0 -m 0", "numactl --cpunodebind 0", "ssh-agent -t 60", "unbuffer"]) expect([by, how(`${by} rm -rf ~/projects`)]).toEqual([by, "high:destroys"]);
+  for (const c of ["caffeinate -i bun test", "xvfb-run -a bun test", "gtimeout 5 bun test", "ssh-agent -s", "prlimit --pid 700", "caffeinate -t 60"]) expect([c, how(c)]).toEqual([c, "low"]);
+});

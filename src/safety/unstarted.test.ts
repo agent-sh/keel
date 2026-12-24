@@ -35,6 +35,7 @@ const REFUSED = [
   "git push origin --delete feature", "git push --delete origin feature", "git push -d origin feature", "git push origin :feature", "git push origin :refs/tags/v1", "git push --prune origin", "git push origin --tags --prune",
   "cd /w/repo && git status && gh pr merge 12", "FOO=1 gh pr merge 12", "env GH_TOKEN=x gh pr merge 12", "bash -c 'gh pr merge 12'", "sh -c \"git push -f origin x\"", "eval 'gh pr merge 12'", "echo 1 | xargs gh pr merge",
   "/usr/bin/time -o /tmp/o gh pr merge 12", "/usr/bin/time -f %e gh pr merge 12", "stdbuf --output L gh pr merge 1", "taskset 1 git push -f origin main", "echo 1 | xargs --max-args 1 gh pr merge", "sudo -nu bot gh pr merge 1",
+  "caffeinate gh pr merge 5", "xvfb-run -a gh pr merge 5", "gtimeout 5 git push -f origin main",
 ];
 const ALLOWED = [
   "gh pr view 12", "gh pr list", "gh pr create --fill", "gh pr comment 12 -b merge", "gh pr review 12 --comment -b ok", "gh pr review 12 -r -b no", "gh pr checks 12", "gh pr diff 12",

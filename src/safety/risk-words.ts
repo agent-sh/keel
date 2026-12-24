@@ -179,7 +179,7 @@ export function lineHanded(words: string[], run: Run): string | undefined {
   if (!run.wrapped || run.at < 1) return undefined;
   let j = run.at - 1;
   while (j >= 0 && !WRAPPERS.has(name(words[j]))) j--;
-  const by = name(words[j]);
+  const by = starter(words[j]);
   if (by === "flock") return run.words[0] === "-c" || run.words[0] === "--command" ? run.words[1] : undefined;
   if (!/\s/.test(run.words[0] ?? "")) return undefined;
   return by === "watch" || (by === "env" && words.slice(j + 1, run.at).some((a) => a === "--split-string" || /^-[a-zA-Z]*S$/.test(a))) ? run.words.join(" ") : undefined;
@@ -225,12 +225,18 @@ const VALUED: Record<string, RegExp> = Object.assign(Object.create(null), {
   strace: /^(-[cCdDfFiknNqrtTvwxyYzZ]*[oOepsaEuPIbXSU]|--(output|trace|attach|user|env|columns|string-limit|trace-path|summary-sort-by|summary-columns|detach-on|interruptible))$/,
   ltrace: /^-[bcCfiLrStT]*[oepsanulAF]$/, flock: /^(-[sxenuoFv]*[wE]|--timeout|--wait|--conflict-exit-code)$/, chroot: /^--(userspec|groups)$/,
   unshare: /^(-[a-zA-Z]*[RwSG]|--(root|wd|setuid|setgid|map-user|map-group|map-users|map-groups|propagation|setgroups|monotonic|boottime))$/, proot: /^(-[rbmqwvki]|--(rootfs|bind|mount|qemu|cwd|pwd|kernel-release|change-id))$/,
+  caffeinate: /^-[dimsu]*[tw]$/, prlimit: /^(-p|--pid|-o|--output)$/, "ssh-agent": /^-[csdD]*[aEOPt]$/, "systemd-inhibit": /^--(what|who|why|mode)$/,
+  "xvfb-run": /^(-[ahl]*[efnpsw]|--(error-file|auth-file|server-num|xauth-protocol|server-args|wait))$/, numactl: /^(-[abl]*[iwpPcNCm]|--(interleave|weighted-interleave|preferred|preferred-many|cpubind|cpunodebind|physcpubind|membind))$/,
+  setpriv: /^--(ambient-caps|inh-caps|bounding-set|ruid|euid|rgid|egid|reuid|regid|groups|securebits|pdeathsig|selinux-label|apparmor-profile)$/,
   "systemd-run": /^(-u|--unit|-p|--property|--description|--slice|-M|--machine|-H|--host|--working-directory|--uid|--gid|--nice|-E|--setenv|--on-active|--on-boot|--on-startup|--on-unit-active|--on-unit-inactive|--on-calendar|--timer-property)$/,
   uv: /^(--with|--with-editable|--with-requirements|--python|-p|--project|--directory|--env-file|--extra|--group|--index|--package|--isolated-from)$/,
   npx: /^(-p|--package|-w|--workspace|--prefix)$/, bunx: /^(-p|--package)$/, npm: /^(--prefix|-w|--workspace|-c|--call|--package|-p)$/, sshpass: /^-[pfdP]$/, direnv: /^$/, dotenv: /^(-e|-f|--file)$/, runuser: /^(-u|-g|-G|--user|--group)$/, screen: /^(-S|-L|-c|-e|-s|-T|-t|-p)$/,
 });
 export const WRAPPERS = new Set(["env", "nohup", "setsid", "nice", "ionice", "timeout", "stdbuf", "command", "builtin", "exec", "sudo", "doas", "time", "chrt", "taskset", "watch", "xargs", "parallel", "npx", "bunx",
-  "busybox", "toybox", "coproc", "strace", "ltrace", "unshare", "fakeroot", "flock", "chronic", "systemd-run", "dotenv", "valgrind", "firejail", "proot", "runuser", "chroot", "faketime", "screen", "sshpass"]);
+  "busybox", "toybox", "coproc", "strace", "ltrace", "unshare", "fakeroot", "flock", "chronic", "systemd-run", "dotenv", "valgrind", "firejail", "proot", "runuser", "chroot", "faketime", "screen", "sshpass",
+  "caffeinate", "prlimit", "ssh-agent", "systemd-inhibit", "xvfb-run", "numactl", "setpriv", "unbuffer", "gtimeout", "gtime", "gnice", "gnohup", "gstdbuf", "gxargs"]);
+// The program a word starts, with the GNU tools as macOS names them (gtimeout) read as the ones they are.
+const starter = (w: string | undefined) => { const n = name(w); return n[0] === "g" && WRAPPERS.has(n) ? n.slice(1) : n; };
 // Programs that start another after a word of their own: `bundle exec CMD`, `uv run CMD`.
 const STARTS: Record<string, RegExp> = Object.assign(Object.create(null), { bundle: /^exec$/, npm: /^exec$/, pnpm: /^(exec|dlx)$/, yarn: /^(exec|dlx)$/, bun: /^x$/, uv: /^run$/, poetry: /^run$/, pipenv: /^run$/, pdm: /^run$/, direnv: /^exec$/, rye: /^run$/, hatch: /^run$/ });
 
@@ -264,7 +270,7 @@ export function unwrap(words: string[]): Run {
       if (words[at] === "{") at++;
       continue;
     }
-    const prog = name(words[at]);
+    const prog = starter(words[at]);
     // A debugger runs the program after --args (gdb) or after -- (lldb).
     if (prog === "gdb" || prog === "lldb") {
       const k = words.indexOf(prog === "gdb" ? "--args" : "--", at + 1);
