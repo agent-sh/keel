@@ -258,7 +258,8 @@ stage() {
   if [ "$rc" = 0 ]; then say "$name: ok in $((SECONDS - t0)) s$n"
   else
     failed=1; say "$name: FAILED (exit $rc) in $((SECONDS - t0)) s; the end of its log:"
-    { grep -E '^\(fail\)|^ +✘|error TS' "$log" | head -n 20; tail -n 4 "$log"; } | cut -c1-220 | sed 's/^/    /'
+    # (A log with no such line, or a terminal that is gone, must not end the run here.)
+    { grep -m 20 -E '^\(fail\)|^ +✘|error TS' "$log" || true; tail -n 4 "$log"; } | cut -c1-220 | sed 's/^/    /' || true
   fi
   return 0
 }
@@ -292,7 +293,7 @@ else
       if [ -n "$kept" ] && [ -d "$kept" ]; then
         mkdir -p "$here/logs/e2e"
         cp "$kept/daemon.log" "$here/logs/e2e/daemon.log" 2> /dev/null || true
-        find "$kept/home/.cache/keel-work/bun/e2e-out" -name error-context.md 2> /dev/null | while read -r f; do cp "$f" "$here/logs/e2e/$(basename "$(dirname "$f")").md"; done
+        find "$kept/home/.cache/keel-work/bun/e2e-out" -name error-context.md 2> /dev/null | while read -r f; do cp "$f" "$here/logs/e2e/$(basename "$(dirname "$f")").md"; done || true
       fi
     fi
   fi

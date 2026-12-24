@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -88,3 +88,34 @@ test("a landing whose kept place is taken goes to a common place and is not refu
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+// The host's part in a home of its own, on a commit with no files, with a stand-in for bun: `bun` is its script's body.
+function onHost(bun: string, only = "") {
+  const home = mkdtempSync(join(tmpdir(), "rv-host-"));
+  try {
+    const sh = (cmd: string) => {
+      const p = Bun.spawnSync(["bash", "-c", cmd], { cwd: home, env: { PATH: `${home}/bin:${process.env.PATH}`, HOME: home, TMPDIR: tmpdir(), KEEL_VERIFY_MAX_LOAD: "100000" }, stdout: "pipe", stderr: "pipe" });
+      return { code: p.exitCode, out: p.stdout.toString() };
+    };
+    mkdirSync(join(home, "bin"));
+    writeFileSync(join(home, "bin", "bun"), `#!/bin/bash\n${bun}\n`);
+    chmodSync(join(home, "bin", "bun"), 0o755);
+    const sha = sh("git init -q --bare v/repo.git && cd v/repo.git && git -c user.name=t -c user.email=t@example.invalid commit-tree -m t $(git mktree < /dev/null)").out.trim();
+    return sh(`bash '${script}' __remote v r1 ${sha} 0 '${only}' 0`);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+test("a stage that fails with no line of a failed test shows its log's end, and the other stages run", () => {
+  const crash = onHost('[ "$*" != "test --timeout 20000" ] || { echo "Segmentation fault"; exit 139; }');
+  expect(crash.out).toContain("unit: FAILED (exit 139)");
+  expect(crash.out).toContain("    Segmentation fault");
+  expect(crash.out).toContain("cli: ok");
+  expect(crash.out).toMatch(/^unit +139 /m);
+  expect(crash.code).toBe(1);
+  const install = onHost('[ "$1" != install ] || { echo "error: lockfile had changes"; exit 1; }');
+  expect(install.out).toContain("    error: lockfile had changes");
+  expect(install.out).toContain("the packages could not be installed: nothing else was run");
+  expect(install.out).toMatch(/^install +1 /m);
+}, 30_000);
