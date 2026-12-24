@@ -50,7 +50,7 @@ use crate::page;
 use crate::prefs::Look;
 use crate::said::{asked, Asked1};
 use crate::said::may_act;
-use crate::view::{retry_after, Ask, Asked, Away, Can, Engine, Opening, Recovery, Step, Showing, View, FAILS_SAID, SPEAKS_WITHIN};
+use crate::view::{retry_after, Ask, Asked, Away, Can, Engine, Going, Opening, Recovery, Step, Showing, View, FAILS_SAID, SPEAKS_WITHIN};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{json, Value};
@@ -594,6 +594,7 @@ impl Engine for Qt {
             gate: RefCell::new(Gate::default()),
             away_js: RefCell::new(String::new()),
             rec: RefCell::new(Recovery::default()),
+            going: RefCell::new(Going::default()),
             bar: RefCell::new(String::new()),
             failed: Cell::new(0),
             size: Cell::new((size.0, size.1, maximized)),
@@ -644,6 +645,8 @@ struct Win {
     away_js: RefCell<String>,
     /// What is known of a page whose process ended, or that came back and says nothing (view.rs).
     rec: RefCell<Recovery>,
+    /// Where the window was told to go before its page listened (view.rs).
+    going: RefCell<Going>,
     /// What the bar said last (`bar_said`).
     bar: RefCell<String>,
     /// Loads of the daemon's page that failed in a row (`retry_after`).
@@ -683,6 +686,11 @@ impl Win {
         self.inner.send(&json!({ "t": "renew", "win": self.id }));
         self.showing.set(Showing::Nothing);
         (self.ask)(self, Ask::Lost);
+    }
+
+    /// Tells the page in the window to go to a place.
+    fn go_to(&self, path: &str, clicked: bool) {
+        self.tell(&json!({ "open": path, "from": if clicked { "click" } else { "link" } }));
     }
 
     /// What the rule says next about this window's page (view.rs `Recovery`).
@@ -764,6 +772,12 @@ impl Win {
                     if left {
                         self.pill_now();
                     }
+                    let next = self.going.borrow_mut().speaks();
+                    if let Some((path, clicked)) = next {
+                        self.go_to(&path, clicked);
+                    }
+                } else if !paste {
+                    self.going.borrow_mut().starts();
                 }
                 self.gate.borrow_mut().announces(saving);
                 self.inner.send(&json!({ "t": "can", "win": self.id, "paste": paste, "saving": saving }));
@@ -881,6 +895,7 @@ impl View for Win {
     }
 
     fn want(&self, path: &str) {
+        self.going.borrow_mut().elsewhere();
         *self.wanted.borrow_mut() = path.to_string();
     }
 
@@ -900,6 +915,7 @@ impl View for Win {
         let url = format!("{base}{}", links::page_path(path).unwrap_or_else(|| "/".into()));
         *self.origin.borrow_mut() = at.clone();
         self.showing.set(Showing::App);
+        self.going.borrow_mut().starts();
         self.loading.set(true);
         self.slow.set(false);
         self.inner.send(&json!({ "t": "load", "win": self.id, "url": url, "origin": at, "script": script, "title": title }));
@@ -915,7 +931,8 @@ impl View for Win {
     }
 
     fn go(&self, path: &str, clicked: bool) {
-        self.tell(&json!({ "open": path, "from": if clicked { "click" } else { "link" } }));
+        self.going.borrow_mut().go(path, clicked);
+        self.go_to(path, clicked);
     }
 
     fn daemon_back(&self) {

@@ -705,6 +705,19 @@ check "quit from the tray ends the app" "wait_for 10 '[ \"\$(app_pids | wc -l)\"
 check "the daemon keeps running, and sees the app gone" "api /api/health | grep -q pid && wait_for 10 \"api /api/shell | grep -q '\\\"attached\\\":false'\""
 check "the size was saved (1500x900)" "py 'import json; d=json.load(open(\"$D/shell/shell.json\")); assert abs(d[\"width\"]-1500) <= 2 and abs(d[\"height\"]-900) <= 2, d'"
 
+# --- 8b. started with the tray mark only: a notification's click opens the window on its session, though the page was not loaded yet
+said_before=$(lines)
+launch --hidden
+wait_for 30 shows
+notes=$(grep -c '^NOTIFY ' "$D/notify-host.out" || true)
+api /api/alerts/test "{\"kind\":\"failed\",\"session_id\":\"$other\"}" POST > /dev/null
+wait_for 10 "[ \"\$(grep -c '^NOTIFY ' '$D/notify-host.out')\" -gt $notes ]"
+nid=$(grep '^NOTIFY ' "$D/notify-host.out" | tail -1 | py 'import json,sys; print(json.loads(sys.stdin.read()[7:])["id"])')
+check "no window is open before the click" "[ \"\$(windows)\" = 0 ]"
+gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications --method test.Notifications.Click "$nid" > /dev/null
+check "the click opens the window on the session the alert is about" "wait_for 30 \"since $said_before | grep -aq '^PROBE AT $URL/s/$other '\""
+(eval "$ENVSH"; "$SHELL_BIN" --quit > /dev/null 2>&1); wait_for 10 '[ "$(app_pids | wc -l)" = 0 ]'
+
 # --- 9. started with no daemon: the calm page and its one button
 daemon_down
 launch

@@ -17,7 +17,7 @@ use crate::page;
 use crate::prefs::Look;
 use crate::said::{asked, Asked1};
 use crate::said::may_act;
-use crate::view::{retry_after, Ask, Asked, Away, Can, Engine, Step, Opening, Recovery, Showing, View, FAILS_SAID, SPEAKS_WITHIN};
+use crate::view::{retry_after, Ask, Asked, Away, Can, Engine, Going, Step, Opening, Recovery, Showing, View, FAILS_SAID, SPEAKS_WITHIN};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use serde_json::{json, Value};
@@ -217,6 +217,8 @@ struct Win {
     failed: Cell<u32>,
     /// What is known of a page whose process ended, or that came back and says nothing (view.rs).
     rec: RefCell<Recovery>,
+    /// Where the window was told to go before its page listened (view.rs).
+    going: RefCell<Going>,
     /// What the window asks of the app (the same closure its handlers hold).
     ask: Rc<dyn Fn(&Rc<Win>, Ask)>,
     /// The away page's last state, said again once that page has loaded.
@@ -318,6 +320,7 @@ impl Win {
             gate: RefCell::new(Gate::default()),
             failed: Cell::new(0),
             rec: RefCell::new(Recovery::default()),
+            going: RefCell::new(Going::default()),
             ask: ask.clone(),
             away_js: RefCell::new(String::new()),
             bar: RefCell::new(String::new()),
@@ -385,6 +388,12 @@ impl Win {
                         if left {
                             win.pill_now();
                         }
+                        let next = win.going.borrow_mut().speaks();
+                        if let Some((path, clicked)) = next {
+                            win.go_to(&path, clicked);
+                        }
+                    } else if !paste {
+                        win.going.borrow_mut().starts();
                     }
                     win.gate.borrow_mut().announces(saving)
                 }
@@ -694,10 +703,16 @@ impl Win {
         self.view.evaluate_javascript(&js, None, None, gio::Cancellable::NONE, |_| {});
     }
 
+    /// Tells the page in the window to go to a place.
+    fn go_to(&self, path: &str, clicked: bool) {
+        self.tell(&serde_json::json!({ "open": path, "from": if clicked { "click" } else { "link" } }));
+    }
+
     /// What the rule says next about this window's page (view.rs `Recovery`).
     fn follow(self: &Rc<Self>, next: Step) {
         match next {
             Step::Renew(watch) => {
+                self.going.borrow_mut().starts();
                 self.view.reload();
                 self.expect_word(watch);
             }
@@ -788,6 +803,7 @@ impl View for Win {
     }
 
     fn want(&self, path: &str) {
+        self.going.borrow_mut().elsewhere();
         *self.wanted.borrow_mut() = path.to_string();
     }
 
@@ -810,6 +826,7 @@ impl View for Win {
             _ => "Keel".to_string(),
         });
         self.showing.set(Showing::App);
+        self.going.borrow_mut().starts();
         self.loading.set(true);
         self.slow.set(false);
         self.view.load_uri(&format!("{base}{}", links::page_path(path).unwrap_or_else(|| "/".into())));
@@ -826,7 +843,8 @@ impl View for Win {
     }
 
     fn go(&self, path: &str, clicked: bool) {
-        self.tell(&serde_json::json!({ "open": path, "from": if clicked { "click" } else { "link" } }));
+        self.going.borrow_mut().go(path, clicked);
+        self.go_to(path, clicked);
     }
 
     fn daemon_back(&self) {
