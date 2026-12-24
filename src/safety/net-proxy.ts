@@ -33,6 +33,19 @@ import { chunks, readText } from "../core/proc.ts";
 import { takeTag } from "./egress-count.ts";
 import type { ReadOpts, View } from "./sandbox-view.ts";
 
+// When `from` of a pipe pair closes, `to` still holds bytes that came from it: they are written out, then `to` is
+// closed. One that takes nothing for a minute is closed as it is. (Set after the pipes: they pause `to` as `from` goes.)
+function flushTo(from: Socket, to: Socket) {
+  from.on("close", () => {
+    if (to.destroyed) return;
+    if (to.writableFinished) return void to.destroy();
+    to.once("finish", () => to.destroy());
+    to.setTimeout(60_000, () => to.destroy());
+    if (!from.readableLength) to.end();
+    to.resume();
+  });
+}
+
 // ---- the relay: the program that runs inside the sandbox ----
 
 // Self-contained: its text is written to a file and run by this process's
@@ -42,7 +55,7 @@ import type { ReadOpts, View } from "./sandbox-view.ts";
 //   relay.js into SOCKET PORT PID   the other direction (run by the daemon inside the sandbox's network
 //                                   namespace): listens on SOCKET and passes connections to the sandbox's
 //                                   own 127.0.0.1:PORT, for as long as process PID lives
-function relay() {
+function relay(flushed: typeof flushTo) {
   // (No import here: the function's own text is the program.)
   const net = process.getBuiltinModule("node:net") as typeof import("node:net");
   const [mode, sock, host, port] = process.argv.slice(2) as [string, string, string?, string?];
@@ -65,11 +78,11 @@ function relay() {
       dial((s) => {
         s.on("error", () => c.destroy());
         c.on("error", () => s.destroy());
-        c.on("close", () => s.destroy());
-        s.on("close", () => c.destroy());
         if (tag) s.write(tag);
         c.pipe(s);
         s.pipe(c);
+        flushed(c, s);
+        flushed(s, c);
       }, () => c.destroy());
     });
     server.listen(0, "127.0.0.1", () => {
@@ -101,7 +114,9 @@ function relay() {
         process.stdin.pipe(s);
       };
       s.on("data", onData);
-      s.on("close", () => process.exit(0));
+      // (What came is written out first: what waits in the socket, then what waits in the output.)
+      const done = () => process.stdout.write("", () => process.exit(0));
+      s.on("close", () => { if (s.readableLength) s.once("end", done); else done(); });
       s.on("error", () => process.exit(1));
     }, (e) => { process.stderr.write(`keel: the sandbox's proxy is not reachable: ${e.message}\n`); process.exit(1); });
     return;
@@ -113,10 +128,10 @@ function relay() {
       c.on("error", () => {});
       const s = net.createConnection({ host: "127.0.0.1", port: Number(host) });
       s.on("error", () => c.destroy());
-      c.on("close", () => s.destroy());
-      s.on("close", () => c.destroy());
       c.pipe(s);
       s.pipe(c);
+      flushed(c, s);
+      flushed(s, c);
     });
     server.listen(sock, () => process.stdout.write("ready\n"));
     // The sandbox's process is gone: so is its server, and this ends.
@@ -126,7 +141,7 @@ function relay() {
   process.stderr.write("usage: relay listen SOCKET | relay connect SOCKET HOST PORT | relay into SOCKET PORT PID\n");
   process.exit(2);
 }
-export const RELAY_JS = `(${relay.toString()})();\n`;
+export const RELAY_JS = `(${relay.toString()})(${flushTo.toString()});\n`;
 
 // Where things are inside every sandbox with the network on.
 // (Under /tmp, which every sandbox gets as an empty folder of its own: a place bubblewrap can make mount points in.)
@@ -316,14 +331,16 @@ export function startProxy(path: string, o: { policy?: () => Policy; refused?: (
       if (rest.length) up.write(rest);
       c.pipe(up);
       up.pipe(c);
+      flushTo(c, up);
+      flushTo(up, c);
     });
     up.on("error", (e: NodeJS.ErrnoException) => {
       if (!connected) ended("failed", `could not connect${e.code ? ` (${e.code})` : ""}`);
       if (connected) return void c.destroy();
       if (!c.destroyed && c.writable) refuse(c, "502 Bad Gateway", `Keel's sandbox proxy could not connect to ${host}:${port}${e.code ? ` (${e.code})` : ""}.`);
     });
-    up.on("close", () => { clearTimeout(slow); c.destroy(); ended(connected ? "sent" : "failed", connected ? undefined : "no answer"); });
-    c.on("close", () => { clearTimeout(slow); up.destroy(); ended(connected ? "sent" : "failed", connected ? undefined : "the command left first"); });
+    up.on("close", () => { clearTimeout(slow); if (!connected) c.destroy(); ended(connected ? "sent" : "failed", connected ? undefined : "no answer"); });
+    c.on("close", () => { clearTimeout(slow); if (!connected) up.destroy(); ended(connected ? "sent" : "failed", connected ? undefined : "the command left first"); });
   };
   rmSync(path, { force: true });
   server.listen(path);
@@ -504,10 +521,10 @@ export function reachInto(dir: string, pid: number, port: number, ns: string): P
       c.on("error", () => {});
       const s = createConnection(sock);
       s.on("error", () => c.destroy());
-      c.on("close", () => s.destroy());
-      s.on("close", () => c.destroy());
       c.pipe(s);
       s.pipe(c);
+      flushTo(c, s);
+      flushTo(s, c);
     });
     await new Promise<void>((done, fail) => { local.once("error", fail); local.listen(0, "127.0.0.1", done); });
     local.unref();

@@ -5,7 +5,7 @@
 // machine's loopback: what a sandbox must never reach.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createConnection, createServer, type Server } from "node:net";
+import { createConnection, createServer, type NetConnectOpts, type Server } from "node:net";
 import { hostname, networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { addressBytes, addressText, internalAddress, privateHost } from "../core/hosts.ts";
@@ -223,6 +223,44 @@ test("an allowed destination is carried: CONNECT as a tunnel, a plain request as
     server.close();
   }
 });
+
+test("what a server sent before it closed reaches a slow reader whole: through the proxy, and through the relay in each of its modes", async () => {
+  const SIZE = 3_000_000;
+  const big = createServer((c) => { c.on("error", () => {}); c.once("data", () => c.end(Buffer.alloc(SIZE, 120))); });
+  await new Promise<void>((ok) => big.listen(0, "127.0.0.1", ok));
+  const port = (big.address() as { port: number }).port;
+  const sock = join(root, "big.sock"), into = join(root, "into.sock"), file = join(root, "big-relay.js");
+  writeFileSync(file, RELAY_JS);
+  const server = startProxy(sock, { policy: () => () => ({ allow: true }) });
+  const relay = (...args: string[]) => Bun.spawn([process.execPath, file, ...args], { stdin: "pipe", stdout: "pipe", env: { ...process.env, BUN_BE_BUN: "1" } as Record<string, string> });
+  const listening = relay("listen", sock), inward = relay("into", into, String(port), String(process.pid)), through = relay("connect", sock, "127.0.0.1", String(port));
+  // (A reader that takes a piece, then rests: what it has not taken waits on the way.)
+  const slowly = (to: NetConnectOpts, text: string) => new Promise<number>((done) => {
+    const c = createConnection(to);
+    let got = 0;
+    c.on("data", (d: Buffer) => { got += d.length; c.pause(); setTimeout(() => c.resume(), 2); });
+    c.on("error", () => {});
+    c.on("close", () => done(got));
+    c.write(text);
+  });
+  try {
+    const relayPort = Number(new TextDecoder().decode((await listening.stdout.getReader().read()).value).trim());
+    await inward.stdout.getReader().read();
+    const get = `GET http://127.0.0.1:${port}/ HTTP/1.1\r\n\r\n`;
+    expect(await slowly({ path: sock }, get)).toBe(SIZE);
+    expect(await slowly({ port: relayPort, host: "127.0.0.1" }, get)).toBe(SIZE);
+    expect(await slowly({ path: into }, "x")).toBe(SIZE);
+    through.stdin.write("x");
+    through.stdin.flush();
+    let got = 0;
+    for await (const d of through.stdout as unknown as AsyncIterable<Uint8Array>) { got += d.length; await Bun.sleep(2); }
+    expect(got).toBe(SIZE);
+  } finally {
+    for (const p of [listening, inward, through]) p.kill();
+    server.close();
+    big.close();
+  }
+}, 30_000);
 
 test("every connection the proxy judges is said for the outward ledger: its call's tag from the relay, the host, the port and the bytes sent", async () => {
   const sock = join(root, "tag.sock");
