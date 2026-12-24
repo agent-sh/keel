@@ -18,6 +18,7 @@ import { parseAnswer, reviewTask, type Finding, type Review } from "../safety/re
 import { sandboxStatus } from "../safety/sandbox.ts";
 import type { Deps } from "../server/app.ts";
 import { gate } from "../server/routes/permissions.ts";
+import { headsRef } from "../server/routes/trust.ts";
 import {
   asksReview, commentable, DEFAULT_TRIGGER, freshComments, newHeads, nextLink, pace, readComment, readPull, reviewBody, TRUSTED,
   type Lines, type Pull,
@@ -442,6 +443,9 @@ export class PrWatcher {
       // Read-only, confined, with no network.
       if (!gate) throw new Error("the permission gate is not loaded: the reviewer cannot be confined");
       gate.setPerm(s.id, { mode: "read-only", sandbox: "read-only", network: false });
+      // The head's own instruction files, skills and hooks are part of what is reviewed: the reviewer gets the base's.
+      if (!headsRef) throw new Error("the trust of repository files is not loaded: the head's own instructions cannot be held");
+      await headsRef.hold({ sessionId: s.id, path: wt, top: mirror, number: r.number, author: r.author, commit: r.head, base: { ref: r.base, commit: mb }, git: own });
       r = this.save({ ...r, state: "running", session_id: s.id, model: info.id, files: files.length, cut }, commentable(diff));
       // The review of an earlier head of this pull request keeps its session, not its checkout.
       for (const o of this.reviews({ repo: r.repo, limit: 100_000 })) if (o.number === r.number && o.head !== r.head) void this.dropWorktree(o);

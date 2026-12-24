@@ -8,15 +8,18 @@
 // - the head's skills, hook file and check names do not load or run;
 // - the owner trusts the head from the session's chip, and then it behaves as any repository's tree.
 //
+// A checkout Keel makes to review a pull request (src/prreview/watch.ts) is held whoever wrote it.
+//
 // The lookup asks the code host's own tool (`gh`, `glab`) for the request's author and whether it is a fork,
 // then for the author's permission on the base repository. Pure parts are exported for the tests.
 import type { Store } from "../core/store.ts";
-import { git, gitEnv } from "../core/git.ts";
+import { git, gitEnv, type GitOpts } from "../core/git.ts";
 import { outputOf } from "../core/proc.ts";
 import { isInstructionPath } from "./instruction-files.ts";
 import type { Host } from "../worktree/pr-head.ts";
 
-export type HeadState = "held" | "trusted" | "owner";
+// "review": held as "held" is, with nothing for the owner to decide (HeadTrust.hold).
+export type HeadState = "held" | "review" | "trusted" | "owner";
 export type HeadRow = {
   path: string;            // the worktree: the root of the tree the files are read from
   session_id: string;
@@ -152,7 +155,7 @@ export class HeadTrust {
   // The tree's root when `path` is in one whose head is held.
   held(path: string): Held | undefined {
     for (const r of this.rows.values()) {
-      if (r.state !== "held" || !(path === r.path || path.startsWith(r.path + "/"))) continue;
+      if ((r.state !== "held" && r.state !== "review") || !(path === r.path || path.startsWith(r.path + "/"))) continue;
       return { root: r.path, session_id: r.session_id, number: r.number, why: r.why, base: (p) => this.baseText(r, p) };
     }
     return undefined;
@@ -170,11 +173,11 @@ export class HeadTrust {
   }
 
   // The instruction files of the base's tree: every file a model family's chain loads (src/safety/instruction-files.ts), by path from the root.
-  private async baseFiles(top: string, commit: string): Promise<Record<string, string>> {
+  private async baseFiles(top: string, commit: string, o: GitOpts = { read: true }): Promise<Record<string, string>> {
     const out: Record<string, string> = {};
-    const list = (await git(top, ["ls-tree", "-r", "--name-only", "-z", commit], { read: true })).out.split("\0").filter((f) => f && isInstructionPath(f)).slice(0, FILES_MAX);
+    const list = (await git(top, ["ls-tree", "-r", "--name-only", "-z", commit], o)).out.split("\0").filter((f) => f && isInstructionPath(f)).slice(0, FILES_MAX);
     for (const f of list) {
-      const r = await git(top, ["show", `${commit}:${f}`], { read: true });
+      const r = await git(top, ["show", `${commit}:${f}`], o);
       if (r.code === 0) out[f] = r.out.slice(0, FILE_MAX);
     }
     return out;
@@ -208,10 +211,22 @@ export class HeadTrust {
       base = await this.mergeBase(o.top, o.commit, who.baseRef);
       if (base) files = await this.baseFiles(o.top, base.commit);
     }
-    const row: HeadRow = {
+    return this.keep({
       path: o.path, session_id: o.sessionId, number: o.number, host: o.host, author: who.author ?? null, fork: who.fork === undefined ? null : who.fork ? 1 : 0,
       state: v.trusted ? "trusted" : "held", why: v.why, base_ref: base?.ref ?? null, merge_base: base?.commit ?? null, head_commit: o.commit, base_files: JSON.stringify(files), decided: Date.now(),
-    };
+    });
+  }
+
+  // Hold a head whoever wrote it: a checkout Keel made to review it (src/prreview/watch.ts), where the head's files are
+  // what is read, never what the reviewer is told. `git`: how the repository at `top` is read.
+  async hold(o: { sessionId: string; path: string; top: string; number: number; author: string; commit: string; base: { ref: string; commit: string }; git: GitOpts }): Promise<HeadRow> {
+    return this.keep({
+      path: o.path, session_id: o.sessionId, number: o.number, host: "github", author: o.author || null, fork: null, state: "review", why: "the head is under review, so its reviewer is given the base's files",
+      base_ref: o.base.ref, merge_base: o.base.commit, head_commit: o.commit, base_files: JSON.stringify(await this.baseFiles(o.top, o.base.commit, o.git)), decided: Date.now(),
+    });
+  }
+
+  private keep(row: HeadRow): HeadRow {
     this.store.db.query(`INSERT INTO head_trust (path, session_id, number, host, author, fork, state, why, base_ref, merge_base, head_commit, base_files, decided)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET session_id = excluded.session_id, number = excluded.number, host = excluded.host, author = excluded.author, fork = excluded.fork,
       state = excluded.state, why = excluded.why, base_ref = excluded.base_ref, merge_base = excluded.merge_base, head_commit = excluded.head_commit, base_files = excluded.base_files, decided = excluded.decided`)
@@ -231,9 +246,9 @@ export class HeadTrust {
     return next;
   }
 
-  // What the page shows.
+  // What the page shows: nothing for a checkout made for a review, whose head is not the owner's to trust.
   view(sessionId: string) {
     const r = this.forSession(sessionId);
-    return r ? { held: r.state === "held", state: r.state, number: r.number, author: r.author, fork: r.fork === null ? null : r.fork === 1, why: r.why, base_ref: r.base_ref, merge_base: r.merge_base, head_commit: r.head_commit } : null;
+    return r && r.state !== "review" ? { held: r.state === "held", state: r.state, number: r.number, author: r.author, fork: r.fork === null ? null : r.fork === 1, why: r.why, base_ref: r.base_ref, merge_base: r.merge_base, head_commit: r.head_commit } : null;
   }
 }

@@ -1812,7 +1812,9 @@ What was open when the watch began is not reviewed unless asked.
 
 Each head is reviewed once, ever, across restarts. The review is Keel's own
 reviewer in a session of its own, read-only and sandboxed, in a checkout of
-that head. Its findings are a draft you read in the session's Pull request
+that head. Its instruction files are the base's: the head's own `AGENTS.md`,
+skills and hooks are read as code under review, never loaded. Its findings
+are a draft you read in the session's Pull request
 panel and post with one button. Turn on Post by itself for a repository and
 each review is posted as a comment review: findings on changed lines inline,
 the rest in its body. It never approves or requests changes. The Inbox
