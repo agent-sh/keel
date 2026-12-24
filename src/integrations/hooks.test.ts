@@ -346,6 +346,25 @@ test("a hook group with matcher * runs on every tool, and a matcher that is no e
   expect(r.block).toContain("no");
 });
 
+test("a hook that ended gave its answer, whatever program it left holding its output; one still running at its limit did not", async () => {
+  const repo = scratch("keel-hooks-left-");
+  mkdirSync(join(repo, ".keel"));
+  const run = async (command: string, timeout: number) => {
+    writeFileSync(join(repo, ".keel/hooks.json"), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command, timeout }] }] } }));
+    const h = new Hooks(new Store(scratch("keel-hooks-state-")));
+    expect(h.pin(repo, h.sources(repo).find((s) => s.scope === "project")!.sha256)).toBeNull();
+    return h.run("PreToolUse", { id: "s", workspace: repo, model: "x:y" } as any, { tool_name: "Bash", tool_input: {} }, ["Bash"]);
+  };
+  const t0 = performance.now();
+  expect((await run("sleep 12 & echo no >&2; exit 2", 60)).block).toContain("no");
+  expect(performance.now() - t0).toBeLessThan(10_000);
+  // The limit passes while the output is still held: the exit code is known by then.
+  expect((await run("sleep 12 & echo no >&2; exit 2", 0.5)).block).toContain("no");
+  const late = await run("echo no >&2; sleep 12", 0.3);
+  expect(late.block).toBeUndefined();
+  expect(late.failed?.[0]).toContain("timed out");
+});
+
 test("links that lead back up a hook's folder are walked once, and a link that is pointed elsewhere unpins", () => {
   const repo = scratch("keel-hooks-loop-");
   mkdirSync(join(repo, ".keel/x/one"), { recursive: true });

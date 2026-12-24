@@ -1105,6 +1105,8 @@ export function backgroundSaid(event: HookEvent, stdout: string): string[] {
 
 // What is kept of a hook's stdout, of its stderr and of an http hook's answer: a hook that says more has failed or is cut there.
 const OUT_MAX = 1_000_000;
+// How long the output of a hook that has ended is still read while a program it left running holds it open.
+const LEFT_MS = 1000;
 
 type Out = { code: number | null; stdout: string; stderr: string };
 
@@ -1132,10 +1134,12 @@ async function runHook(h: Extract<Handler, { type: "command" }>, input: string, 
   started?.(p.pid);
   // Past its time, or when the turn that asked ended, the hook's group is stopped.
   const stop = () => { try { process.kill(-p.pid, "SIGKILL"); } catch {} };
-  // Read to the end, kept to a bound: a hook that prints without end fills no memory.
-  const r = await outputOf(p, { where: "hook", timeoutMs: ms, signal, kill: stop, cap: OUT_MAX, partial: true }).catch(() => null);
+  // Kept to a bound: a hook that prints without end fills no memory. A program it leaves running may hold its output
+  // open: once a hook something waits for has ended, the output is read a moment longer and no more.
+  const r = await outputOf(p, { where: "hook", timeoutMs: ms, signal, kill: stop, cap: OUT_MAX, partial: true, ...(started ? {} : { graceMs: LEFT_MS }) }).catch(() => null);
   if (!r) return { code: -1, stdout: "", stderr: "the hook's output could not be read" };
-  return { code: r.timedOut ? null : r.code, stdout: r.out, stderr: r.err };
+  // Out of time only when the limit ended the hook itself: one that had ended by then gave its answer.
+  return { code: r.timedOut && r.signal ? null : r.code, stdout: r.out, stderr: r.err };
 }
 
 // The event as the body of a POST. A 2xx answer with no body is a hook with
