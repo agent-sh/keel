@@ -493,8 +493,9 @@ export async function runNamed(s: Session, repo: Repo, look: { tree: string; hea
       const r = await runCheck(s.id, s, check, check.run, scratch, tool, until - t0, repo, pk.shown, undefined, stop);
       if (r === "stale") continue; // (only an agent's lane is)
       if ("why" in r) { none.set(check.name, { why: r.why }); continue; }
-      // Only of a run that did not get to its tests: one that did failed, whatever its output mentions.
-      const missing = r.ran.code && !began(r.ran.out) ? setupLineOf(conceal(r.ran.out, s.id), r.ran.code) : undefined;
+      // Only of a run that did not get to its tests, as far as its summary can be read: one that did failed,
+      // whatever its output mentions.
+      const missing = r.ran.code && !began(r.ran.out) ? setupLineOf(conceal(r.ran.out, s.id), r.ran.code, true) : undefined;
       const result = missing ? "stopped" : resultOf(r.ran);
       const counts = countsOf(r.ran.out);
       record({ name: check.name, command: check.run, dir: check.dir, repo: repo.scope, tree: look.tree, head: look.head, session_id: s.id, call_id: null, by: "beside", result, exit: result === "stopped" ? null : r.ran.code, pass: counts?.pass ?? null, fail: counts?.fail ?? null, started: t0, ended: Date.now(), log: r.log, from_run: null, inputs, top: repo.top, note: missing, cpu_ms: r.ran.cpu_ms });

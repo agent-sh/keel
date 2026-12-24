@@ -339,15 +339,19 @@ const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
 // never a red check.
 export const FILTER_NONE = /filters? did not match any test files/i;
 export const noTestFiles = (out: string) => FILTER_NONE.test(out.replace(ANSI, ""));
-const SETUP_LINE = [
+const LACKS = [
   /Cannot find (?:module|package) ['"][^'"./][^'"]*['"]/, // a bare specifier: an installed package
   FILTER_NONE, // the command's own test files were not found
   /Cannot find type definition file for ['"]?[\w@./-]+/,
-  /(?:command not found|: not found$|Executable not found in \$PATH|Script not found|No such file or directory.*node_modules|error: could not determine executable)/i,
+  /(?:Executable not found in \$PATH|No such file or directory.*node_modules|error: could not determine executable)/i,
 ];
-export function setupLineOf(out: string, exit?: number | null): string | undefined {
+const SETUP_LINE = [...LACKS, /(?:command not found|: not found$|Script not found)/i];
+// The same in a shell's own words ("sh: 1: x: not found"), which "GET /users/7: not found" is not.
+const SURE_LINE = [...LACKS, /^(?:(?:\S*\/)?(?:ba|da|k)?sh:|\S*sh: (?:line )?\d+:)(?: (?:line )?\d+:)? \S+: (?:command )?not found$/, /^(?:zsh|bun):(?:\d+:)? command not found: \S+$/];
+// `sure`: a run that may have done its work, so a line that only ends in "not found" says nothing of the setup.
+export function setupLineOf(out: string, exit?: number | null, sure = false): string | undefined {
   const lines = out.replace(ANSI, "").replace(/\r/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
-  const hit = lines.find((l) => !l.startsWith("$ ") && SETUP_LINE.some((re) => re.test(l)));
+  const hit = lines.find((l) => !l.startsWith("$ ") && (sure ? SURE_LINE : SETUP_LINE).some((re) => re.test(l)));
   if (hit) return hit.slice(0, 200);
   if (exit === 127) return (lines.filter((l) => !l.startsWith("$ ")).at(-1) ?? "the command was not found (exit 127)").slice(0, 200);
   return undefined;

@@ -161,6 +161,9 @@ describe("a run that could not start is the setup's, not a red base", () => {
     expect(setupLineOf("bash: tsc: command not found", 127)).toBe("bash: tsc: command not found");
     expect(setupLineOf("$ run\nsomething odd", 127)).toBe("something odd");
     expect(setupLineOf("error: Cannot find module './gone.ts' from '/s/src/x.ts'")).toBeUndefined();
+    // Of a run that may have done its work, only a shell's own words.
+    for (const l of ["GET /users/7: not found", "a.md: 12: b.md: not found", "ok 1 - says command not found"]) expect([setupLineOf(l, 1, true), setupLineOf(l, 1)]).toEqual([undefined, l]);
+    for (const l of ["sh: 1: vitest: not found", "/bin/sh: vitest: command not found", "unit.sh: 3: vitest: not found", "./unit.sh: line 3: vitest: command not found", "zsh: command not found: vitest", "error: Cannot find package 'gone' from 'x.ts'"]) expect(setupLineOf(l, 1, true)).toBe(l);
     expect(setupLineOf("1 fail\nexpect(received).toBe(expected)")).toBeUndefined();
     // A runner that found none of the files it was given: the command's setup, never a red check.
     const none = "bun test v1.4.2\nThe following filters did not match any test files:\n ui/src/lib/store.test.ts\n1138 files were searched [5.00ms]\n";

@@ -38,6 +38,16 @@ export function countsOf(log: string): Counts | undefined {
   // mocha: "40 passing (2s)" and "2 failing".
   const mocha = lastOf(t, /^\s*(\d+) passing \(/m);
   if (mocha) return { pass: Number(mocha[1]), fail: num(lastOf(t, /^\s*(\d+) failing$/m)?.[1]) ?? 0 };
+  // node --test (TAP or its spec reporter) and tape: "# pass 40" and "# fail 2", or "ℹ pass 40", under the "tests" line.
+  const node = lastOf(t, /^[#ℹ] tests +\d+\n(?:[#ℹ] .*\n?)*/m)?.[0];
+  if (node) { const n = (what: string) => num(new RegExp(`^. ${what} +(\\d+)$`, "m").exec(node)?.[1]) ?? 0; return { pass: n("pass"), fail: n("fail") + n("cancelled") }; }
+  // unittest: "Ran 42 tests in 0.1s", then "OK (skipped=1)" or "FAILED (failures=1, errors=1)".
+  const unittest = lastOf(t, /^Ran (\d+) tests? in [\d.]+s\n+(?:OK|FAILED)(?: \((.*)\))?$/m);
+  if (unittest) {
+    const n = (what: string) => num(new RegExp(`(?:^|, )${what}=(\\d+)`).exec(unittest[2] ?? "")?.[1]) ?? 0;
+    const fail = n("failures") + n("errors") + n("unexpected successes");
+    return { pass: Math.max(0, Number(unittest[1]) - fail - n("skipped") - n("expected failures")), fail };
+  }
   // go test: a line a package, "ok  \tpkg\t0.1s" or "FAIL\tpkg\t0.1s".
   const goOk = [...t.matchAll(/^ok\s+\S+\s+(?:[\d.]+s|\(cached\))/gm)].length, goFail = [...t.matchAll(/^FAIL\s+\S+\s+[\d.]+s$/gm)].length;
   if (goOk || goFail) return { pass: goOk, fail: goFail };
@@ -51,10 +61,11 @@ export function countsOf(log: string): Counts | undefined {
 }
 
 // Whether a run got as far as its tests (or its files, for a typechecker): something passed, or failed by name or
-// by number. bun counts each file it could not load as a failure and as an error, which is no test that ran.
+// by number. bun counts each file it could not load as a failure and as an error, and node as a failure that says only
+// "test failed": neither is a test that ran.
 export function began(log: string): boolean {
-  const c = countsOf(log);
-  const unloaded = num(/^\s*(\d+) errors?$/m.exec(log.replace(ANSI, "").replace(/\r/g, ""))?.[1]) ?? 0;
+  const c = countsOf(log), t = log.replace(ANSI, "").replace(/\r/g, "");
+  const unloaded = num(/^\s*(\d+) errors?$/m.exec(t)?.[1]) ?? [...t.matchAll(/^\s+(?:error: )?'test failed'$/gm)].length;
   return !!c?.pass || (c?.fail ?? 0) > unloaded || failedNames(log, 1).length > 0;
 }
 

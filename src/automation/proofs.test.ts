@@ -137,6 +137,22 @@ test("a failed test stays a failure whatever the run's output mentions", async (
   expect(reds(got)).toHaveLength(1);
 });
 
+test("a failure of a runner whose summary says so, or of a plain script, stays one when a line ends in not found", async () => {
+  const LOG = "GET /users/7: not found";
+  const node = { "unit.test.mjs": `import test from "node:test"; import assert from "node:assert";\ntest("a", () => console.log("${LOG}\\nCannot find package 'gone'")); test("sums", () => assert.equal(2, 3));\n` };
+  const cases: [Record<string, string>, string, string][] = [
+    [node, "node --test unit.test.mjs", "1 pass, 1 fail"],
+    [{ "unit.sh": `echo '${LOG}'; echo '1 of 12 routes failed'; exit 1\n` }, "sh unit.sh", ""],
+  ];
+  for (const [files, run, counts] of cases) {
+    const got = await repo(files, { unit: { run } }).prove();
+    expect(reds(got)).toHaveLength(1);
+    expect(got!.checks[0]!.counts ?? "").toBe(counts);
+  }
+  const gone = await repo({ "unit.test.mjs": 'import "gone";\n' }, { unit: { run: "node --test unit.test.mjs" } }).prove();
+  expect(gone!.checks).toEqual([expect.objectContaining({ result: "not_run", failure: [expect.stringContaining("Cannot find package 'gone'")] })]);
+});
+
 test("what a run that could not start printed is concealed, and stands with the output of the code under test", async () => {
   const was = getConcealer();
   setConcealer({ text: (s) => s.replaceAll("hunter2secret", "<hidden>"), pairs: () => [] });
