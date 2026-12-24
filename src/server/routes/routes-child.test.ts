@@ -27,3 +27,8 @@ test("a sign-in begun in a conversation that failed gives a new page at the next
   // Pressed twice while it is open: one page. A page that was refused, by the callback or a pasted redirect, is not given again.
   expect(await answers("sign-in")).toEqual([["1", "1"], "1", ["2", "2"], "3", "again"]);
 }, 30_000);
+
+test("a server's prompt starts no turn in an archived session", async () => {
+  // The status, the events stored and the prompts sent: as asked in an open session, archived while the server answers, archived before.
+  expect(await answers("archived-prompt")).toEqual([[201, 1, 1], [409, 1, 1], [409, 1, 1]]);
+}, 30_000);

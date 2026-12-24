@@ -56,5 +56,19 @@ if (name === "sign-in") {
   await callback("3");
   said.push(await press());
 }
+
+// A prompt of a server, in a session archived before it was asked for or while the server answers.
+if (name === "archived-prompt") {
+  const { mcpRoutes } = await import("./mcp.ts");
+  const routes = mcpRoutes(deps) as any;
+  let sent = 0, answering = () => {};
+  deps.engine.send = () => { sent++; return { id: "sent" }; };
+  Object.assign((globalThis as any).__keelMcp, { has: () => true, prompts: async () => [{ name: "greet" }], getPrompt: async () => { answering(); return "Say hello."; } });
+  const run = async () => said.push([(await ask(routes["/api/sessions/:id/mcp-prompt"], "POST", { server: "s", prompt: "greet" }, { id })).status, store.events(id).length, sent]);
+  await run();
+  answering = () => store.updateSession(id, { archived: true });
+  await run();
+  await run();
+}
 console.log(JSON.stringify(said));
 process.exit(0);

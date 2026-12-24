@@ -808,6 +808,7 @@ export const mcpRoutes: RouteModule = (deps) => {
       POST: async (req: any) => {
         const s = deps.store.session(req.params.id);
         if (!s) return bad("no such session", 404);
+        if (s.archived) return bad("the session is archived", 409);
         const b = await body(req);
         const server = String(b.server ?? ""), name = String(b.prompt ?? "");
         const k = known(server);
@@ -825,6 +826,8 @@ export const mcpRoutes: RouteModule = (deps) => {
           const missing = params.filter((a) => a.required && !args[a.name]).map((a) => a.name);
           if (missing.length) return json({ error: `/${server}:${name} needs ${missing.map((x) => `<${x}>`).join(" ")}`, usage: true }, 400);
           const text = await m.getPrompt(server, name, args, req.signal);
+          // (It may have been archived while the server answered.)
+          if (deps.store.session(s.id)?.archived ?? true) return bad("the session is archived", 409);
           const note = deps.store.append(s.id, "note", { text: `<mcp-prompt server="${server}" name="${name}">\n${text}\n</mcp-prompt>`, model: true, mcp_prompt: `${server}:${name}` });
           deps.bus.emit({ t: "event", event: note });
           const ev = deps.engine.send(s.id, `/${server}:${name}${words.length ? ` ${words.join(" ")}` : ""}`);

@@ -254,6 +254,10 @@ export const toolRoutes: RouteModule = (deps) => {
       POST: async (req: any) => {
         const s = deps.store.session(req.params.id);
         if (!s) return json({ error: "no such session" }, 404);
+        // An archived session runs no turn. Asked again after each wait: it may be archived meanwhile.
+        const archived = () => (deps.store.session(s.id)?.archived ?? true) ? json({ error: "the session is archived" }, 409) : undefined;
+        const refused = archived();
+        if (refused) return refused;
         const b = (await req.json().catch(() => ({}))) as { name?: string; args?: string };
         // (Its allowed-tools are granted once the hooks below let it through.)
         const r = await renderForOwnerIn(String(b.name ?? ""), String(b.args ?? ""), s, { count: false });
@@ -261,6 +265,8 @@ export const toolRoutes: RouteModule = (deps) => {
         // The owner's UserPromptExpansion hooks see the command and what it expands to: they refuse it, or add to it.
         const hooked = await promptExpansion?.(s, { name: r.skill.name, args: String(b.args ?? ""), source: r.skill.scope, prompt: r.text });
         if (hooked?.block) return json({ error: `A hook refused this command: ${hooked.block}` }, 400);
+        const late = archived();
+        if (late) return late;
         const more = hooked?.context.length ? `\n${hookContext("UserPromptExpansion", hooked.context)}` : "";
         // context: fork: the skill runs as an agent of this session, its text the agent's task; its report comes back here.
         if (r.skill.fork && skillRun.fork) {
@@ -278,6 +284,8 @@ export const toolRoutes: RouteModule = (deps) => {
         const running = deps.engine.isRunning(s.id);
         const granted = await renderForOwnerIn(r.skill.name, String(b.args ?? ""), s, { grant: running ? "now" : "next", cmd });
         if ("error" in granted) return json({ error: granted.error }, 400);
+        const gone = archived();
+        if (gone) { skillRun.drop?.(s.id); dropChoice(s.id); return gone; }
         const note = deps.store.append(s.id, "note", { text: `<skill name="${r.skill.name}">\n${granted.text}\n</skill>${more}`, model: true, skill: r.skill.name });
         deps.bus.emit({ t: "event", event: note });
         const ev = deps.engine.send(s.id, cmd);
