@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { alive, readText, outputOf } from "../core/proc.ts";
 import type { Facts } from "./db.ts";
+import { SENT_TO } from "./hands-routes.ts";
 import { LinkError } from "./link.ts";
 import { sshProgram } from "./sshconfig.ts";
 import { outward } from "../safety/egress.ts";
@@ -25,6 +26,7 @@ declare const __KEEL_HANDS_JS__: string | undefined;
 export const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const CONNECT_MS = 10_000; // ConnectTimeout 5 s, plus the login itself
 const READ_MS = 10_000;
+const QUIET_MS = 3600_000; // a helper not heard for this long may have ended by itself (hands-main.ts)
 const TOOLS = ["git", "gh", "bun", "node", "python3", "uv", "go", "cargo", "rustc", "gcc", "clang", "make", "docker", "podman", "nvidia-smi", "rg", "jq"];
 
 // What a machine is and has, in one round trip, through the login shell (the
@@ -96,6 +98,8 @@ export class SshLink {
   private closed = false;
   private ready?: Promise<string>;
   private forwarded?: string;
+  private helper?: string; // the run of the helper that answers (handsRun)
+  private heard = 0;
   route?: string;
   probe?: Probe;
   installed?: Installed;
@@ -243,7 +247,7 @@ fi`;
     for (;;) {
       try {
         const res = await fetch("http://keel/ping", { unix: local, signal: AbortSignal.timeout(3000) });
-        if (res.ok) return local;
+        if (res.ok) { this.helper = (await res.json() as { run?: string }).run; return local; }
       } catch {}
       if (Date.now() > deadline) throw new LinkError(`${alias}: the helper does not answer (its log: ${runDir}/hands.log)`);
       await Bun.sleep(200);
@@ -252,9 +256,12 @@ fi`;
 
   // One request to the helper. A link that dropped is opened again once; a
   // call that must survive a drop (`retryMs`) is asked again with the same id
-  // until it answers, which reattaches to the run that went on there.
+  // until it answers, which reattaches to the run that went on there. Asked
+  // again, it names the helper it was first sent to: another one has no such run.
   async fetch(path: string, init: RequestInit & { timeout?: number; retryMs?: number; idempotent?: boolean } = {}): Promise<Response> {
     const until = Date.now() + (init.retryMs ?? 0);
+    if (Date.now() - this.heard > QUIET_MS) { this.ready = undefined; this.heard = Date.now(); }
+    let sentTo: string | undefined;
     for (let attempt = 0; ; attempt++) {
       let sent = false;
       try {
@@ -263,11 +270,14 @@ fi`;
         const signal = init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(t)]) : AbortSignal.timeout(t);
         const headers = new Headers(init.headers);
         if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
+        if (sentTo) headers.set(SENT_TO, sentTo);
+        else sentTo = this.helper;
         sent = true;
         // (Over ssh to the machine: the outward ledger names the ssh host it goes to, src/safety/egress.ts.)
         const r = await outward({ via: "fleet over ssh", host: this.route ?? (await this.routes())[0] ?? this.id, port: 22 }, () => fetch(`http://keel${path}`, { ...init, headers, unix: sock, signal } as RequestInit));
         // Read here: a body cut by a dropped link is a failed attempt, not a short answer.
         const buf = await r.arrayBuffer();
+        this.heard = Date.now();
         return new Response(buf, { status: r.status, headers: r.headers });
       } catch (e) {
         if (init.signal?.aborted) throw e;
