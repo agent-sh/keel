@@ -16,6 +16,9 @@ export const KINDS: Record<string, ToolKind> = {
   Skill: "skill", skill: "skill", activate_skill: "skill", search_tool: "mcp", search_tools: "mcp", ToolSearch: "mcp", mcp_call: "mcp", use_tool: "mcp", keel__run_on: "shell", keel__session_send: "other", keel__sessions_list: "other", keel__machines_list: "other", keel__send_files: "other",
 };
 export const toolKind = (name: string): ToolKind => KINDS[name] ?? (name.includes("__") ? "mcp" : "other");
+// A field of a call's input as text: a model can send a number, a list or an object where a tool takes
+// words. A refused call is stored as it was sent, and its line is still drawn.
+export const asText = (v: unknown): string => (typeof v === "string" ? v : v == null ? "" : JSON.stringify(v));
 export const shortPath = (p: string, cwd?: string) => (cwd && p.startsWith(cwd + "/") ? p.slice(cwd.length + 1) : p.replace(/^\/home\/[^/]+/, "~"));
 
 // A tool call as one line of what it does: "Running bun test", "Editing src/a.ts".
@@ -95,11 +98,11 @@ export function toolLine(name: string, input: any, cwd?: string): string {
   }
   const arg =
     k === "shell" ? input.cmd ?? input.command
-    : k === "read" || k === "edit" || k === "write" ? shortPath(input.target_file ?? input.file_path ?? "", cwd)
-    : k === "search" || k === "glob" ? input.pattern
-    : k === "list" ? shortPath(input.dir_path ?? input.path ?? "", cwd)
-    : k === "web" ? input.query
-    : k === "fetch" ? input.url
+    : k === "read" || k === "edit" || k === "write" ? shortPath(asText(input.target_file ?? input.file_path), cwd)
+    : k === "search" || k === "glob" ? asText(input.pattern)
+    : k === "list" ? shortPath(asText(input.dir_path ?? input.path), cwd)
+    : k === "web" ? asText(input.query)
+    : k === "fetch" ? asText(input.url)
     : k === "ask" ? "" : name;
   // A command the model described reads by its description: what it is for, not how it is spelled.
   if (k === "shell" && typeof input.description === "string" && input.description.trim()) return input.description.trim();

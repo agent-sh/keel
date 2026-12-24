@@ -1,6 +1,7 @@
 import { Popover } from "@base-ui/react/popover";
 import { HelperFace, useHelperName } from "./HelperFace.tsx";
 import { Menu } from "@base-ui/react/menu";
+import { Boundary } from "./Boundary.tsx";
 import { CopyButton, copyWords } from "./CopyButton.tsx";
 import { usePhoneWidth } from "../lib/list-hold.ts";
 import { itemClass, popupClass } from "./ui.tsx";
@@ -935,7 +936,7 @@ function Failure({ e, end, after }: { e: StoredEvent; end?: string; after?: stri
 
 // A run of rows (see rows.ts): one that did not change is not walked again.
 const RowBlock = memo(function RowBlock({ rows, sid }: { rows: Row[]; sid: string }) {
-  return <>{rows.map((r) => <TranscriptRow key={r.id} row={r} sid={sid} />)}</>;
+  return <>{rows.map((r) => <Boundary key={r.id} row><TranscriptRow row={r} sid={sid} /></Boundary>)}</>;
 });
 
 // A block that is not drawn (lib/window.ts): one box as tall as the block stood, `span` with the

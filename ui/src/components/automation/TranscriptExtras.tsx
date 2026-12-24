@@ -5,7 +5,7 @@ import type { StoredEvent, ToolResultBlock, ToolUseBlock } from "../../../../src
 import { auto, isLive, openSession, useAuto, type AgentRecord } from "../../lib/automation.ts";
 import { machineName } from "../../lib/fleet.ts";
 import { reportError, useStore } from "../../lib/store.ts";
-import { resultText } from "../../lib/tools.ts";
+import { asText, resultText } from "../../lib/tools.ts";
 import { CALL_FAILED, CALL_STOPPED, agentTask, callState, failureLine, type CallState } from "../../lib/work.ts";
 import { Apart, Under } from "../ToolCall.tsx";
 import { savePref } from "../../lib/ui.ts";
@@ -121,11 +121,11 @@ export function toolSummary(name: string, input: any): string | undefined {
     case "CronCreate": case "schedule_create":
       return `${input.cron ?? input.schedule} · ${input.prompt ?? ""}`;
     case "CronDelete": case "schedule_delete": case "TaskStop": case "cancel_wait": case "close_agent":
-      return input.id ?? input.task_id ?? input.wait_id ?? input.target;
+      return asText(input.id ?? input.task_id ?? input.wait_id ?? input.target) || undefined;
     case "SendMessage": case "send_input":
       return `${input.to ?? input.target} · ${input.summary ?? input.message ?? ""}`;
     case "PushNotification": case "notify":
-      return input.message ?? input.text;
+      return asText(input.message ?? input.text) || undefined;
     case "CronList": case "schedule_list":
       return "scheduled tasks, waits and agents";
     case "advisor":
@@ -560,7 +560,7 @@ export function AgentCall({ use, result, live, sessionId }: { use: ToolUseBlock;
         {/* Its lane in five lines, first: what it does, waits for, got wrong, changed and does next. */}
         {agent && <AgentLane a={agent} className="mx-3 mt-2.5" />}
         <div className="k-label px-3 pt-2.5">Task</div>
-        <p className="px-3 pt-1 text-ui whitespace-pre-wrap text-muted">{input.prompt ?? input.message}</p>
+        <p className="px-3 pt-1 text-ui whitespace-pre-wrap text-muted">{asText(input.prompt ?? input.message)}</p>
         <AgentReport agent={agent} out={out} openIn={sessionId} />
         {!!agent?.lost?.length && <LostContexts agent={agent} />}
         {agent?.api && <ApiGrant agent={agent} />}

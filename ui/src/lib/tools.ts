@@ -2,8 +2,8 @@
 // the few shapes (plans, questions, shell results) normalized.
 import type { Asked, ToolResultBlock } from "../../../src/core/types.ts";
 
-import { gptShellBody, gptShellStatus, isGptShell, shortPath, taskOutputSummary, toolKind, toolLine, KINDS, type ToolKind } from "../../../src/core/tool-line.ts";
-export { isGptShell, shortPath, toolKind, toolLine, type ToolKind };
+import { asText, gptShellBody, gptShellStatus, isGptShell, shortPath, taskOutputSummary, toolKind, toolLine, KINDS, type ToolKind } from "../../../src/core/tool-line.ts";
+export { asText, isGptShell, shortPath, toolKind, toolLine, type ToolKind };
 export { isTerminalPoll } from "../../../src/core/tool-line.ts";
 export { taskOutputTarget } from "../../../src/core/tool-line.ts";
 
@@ -20,7 +20,7 @@ const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
 export function planItems(name: string, input: any): PlanItem[] {
   if (name === "update_plan") return list(input?.plan).map((p: any) => ({ text: String(p?.step ?? ""), status: p?.status }));
   if (name === "write_todos") return list(input?.todos).map((t: any) => ({ text: String(t?.description ?? ""), status: t?.status }));
-  return list(input?.todos).map((t: any) => ({ text: String(t?.content ?? ""), status: t?.status, active: t?.activeForm }));
+  return list(input?.todos).map((t: any) => ({ text: String(t?.content ?? ""), status: t?.status, active: asText(t?.activeForm) || undefined }));
 }
 
 // `optional`: the card can be sent without it. `secret`: typed masked.

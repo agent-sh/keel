@@ -4,7 +4,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ToolResultBlock, ToolUseBlock } from "../../../src/core/types.ts";
 import type { PartState, ReadProgress } from "../../../src/engine/readers.ts";
 import { onFeature } from "../lib/store.ts";
-import { resultText, shortPath } from "../lib/tools.ts";
+import { asText, resultText, shortPath } from "../lib/tools.ts";
 import { cn, fmtCost } from "../lib/utils.ts";
 import { Markdown } from "./Markdown.tsx";
 
@@ -49,7 +49,7 @@ export function ReadersCall({ use, result, live, sessionId, cwd }: Props) {
   const answer = cut >= 0 ? out.slice(0, cut) : out;
   const notes = cut >= 0 ? out.slice(cut).trim() : "";
   const done = parts.filter((p) => p.state !== "waiting" && p.state !== "reading").length;
-  const sources = [...(input.paths ?? []), ...(input.urls ?? [])].map(String);
+  const sources = [input.paths, input.urls].flat().map(asText).filter(Boolean);
   const short = (covers: string) => covers.split(", ").map((c) => shortPath(c, cwd)).join(", ");
   // One model read every part: named once in the summary, not on each row.
   const oneModel = new Set(parts.map((p) => p.model).filter(Boolean)).size <= 1;
@@ -60,7 +60,7 @@ export function ReadersCall({ use, result, live, sessionId, cwd }: Props) {
         <span className="k-line-text">
           <span className="k-line-verb">Readers</span>{" "}
           {state === "error" && <><span className="k-line-state" data-tone="fail">failed</span>{" "}</>}
-          <span className="k-line-what" data-words="">{input.question ?? ""}</span>
+          <span className="k-line-what" data-words="">{asText(input.question)}</span>
         </span>
         <span className="k-line-end">
           {parts.length > 0 && (

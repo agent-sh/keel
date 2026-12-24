@@ -30,7 +30,7 @@ import { CallDiff, type CallFile } from "./DiffView.tsx";
 import { RESTART_RAN, denialReason, notRun, quietEnd, stopKind, stoppedByUser } from "../../../src/core/stops.ts";
 import { allowRetry, useBlocked } from "../lib/blocked.ts";
 import {
-  isTerminalPoll, patchFiles, planItems, resultImages, resultText, shellBody, splitMemory, splitNested, shellStatus, shortPath, taskOutputOutcome, taskOutputTarget, toolKind, type PlanItem,
+  asText, isTerminalPoll, patchFiles, planItems, resultImages, resultText, shellBody, splitMemory, splitNested, shellStatus, shortPath, taskOutputOutcome, taskOutputTarget, toolKind, type PlanItem,
   type ToolKind,
 } from "../lib/tools.ts";
 import { FLEET_LABEL, fleetSummary, MachineBadge } from "./Fleet.tsx";
@@ -78,26 +78,26 @@ function summary(kind: ToolKind, name: string, input: any, cwd?: string, shown?:
     case "shell": return (commandOf(input) ?? "").split("\n").find((l) => l.trim())?.trim() ?? "";
     case "stdin": return input.chars ? JSON.stringify(input.chars) : input.session_id == null ? "" : `session ${input.session_id}`;
     case "task-output": return `from ${taskOutputTarget(input.task_ids)}`;
-    case "stop": return input.task_id ?? input.shell_id ?? "";
+    case "stop": return asText(input.task_id ?? input.shell_id);
     case "read": {
       const p = shortPath(pathOf(input) ?? "", cwd);
       const from = input.offset ?? input.start_line;
       const range = input.pages ? ` pages ${input.pages}` : from || input.limit || input.end_line ? `:${from ?? 1}${input.limit ? `+${input.limit}` : input.end_line ? `-${input.end_line}` : ""}` : "";
       return p + range;
     }
-    case "edit": case "write": return shortPath(input.file_path ?? "", cwd);
-    case "notebook": return shortPath(input.notebook_path ?? "", cwd);
+    case "edit": case "write": return shortPath(asText(input.file_path), cwd);
+    case "notebook": return shortPath(asText(input.notebook_path), cwd);
     case "patch": return patchFiles(patchText(input)).map((f) => f.path).join(", ");
-    case "search": { const at = input.path ?? input.dir_path; return `${input.pattern ?? ""}${at && at !== cwd ? `  in ${shortPath(at, cwd)}` : ""}`; }
-    case "glob": return input.pattern ?? "";
-    case "list": return shortPath(input.dir_path ?? "", cwd);
-    case "web": return input.query ?? "";
-    case "fetch": return input.url ?? input.prompt ?? "";
-    case "skill": return [input.skill ?? input.name, input.args ?? input.arguments].filter(Boolean).join(" ");
+    case "search": { const at = asText(input.path ?? input.dir_path); return `${asText(input.pattern)}${at && at !== cwd ? `  in ${shortPath(at, cwd)}` : ""}`; }
+    case "glob": return asText(input.pattern);
+    case "list": return shortPath(asText(input.dir_path), cwd);
+    case "web": return asText(input.query);
+    case "fetch": return asText(input.url ?? input.prompt);
+    case "skill": return [input.skill ?? input.name, input.args ?? input.arguments].map(asText).filter(Boolean).join(" ");
     // A dispatcher names its tool; a tool called by its own name shows its input.
     case "mcp": {
-      if (name === "search_tool" || name === "search_tools" || name === "ToolSearch") return `search ${input.query ?? ""}`;
-      const tool = mcpInvocation(name, input)?.name || shown?.mcpTool || input.tool;
+      if (name === "search_tool" || name === "search_tools" || name === "ToolSearch") return `search ${asText(input.query)}`;
+      const tool = mcpInvocation(name, input)?.name || shown?.mcpTool || asText(input.tool);
       const path = name === "use_tool" && (shown?.mcpInputFile ?? input.file ?? input.tool_input_file);
       if (typeof path === "string") return `${tool ? `${tool} from ` : "From "}${shortPath(path, cwd)}`;
       return tool || (JSON.stringify(input).slice(0, 120) || name);
@@ -387,7 +387,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
           {/* (A stop's or a restart's words are written for the model, not printed by the command.) */}
           {pendingOutput}
           {isShell && !pendingOutput && <Terminal name={use.name} input={input} command={command} onLine={!note} out={ended && !String(result?.content ?? "").startsWith(RESTART_RAN) ? "" : out} running={state === "running"} movable={movable(use.name, input)} held={held && !shell.background} failed={state === "error"} sessionId={sessionId} callId={use.id} quiet={result ? quietEnd(result.content) : state === "waiting" ? WAITS_FOR_YOU : undefined} />}
-          {plan && plan.length > 0 && <PlanCard items={plan} explanation={input.explanation} />}
+          {plan && plan.length > 0 && <PlanCard items={plan} explanation={asText(input.explanation)} />}
           {files && (
             <CallDiff files={files} actions={(f) => (
               <>
