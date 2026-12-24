@@ -353,6 +353,24 @@ test("a failed call is kept with its class and cause, old rows get theirs once, 
   expect((await t.examples({ tool: "Edit" }))[0]).toMatchObject({ error_class: "The old_string was not found in the file.", cause: "bad_input" });
 }));
 
+test("a call whose arguments were not JSON is counted by its fault, under the model that wrote it", () => withStore(async (store) => {
+  const s = store.createSession({ model: "p:main", workspace: store.stateDir });
+  new PromptStore(store);
+  const t = new Telemetry(store, new Bus());
+  const hooks = allHooks().at(-1)!;
+  const raw = '{"command":"grep "x" a"}';
+  store.append(s.id, "assistant", { model: "p:main", stop: "tool_use", blocks: [{ type: "tool_use", id: "a", name: "Bash", input: {}, json: { raw, bad: "quote" } }, { type: "tool_use", id: "b", name: "Bash", input: { command: "ls" } }] });
+  const req = { model: "main", system: "s", messages: [], tools: [] } as any;
+  hooks.requestSent!(s, req);
+  hooks.requestDone!(s, req, { blocks: [], usage: { input: 1, output: 1, cache_read: 0, cache_write: 0 }, stop: "tool_use" } as any);
+  const ran = (id: string, json: unknown, outcome: string) => hooks.toolRan!(store.session(s.id)!, { id, tool: { name: "Bash" }, input: {}, json } as any,
+    { type: "tool_result", tool_use_id: id, is_error: outcome === "error", content: "said" } as any, { ms: 0, outcome } as any);
+  ran("a", { raw, bad: "quote" }, "error");
+  ran("b", undefined, "ok");
+  expect(store.db.query("SELECT call_id, args_json FROM telemetry_tools ORDER BY call_id").all()).toEqual([{ call_id: "a", args_json: "quote" }, { call_id: "b", args_json: null }]);
+  expect((await t.report({}, true)).by_model.map((m) => [m.model, m.bad_args])).toEqual([["p:main", { quote: 1 }]]);
+}));
+
 // The report on a ledger that takes long to read is answered from what is kept, and the kept numbers are the full
 // read's. The ledger here is small; the times that make a read "long" are set to nothing for the test.
 test("a report is answered from the kept one while the ledger is read again, and its numbers are the full read's", () => withStore(async (store) => {

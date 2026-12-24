@@ -192,6 +192,8 @@ export class Telemetry {
       ["telemetry_tools", "error_class", "TEXT"],
       // What the failure was about, one of a short list (tool-cause.ts); error_class is the message's shape.
       ["telemetry_tools", "cause", "TEXT"],
+      // The kind of fault of a call whose arguments were not JSON (src/core/call-args.ts), never the text.
+      ["telemetry_tools", "args_json", "TEXT"],
       ...ZONES.map((z) => ["telemetry_calls", `z_${z}`, "INTEGER"])] as const;
     for (const [t, col, type] of cols) if (!store.columnExists(t, col)) store.db.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
     store.migrate("CREATE INDEX IF NOT EXISTS telemetry_calls_session ON telemetry_calls(session_id, ts)");
@@ -281,10 +283,10 @@ export class Telemetry {
         const tag = armOf(this.store, s.id);
         const error = ran.outcome === "error" ? this.scrubbed(s.id, excerpt(result.content, silentCall(call.input, result.content))) : null;
         const row = [s.id, Date.now(), call.tool.name, ran.ms, ran.outcome === "error" ? 1 : 0, call.id, error,
-          ran.outcome, ev?.id ?? null, ev?.model ?? null, turn, tag?.exp_id ?? null, tag?.arm ?? null, error ? toolClass(error) : null, ran.outcome === "error" ? causeOf(error) : null] as const;
+          ran.outcome, ev?.id ?? null, ev?.model ?? null, turn, tag?.exp_id ?? null, tag?.arm ?? null, error ? toolClass(error) : null, ran.outcome === "error" ? causeOf(error) : null, call.json?.bad ?? null] as const;
         // (A row of the ledger: written with the next commit, src/core/side.ts.)
         this.store.side.later("a tool call's ledger row", () => void this.store.db
-          .query("INSERT INTO telemetry_tools (session_id, ts, tool, ms, is_error, call_id, error, outcome, event_id, model, turn_event, exp_id, arm, error_class, cause) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+          .query("INSERT INTO telemetry_tools (session_id, ts, tool, ms, is_error, call_id, error, outcome, event_id, model, turn_event, exp_id, arm, error_class, cause, args_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
           .run(...row));
       },
     });

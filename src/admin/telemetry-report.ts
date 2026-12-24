@@ -257,6 +257,10 @@ export function reportOf(db: Database, q: Filter, limits: Limits) {
     `SELECT model, c, error FROM (SELECT model, error_class AS c, error, ROW_NUMBER() OVER (PARTITION BY model, error_class ORDER BY ts DESC, id DESC) AS rn
        FROM telemetry_calls WHERE ${where} AND COALESCE(error_class, '') != '' AND COALESCE(error, '') != '') WHERE rn = 1`).all(...args).map((r) => [`${r.model}\0${r.c}`, r.error]));
 
+  // Calls whose arguments were not JSON, by the model that wrote them and the kind of the fault.
+  const badArgs = group(db.query<{ model: string; kind: string; n: number }, any[]>(
+    `SELECT model, args_json AS kind, COUNT(*) AS n FROM telemetry_tools WHERE ${where} AND args_json IS NOT NULL AND model IS NOT NULL GROUP BY model, args_json ORDER BY n DESC, kind`).all(...args), (r) => r.model);
+
   const breakRows = db.query<{ cause: string; n: number; last_ms: number; uncached: number }, any[]>(
     `SELECT cache_break AS cause, COUNT(*) AS n, MAX(ts) AS last_ms, SUM(input + cache_write) AS uncached FROM telemetry_calls WHERE ${where} AND cache_break IN (SELECT value FROM json_each(?)) GROUP BY cache_break`)
     .all(...args, JSON.stringify(BREAK_CAUSES));
@@ -274,7 +278,7 @@ export function reportOf(db: Database, q: Filter, limits: Limits) {
     total: { ...allTotal, ...toolStatsOf(allTools) },
     // `last_ms`: when the bucket's newest request or tool call was (a bucket starts on the clock's grid, which may be the day before).
     series: keys.map((k) => ({ t_ms: Number(k), last_ms: Math.max(perBucket.aggs.get(k)?.last_ms ?? 0, bucketTools.get(k)?.last_ms ?? 0), ...(perBucket.stats.get(k) ?? empty), ...toolStatsOf(bucketTools.get(k)), classes: bucketClasses.get(k) ?? {} })),
-    by_model: models.map((m) => ({ model: m.k, ...perModel.stats.get(m.k)! })).sort((a, b) => b.calls - a.calls),
+    by_model: models.map((m) => ({ model: m.k, ...perModel.stats.get(m.k)!, ...(badArgs.has(m.k) ? { bad_args: Object.fromEntries(badArgs.get(m.k)!.map((r) => [r.kind, r.n])) } : {}) })).sort((a, b) => b.calls - a.calls),
     // total_ms sums the timed calls only (`timed` of `tool_calls`); null when none was timed.
     tools: [...perTool.values()].map((g) => {
       // `failed_in`: the sessions its failures happened in, the most first (ten of them; `failed_in_more` counts the rest).
