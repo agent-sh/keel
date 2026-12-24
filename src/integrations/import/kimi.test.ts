@@ -2,10 +2,11 @@
 // agents/<agent>/wire.jsonl a agent (main, and agent-N for a sub-agent) and media/ for what a message
 // carried by reference.
 import { expect, test } from "bun:test";
-import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownEnv, tempTree } from "../../../test/env.ts";
-import { kimiStore } from "./kimi.ts";
+import { kimiFound, kimiStore } from "./kimi.ts";
+import { toMessages } from "../../engine/turn.ts";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const home = tempTree("keel-kimi-");
@@ -116,6 +117,8 @@ test("reads a session in order: prompts with images, replies, calls and results,
   expect(r4!.data.results[0]).toMatchObject({ tool_use_id: "c4", is_error: true });
   expect(r4!.data.results[0].content).toContain("interrupted before its result was recorded");
   expect(comp!.data).toMatchObject({ mode: "summary", summary: "The owner asked about quince.", imported: true, trigger: "manual" });
+  expect(comp!.data.owner_messages).toEqual(["Which fruit is in notes.md? See the picture.", "Thanks. Now list the colors."]);
+  expect(comp!.data.owner_media).toEqual([[{ type: "image", media_type: "image/png", data: PNG }], []]);
   expect(clear!.data.text).toContain("cleared");
   expect(u3!.data.text).toBe("Last question: any plums?");
   expect(a5!.data.stop).toBe("interrupted");
@@ -134,6 +137,27 @@ test("reads a session in order: prompts with images, replies, calls and results,
   expect(notes).toContain("1 turn ended with an error");
   expect(notes).toContain("line 25");
   expect(notes).toContain("still being written");
+});
+
+test("a compaction gives the model the owner's messages Kimi kept beside its summary, and no older one", async () => {
+  const home2 = join(home, "sessions", "wd_kept_1", "session_kept");
+  const log = join(home2, "agents", "main", "wire.jsonl");
+  const compact = (s: number, n: number, more: any = {}) => rec("context.apply_compaction", s, { summary: `sum ${s}`, compactedCount: 9, keptUserMessageCount: n, ...more });
+  const read = async (records: any[]) => {
+    put(log, jsonl(records), 0);
+    try { return (await kimiStore.read(kimiFound({ sid: "session_kept", agent: "main", dir: home2, log, mtime: at(0), size: 1 })!)).events; }
+    finally { rmSync(join(home, "sessions", "wd_kept_1"), { recursive: true, force: true }); }
+  };
+  const kept = (evs: any[]) => evs.filter((e) => e.kind === "compaction").map((e) => e.data.owner_messages);
+  const talk = [msg(1, "OLD ONE"), ...step(1, 2, [{ type: "text", text: "a" }]), msg(4, "KEPT A"), ...step(2, 5, [{ type: "text", text: "b" }]), msg(7, "a job ended", { kind: "task" }), msg(8, "KEPT B")];
+  const evs = await read([...talk, compact(9, 2), msg(10, "AFTER")]);
+  expect(kept(evs)).toEqual([["KEPT A", "KEPT B"]]);
+  const sent = JSON.stringify(toMessages(evs.map((e, i) => ({ id: `e${i}`, session_id: "s", seq: i + 1, parent: i ? `e${i - 1}` : null, ...e })) as any));
+  for (const t of ["sum 9", "KEPT A", "KEPT B", "AFTER"]) expect(sent).toContain(t);
+  expect(sent).not.toContain("OLD ONE");
+  // The next compaction keeps from those and what followed; one that kept the first messages too says how many.
+  expect(kept(await read([...talk, compact(9, 2), msg(10, "AFTER"), compact(11, 2), compact(12, 0)]))).toEqual([["KEPT A", "KEPT B"], ["KEPT B", "AFTER"], undefined]);
+  expect(kept(await read([...talk, compact(9, 2, { keptHeadUserMessageCount: 1 })]))).toEqual([["OLD ONE", "KEPT B"]]);
 });
 
 test("reads a sub-agent's own wire, whose task was a system trigger", async () => {

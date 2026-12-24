@@ -128,9 +128,10 @@ export class Builder {
   // The source compacted its context here: what came before stays in the
   // history, and the model reads from this summary on (a Keel checkpoint,
   // src/engine/compact.ts), as the source's model did. `tail`: how many events
-  // right before it the source kept verbatim beside the summary (see storedData).
-  compacted(summary: string, ts: number, extra: { owner_messages?: string[]; trigger?: string; tail?: number } = {}) {
-    this.events.push({ kind: "compaction", data: { mode: "summary", summary, imported: true, ...(extra.owner_messages?.length ? { owner_messages: extra.owner_messages } : {}), ...(extra.trigger ? { trigger: extra.trigger } : {}), ...(extra.tail ? { tail: extra.tail } : {}) }, ts });
+  // right before it the source kept verbatim beside the summary (see storedData). `owner_messages`: the
+  // owner's messages it kept from further back; `owner_media`: the images of each, in the same order.
+  compacted(summary: string, ts: number, extra: { owner_messages?: string[]; owner_media?: any[][]; trigger?: string; tail?: number } = {}) {
+    this.events.push({ kind: "compaction", data: { mode: "summary", summary, imported: true, ...(extra.owner_messages?.length ? { owner_messages: extra.owner_messages } : {}), ...(extra.owner_media?.some((m) => m.length) ? { owner_media: extra.owner_media } : {}), ...(extra.trigger ? { trigger: extra.trigger } : {}), ...(extra.tail ? { tail: extra.tail } : {}) }, ts });
   }
   note(text: string, ts: number, model = false) {
     this.events.push({ kind: "note", data: { text, model: model || undefined, imported: true }, ts });
