@@ -9,6 +9,9 @@ import { streamFailure } from "./stream-failure.ts";
 
 const said = "Provider returned error";
 const tokens = "Too many tokens, please wait before trying again.";
+const page = "See https://example.invalid/docs/rate-limits";
+// A request over a whole minute's tokens: no wait makes it fit.
+const tooLarge = { code: 413, message: said, metadata: { raw: JSON.stringify({ error: { message: "Request too large for model `x` on tokens per minute (TPM): Limit 6000, Requested 9921, please reduce your message size and try again.", type: "tokens", code: "rate_limit_exceeded" } }) } };
 const ROWS: [unknown, { status?: unknown; errorType?: unknown } | undefined, string][] = [
   // An HTTP status, as a number or as text.
   [{ code: 502, message: said }, undefined, "server"],
@@ -65,6 +68,21 @@ const ROWS: [unknown, { status?: unknown; errorType?: unknown } | undefined, str
   [{ code: 400, message: "Invalid schema for function 'set_rate_limit'" }, undefined, "invalid"],
   [{ message: "Invalid schema for function 'set_rate_limit'" }, undefined, "invalid"],
   [{ code: 400, message: "maximum context length is 8192 tokens, see /docs/rate-limits" }, undefined, "context"],
+  [{ code: 400, message: `The input token count (1200000) exceeds the maximum number of tokens allowed (1048576). ${page}` }, undefined, "context"],
+  [{ code: 400, message: `Input is too long for requested model. ${page}` }, undefined, "context"],
+  [{ code: "server_error", message: `Input is too long for requested model. ${page}` }, undefined, "context"],
+  [{ code: 400, message: "Input is too long. This is not a rate limit." }, undefined, "context"],
+  [{ code: 400, message: `The request exceeds the token limit. ${page}` }, undefined, "context"],
+  [{ code: 400, message: "Unknown parameter: rate_limit" }, undefined, "invalid"],
+  [{ code: 401, message: "Invalid API key. Unauthenticated requests are throttled." }, undefined, "auth"],
+  [{ code: 404, message: "model x-throttle not found" }, undefined, "invalid"],
+  [{ code: "invalid_request_error", message: "model x-throttle not found" }, { status: 404 }, "invalid"],
+  [tooLarge, undefined, "invalid"],
+  // An overflow's phrases about a minute, or a rate limit's own "exceeded", are a throttle's.
+  [{ code: 400, message: "Rate limit: this exceeds the maximum number of tokens per minute" }, undefined, "rate"],
+  [{ code: 400, message: "Rate limit exceeded: token limit 6000" }, undefined, "rate"],
+  [{ code: 400, message: "Rate limit exceeded for long context requests" }, undefined, "rate"],
+  [{ code: 403, message: `Rate limit exceeded. ${page}` }, undefined, "rate"],
   // Words alone, then nothing at all.
   ["Too many tokens, please wait before trying again.", undefined, "rate"],
   ["maximum context length is 8192 tokens", undefined, "context"],
@@ -89,6 +107,8 @@ test("a stream's failure keeps the wait, the words a repair reads, and no key", 
   // What the engine repairs is told from what it retries.
   const large = streamFailure({ message: "Request entity too large" });
   expect([large.kind, requestTooLarge(large)]).toEqual(["invalid", true]);
+  const nested = streamFailure(tooLarge);
+  expect([nested.status, requestTooLarge(nested)]).toEqual([413, true]);
   const schema = streamFailure({ message: "Invalid schema for function 'x': no" });
   expect([schema.kind, refusedTool(schema.message, [{ name: "x" }], "chat_completions" as any)]).toEqual(["invalid", "x"]);
   expect(streamFailure({ code: 500, message: "bad key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789" }).message).not.toContain("abcdefghijklmnop");

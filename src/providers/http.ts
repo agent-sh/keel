@@ -97,7 +97,9 @@ export function classify(label: string, status: number, headers: Headers, body: 
   return new ProviderError(kind, text, status, kind === "quota" || kind === "unreachable" || kind === "overloaded" || kind === "server" ? wait : undefined);
 }
 
-export const CONTEXT_WORDS = /context.{0,20}(length|window)|too many tokens|prompt is too long|maximum context|input.{0,20}too long|input token count|exceeds? the maximum number of tokens|exceed.{0,20}token limit|exceed.{0,30}context/;
+// An overflow's own phrases, then with the ones a throttle or a rate limit can say too.
+export const OVERFLOW_WORDS = /context.{0,20}(length|window)|prompt is too long|maximum context|input.{0,20}too long|input token count|exceeds? the maximum number of tokens/;
+export const CONTEXT_WORDS = new RegExp(`${OVERFLOW_WORDS.source}|too many tokens|exceed.{0,20}token limit|exceed.{0,30}context`);
 // What a failed answer's status and words (`low`: its body, lowercase) say, for every status but a 429 (src/providers/throttle.ts).
 // `envelope`: the body is an API's own JSON error; `html`: a web page; `down`: a broker that could not reach the provider.
 export function statusKind(status: number, low: string, envelope: boolean, html = false, down = false): ErrorKind {

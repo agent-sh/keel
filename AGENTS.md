@@ -120,7 +120,8 @@ under `~/.cache/keel-work/bun/research/`.
   is told once that it still waits, and its answers are one Errors row a model.
   A gateway's own 503 keeps the bounded retries. A failure inside a chat or Responses stream is
   typed in `src/providers/stream-failure.ts`, by its name, status or words (a throttle's
-  words before an overflow's, under any name or status that covers them); one that says nothing is
+  words before an overflow's, under any name or status that covers them, but not beside an
+  overflow's own phrase, nor under a 401, 402, 404 or 413); one that says nothing is
   a server fault with the bounded retries, never an unreachable provider. Readers, side
   answers and summaries made ahead do not join the wait. The policy judge still
   fails closed when it cannot give a verdict.
