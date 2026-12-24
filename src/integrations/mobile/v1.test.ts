@@ -1737,6 +1737,23 @@ describe("pairing", () => {
     expect((await me(again.body.token)).status).toBe(200);
   });
 
+  test("a pairing request is small: a large one is not read, and what is no pairing request is held back after a few", async () => {
+    const post = async (address: string, body: BodyInit, headers: Record<string, string> = {}): Promise<number> =>
+      (await routes["/v1/pair"].POST(new Request("http://x/v1/pair", { method: "POST", body, headers }), { requestIP: () => ({ address }) })).status;
+    const big = `{"a":"${"x".repeat(2 << 20)}"}`;
+    expect(await post("10.0.0.20", big, { "content-length": String(big.length) })).toBe(413);
+    // One that says no size is read to the limit and no further.
+    let read = 0;
+    const endless = new ReadableStream<Uint8Array>({ pull(c) { read += 16_384; if (read > 8 << 20) c.close(); else c.enqueue(new Uint8Array(16_384)); } });
+    expect(await post("10.0.0.20", endless)).toBe(413);
+    expect(read).toBeLessThan(1 << 20);
+    const said: number[] = [];
+    for (let i = 0; i < 12; i++) said.push(await post("10.0.0.21", '{"a":[{},{}]}'));
+    expect(said).toEqual([...Array(10).fill(400), 429, 429]);
+    // Another phone still pairs.
+    expect((await pair(mobile.createPairCode(600))).status).toBe(200);
+  });
+
   test("a phone that unpairs is told the daemon revoked it, and is refused from then on", async () => {
     const paired = await pair(mobile.createPairCode(600));
     const id = paired.body.device_id;

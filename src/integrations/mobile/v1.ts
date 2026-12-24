@@ -31,6 +31,7 @@ import { WATCH_LABEL } from "../../core/watch.ts";
 import { backgroundOf, dotWord, stateWords } from "../../core/state-words.ts";
 import { costLine, costs, rankWaiting, type WaitNow } from "../../core/wait-rank.ts";
 import { lineage } from "../../core/tree.ts";
+import { chunks } from "../../core/proc.ts";
 import * as push from "./push.ts";
 import {
   answersText, approvalMessage, canonicalMessage, checkAndClaim, loadSpki, PairLimiter, REPLAY_VERSION, requestSource, revokeMessage, sha256Hex,
@@ -58,12 +59,26 @@ import { decidePlan, freshFits, freshSightings, plansEnded, plansWaiting, type P
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 const err = (error: string, status: number) => json({ error }, status);
 const BODY_LIMIT = 1 << 20;
+// A pairing request: two keys, a code and a name, from a caller nobody knows yet.
+const PAIR_LIMIT = 64 << 10;
 const SYNC_PAGE = 2000;
 // The event kinds a phone message can come from (messageOf).
 const SHOWN_KINDS = ["user", "assistant", "turn_end", "error"];
 const secs = (ms: number) => ms / 1000;
 const nowSecs = () => Math.floor(Date.now() / 1000);
 const host = () => process.env.KEEL_HOST_NAME || hostname() || "keel-host";
+
+// A request's body, or null for one past `limit`, which is not read further than that.
+async function bodyUpTo(req: Request, limit: number): Promise<Uint8Array | null> {
+  if (Number(req.headers.get("content-length") ?? 0) > limit) return null;
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  if (req.body) for await (const c of chunks(req.body)) {
+    if ((n += c.length) > limit) return null;
+    parts.push(c);
+  }
+  return new Uint8Array(Buffer.concat(parts));
+}
 
 type Req = Request & { params: Record<string, string> };
 type Signed = (req: Req, dev: Device, body: Uint8Array, srv: Server<unknown>) => Response | Promise<Response>;
@@ -683,11 +698,8 @@ export function mobileApi(ctx: MobileCtx) {
     const auth = req.headers.get("authorization") ?? "";
     const dev = mobile.deviceForToken(auth.replace(/^bearer\s+/i, ""));
     if (!dev) return err("unauthorized", 401);
-    // Said before the body is read when the request says its size, checked after in any case.
-    const tooLarge = () => err(limit === ATTACHMENT_MAX ? `a file can be at most ${ATTACHMENT_MAX / 1024 / 1024} MiB` : "body too large", 413);
-    if (Number(req.headers.get("content-length") ?? 0) > limit) return tooLarge();
-    const body = new Uint8Array(await req.arrayBuffer());
-    if (body.length > limit) return tooLarge();
+    const body = await bodyUpTo(req, limit);
+    if (!body) return err(limit === ATTACHMENT_MAX ? `a file can be at most ${ATTACHMENT_MAX / 1024 / 1024} MiB` : "body too large", 413);
     const u = new URL(req.url);
     const ts = req.headers.get("x-hm-ts") ?? "";
     const msg = canonicalMessage(req.method, u.pathname + u.search, ts, body);
@@ -719,10 +731,13 @@ export function mobileApi(ctx: MobileCtx) {
     const now = nowSecs();
     const source = requestSource(req.headers, srv.requestIP(req)?.address ?? null);
     if (limiter.blocked(source, now)) return err("too many attempts", 429);
-    const raw = new Uint8Array(await req.arrayBuffer());
+    // (What is no pairing request at all counts as a failed one: anyone can send it.)
+    const refused = (why: string, status: number) => { limiter.fail(source, now); return err(why, status); };
+    const raw = await bodyUpTo(req, PAIR_LIMIT);
+    if (!raw) return refused("body too large", 413);
     const b: any = parse(raw) ?? {};
     const [p, a] = await Promise.all([loadSpki(String(b?.pub ?? "")), loadSpki(String(b?.apub ?? ""))]);
-    if (!p || !a) return err("device keys required (P-256 SPKI, base64)", 400);
+    if (!p || !a) return refused("device keys required (P-256 SPKI, base64)", 400);
     // The approval key stands for a biometric check; it must not be the request key.
     if (p.spki.toBase64() === a.spki.toBase64()) return err("the approval key must differ from the request key", 400);
     // A retry of a redeemed code (the phone lost the answer) must prove the
