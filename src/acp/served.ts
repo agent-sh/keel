@@ -135,8 +135,9 @@ export class ServedTools {
     c.on("error", () => {});
     c.on("close", () => this.clients.delete(c));
     let buf = "";
+    c.setEncoding("utf8"); // (a character cut between two chunks is read whole)
     c.on("data", (d) => {
-      buf += d.toString("utf8");
+      buf += d;
       for (let i; (i = buf.indexOf("\n")) >= 0; ) {
         const line = buf.slice(0, i);
         buf = buf.slice(i + 1);
