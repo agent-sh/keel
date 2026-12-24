@@ -470,10 +470,11 @@ export class Fleet {
       if (this.stopped) return m; // its store may be closed by now
       const reason = (e as Error).message;
       this.set(id, { state: "offline", reason, checked_ms: Date.now() });
-      this.links.set(id, { state: "offline", reason });
-      if (!(e instanceof LinkError)) this.errors.capture("server", e, { at: "fleet check", machine: id });
+      // A relay waiting to be opened again goes on waiting: its next try is what finds the machine back.
       const r = this.relays.get(id);
-      if (r) { clearTimeout(r.timer); r.retry = 0; r.cut = undefined; r.retryAt = undefined; }
+      if (r) { r.retry = 0; r.cut = undefined; }
+      this.links.set(id, { state: "offline", reason, retry_at_ms: r?.retryAt });
+      if (!(e instanceof LinkError)) this.errors.capture("server", e, { at: "fleet check", machine: id });
     }
     this.emitMachines();
     return this.row(id)!;
