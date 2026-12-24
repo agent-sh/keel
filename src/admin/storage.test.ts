@@ -641,6 +641,33 @@ test("the storage report adds up to du of the state folder and is measured again
 
 // A caller not shown the sessions another harness runs (a linked machine, a session's command) is told the
 // counts and sizes of Keel's own sessions only.
+test("the storage report measures with a du that has no -b, and fails with its reason when du gives no sizes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-du-"));
+  const spawn = Bun.spawn, platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  try {
+    // As the du of macOS: -b is no option of it.
+    const real = Bun.which("du")!;
+    writeFileSync(join(root, "du"), `#!/bin/sh\nfor a in "$@"; do case "$a" in --) break;; -*b*) echo "du: invalid option -- b" >&2; exit 64;; esac; done\nexec ${real} "$@"\n`, { mode: 0o755 });
+    (Bun as any).spawn = (cmd: string[], o: any) => spawn(cmd[0] === "du" ? [join(root, "du"), ...cmd.slice(1)] : cmd, o);
+    const store = new Store(join(root, "s"));
+    mkdirSync(join(store.stateDir, "logs"));
+    writeFileSync(join(store.stateDir, "logs/a.log"), "x".repeat(300_000));
+    const storage = new Storage(store, {} as any, new Bus(), { capture: () => {} } as any);
+    store.migrate("ALTER TABLE sessions ADD COLUMN parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE");
+    if (platform.value !== "darwin") await expect(storage.report(true)).rejects.toThrow("du: invalid option -- b");
+    Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+    const r = await storage.report(true);
+    expect(r.logs_bytes).toBeGreaterThanOrEqual(300_000);
+    expect(r.logs_bytes).toBeLessThan(400_000);
+    expect(r.total_bytes).toBeGreaterThan(r.logs_bytes);
+    store.db.close();
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    (Bun as any).spawn = spawn;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the storage report counts an outside session for the owner only", async () => {
   const root = mkdtempSync(join(tmpdir(), "keel-storage-outside-"));
   try {

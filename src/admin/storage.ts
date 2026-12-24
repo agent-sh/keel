@@ -24,7 +24,8 @@ import { jobsOf, leftText, jobLive, stopJob, stopJobs } from "../tools/jobs.ts";
 import { DEFAULT_RETENTION, retained } from "./retain.ts";
 import { daysOf } from "./retention.ts";
 import { daysOrNull, registerSettings, settings } from "./settings.ts";
-import { pumpLines, readText, outputOf } from "../core/proc.ts";
+import { du as duOf } from "../core/du.ts";
+import { pumpLines, readText } from "../core/proc.ts";
 import { readsOf } from "../server/reads.ts";
 import { timed } from "./stall.ts";
 
@@ -62,30 +63,22 @@ export const REPORT_MAX_AGE_MS = 60_000;
 // the parts add up to the total: a file with two names (an upload and its
 // copy in a backup) is counted once, where du met it first.
 async function duTop(dir: string): Promise<{ total: number; dirs: Map<string, number> }> {
-  const p = Bun.spawn(["du", "-b", "-d1", "--", dir], { stdout: "pipe", stderr: "ignore" });
-  const { out: text } = await outputOf(p);
   const dirs = new Map<string, number>();
   let total = 0;
-  for (const line of text.split("\n")) {
-    const m = /^(\d+)\t(.+)$/.exec(line);
-    if (!m) continue;
-    if (m[2] === dir) total = Number(m[1]);
-    else dirs.set(basename(m[2]!), Number(m[1]));
+  for (const [path, n] of await duOf(["-d1"], [dir])) {
+    if (path === dir) total = n;
+    else dirs.set(basename(path), n);
   }
   return { total, dirs };
 }
 
 async function du(paths: string[]): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
   const have = paths.filter((p) => existsSync(p));
-  if (!have.length) return out;
-  const p = Bun.spawn(["du", "-sb", "--", ...have], { stdout: "pipe", stderr: "ignore" });
-  const { out: text } = await outputOf(p);
-  for (const line of text.split("\n")) {
-    const m = /^(\d+)\t(.+)$/.exec(line);
-    if (m) out.set(m[2]!, Number(m[1]));
+  if (!have.length) return new Map();
+  try { return await duOf(["-s"], have); } catch (e) {
+    if (have.some((p) => existsSync(p))) throw e;
+    return new Map(); // all of them went meanwhile
   }
-  return out;
 }
 
 export type StorageReport = Awaited<ReturnType<Storage["measure"]>>;
