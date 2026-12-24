@@ -947,6 +947,11 @@ const ABOUT_HEAD: Record<About["kind"], string> = {
 // The head of an edited plan's lines when the plan itself had no room.
 const PLAN_LINES_HEAD = "[The next message is the lines he changed in a plan before approving it.]";
 
+// A message that is not the owner's, its frame made inert: it may hold what closes its own wrap, or the heads of this
+// message's sections, and must not read as another of them.
+const inert = (t: string) => t.replace(/<(?=\s*\/?\s*message\b)/gi, "&lt;")
+  .replace(/\[(?=\s*(?:The owner's messages before|Instructions loaded before|Other messages delivered before|The next message (?:is|answers)|A plan he |He approved ))/gi, "(");
+
 // `capsule`: a fresh start of an agent's follow-up (src/engine/follow-up.ts):
 // its words are the harness's from the agent's records, not a model's summary.
 export function summaryMessage(data: { summary: string; trail_text?: string; running_text?: string; fixed?: { key: string; text: string }[]; owner_messages?: string[]; owner_about?: (About | null)[]; owner_media?: PromptBlock[][]; other_messages?: string[]; capsule?: boolean }): Message {
@@ -972,7 +977,7 @@ export function summaryMessage(data: { summary: string; trail_text?: string; run
     }
     return `${ABOUT_HEAD[a.kind]}\n${quote}\n${wrap(t)}`;
   };
-  const others = data.other_messages?.length ? `\n\n[Other messages delivered before the compaction (agent reports, wakes, loop runs, tasks, messages from other sessions; not the owner's words), oldest first:]\n${data.other_messages.map(wrap).join("\n")}` : "";
+  const others = data.other_messages?.length ? `\n\n[Other messages delivered before the compaction (agent reports, wakes, loop runs, tasks, messages from other sessions; not the owner's words), oldest first:]\n${data.other_messages.map((t) => wrap(inert(t))).join("\n")}` : "";
   if (!data.owner_media) {
     const owner = msgs.length ? `\n\n[The owner's messages before the compaction, oldest first:]\n${msgs.map(mine).filter(Boolean).join("\n")}` : "";
     return { role: "user", content: [{ type: "text", text: head + owner + others }] };
