@@ -38,7 +38,7 @@ export type Host = {
   // Every MCP server name taken now (the owner's, the built-in ones, every plugin's), but this plugin's own.
   mcpTaken(except?: string): Set<string>;
   // `shown` on each: its config as the owner may see it, a sensitive setting not filled in.
-  setServers(id: string, servers: (Unit["mcp"][number] & { shown?: Record<string, unknown> })[]): void;
+  setServers(id: string, servers: (Unit["mcp"][number] & { shown?: Record<string, unknown> })[], fresh?: boolean): void;
   mcpState?(label: string): { state: string; tools: string[]; error?: string } | undefined;
 };
 
@@ -112,7 +112,8 @@ export class Installer {
 
   // A plugin's servers as its record and its settings say: none while it is
   // off or a required setting has no value, else each with the values filled in.
-  private async start(u: Unit) {
+  // `fresh`: its folder was replaced under the same path, so its running servers hold the old code and start again.
+  private async start(u: Unit, fresh = false) {
     if (!u.enabled) return this.host.setServers(u.id, []);
     if (u.secrets?.length) await loadSecrets(u);
     // The record may have changed while the keyring answered: the newest one decides.
@@ -120,7 +121,7 @@ export class Installer {
     if (!now || !now.enabled) return this.host.setServers(u.id, []);
     const v = valuesOf(now);
     if (v.missing.length) return this.host.setServers(u.id, []);
-    this.host.setServers(u.id, now.options ? now.mcp.map((m) => ({ ...m, config: substitute(m.config, v.text), shown: substitute(m.config, shownValues(v.specs, v.text)) })) : now.mcp);
+    this.host.setServers(u.id, now.options ? now.mcp.map((m) => ({ ...m, config: substitute(m.config, v.text), shown: substitute(m.config, shownValues(v.specs, v.text)) })) : now.mcp, fresh);
   }
 
   // The owner's values for a plugin's settings. `values`: key to value; an
@@ -414,7 +415,7 @@ export class Installer {
       }
       this.staged.delete(token);
       for (const k of dropped) await dropSecret(unit.id, k).catch(() => {});
-      await this.start(unit);
+      await this.start(unit, !!trash);
       if (prev && prev.dir !== dir) await rm(prev.dir, { recursive: true, force: true }).catch(() => {});
       if (trash) await rm(trash, { recursive: true, force: true }).catch(() => {});
       await rm(s.dir, { recursive: true, force: true }).catch(() => {});

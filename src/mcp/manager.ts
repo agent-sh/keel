@@ -710,13 +710,19 @@ export class McpManager {
   // its connection.
   // `shown`: the config as the owner may see it (a sensitive setting not
   // filled in); `config` is what runs.
-  setPluginServers(plugin: string, servers: { name: string; label: string; config: Record<string, unknown>; shown?: Record<string, unknown> }[]) {
+  // `fresh`: its files were replaced where they are, so an unchanged config
+  // runs other code: each starts again, and lists its tools afresh.
+  setPluginServers(plugin: string, servers: { name: string; label: string; config: Record<string, unknown>; shown?: Record<string, unknown> }[], fresh = false) {
     const keep = new Set<string>();
     for (const s of servers) {
       const config = s.config as McpServerConfig;
       const had = [...this.entries.values()].find((e) => e.plugin === plugin && e.given === s.name);
-      if (had && same(had.config, config) && (had.name === s.label || this.entries.get(s.label)?.plugin !== plugin)) { had.shown = s.shown as McpServerConfig | undefined; keep.add(had.name); continue; }
+      if (had && !fresh && same(had.config, config) && (had.name === s.label || this.entries.get(s.label)?.plugin !== plugin)) { had.shown = s.shown as McpServerConfig | undefined; keep.add(had.name); continue; }
       if (had) this.drop(had.name);
+      if (had && fresh && this.kept[had.name]) {
+        delete this.kept[had.name];
+        this.writeKept(had.name);
+      }
       // A name taken since the install (the owner added a server by it): the plugin's id goes before it.
       const taken = (n: string) => RESERVED.has(n.toLowerCase()) || n in this.cfg.servers || (this.entries.has(n) && !keep.has(n) && this.entries.get(n)!.plugin !== plugin) || keep.has(n);
       let label = s.label;
