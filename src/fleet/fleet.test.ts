@@ -722,6 +722,21 @@ test("a finished remote agent's commits stay when its worktree's HEAD left the b
   } finally { empty.close(); }
 });
 
+test("a remote agent continued after its worktree was removed goes on from its branch", async () => {
+  const { readFileSync, rmSync } = await import("node:fs");
+  for (const gone of ["removed", "deleted"]) {
+    const rig = await agentRig();
+    try {
+      repo0(rig.wt, "echo work > w.txt; git add w.txt; git commit -qm agentwork");
+      if (gone === "removed") repo0(rig.root, `git worktree remove '${rig.wt}'`);
+      else rmSync(rig.wt, { recursive: true });
+      await rig.agents.revive(rig.record);
+      expect(rig.tip()).toBe("agentwork");
+      expect(readFileSync(join(rig.wt, "w.txt"), "utf8")).toBe("work\n");
+    } finally { rig.close(); }
+  }
+});
+
 // A repository for a move: one commit holding a.txt, then what a case adds to
 // it, as the owner would type it. `empty0`: one with no commit yet.
 const repo0 = (cwd: string, script: string) => {

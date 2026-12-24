@@ -151,12 +151,13 @@ export class RemoteAgents implements RemotePlacer {
     }
   }
 
-  // A finished agent continued: its emptied worktree is made again at the same place.
+  // A finished agent continued: its emptied worktree is made again at the same
+  // place, on its branch where that stands (it may hold the agent's commits).
   async revive(a: agents.AgentRecord): Promise<void> {
     const w = this.work(a);
     const m = this.fleet.row(a.machine ?? "");
     if (!w || !m) return;
-    const r = await this.sh(m, m.workspace_root!, `[ -d ${q(w.worktree)} ] && exit 0\n${GIT} -C ${q(w.repo)} worktree add -q --no-checkout -B ${q(w.branch)} ${q(w.worktree)} ${w.base}\necho made`);
+    const r = await this.sh(m, m.workspace_root!, `[ -d ${q(w.worktree)} ] && exit 0\nset -e\n${GIT} -C ${q(w.repo)} worktree prune\nif ${GIT} -C ${q(w.repo)} show-ref --verify -q ${q(`refs/heads/${w.branch}`)}; then ${GIT} -C ${q(w.repo)} worktree add -q --no-checkout ${q(w.worktree)} ${q(w.branch)}; else ${GIT} -C ${q(w.repo)} worktree add -q --no-checkout -b ${q(w.branch)} ${q(w.worktree)} ${w.base}; fi\necho made`);
     if (r.code === 0 && r.out.trim().endsWith("made")) {
       const filled = await this.sh(m, w.worktree, `${FILL}${GIT} reset -q --hard`, true, gitReach(a.parent_id));
       if (filled.code !== 0) throw new Error(`its worktree on ${m.name} could not be filled: ${filled.out.trim().slice(-300)}`);
