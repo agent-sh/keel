@@ -712,6 +712,22 @@ test("a tunnel that a signal ended is opened again", async () => {
   } finally { rig.close(); }
 });
 
+test("callers that find a tunnel ended open one between them, and a stop leaves none", async () => {
+  const rig = await tunnelRig();
+  const runs = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  try {
+    const first = await rig.tunnel();
+    first.proc.kill();
+    await first.proc.exited;
+    const next = await Promise.all([rig.tunnel(), rig.tunnel(), rig.tunnel()]);
+    expect(new Set(next.map((t) => t.port)).size).toBe(1);
+    expect(rig.pids()).toHaveLength(2);
+    rig.f.stop();
+    for (let i = 0; i < 200 && rig.pids().some(runs); i++) await Bun.sleep(10);
+    expect(rig.pids().filter(runs)).toEqual([]);
+  } finally { rig.close(); }
+});
+
 // A placed agent's worktree on a machine that is a folder on this disk, served by the real hands routes.
 async function agentRig() {
   const { existsSync } = await import("node:fs");

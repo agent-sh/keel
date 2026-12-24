@@ -325,15 +325,16 @@ export class Fleet {
   // ---- reaching a machine's daemon
 
   private async tunnel(m: MachineRow): Promise<Tunnel> {
-    const have = this.tunnels.get(m.id);
-    if (have) {
-      const t = await have.catch(() => null);
-      if (t && alive(t.proc)) return t;
-      this.tunnels.delete(m.id);
+    // One tunnel at a time for a machine: whoever comes while it opens waits for that one, and of those who find
+    // it ended the first opens the next and the others wait for it. (An opening that failed has left the map.)
+    for (let have; (have = this.tunnels.get(m.id)); ) {
+      const t = await have;
+      if (alive(t.proc)) return t;
+      if (this.tunnels.get(m.id) === have) this.tunnels.delete(m.id);
     }
     const p = this.openTunnel(m);
     this.tunnels.set(m.id, p);
-    p.catch(() => this.tunnels.delete(m.id));
+    p.catch(() => { if (this.tunnels.get(m.id) === p) this.tunnels.delete(m.id); });
     return p;
   }
 
