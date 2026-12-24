@@ -16,6 +16,26 @@ const dry = (args: string[]) => args.some((a) => /^--dry-?run($|=(?!none|false))
 // ---- another machine's shell ----
 
 const SSH_VALUED = /^-[bcDEeFIiJLlMmOoPpQRSWw]$/; // ssh's, and autossh's -M
+// docker's and podman's arguments from the subcommand on, one spelling for each: without the options of the program itself
+// (-H HOST) and the group's name (docker container run), and for a container that is started, its short options written
+// apart from each other and from their values (-itv/:/h as -it -v /:/h).
+export const CONTAINERS = /^(docker|podman)$/;
+const CONTAINERS_VALUED = /^(-D*[Hlc]|--(host|log-level|context|config|tlscacert|tlscert|tlskey|connection|url|identity|root|runroot|runtime|runtime-flag|storage-driver|storage-opt|tmpdir|module|cgroup-manager|conmon|events-backend|hooks-dir|imagestore|network-cmd-path|network-config-dir|ssh|volumepath))$/;
+export const RUN_VALUED = /^(-v|--volume|--mount|-e|--env|--env-file|-p|--publish|-w|--workdir|--name|--network|--net|-u|--user|--entrypoint|-l|--label|-m|--memory|--cpus|--platform|-h|--hostname|--add-host|--cap-add|--cap-drop|--device|--dns|--gpus|--ipc|--pid|--restart|--security-opt|--shm-size|--tmpfs|--ulimit|--volumes-from|--cidfile|--log-driver|--log-opt|--pull|--runtime|--stop-signal|--stop-timeout|--userns|--uts|--cgroupns|--link|--expose|--ip|--annotation|-a|--attach|-c|--cpu-shares|--cpuset-cpus)$/;
+export function containerArgs(args: string[]): string[] {
+  let i = 0;
+  while (args[i]?.startsWith("-")) i += CONTAINERS_VALUED.test(args[i]!) ? 2 : 1;
+  if (args[i] === "container") i++;
+  if (!/^(run|create)$/.test(args[i] ?? "")) return args.slice(i);
+  const out = [args[i++]!];
+  for (; args[i]?.startsWith("-") && args[i] !== "--"; i++) {
+    const m = /^-([ditPq]*)([acehlmpuvw])=?(.*)$/s.exec(args[i]!);
+    const words = m ? [...(m[1] ? [`-${m[1]}`] : []), `-${m[2]}`, ...(m[3] ? [m[3]] : [])] : [args[i]!];
+    out.push(...words);
+    if (RUN_VALUED.test(words.at(-1)!) && args[i + 1] !== undefined) out.push(args[++i]!);
+  }
+  return [...out, ...args.slice(i)];
+}
 // The command a program runs somewhere else, and where: null when it runs none.
 // `argv`: the command is run as the words it is, with no shell there to read them again (kubectl and docker exec).
 export function elsewhere(x: Part): { host: string; command: string[]; argv?: true } | null {
@@ -49,11 +69,12 @@ export function elsewhere(x: Part): { host: string; command: string[]; argv?: tr
     return { host: "a cluster's container", command: dd < 0 ? [] : args.slice(dd + 1), argv: true };
   }
   // (Also `docker compose exec SERVICE CMD`, and docker-compose's.)
-  const compose = p === "docker-compose" || ((p === "docker" || p === "podman") && x.plain[0] === "compose");
-  if (((p === "docker" || p === "podman") && x.plain[0] === "exec") || (compose && args.includes("exec") && !args.includes("run"))) {
-    let i = args.indexOf("exec") + 1;
-    for (; i < args.length && args[i]!.startsWith("-"); i++) if (/^(-e|--env|-u|--user|-w|--workdir|--env-file|--detach-keys|--index)$/.test(args[i]!)) i++;
-    return args[i] === undefined ? null : { host: `the container ${args[i]}`, command: args.slice(i + 1), argv: true };
+  const given = CONTAINERS.test(p) ? containerArgs(args) : args;
+  const compose = p === "docker-compose" || (given !== args && given[0] === "compose");
+  if ((given !== args && given[0] === "exec") || (compose && given.includes("exec") && !given.includes("run"))) {
+    let i = given.indexOf("exec") + 1;
+    for (; i < given.length && given[i]!.startsWith("-"); i++) if (/^(-[ditT]*[euw]|--env|--user|--workdir|--env-file|--detach-keys|--index)$/.test(given[i]!)) i++;
+    return given[i] === undefined ? null : { host: `the container ${given[i]}`, command: given.slice(i + 1), argv: true };
   }
   return null;
 }
@@ -203,7 +224,7 @@ export function remote(x: Part, fed: { text: string; piped: boolean }, w: Where,
   }
   if (p === "pulumi" && plain[0] === "up" && args.some((a) => /^(-y|--yes)$/.test(a))) return add("changes infrastructure (pulumi up, with no plan to read first)");
   if (p === "docker" || p === "podman" || p === "docker-compose") {
-    const words = p === "docker-compose" ? ["compose", ...plain] : plain;
+    const words = p === "docker-compose" ? ["compose", ...plain] : containerArgs(args).filter((a) => !a.startsWith("-"));
     if (words[0] === "system" && words[1] === "prune") return [{ rule: "destroys", why: `removes every unused container, image and network of ${p}` }];
     if (words[0] === "volume" && /^(rm|prune|remove)$/.test(words[1] ?? "")) return [{ rule: "destroys", why: `removes ${p} volumes, and the data in them` }];
     if (words[0] === "compose" && words.includes("down") && args.some((a) => /^(-v|--volumes)$/.test(a))) return [{ rule: "destroys", why: "removes the volumes of the services, and the data in them" }];

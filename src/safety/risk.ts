@@ -37,7 +37,7 @@ import { resolve } from "node:path";
 import { QUESTIONS } from "./looked.ts";
 export { RULE_WORDS } from "./risk-words.ts";
 import { protectedBranch } from "./autonomy.ts";
-import { ENVIRONMENT, LOCAL_HOST, REACHES, REMOTE_SPEC, deployNamed, elsewhere, envIn, exposes, remote, secretFile, sender, sqlClient, type Part } from "./risk-reach.ts";
+import { CONTAINERS, ENVIRONMENT, LOCAL_HOST, REACHES, REMOTE_SPEC, RUN_VALUED, containerArgs, deployNamed, elsewhere, envIn, exposes, remote, secretFile, sender, sqlClient, type Part } from "./risk-reach.ts";
 import { awkReads, harmless, runsProgram, sedReads } from "./closed-code.ts";
 import { ASSIGN, DEPTH, GLOB, INTERPRETERS, LEAVES, LOST, SCRIPT_MAX, SHELLS, WORDS_MAX, confined, firmOf, cluster, copyPaths, dirsOf, evalGiven, lineHanded, untrailed, literal, madeName, name, printsHeld, redirected, rootOf, scriptsOf, shellGiven, substituted, target, under, unwrap, valuesOf, written, type Risk, type RiskRule, type Run, type Values, type Where } from "./risk-words.ts";
 import { outputsOf } from "./outputs.ts";
@@ -806,11 +806,12 @@ function machine(x: Part, chain: Run[], away: boolean): Risk[] {
     if (plain.length) return add("replaces the user's scheduled jobs, which run later outside any sandbox");
   }
   if ((p === "at" || p === "batch") && !args.some((a) => /^-[lqrdc]/.test(a))) return add("schedules a command to run later, outside the session");
-  if ((p === "docker" || p === "podman") && /^(run|create)$/.test(x.plain[0] ?? "")) {
-    if (args.some((a, k) => a === "--privileged" || a === "--pid=host" || (a === "--pid" && args[k + 1] === "host"))) return add("starts a container with this machine's own privileges or processes");
+  const given = CONTAINERS.test(p) ? containerArgs(args) : [];
+  if (/^(run|create)$/.test(given[0] ?? "")) {
+    if (given.some((a, k) => /^--privileged(=true)?$/.test(a) || a === "--pid=host" || (a === "--pid" && given[k + 1] === "host"))) return add("starts a container with this machine's own privileges or processes");
     const source = (a: string) => /(?:source|src)=([^,]+)/.exec(a)?.[1] ?? "";
-    const mount = args.find((a, k) => (/^(-v|--volume)$/.test(args[k - 1] ?? "") && MOUNTS.test(a)) || (/^--volume=/.test(a) && MOUNTS.test(a.slice(9)))
-      || ((args[k - 1] === "--mount" || a.startsWith("--mount=")) && MOUNTS.test(source(a))));
+    const mount = given.find((a, k) => (/^(-v|--volume)$/.test(given[k - 1] ?? "") && MOUNTS.test(a)) || (/^--volume=/.test(a) && MOUNTS.test(a.slice(9)))
+      || ((given[k - 1] === "--mount" || a.startsWith("--mount=")) && MOUNTS.test(source(a))));
     if (mount) return add(`gives a container ${mount.replace(/^--\w+=/, "").slice(0, 60)}: the machine's root, a home, the docker socket or a credential folder`);
   }
   return [];
@@ -1125,8 +1126,9 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
       continue;
     }
     // A container that mounts a folder of this machine: what its command deletes under the mount is deleted here.
-    if ((x.p === "docker" || x.p === "podman") && x.plain[0] === "run" && dir !== null && !w.away && depth < DEPTH) {
-      const mounted = contained(args, dir, w.home);
+    const given = CONTAINERS.test(x.p) ? containerArgs(args) : [];
+    if (given[0] === "run" && dir !== null && !w.away && depth < DEPTH) {
+      const mounted = contained(given, dir, w.home);
       if (mounted) {
         const r = analyse([{ words: mounted.command, text: mounted.command.join(" "), redirects: false }], { ...cx.w, cwd: mounted.cwd }, depth + 1);
         for (const one of [...[...r.per.values()].flat(), ...r.line]) if (one.rule === "destroys") out.push({ rule: "destroys", why: `${one.why} (through the folder the container mounts)` });
@@ -1152,7 +1154,7 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
     if (/^(make|gmake)$/.test(x.p) && (before || s.text.includes("<<<")) && args.some((a, k) => /^(-f|--file|--makefile)$/.test(args[k - 1] ?? "") && (a === "-" || STDIN.test(a)))) out.push({ rule: "hidden", why: "runs a makefile it is handed on its input: its text is not in the command" });
     if (x.p === "parallel" && !x.plain.length) out.push({ rule: "hidden", why: "runs as commands the lines another command prints: their text is not in the command" });
     if (x.p === "tmux" && /^(new|new-session|neww|new-window|splitw|split-window|respawn-pane|run-shell|run)$/.test(x.plain[0] ?? "")) { const given = x.plain.slice(1).at(-1); if (given && /\s/.test(given)) sub(given, dir, out); }
-    if ((x.p === "docker" || x.p === "podman") && /^(rm|kill|stop)$/.test(x.plain[0] ?? "") && (s.how ?? []).some((m) => m.subs.some((sub) => sub.some((q) => /^(docker|podman)$/.test(name(q.words[0])) && q.words[1] === "ps"))))
+    if (/^(rm|kill|stop)$/.test(given[0] ?? "") && (s.how ?? []).some((m) => m.subs.some((sub) => sub.some((q) => CONTAINERS.test(name(q.words[0])) && /^(ps|ls|list)$/.test(containerArgs(q.words.slice(1))[0] ?? "")))))
       out.push({ rule: "destroys", why: `stops or removes every container ${x.p} lists` });
     // (A wrapper handed its command as one word: watch 'cmd', env -S 'cmd', flock LOCK -c 'cmd'.)
     const handed = run.wrapped ? lineHanded(s.words, run) : undefined;
@@ -1388,13 +1390,12 @@ function ansi(body: string): string | null {
 }
 // The command a `docker run` hands its container, when a folder of this machine is mounted in it: with the
 // mount's paths as this machine's, and every other path of the container somewhere that holds nothing (a
-// container's own files are not the session's). null: nothing of this machine is mounted.
-const RUN_VALUED = /^(-v|--volume|--mount|-e|--env|--env-file|-p|--publish|-w|--workdir|--name|--network|--net|-u|--user|--entrypoint|-l|--label|-m|--memory|--cpus|--platform|-h|--hostname|--add-host|--cap-add|--cap-drop|--device|--dns|--gpus|--ipc|--pid|--restart|--security-opt|--shm-size|--tmpfs|--ulimit|--volumes-from|--cidfile|--log-driver|--log-opt|--pull|--runtime|--stop-signal|--stop-timeout|--userns|--uts|--cgroupns|--link|--expose|--ip|--annotation|-a|--attach|-c|--cpu-shares|--cpuset-cpus)$/;
+// container's own files are not the session's). null: nothing of this machine is mounted. `args`: as containerArgs gives them.
 const NOWHERE = "/tmp/keel-container";
 function contained(args: string[], dir: string, home: string): { command: string[]; cwd: string } | null {
   const mounts: { src: string; dst: string }[] = [];
   let workdir: string | undefined;
-  let i = args.indexOf("run") + 1;
+  let i = 1;
   for (; i < args.length && args[i]!.startsWith("-"); i++) {
     const a = args[i]!, eq = a.indexOf("=");
     const v = /^(-v|--volume)$/.test(a) ? args[i + 1] : /^(-v|--volume)=/.test(a) ? a.slice(eq + 1) : undefined;

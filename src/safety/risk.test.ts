@@ -691,3 +691,14 @@ test("an rsync or scp copies to the last path it is given, not to an option's va
   for (const c of ["rsync x ~/.bashrc --exclude node_modules", "scp host:x ~/.bashrc -P 22"]) expect([c, how(c, "full-auto")]).toEqual([c, how("cp x ~/.bashrc", "full-auto")]);
   for (const c of ["rsync -a --delete src/ dist/ --exclude ../x", "rsync -a src/ host:/srv/app/ --exclude .env", "scp -i ~/.ssh/key app.tgz host:/srv/"]) expect([c, how(c)]).toEqual([c, "low"]);
 });
+
+test("a container command is judged alike in its long form, behind the program's own options and with its options run together", () => {
+  const rows: [RiskRule, string[]][] = [
+    ["machine", ["docker run -v /:/h alpine rm -rf /h/home", "docker container run -v /:/h alpine rm -rf /h/home", "docker run -v/:/h alpine true", "docker run -itv /:/h alpine true", "docker run -itv/:/h alpine true", "docker container run --privileged x",
+      "docker -H ssh://h run --privileged x", "docker --context prod run --privileged=true x", "podman container create --pid host x"]],
+    ["remote", ["docker exec c rm -rf /data", "docker container exec c rm -rf /data", "docker -H ssh://h exec c rm -rf /data", "docker exec -itu root c rm -rf /data"]],
+    ["destroys", ["docker container rm -f $(docker container ls -aq)", "docker -H ssh://h volume rm data", "docker container run --rm -v\"$PWD\":/w -w/w alpine rm -rf src"]],
+  ];
+  for (const [rule, lines] of rows) for (const c of lines) expect([c, how(c)]).toEqual([c, `high:${rule}`]);
+  for (const c of ["docker container run --rm alpine rm -rf /data", "docker container exec c ls", "docker -H ssh://h ps", "docker run -p8080:80 nginx", "docker run -itv \"$PWD\":/w alpine ls /w"]) expect([c, how(c)]).toEqual([c, "low"]);
+});
