@@ -585,15 +585,20 @@ export class Providers {
       if (hit) known_from[k] = hit[1];
       return hit?.[0];
     };
+    const context = said.context ?? m.context ?? c?.context ?? 128_000;
+    // The catalog's limit is for the window it states. A server that runs the model in a smaller one refuses
+    // a reply that leaves its prompt no room, whatever the prompt: a quarter of the window then.
+    let out = c?.output ?? 0;
+    if (out >= context || (c?.context && context < c.context && out > context / 2)) out = Math.floor(context / 4);
     return {
       id: `${p.id}:${m.model}`,
       provider: p.id,
       model: m.model,
       name: said.name ?? m.name ?? c?.name ?? m.model,
       family: m.family ?? familyOf(m.model, p.family),
-      context: said.context ?? m.context ?? c?.context ?? 128_000,
+      context,
       ...(said.context ?? m.context ?? c?.context ? {} : { context_assumed: true as const }),
-      output: said.output ?? m.output ?? c?.output ?? 0,
+      output: said.output ?? m.output ?? out,
       efforts: m.efforts ?? c?.efforts ?? [],
       release: c?.release,
       price: billing === "per_token" ? said.price ?? m.price ?? ep?.price ?? c?.price : undefined,
