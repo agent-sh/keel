@@ -4597,8 +4597,10 @@ export class Engine {
           if (!abort.signal.aborted) this.summaryMissed(id, events, st);
           return;
         }
-        this.summaryBackoff.delete(id);
         const settled = await this.settled(events, summary);
+        // (Headings with nothing under them are no summary.)
+        if (!settled.summary) return void (abort.signal.aborted || this.summaryMissed(id, events, st));
+        this.summaryBackoff.delete(id);
         const data = { mode: "summary", ...(res.parts ? { parts: res.parts, outputs_shortened: res.clipped, ...(res.steps_left_out ? { steps_left_out: res.steps_left_out } : {}) } : {}), ...timed(() => "making a compaction's checkpoint (its kept messages, trail and probe)", () => checkpointData(events, summary, byPrice || this.ownPriceOn(session) ? this.ownWordsBudget(st) : this.wordsBudget(st), settled)), auto: true, ahead: !idle, trigger: idle ? "idle" : byPrice ? "price" : "threshold", ...(byPrice ? { by_price: true } : {}), covered: covered.id, tokens_before: before, usage: res.usage, model: st.info.id, prepared_ms: Date.now(), duration_ms: Date.now() - t0 };
         if (abort.signal.aborted || !this.preparationHolds(id, covered.id, data)) return;
         this.store.db.run("INSERT OR REPLACE INTO prepared_summaries (session_id, covered, data, ts) VALUES (?, ?, ?, ?)", [id, covered.id, JSON.stringify(data), Date.now()]);
@@ -5222,6 +5224,7 @@ export class Engine {
       // (Checked against the conversation before anything below is decided: that waits for the read thread.)
       const settled = await this.settled(upto, summary);
       if (own.abort.signal.aborted) throw new Error("stopped");
+      if (!settled.summary) throw Object.assign(new Error("the model wrote no summary (headings with nothing under them)"), { status: 409 });
       // Bound to the branch it summarized; the owner's compaction also to no turn having started since.
       const moved = headMoved(events.at(-1)?.id, this.store.session(id)?.head);
       // Inside a turn, a note a hook stored for the summary request itself (memory

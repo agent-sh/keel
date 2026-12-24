@@ -720,3 +720,21 @@ test("a quote over two bullets of a long list is checked in no time, and a run o
   expect(s.statements!.map((x) => x.text)).toEqual(["Never push to main - Never delete tags", "Keep it. **Ask first** before you push. Then go.", "Keep it. Ask me."]);
   expect(s.statements_dropped).toEqual(["Never push to main Never delete tags"]);
 });
+
+// The story's own headings are its text, at any level, with or without the heading "Story" over them.
+test("a story written with markdown headings is kept whole, and a part's own headings end no part", () => {
+  const goal = "### 1. Goal\nShip the export.\n### 2. Files and code\nsrc/export.ts\n\n#### Done\nThe parser.";
+  expect(settle([], `## Statements\n\n## Requests\n\n## Story\n${goal}`).summary).toBe(goal);
+  const flat = "## Goal\nShip the export.\n\n## Done\nThe parser.\n\n## State\nNext: the tests.";
+  expect(settle([], `## Statements\n\n## Story\n\n${flat}`).summary).toBe(flat);
+  // With no Story heading, what stands in no part.
+  expect(settle([], "## Statements\n\n## Goal\nShip the export.\n\n## Lifted\n\n## State\nNext: the tests.").summary).toBe("## Goal\nShip the export.\n\n## State\nNext: the tests.");
+  // Quotes after the story are checked, not told; the ones under a heading of the part are read.
+  const line = [ev("user", { text: "Never push to main." })];
+  const s = settle(line, '## Story\n### Goal\nShip it.\n## Statements\n### Rules\n- owner: "Never push to main."\n- owner: "Always deploy on Friday evening."');
+  expect(s.statements!.map((x) => x.text)).toEqual(["Never push to main."]);
+  expect(s.statements_dropped).toEqual(["Always deploy on Friday evening."]);
+  expect(s.summary).toEndWith("## Story\n### Goal\nShip it.");
+  // Headings alone say nothing: the engine refuses it.
+  expect(settle([], "## Statements\n\n## Requests\n\n## Story\n").summary).toBe("");
+});

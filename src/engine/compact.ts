@@ -260,12 +260,38 @@ export function sourceOf(quote: string, texts: string[], retold = true): string 
   return best?.s ?? null;
 }
 
+// The parts a summary is written in, by their headings. Any other heading is the model's own.
+const PARTS = ["Statements", "Requests", "From files", "Lifted", "Done", "Story"];
+const headingOf = (line: string): { level: number; part?: string } | null => {
+  const m = line.trim().match(/^(#{1,4})(\s*)(?:part \d+[:.]?\s*)?(.*)$/i);
+  if (!m) return null;
+  const part = PARTS.find((p) => new RegExp(`^${p}\\b`, "i").test(m[3]!));
+  return part || m[2] ? { level: m[1]!.length, part } : null;
+};
+// A part of quotes: its lines to the next part, or to a heading of its own level or above (the ones under it are its own).
 function section(text: string, name: string): string[] | null {
-  const lines = text.split("\n");
-  const at = lines.findIndex((l) => new RegExp(`^#{1,4}\\s*(?:part \\d+[:.]?\\s*)?${name}\\b`, "i").test(l.trim()));
+  const lines = text.split("\n"), heads = lines.map(headingOf);
+  const at = heads.findIndex((h) => h?.part === name);
   if (at < 0) return null;
-  const end = lines.findIndex((l, i) => i > at && /^#{1,4}\s/.test(l.trim()));
+  const end = heads.findIndex((h, i) => i > at && !!h && (!!h.part || h.level <= heads[at]!.level));
   return lines.slice(at + 1, end < 0 ? undefined : end);
+}
+// The story: everything after its heading, whatever headings the model wrote in it, but for a part of quotes that
+// comes after it (those are checked, not told; "Done" there is a heading of the story). With no such heading, or
+// nothing after it, everything that stands in no part.
+function storyIn(text: string): string {
+  const lines = text.split("\n"), heads = lines.map(headingOf);
+  const outside = (from: number, isPart: (h: { level: number; part?: string }) => boolean) => {
+    let part = 0; // the level of the part a line stands in
+    return lines.filter((_, i) => {
+      const h = i < from ? null : heads[i];
+      // (After the story, a heading under a part's is the part's.)
+      if (h && !(from && part && h.level > part)) part = isPart(h) ? h.level : 0;
+      return i >= from && !part;
+    }).join("\n").trim();
+  };
+  const at = heads.findIndex((h) => h?.part === "Story");
+  return (at >= 0 && outside(at + 1, (h) => !!h.part && !["Done", "Story"].includes(h.part) && h.level <= heads[at]!.level)) || outside(0, (h) => !!h.part);
 }
 const quoted = (s: string) => {
   const a = s.search(/["\u201c]/), b = Math.max(s.lastIndexOf('"'), s.lastIndexOf("\u201d"));
@@ -376,7 +402,7 @@ export function settle(lineage: readonly StoredEvent[], text: string, stored: St
   const fromFiles = section(text, "From files");
   const structured = statements !== null || requests !== null || fromFiles !== null;
   const lifting = section(text, "Lifted") ?? [];
-  const story = (section(text, "Story") ?? (structured ? [] : text.split("\n"))).join("\n").trim();
+  const story = storyIn(text);
   const said: Statement[] = [], dropped: string[] = [];
   for (const [kind, lines] of [["standing", statements], ["request", requests], ["standing", fromFiles]] as const) {
     for (const l of lines ?? []) {

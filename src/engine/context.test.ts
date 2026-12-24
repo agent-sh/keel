@@ -726,3 +726,12 @@ test("a summary check that ran out of time on the read thread is not made again 
     expect(cp.data.owner_messages).toEqual(["Export it. Never push to main."]);
   }
 });
+
+test("a summary of headings with nothing under them takes nothing's place", async () => {
+  const r = rig((req) => req.purpose === "summary" ? { blocks: [{ type: "text", text: "## Statements\n\n## Story\n" }], stop: "end_turn" } : undefined);
+  const id = r.session(BIG.id);
+  r.engine.send(id, "Export it.");
+  await r.idle(id);
+  await expect(r.engine.compactNow(id)).rejects.toThrow("the model wrote no summary");
+  expect(r.store.events(id).some((e) => e.kind === "compaction")).toBe(false);
+});
