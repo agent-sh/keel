@@ -124,10 +124,12 @@ test("an address is judged by its bytes: every spelling of an inside address is 
 });
 
 test("the proxy never reaches this machine under any spelling of its addresses, by CONNECT or by a plain request", async () => {
-  // A listener on every address of this machine (IPv4 and IPv6), on a port that is not Keel's own: the address rule alone must hold.
+  // A listener on every address of this machine (IPv4, and IPv6 where the kernel has it), on a port that is not Keel's own: the
+  // address rule alone must hold.
   const reached: string[] = [];
   const local = createServer((c) => { c.on("error", () => {}); c.once("data", () => { reached.push("x"); c.end("HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nREACHED\n"); }); });
-  await new Promise<void>((ok) => local.listen(0, "::", ok));
+  const listen = (host: string) => new Promise<void>((ok, fail) => { local.once("error", fail); local.listen(0, host, ok); });
+  await listen("::").catch(() => listen("0.0.0.0"));
   const port = (local.address() as { port: number }).port;
   const sock = join(root, "spell.sock");
   // (No name resolves here: an address written any way is judged as the address it is, without a resolver.)
