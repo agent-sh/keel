@@ -1232,8 +1232,9 @@ async function startSpawn(parent: Session, input: SpawnInput, def: AgentDef, rel
   // (It keeps its folder with Read, Write and Edit, as in Claude Code, whatever its tools list names.)
   const kept: AgentDef = memory && def.tools ? { ...def, tools: [...new Set([...def.tools, "Read", "Write", "Edit"])] } : def;
   // What a skill took out of the turn that starts it (disallowed-tools) is out of the agent's whole life too: it was
-  // started under that skill, and a skill only narrows what runs (src/tools/skill-turn.ts).
-  const narrowed = [...(input.disallowed ?? []), ...(turnChoiceOf(parentId)?.disallowed.map((d) => d.rule) ?? [])];
+  // started under that skill, and a skill only narrows what runs (src/tools/skill-turn.ts). So is what its parent, an
+  // agent itself, was started without.
+  const narrowed = [...(input.disallowed ?? []), ...(defOfSession(parentId)?.skillDisallowed ?? []), ...(turnChoiceOf(parentId)?.disallowed.map((d) => d.rule) ?? [])];
   const stored: AgentDef = narrowed.length ? { ...kept, skillDisallowed: [...new Set([...(kept.skillDisallowed ?? []), ...narrowed])] } : kept;
   const preloaded: string[] = [];
   let bytes = 0;

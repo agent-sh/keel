@@ -2053,8 +2053,13 @@ test("an agent started in a turn a skill narrowed keeps the skill's disallowed-t
     expect(agents.gate(a.session_id, "WebFetch")).toContain("not allowed for this agent");
     expect(agents.gate(a.session_id, "Bash", { command: "git push origin main" }, ["Bash"])).toContain("Bash(git push *)");
     expect(agents.gate(a.session_id, "Bash", { command: "git status" }, ["Bash"])).toBeUndefined();
-    end(a, "end_turn");
+    // An agent it starts is held to the same.
+    const b = await agents.spawn(a.session_id, { prompt: "push it", isolation: "none", background: true });
+    expect(agents.gate(b.session_id, "Bash", { command: "git push origin main" }, ["Bash"])).toContain("Bash(git push *)");
+    expect(agents.gate(b.session_id, "Bash", { command: "git status" }, ["Bash"])).toBeUndefined();
+    end(b, "end_turn");
     await settled();
+    end(a, "end_turn");
   } finally {
     dropChoice(parent.id);
   }
