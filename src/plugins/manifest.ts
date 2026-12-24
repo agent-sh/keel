@@ -274,9 +274,9 @@ export function entrySource(e: MarketEntry, marketRoot: string, pluginRoot?: str
 
 // What a plugin runs on the machine, one line each, as the owner is asked
 // about it. Every part of a hook or a server that decides what runs or what
-// it is given is its own line, as written: a hook's command and arguments,
-// the address an http hook posts to with each header and each variable it
-// may read; a server's command and arguments, its folder, each variable it
+// it is given is its own line, as written: a hook's command and arguments
+// with each variable it is passed, the address an http hook posts to with
+// each header and each variable it may read; a server's command and arguments, its folder, each variable it
 // is set or passed, its address, each header (a ${VAR} shown as the
 // variable's name, never its value) and a headers helper, a command of its
 // own run at each connect. The same lines are the same consent.
@@ -299,7 +299,7 @@ export function serverRuns(c: Record<string, unknown>): string[] {
   return out;
 }
 export function hookRuns(h: any): string[] {
-  if (h?.type === "command") return [words(String(h.command ?? ""), h.args)];
+  if (h?.type === "command") return [words(String(h.command ?? ""), h.args), ...names(h.allowedEnvVars).map((n) => `gets ${n} from Keel's environment`)];
   if (h?.type === "http") return [`sends each event to ${h.url}`, ...entries(h.headers).map(([k, v]) => `with the header ${k}: ${v}`), ...names(h.allowedEnvVars).map((n) => `with ${n} from Keel's environment`)];
   if (h?.type === "mcp_tool") return [`calls the tool ${h.tool} of the MCP server ${h.server}${h.input !== undefined ? ` with ${JSON.stringify(h.input)}` : ""}`];
   return [];
