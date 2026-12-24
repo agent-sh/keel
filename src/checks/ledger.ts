@@ -204,6 +204,8 @@ export async function treeOf(repo: Repo): Promise<Look | undefined> {
   // One look at a time per index: two at once would write it under each other.
   const run = queueIndex(index, async (): Promise<Look> => {
     mkdirSync(join(objects, "info"), { recursive: true });
+    // The index is Keel's own and this look is the only one of it: a lock there is what a killed git left.
+    rmSync(`${index}.lock`, { force: true });
     // An atomic name for the git directory, independent of the index's mtime.
     // A filesystem that cannot make the link still uses the unmarked cache.
     try { symlinkSync(repo.gitDir, `${index}.gitdir`); } catch {}
