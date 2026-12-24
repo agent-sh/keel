@@ -813,7 +813,7 @@ under `~/.cache/keel-work/bun/research/`.
 - An offline experiment names a winner on another metric than the pass rate only when that arm, control or variant, is
   shown to pass as often: the interval of the difference rules out a drop of `stop.ok_margin` (15 points by default;
   `src/admin/experiment-report.ts`, `Quality`). The margin is set before the first run, never after a result; a
-  result that stays open asks for a new experiment, not for more runs.
+  result that stays open asks for a new experiment, not for more runs. `scripts/bench/run.ts --plan` says what a size can tell.
 - A repository names a setup for the worktrees Keel makes (`.keel/worktree.json`, `src/worktree/setup.ts`):
   commands that run once in each new worktree after git made it and `.worktreeinclude` was copied in, so agents
   do not each install. It runs commands, so it is held like a hooks file: only while the owner's pin holds the

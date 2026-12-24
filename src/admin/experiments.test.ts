@@ -9,8 +9,8 @@ import { ErrorTracker } from "../core/errors.ts";
 import { Store } from "../core/store.ts";
 import { allHooks } from "../engine/hooks.ts";
 import { experimentRoutes, experiments, outcomes } from "../server/routes/experiments.ts";
-import { armOf, Experiments, familyObs, registerFamilyRead, FAMILIES_PER_ARM, liveGuards, report, unitWord, TURNS, WINDOW_MIN, type Experiment, type FamilyTurn, type Obs } from "./experiments.ts";
-import { offlineReport, receiptOf, runMetrics, runnable, Uploads } from "./offline.ts";
+import { armOf, Experiments, familyObs, registerFamilyRead, FAMILIES_PER_ARM, liveGuards, report, unitWord, TURNS, WINDOW_MIN, repsFor, type Experiment, type FamilyTurn, type Obs } from "./experiments.ts";
+import { offlineReport, planText, receiptOf, runMetrics, runnable, Uploads } from "./offline.ts";
 import type { Outcomes } from "./outcomes.ts";
 import { assignArm, rng } from "./stats.ts";
 import { Telemetry } from "./telemetry.ts";
@@ -440,7 +440,8 @@ test("the offline runner recovers a lost upload from its receipt file and stops 
     net = "up";
     const again = Uploads.open(file, fetch);
     expect(again.pending.map((r) => r.receipt)).toEqual([`${e.id}:readlog:1:readers on`, `${e.id}:readlog:1:readers off`]);
-    expect(await again.finalize("the offline run finished")).toEqual({ finalized: true, pending: 0, problem: "" });
+    // The answer to the stop carries the daemon's decision, the final one.
+    expect(await again.finalize("the offline run finished")).toEqual({ finalized: true, pending: 0, problem: "", decision: x.get(e.id)!.decision });
     expect(state()).toEqual({ state: "stopped", runs: 2 });
     expect(x.get(e.id)!.stop_reason).toBe("the offline run finished");
     // Resuming once more changes nothing.
@@ -848,4 +849,27 @@ test("an experiment stopped before the pass rule keeps the verdict it was stoppe
     expect([first.decision, first.quality]).toEqual([won, undefined] as any);
     expect(x.report(x.get(e.id)!)).toEqual(first);
   } finally { d.close(); }
+});
+
+test("a pass is planned before it runs: what its size can tell, and the repetitions that would do", async () => {
+  expect(planText(codeMode, 15, 3)).toBe(`Plan: 15 tasks x 3 repetitions = 45 runs an arm, 90 runs in all.
+Winner on prompt tokens only if a pass-rate drop of 15 points or more is ruled out.
+If both arms pass 90%: 62% chance to rule that out. About 5 repetitions give 80% or more.
+Smallest drop from 90% it finds in 4 of 5 tries: 25 points.`);
+  expect(planText(codeMode, 3, 3)).toContain("This run cannot name a winner on prompt tokens: 9 runs an arm are too few even if every run passes.");
+  expect(planText(codeMode, 15, 5)).toContain("83% chance to rule that out.\n");
+  // The search asks for few sizes, whatever the margin: the report around it is computed on the daemon's loop.
+  let asked = 0;
+  expect(repsFor(40, 0.9, 0.9, (d) => (asked++, d.lo > -0.01))).toBeNull();
+  const all = asked;
+  asked = 0;
+  for (let reps = 1; reps <= 25; reps++) repsFor(40 * 25, 0.9, 0.9, () => (asked++, false));
+  expect(all).toBeLessThan(asked / 5);
+
+  // --plan says it and stops: no model is named, and an unknown task is refused before anything starts.
+  const plan = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../scripts/bench/run.ts"), "--experiment", "run_code", "--plan", ...args], { env: { ...process.env, KEEL_BENCH_DIR: join(tmpdir(), "keel-no-bench") } });
+  const said = plan("--tasks", "readlog,readspec,readlog");
+  expect([said.exitCode, said.stdout.toString()]).toEqual([0, `${planText(codeMode, 2, 5)}\n`]);
+  const unknown = plan("--tasks", "readlog,nosuch");
+  expect([unknown.exitCode, unknown.stderr.toString()]).toEqual([1, expect.stringContaining("no task nosuch")]);
 });
