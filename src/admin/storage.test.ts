@@ -1156,6 +1156,47 @@ test("the day's check reads every kept backup again in turn, and finds one that 
   }
 }, 60_000);
 
+test("a restore of a checked backup leaves its check behind: backups of the restored state are checked themselves and restore", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-backup-"));
+  try {
+    const src = new Store(join(root, "src"));
+    const s = src.createSession({ model: "p:m", workspace: root, title: "kept" });
+    for (let i = 0; i < 300; i++) src.append(s.id, "user", { text: "x".repeat(3000) });
+    const first = new Storage(src, {} as any, new Bus(), {} as any);
+    const b = await first.backup("first");
+    await first.checkBackups(true);
+    expect(existsSync(join(b.path, "checked.json"))).toBe(true);
+    first.stopChecks();
+    src.db.close();
+    const dst = join(root, "dst");
+    restore(dst, b.path);
+    expect(existsSync(join(dst, "checked.json"))).toBe(false);
+
+    // A state an earlier keel restored holds the file: it is in no backup made from here on.
+    writeFileSync(join(dst, "checked.json"), readFileSync(join(b.path, "checked.json")));
+    const back = new Store(dst);
+    const storage = new Storage(back, {} as any, new Bus(), {} as any);
+    await storage.backup("full");
+    back.append(s.id, "user", { text: "more" });
+    const delta = await storage.backup("delta");
+    expect(existsSync(join(delta.path, "checked.json"))).toBe(false);
+    expect(storage.backups().find((x) => x.name === delta.name)).toMatchObject({ kind: "delta", checked: "pages" });
+    expect(await storage.checkBackups(true)).toMatchObject({ failed: [], store_ok: true });
+    for (const x of storage.backups()) expect(verify(x.path).ok).toBe(true);
+
+    // A backup that carries one from before, listed in its manifest, restores after its own check too.
+    const mf = join(delta.path, "manifest.json");
+    const m = JSON.parse(readFileSync(mf, "utf8"));
+    m.files.push({ name: "checked.json", bytes: 2, sha256: createHash("sha256").update("{}").digest("hex") });
+    writeFileSync(mf, JSON.stringify(m));
+    expect(restore(join(root, "again"), delta.path).ok).toBe(true);
+    storage.stopChecks();
+    back.db.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
 test("the first storage report of a start is answered from the report kept with the store, and its numbers are the full read's", async () => {
   const root = mkdtempSync(join(tmpdir(), "keel-storage-report-"));
   try {

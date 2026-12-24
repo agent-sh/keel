@@ -272,6 +272,7 @@ export function verifyFiles(dir: string): { ok: true; manifest?: Manifest } | { 
   if (!m.database && !existsSync(join(dir, "keel.db"))) return { ok: false, why: "no keel.db in it" };
   for (const f of m.files) {
     if (f.older_keel) continue; // a sentence for a keel that cannot restore this backup, not a file
+    if (f.name === CHECKED) continue; // carried from a restored state by an earlier keel: this backup's own check writes over it
     if (f.name === PAGES) continue; // what the next backup compares with: a restore never reads it, and a damaged one makes that backup a full one
     if (!existsSync(join(dir, f.name))) return { ok: false, why: `${f.name} is missing` };
     const sha = hashFile(join(dir, f.name));
@@ -518,7 +519,8 @@ export function makeBackup(job: BackupJob, snap?: Snapshot): BackupDone {
     for (const f of (JSON.parse(readFileSync(join(prev.path, "manifest.json"), "utf8")) as Manifest).files) was.set(f.name, f);
   } catch {} // nothing to share with
   for (const f of readdirSync(stateDir)) {
-    if (!f.endsWith(".json") || f.endsWith(".tmp")) continue;
+    // (A checked.json there came with a restore: it is what a check found of another backup.)
+    if (!f.endsWith(".json") || f === CHECKED) continue;
     const from = join(stateDir, f), to = join(tmp, f);
     try {
       const old = was.get(f);

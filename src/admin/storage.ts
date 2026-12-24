@@ -939,7 +939,7 @@ export function restore(stateDir: string, backupDir: string, config?: string) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const aside = `before-restore-${stamp}`, stage = `.restore-${stamp}.partial`;
   const at = (...p: string[]) => join(stateDir, ...p);
-  const copied = readdirSync(backupDir).filter((f) => f !== "manifest.json" && f !== "attachments" && f !== "config" && !DB_FILES.has(f));
+  const copied = readdirSync(backupDir).filter((f) => f !== "manifest.json" && f !== CHECKED && f !== "attachments" && f !== "config" && !DB_FILES.has(f));
   const inBackup = held ? [...copied, "keel.db"] : copied;
   try {
     mkdirSync(at(stage), { recursive: true });
