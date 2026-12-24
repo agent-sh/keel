@@ -296,6 +296,11 @@ type Run = {
   interrupting?: boolean;
   // Sends given to this child whose delivery is checked at the turn's end.
   given: Set<string>;
+  // Sends asked to join the running turn, Codex's answer still to come: the child stays for them when the turn
+  // ends meanwhile. A Stop takes them out.
+  steering: Set<string>;
+  // How many turn/start requests wait for Codex's answer: a turn is on its way.
+  starts: number;
   // What stands between the child and the thread's writer lock, learned once it resumed: the lock's holder and
   // its ancestors under the child. A launcher (the npm package's codex.js) runs the native codex as its child, and
   // the native holds the lock. Nothing else under it (Codex's MCP servers, a job of the owner's turn, whatever its
@@ -443,6 +448,7 @@ export class CodexApp {
     const halted = this.stopStored(sessionId);
     if (!r) return starting || halted;
     for (const c of r.cards.values()) c.abort();
+    r.steering.clear();
     // A second Stop, a Stop of a child that is ending, or a Codex that does not answer the first in a few
     // seconds: the child ends. (The bar sends no second Stop while its first is out: a double press is one.)
     if (r.interrupting || r.closing) { void this.kill(r); return true; }
@@ -500,7 +506,7 @@ export class CodexApp {
     const send = this.byId(id);
     if (!send || send.state !== "stored") {
       // Stopped or deleted before it was given, and nothing else for this child: it ends (its writer lock with it).
-      if (!run.turn && !run.given.size && !this.sends(sessionId).some((s) => s.state === "stored")) void this.end(run);
+      if (!run.given.size) this.endIdle(run);
       return;
     }
     const input = [{ type: "text", text: send.text, text_elements: [] }];
@@ -510,11 +516,17 @@ export class CodexApp {
     this.set(id, "started", { offset: size });
     run.given.add(id);
     if (run.turn) {
+      run.steering.add(id);
       const steered = await run.conn.request("turn/steer", { threadId: run.threadId, input, expectedTurnId: run.turn, clientUserMessageId: id }).then(() => true, () => false);
-      if (steered) return;
+      const stopped = !run.steering.delete(id);
+      // (A child that ended with no answer may have taken it: its end looks in the rollout.)
+      if (!run.conn.alive) return;
+      if (!steered && stopped) { run.given.delete(id); this.set(id, "failed", { said: STOPPED }); }
+      if (steered || stopped) { if (!run.starts) this.endIdle(run); return; }
     }
     try {
-      const res = await run.conn.request("turn/start", { threadId: run.threadId, input, clientUserMessageId: id });
+      run.starts++;
+      const res = await run.conn.request("turn/start", { threadId: run.threadId, input, clientUserMessageId: id }).finally(() => run.starts--);
       if (typeof res?.turn?.id === "string" && res.turn.status === "inProgress") run.turn = res.turn.id;
       this.d.outside.retell(sessionId);
     } catch (e) {
@@ -548,7 +560,7 @@ export class CodexApp {
     const conn = new AcpConnection([bin, "app-server"], { cwd, env: { CODEX_HOME: home } }, (m) => this.d.trouble(new Error(m), "codex app-server"));
     let isOver = () => {};
     const over = new Promise<void>((r) => { isOver = r; });
-    const run: Run = { sessionId, threadId: row.source_id, path: row.path, conn, ready: Promise.resolve(false), nonce: Bun.randomUUIDv7().slice(-12), items: new Map(), changes: new Map(), cards: new Map(), stopped: new AbortController(), given: new Set(), under: [], exited: false, over, isOver };
+    const run: Run = { sessionId, threadId: row.source_id, path: row.path, conn, ready: Promise.resolve(false), nonce: Bun.randomUUIDv7().slice(-12), items: new Map(), changes: new Map(), cards: new Map(), stopped: new AbortController(), given: new Set(), steering: new Set(), starts: 0, under: [], exited: false, over, isOver };
     this.runs.set(sessionId, run);
     const self = procOf(conn.pid);
     if (self) this.keep(sessionId, [self]);
@@ -615,7 +627,7 @@ export class CodexApp {
           run.items.clear();
           void this.check(run).catch((e) => this.d.trouble(e, "checking a Codex send"));
           // A send that came while the turn ended goes in a turn of its own; else the child ends now.
-          if (!this.sends(run.sessionId).some((s) => s.state === "stored")) void this.end(run);
+          this.endIdle(run);
         }
         return;
     }
@@ -712,6 +724,11 @@ export class CodexApp {
     } finally {
       run.cards.delete(rid);
     }
+  }
+
+  // The child ends when no turn runs and no send waits to be given to it.
+  private endIdle(run: Run) {
+    if (!run.turn && !run.steering.size && !this.sends(run.sessionId).some((s) => s.state === "stored")) void this.end(run);
   }
 
   // The turn is over: the child's input closes and it ends (its writer lock with it).

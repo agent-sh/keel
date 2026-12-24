@@ -647,6 +647,46 @@ describe("a Codex session answered in place", () => {
     } finally { w.done(); }
   }, 40_000);
 
+  // The steer reaches Codex right after the turn it was for ended, so Codex refuses it.
+  const steerLate = async (r: ReturnType<typeof rig>, first: string, then: (id: string) => Promise<unknown>) => {
+    const s = await r.session();
+    const app = r.app() as any;
+    const heard0 = app.heard.bind(app);
+    const ended = Promise.withResolvers<void>();
+    app.heard = (run: any, method: string, p: any) => { heard0(run, method, p); if (method === "turn/completed") ended.resolve(); };
+    app.send(s.id, first, "k1");
+    const run = await until(() => app.running(s.id) && app.runs.get(s.id), 15_000);
+    const request0 = run.conn.request.bind(run.conn);
+    run.conn.request = async (m: string, p: unknown) => { if (m === "turn/steer") await ended.promise; return request0(m, p); };
+    app.send(s.id, "and the docs", "k2");
+    await then(s.id);
+    await until(() => !app.ours(s.id), 20_000);
+    return { sends: r.store.db.query<{ key: string; state: string }, []>("SELECT key, state FROM outside_sends ORDER BY key").all(), left: r.app().sends(s.id),
+      log: readFileSync(`${r.rollout}.standin.log`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).method) };
+  };
+  test("a send that would join a turn just as it ends gets a turn of its own from the same child", async () => {
+    const r = rig();
+    try {
+      const got = await steerLate(r, "fix the build", async () => {});
+      expect(got.sends).toEqual([{ key: "k1", state: "delivered" }, { key: "k2", state: "delivered" }]);
+      expect(got.log.filter((m) => m === "thread/resume").length).toBe(1);
+      expect(got.log.filter((m) => m === "turn/start").length).toBe(2);
+      expect(readFileSync(r.rollout, "utf8").split('"message":"and the docs"').length - 1).toBe(1);
+    } finally { r.done(); }
+  }, 40_000);
+
+  test("a Stop while a send asks to join the turn: refused by Codex, the send never runs", async () => {
+    const r = rig();
+    try {
+      const got = await steerLate(r, "wait for me", async (id) => {
+        await until(() => r.frames.some((f) => f.t === "delta" && f.session_id === id && f.text.startsWith("Working")), 15_000);
+        expect(await r.app().interrupt(id)).toBe(true);
+      });
+      expect(got.left.map((x) => [x.key, x.state, x.said])).toEqual([["k2", "failed", "Not run: you stopped the turn before Codex took it"]]);
+      expect(got.log.filter((m) => m === "turn/start").length).toBe(1);
+    } finally { r.done(); }
+  }, 40_000);
+
   test("a send that lands while the child ends goes with one new child, never two", async () => {
     const r = rig();
     try {
