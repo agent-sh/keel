@@ -10,6 +10,7 @@ import * as agents from "./agents.ts";
 import * as caps from "./caps.ts";
 import * as waits from "./waits.ts";
 import { holds, ownerStop, replaced, stopSays } from "../core/stoppers.ts";
+import { OBJECTIVE_MAX, tooLong } from "./goal-limit.ts";
 
 // Goals and the shared task list.
 //
@@ -59,7 +60,6 @@ export type TaskStatus = "pending" | "in_progress" | "completed" | "cancelled";
 // owner_ms: when the owner last changed the row.
 export type Task = { id: string; session_id: string; text: string; status: TaskStatus; by: "model" | "owner"; pos: number; updated_ms: number; dest_session?: string | null; owner_ms?: number | null };
 
-const OBJECTIVE_MAX = 4000;
 const STALL_TURNS = 2;
 const PLAN_TOOLS = new Set(["TodoWrite", "update_plan", "write_todos"]);
 
@@ -126,7 +126,8 @@ export async function set(sessionId: string, input: { objective: string; token_b
   if (s.archived) throw Object.assign(new Error("the session is archived"), { status: 409 });
   const objective = String(input.objective ?? "").trim();
   if (!objective) throw new Error("the objective is empty");
-  if (objective.length > OBJECTIVE_MAX) throw new Error(`the objective is at most ${OBJECTIVE_MAX} characters; put a longer spec in a file and name the file`);
+  const long = tooLong(objective);
+  if (long) throw new Error(long);
   const cur = get(sessionId);
   if (open(cur) && !input.replace) throw Object.assign(new Error("the session has a goal already: replace it, or clear it first"), { status: 409 });
   if (input.judge_model) await D().providers.resolve(input.judge_model);

@@ -193,6 +193,28 @@ test("goal: a claim that the tests pass is held to the repository's checks", asy
   expect(errors.length, JSON.stringify(errors.slice(0, 3))).toBe(errorsBefore);
 });
 
+// A goal that cannot be set is not lost with the start box: one too long starts nothing, and one the
+// daemon refuses after the session was made waits in that session's box, with the reason.
+test("goal: one the start box cannot set stays in a box", async ({ page, request }) => {
+  const count = async () => (await (await request.get("/api/sessions")).json()).sessions.length;
+  const before = await count();
+  await page.goto("/");
+  const box = page.getByTestId("new-composer").getByTestId("composer");
+  const long = `/goal ${"x".repeat(4001)}`;
+  await box.fill(long);
+  await box.press("Enter");
+  await expect(page.getByTestId("new-composer").getByTestId("composer-notice")).toContainText("4000");
+  await expect(box).toHaveValue(long);
+  expect(await count()).toBe(before);
+
+  await page.route("**/api/sessions/*/goal", (r) => (r.request().method() === "PUT" ? r.fulfill({ status: 400, json: { error: "No goal now." } }) : r.fallback()));
+  await box.fill("/goal the tests pass");
+  await box.press("Enter");
+  await expect(page).toHaveURL(/\/s\/[^/]+$/);
+  await expect(page.getByTestId("composer")).toHaveValue("/goal the tests pass");
+  await expect(page.getByTestId("composer-notice")).toContainText("No goal now.");
+});
+
 // A goal typed in the start box, where no session exists yet, starts a session as a
 // first message does and is that session's goal. A session's own command typed
 // there says in place what it needs and is not a failure.

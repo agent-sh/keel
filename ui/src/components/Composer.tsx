@@ -21,7 +21,7 @@ import { api, getState, onFeature, readAtOpen, reportError, reportUnlessGone, us
 import { openFocus } from "../lib/self-focus.ts";
 import { menuClosed, stopHeld } from "../lib/looks.ts";
 import { overBox } from "../lib/escape.ts";
-import { getUI, onUI, savePref, setUI, useCrowded, useUI } from "../lib/ui.ts";
+import { getUI, onUI, savePref, seedComposer, setUI, useCrowded, useUI } from "../lib/ui.ts";
 import { lineage } from "../../../src/core/tree.ts";
 import { promptToEdit } from "../lib/edit-last.ts";
 import { STATE_WORD } from "../../../src/core/state-words.ts";
@@ -908,10 +908,11 @@ const SessionComposer = memo(function SessionComposer({
   }, [argKey]);
 
   // The session as it is when a command asks, not as it was when the box was drawn.
+  const started = useRef<string>(undefined); // the session the running command made from the New box
   const ctx = {
     get session() { return sid ? getState().sessions[sid] : undefined; },
     setText,
-    start: !sid && onStart ? async () => { const s = await onStart(); return getState().sessions[s.id] ?? (s as Session); } : undefined,
+    start: !sid && onStart ? async () => { const s = await onStart(); started.current = s.id; return getState().sessions[s.id] ?? (s as Session); } : undefined,
   };
   const runSlash = async (item: SlashItem, arg: string) => {
     if (!item.run) return setNotice(`/${item.id} is not available yet.`);
@@ -920,10 +921,16 @@ const SessionComposer = memo(function SessionComposer({
     setNotice(null);
     setText("");
     setMenu(null);
+    started.current = undefined;
     try { await item.run(arg, ctx); } catch (e) {
-      // Nothing ran: the command as typed comes back, unless something new was typed.
-      setText((cur) => cur || `/${item.id}${arg ? ` ${arg}` : ""}`);
-      setNotice(String((e as Error).message));
+      // Nothing ran: the command as typed comes back, unless something new was typed. One that
+      // made a session has left this box for that session's.
+      const typed = `/${item.id}${arg ? ` ${arg}` : ""}`, notice = String((e as Error).message);
+      if (started.current) seedComposer(typed, started.current, { notice });
+      else {
+        setText((cur) => cur || typed);
+        setNotice(notice);
+      }
       if (!(e as { usage?: boolean }).usage) reportError(e, { kind: "slash", id: item.id }); // a mistyped argument is not a failure
     }
   };
