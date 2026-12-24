@@ -164,8 +164,10 @@ export const OWED_MAX_CHARS = 10 * 10_000;
 // Owed lines read for one note: more than a block of any use holds.
 const OWED_READ = 500;
 
-// Hook processes alive at once: no more than the machine has threads. A call
-// a turn waits for queues for a place; one nothing waits for is not made.
+// Hook processes alive at once, of each kind (asking, a tool's push, the store's
+// dream): no more than the machine has threads. The kinds share no place: a
+// hang of one would keep the calls of the others waiting. A call a turn waits
+// for queues for a place; one nothing waits for is not made.
 export const HOOK_PROCESSES = availableParallelism();
 
 const isFact = (l: string) => /^\s*-\s/.test(l);
@@ -373,9 +375,8 @@ export class Tacit {
   // told that a kind answers slowly, until that kind no longer does.
   private recent: Record<Kind, boolean[]> = { ask: [], tool: [] };
   private slowTold: Record<Kind, Set<string>> = { ask: new Set(), tool: new Set() };
-  // Hook processes alive, and the calls waiting for a place.
-  private procs = 0;
-  private waiting: (() => void)[] = [];
+  // Hook processes alive of each kind (null: the dreams), and the calls waiting for a place.
+  private places = new Map<Kind | null, { taken: number; waiting: (() => void)[] }>((["ask", "tool", null] as const).map((k) => [k, { taken: 0, waiting: [] }]));
   // The fact lines each session's context holds (since its last summary), read
   // on from the last event looked at.
   private shown = new SessionMap<{ head: string; checkpoint: string | null; lines: Set<string> }>(64);
@@ -398,8 +399,8 @@ export class Tacit {
     since_ms: Date.now(),
     hooks: { "session-start": hookStats(), prompt: hookStats(), "pre-tool": hookStats(), "pre-compact": hookStats() } satisfies Record<Hook, ReturnType<typeof hookStats>>,
     transcript: { reused: 0, appended: 0, rebuilt: 0, failed: 0, removed: 0, duration_ms: totals(), bytes: totals() },
-    // Hook processes: the most alive at once, calls not made because one of
-    // their session and kind was already out unanswered, and probes run.
+    // Hook processes: the most of one kind alive at once and the limit of a kind, calls not made because one of
+    // their session and hook was already out unanswered or no place was free, and probes run.
     processes: { max: 0, limit: 0, not_started: 0, probes: 0 },
     // Lines dropped because more was owed to a session than may wait for it.
     owed_dropped: 0,
@@ -413,12 +414,13 @@ export class Tacit {
   // `speed`: every wait and deadline is divided by it. 1 in use; the unit
   // tests run the same rules against a stand-in in a fraction of the time.
   // `yieldRules`: the counts of memory-yield.ts, smaller in the unit tests.
-  constructor(private store: Store, private bus: Bus, private errors: ErrorTracker, bin = findBin("TACIT_BIN", "tacit"), private speed = 1, private yieldRules = { quietAfter: QUIET_AFTER, sampleEvery: SAMPLE_EVERY }) {
+  // `limit`: the places of each kind.
+  constructor(private store: Store, private bus: Bus, private errors: ErrorTracker, bin = findBin("TACIT_BIN", "tacit"), private speed = 1, private yieldRules = { quietAfter: QUIET_AFTER, sampleEvery: SAMPLE_EVERY }, private limit = HOOK_PROCESSES) {
     this.bin = bin;
     this.meter = memoryMeter(store);
     this.meter.denyBans = (name) => this.denyKeys.bansOf(name);
     void this.files;
-    this.metrics.processes.limit = HOOK_PROCESSES;
+    this.metrics.processes.limit = limit;
     // memory_owed: lines the store gave that have not reached the model yet
     // (a block was full, or the answer came after its request went). They
     // outlive a restart: the store will not give them again. `answer` marks
@@ -746,34 +748,36 @@ CREATE TABLE IF NOT EXISTS memory_tool_families (key TEXT PRIMARY KEY, answered 
     return path;
   }
 
-  // A place among the hook processes. A call something waits for queues for
-  // one (its deadline starts when it runs); one nothing waits for is not made
-  // when there is none.
-  private async place(wait: boolean): Promise<boolean> {
-    if (this.procs >= HOOK_PROCESSES) {
-      if (!wait) return false;
-      await new Promise<void>((go) => this.waiting.push(go));
-    } else this.procs++;
-    this.metrics.processes.max = Math.max(this.metrics.processes.max, this.procs);
-    return true;
+  // A place among the hook processes of a kind: a call queues for one (its deadline starts when it runs).
+  private async place(kind: Kind | null): Promise<void> {
+    const p = this.places.get(kind)!;
+    if (p.taken >= this.limit) await new Promise<void>((go) => p.waiting.push(go));
+    else p.taken++;
+    this.metrics.processes.max = Math.max(this.metrics.processes.max, p.taken);
   }
-  private leave() {
-    const next = this.waiting.shift();
+  private leave(kind: Kind | null) {
+    const p = this.places.get(kind)!;
+    const next = p.waiting.shift();
     if (next) next(); // the place goes to the next in line
-    else this.procs--;
+    else p.taken--;
+  }
+  // A call nothing waits for: made when a place is free now, else not at all.
+  private unwaited(hook: OwedHook, payload: unknown, session: string): Running {
+    if (this.places.get(kindOf(hook))!.taken < this.limit) return running(this.hook(hook, payload, session).catch((): HookResult => ({ outcome: "failure", text: null })));
+    this.metrics.processes.not_started++;
+    return SKIPPED;
   }
 
   // One hook process, killed no sooner than the store's own timeout.
-  // `session`: whose call it is (a probe's is nobody's). `wait`: a call
-  // something waits for queues for a place; one nothing waits for is not made
-  // when there is none.
-  private async hook(hook: Hook, payload: unknown, session?: string, wait = true): Promise<HookResult> {
+  // `session`: whose call it is (a probe's is nobody's).
+  private async hook(hook: Hook, payload: unknown, session?: string): Promise<HookResult> {
     if (!this.bin) return NOTHING;
-    if (!(await this.place(wait))) { this.metrics.processes.not_started++; return NOT_MADE; }
+    const kind = kindOf(hook);
+    await this.place(kind);
     const started = performance.now();
     const argv = [this.bin, "hook", hook];
     if (hook !== "pre-compact") argv.push("--mcp");
-    const result = await runBoundedResult(argv, JSON.stringify(payload), STORE_TIMEOUT_MS / this.speed).finally(() => this.leave());
+    const result = await runBoundedResult(argv, JSON.stringify(payload), STORE_TIMEOUT_MS / this.speed).finally(() => this.leave(kind));
     let outcome: Exclude<HookOutcome, "skipped"> = result.outcome;
     let text = hook === "pre-compact" ? null : result.text;
     let deny: string | undefined;
@@ -799,7 +803,6 @@ CREATE TABLE IF NOT EXISTS memory_tool_families (key TEXT PRIMARY KEY, answered 
       add(stat.duration_ms, ms);
       if (text) add(stat.context_bytes, Buffer.byteLength(text.slice(0, MEMORY_CAP)));
     }
-    const kind = kindOf(hook);
     if (kind) this.ended(kind, outcome, ms <= this.waitOf(hook), session);
     return { outcome, text, ms, deny };
   }
@@ -867,7 +870,7 @@ CREATE TABLE IF NOT EXISTS memory_tool_families (key TEXT PRIMARY KEY, answered 
   // at once, so nothing waits long for it: it is recorded once, and told.
   private ended(kind: Kind, outcome: HookOutcome, inTime: boolean, session?: string) {
     // Late, or ended by the store's own timeout: whoever waited for it counted it.
-    if (outcome === "timeout" || !inTime || outcome === "skipped") return;
+    if (outcome === "timeout" || !inTime) return;
     this.misses[kind] = 0;
     this.seen(kind, false);
     if (outcome === "failure") {
@@ -896,9 +899,9 @@ CREATE TABLE IF NOT EXISTS memory_tool_families (key TEXT PRIMARY KEY, answered 
       this.metrics.processes.probes++;
       this.called[kind] = false;
       const base = { session_id: PROBE_SESSION, cwd: this.store.stateDir, transcript_path: this.transcriptFile() };
-      const c = running((kind === "ask"
-        ? this.hook("prompt", { ...base, prompt: "" }, PROBE_SESSION, false)
-        : this.hook("pre-tool", { ...base, tool_name: "", tool_input: {} }, PROBE_SESSION, false)).catch((): HookResult => ({ outcome: "failure", text: null })));
+      const c = kind === "ask"
+        ? this.unwaited("prompt", { ...base, prompt: "" }, PROBE_SESSION)
+        : this.unwaited("pre-tool", { ...base, tool_name: "", tool_input: {} }, PROBE_SESSION);
       await within(c, PROBE_WAIT[kind] / this.speed);
       this.probing[kind] = null;
       if (!this.out[kind]) return; // answered within the wait (ended() saw it), or a real call did
@@ -938,8 +941,11 @@ CREATE TABLE IF NOT EXISTS memory_tool_families (key TEXT PRIMARY KEY, answered 
     this.probe(kind);
     const key = `${s.id} ${hook}`;
     if (this.flying.has(key)) { this.metrics.processes.not_started++; return SKIPPED; }
+    const c = this.unwaited(hook, body, s.id);
+    if (c === SKIPPED) return c;
     this.flying.add(key);
-    return running(this.hook(hook, body, s.id, false).finally(() => this.flying.delete(key)));
+    void c.done.then(() => this.flying.delete(key));
+    return c;
   }
 
   // Fetched once per session (prefetched when the session appears). A call
@@ -950,9 +956,7 @@ CREATE TABLE IF NOT EXISTS memory_tool_families (key TEXT PRIMARY KEY, answered 
     p = this.call(s, "session-start", { source: "startup" });
     if (p === SKIPPED) { this.startOwed.add(s.id); return p; }
     this.start.set(s.id, p);
-    p.done.then((r) => {
-      if (r.outcome === "skipped") { this.start.delete(s.id); this.startOwed.add(s.id); } else this.startOwed.delete(s.id);
-    });
+    p.done.then(() => this.startOwed.delete(s.id));
     return p;
   }
 
@@ -1315,8 +1319,8 @@ CREATE TABLE IF NOT EXISTS memory_tool_families (key TEXT PRIMARY KEY, answered 
         for (const p of t.payOwed(s.id, shown)) add(p.hook, p.block);
         const settle = (hook: "session-start" | "prompt", c: Running | null, waitMs: number, by?: { hook?: string; ref?: string }, unwaited = false) => {
           if (!c) return;
-          // Not made: one of this session's calls of this hook is still out. The store was not asked.
-          if (c === SKIPPED || c.got?.outcome === "skipped") return void t.meter.record(s.id, pathOf(hook, agent), { outcome: "skipped" });
+          // Not made (SKIPPED): the store was not asked.
+          if (c === SKIPPED) return void t.meter.record(s.id, pathOf(hook, agent), { outcome: "skipped" });
           if (!c.got && unwaited) return void t.later(s.id, hook, c);
           if (!c.got) {
             // The turn goes on without it: what it answers is owed. Waited for
@@ -1407,9 +1411,8 @@ CREATE TABLE IF NOT EXISTS memory_tool_families (key TEXT PRIMARY KEY, answered 
         const waits = holds && !t.out.tool;
         const toolWait = t.waitOf("pre-tool");
         if (waits) await within(p, toolWait);
-        if (p.got?.outcome === "skipped") return void t.meter.record(s.id, "store_tool", { outcome: "skipped" });
         // A call slower than the hook's wait is a late call whoever waited.
-        const slow = (r: HookResult) => r.outcome === "timeout" || (r.outcome !== "skipped" && (r.ms ?? 0) > toolWait);
+        const slow = (r: HookResult) => r.outcome === "timeout" || (r.ms ?? 0) > toolWait;
         if (!p.got) {
           const row = t.meter.record(s.id, "store_tool", { outcome: waits ? "timeout" : "late", waitMs: performance.now() - began });
           p.done.then((r) => t.meter.addProc(row, r.ms), () => {});

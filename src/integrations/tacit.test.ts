@@ -420,7 +420,7 @@ exit 0
 // the calls a prompt lists: "tools=1,r2,w3,g4" runs `touch kw1` (a command that
 // changes something), `echo kw2` (a read), then writes out/kw3.txt (in no
 // checkout) and repo/kw4.txt (in one).
-function memoryWorld(dir: string, bin: string, rules?: { quietAfter: number; sampleEvery: number }) {
+function memoryWorld(dir: string, bin: string, rules?: { quietAfter: number; sampleEvery: number }, places?: number) {
   const store = new Store(dir);
   const bus = new Bus();
   const captured: string[] = [];
@@ -463,7 +463,7 @@ function memoryWorld(dir: string, bin: string, rules?: { quietAfter: number; sam
   const providers = { resolve: async () => ({ provider, info }), models: async () => [info], current: () => [info] } as any;
   mkdirSync(join(dir, "repo", ".git"), { recursive: true });
   const engine = new Engine(store, bus, providers, errors, join(dir, "spill"));
-  const tacit = new Tacit(store, bus, errors, bin, SPEED, rules);
+  const tacit = new Tacit(store, bus, errors, bin, SPEED, rules, places);
   tacit.install();
   // A stored tool result releases the store's answer for the read that made it (see the stand-in's lagtool).
   bus.on((f) => {
@@ -505,12 +505,12 @@ async function askAgain(w: ReturnType<typeof memoryWorld>, session: string, word
   await w.say(session, words[1]!);
 }
 const seq = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
-async function inWorld(name: string, run: (w: ReturnType<typeof memoryWorld>, st: ReturnType<typeof standIn>, dir: string) => Promise<void>, rules?: { quietAfter: number; sampleEvery: number }) {
+async function inWorld(name: string, run: (w: ReturnType<typeof memoryWorld>, st: ReturnType<typeof standIn>, dir: string) => Promise<void>, rules?: { quietAfter: number; sampleEvery: number }, places?: number) {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", `memory-${name}-`));
   const installed = allHooks().length;
   try {
     const st = standIn(dir);
-    await run(memoryWorld(dir, st.bin, rules), st, dir);
+    await run(memoryWorld(dir, st.bin, rules, places), st, dir);
   } finally {
     allHooks().length = installed;
     rmSync(dir, { recursive: true, force: true });
@@ -649,7 +649,7 @@ test("a tool hook that hangs stops the waiting for tool hooks only, after two in
   expect(w.names(w.last(a))).toEqual(expect.arrayContaining(["fact-kw6", "rule-kw60"]));
   expect(w.told(a)).toBe(1);
   expect(w.tacit.stats().processes.probes).toBeGreaterThan(0);
-}), 60_000);
+}, undefined, 1), 60_000); // one place a kind: a hung tool call holds no prompt's
 
 // One call slower than a turn waits, among calls that answer: a loaded
 // machine, not an outage. Counted, its answer still arrives, and nothing is
@@ -741,7 +741,22 @@ test("a store that hangs: two waits, then an outage said once and no wait after;
   await w.say(s, "back kw8");
   expect(w.names(w.last(s))).toContain("fact-kw8");
   expect(w.store.events(s).filter((e) => e.kind === "turn_end").every((e) => e.data.reason === "end_turn")).toBe(true);
-}), 90_000);
+}, undefined, 4), 90_000); // two hung prompts, the probe and the one made meanwhile, on any machine
+
+test("in an outage a call with no place left is not made, and measured so", () => inWorld("full", async (w, st) => {
+  const s = w.session();
+  await w.say(s, "first kw1");
+  st.set("mode", "slow");
+  // Two hung prompts hold both places, so the probe is not made either.
+  for (const k of [3, 4]) await w.say(s, `hung kw${k}`);
+  await until(() => w.tacit.stats().out.ask);
+  const asked = st.calls("prompt").length;
+  for (const k of [5, 6]) await w.say(s, `more kw${k}`);
+  expect(st.calls("prompt").length).toBe(asked);
+  const { memoryMeter } = await import("./memory-meter.ts");
+  expect(memoryMeter(w.store).report({ session: s }).paths.find((p) => p.path === "store_prompt")!).toMatchObject({ timeouts: 2, late: 0, skipped: 2 });
+  expect(w.tacit.stats().processes).toMatchObject({ limit: 2, max: 2, not_started: 3 });
+}, undefined, 2), 60_000);
 
 test("during an outage: the probe stops with nobody asking; a new session's task is asked beside its start call; late answers are kept in the state", () => inWorld("late", async (w, st) => {
   const s = w.session();

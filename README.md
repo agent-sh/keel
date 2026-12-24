@@ -2116,9 +2116,10 @@ wait. `tools` counts tool calls the store was not asked about
 `request_waits` with `request_wait_ms`: requests that waited for such an
 answer, and how long in all. `degraded` says which kinds of call had a
 quarter of their last 20 answers late.
-`processes` counts hook processes: the most alive at once and their limit,
-calls not made because one of the same session and hook was still out
-unanswered, and probes. `owed_dropped` counts lines dropped because more was
+`processes` counts hook processes: the most of one kind (asking, tool, a
+compaction's dream) alive at once and the limit of each kind (the machine's
+threads), calls not made during an outage because one of the same session and
+hook was still out unanswered or no place was free, and probes. `owed_dropped` counts lines dropped because more was
 waiting for a session than may wait. `out` names the kinds of call (asking,
 tool) the store is not answering in time right now.
 The endpoint includes no prompts, transcripts, facts, or session identifiers.
