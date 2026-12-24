@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
 import { getConcealer, setConcealer } from "../core/conceal.ts";
 import { Store } from "../core/store.ts";
-import { alertHook, flush, lostAtExit, setDeps } from "./core.ts";
+import { alertHook, deliver, flush, isPending, lostAtExit, SEND_AGAIN, setDeps } from "./core.ts";
 import * as pace from "./pace.ts";
 import * as activity from "./activity.ts";
 import * as loops from "./loops.ts";
@@ -723,6 +723,33 @@ test("the server a loop waits on is told to the daemon, and again when it connec
   } finally { delete loops.mcpHooks.keep; }
   expect(kept).toEqual(["orders file:///a"]);
   expect(loops.watchesServer("orders")).toBe(false);
+});
+
+test("a run whose prompt could not be stored is sent again with what rode beside it, and the runs after it go", async () => {
+  fresh();
+  const s = session();
+  const { loop } = loops.create({ session_id: s.id, schedule: "1m", prompt: "tick" });
+  deliver(s.id, "[harness] a notice", { kind: "harness" }, { ride: true });
+  const send = engine.send, again = SEND_AGAIN.ms;
+  engine.send = () => { throw new Error("database or disk is full"); };
+  SEND_AGAIN.ms = 20;
+  try {
+    at(loop.next_ms!);
+    loops.tick();
+    expect(sent).toHaveLength(0);
+    expect(isPending(s.id, (m) => m.kind === "loop")).toBe(true);
+    engine.send = send;
+    await Bun.sleep(60);
+  } finally { engine.send = send; SEND_AGAIN.ms = again; }
+  expect(sent.map((x) => [x.text.includes("tick"), x.text.includes("a notice")])).toEqual([[true, true]]);
+  end(s.id);
+  expect(started(loop.id)).toHaveLength(1);
+  // A refusal is the session's answer: it is not sent again.
+  engine.send = () => { throw Object.assign(new Error("another harness runs it"), { status: 409 }); };
+  try {
+    deliver(s.id, "[harness] refused", { kind: "harness" });
+    expect(isPending(s.id, () => true)).toBe(false);
+  } finally { engine.send = send; }
 });
 
 test("a scheduled run that waited for the session's pace when the daemon stopped goes after the restart, not skipped", () => {
