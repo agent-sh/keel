@@ -14,6 +14,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import dev.avifenesh.keel.ui.KeelTheme
 import dev.avifenesh.keel.ui.Root
 import kotlinx.coroutines.launch
@@ -64,8 +67,10 @@ object Ui {
     val theme = mutableIntStateOf(0)
     /** The start sheet is open. */
     val starting = mutableStateOf(false)
-    /** The app is on the screen (it shows what runs itself; the lasting notification is for the back). */
+    /** The app is on the screen. */
     @Volatile var inFront = false
+    /** It shows what runs itself: on the screen and level with the daemon. The lasting notification is for the rest. */
+    val showsWork get() = inFront && Hub.conn.value == Conn.LIVE
     fun open(chat: String) { route.value = Route.Session(chat) }
     /** An agent's session (or its starter's) opened from a session: Back returns there. */
     fun openFrom(chat: String, from: Route.Session) { route.value = Route.Session(chat, back = from) }
@@ -88,6 +93,11 @@ class MainActivity : FragmentActivity() {
         // the theme or the turn of the phone changed) is handed the same intent: taken again, it asked to
         // pair once more after a cancel, and opened again a session the owner had left.
         if (savedInstanceState == null) handle(intent)
+        // The lasting notification goes once the app shows what runs itself. Out of reach it stays: the daemon, which saw
+        // no stream, would not tell it again. A phone no longer paired is told nothing more, its end neither.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { Hub.conn.collect { if (it == Conn.LIVE || it == Conn.REVOKED) Notify.hideLive(this@MainActivity) } }
+        }
         setContent { KeelTheme(Ui.theme.intValue) { Root(this) } }
     }
 
@@ -121,7 +131,6 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         Ui.inFront = true
-        Notify.hideLive(this)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(net)
         if (Prefs.paired) onPaired(first = false)
     }
@@ -129,8 +138,8 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         Ui.inFront = false
-        // What runs as the app goes to the back stays told: pushes (or the check) carry it on from here. Out of
-        // reach, what is held may be over already: nothing is put up, and the daemon tells once its stream ends.
+        // What runs as the app goes to the back stays told: pushes (or the check) carry it on from here. Out of reach,
+        // what is held may be over already: what is up stays, and the daemon tells again after a stream that ended.
         if (Prefs.paired && Hub.conn.value == Conn.LIVE) Notify.live(this, Live.of(Hub.working.value, Hub.cards.value.values, Hub.chats.value, Hub.errors.value?.unread ?: 0))
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(net) }
         Hub.stop()
@@ -139,8 +148,8 @@ class MainActivity : FragmentActivity() {
     /** Starts the live connection and push; asks for the notification permission once paired. */
     fun onPaired(first: Boolean) {
         Ui.paired.value = true
-        // What was open belongs to the pairing before.
-        if (first) Ui.route.value = Route.Tabs(0)
+        // What was open, and what was told, belongs to the pairing before.
+        if (first) { Ui.route.value = Route.Tabs(0); Notify.hideLive(this) }
         Hub.start(); Hub.nudge()
         Hub.scope.launch {
             val on = runCatching { Push.refresh(applicationContext) }.getOrDefault(false)
@@ -159,7 +168,7 @@ class MainActivity : FragmentActivity() {
         Ui.unpaired.value = how
         Api.generation++
         Hub.reset(); Attach.reset()
-        Push.unschedule(this)
+        Push.unschedule(this); Notify.hideLive(this)
         Prefs.clear(); Keys.reset()
         Ui.paired.value = false
         Ui.route.value = Route.Tabs(0)

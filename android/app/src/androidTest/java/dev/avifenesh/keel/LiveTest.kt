@@ -3,6 +3,8 @@ package dev.avifenesh.keel
 import android.app.Notification
 import android.app.NotificationManager
 import android.service.notification.StatusBarNotification
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -46,10 +48,12 @@ class LiveTest {
         InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(ctx.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         Notify.channels(ctx)
         val was = Ui.inFront
+        val conn = Hub.conn.value
         try {
             Notify.live(ctx, Live(0, 0, "", ""))
             assertEquals(0, settled { it.isEmpty() }.size)
             Ui.inFront = true
+            Hub.conn.value = Conn.LIVE
             assertFalse("in front, a push puts nothing up", Notify.livePush(ctx, Live(1, 0, "1 session working", "Docs")))
             // In the back: it is shown; back in front, the push that says nothing runs takes it down.
             Ui.inFront = false
@@ -58,6 +62,33 @@ class LiveTest {
             Ui.inFront = true
             assertTrue(Notify.livePush(ctx, Live(0, 0, "", "")))
             assertEquals(0, settled { it.isEmpty() }.size)
-        } finally { Ui.inFront = was; Notify.live(ctx, Live(0, 0, "", "")) }
+            // In front but out of the computer's reach, the app does not show it: the push does.
+            Hub.conn.value = Conn.RETRYING
+            assertTrue(Notify.livePush(ctx, Live(1, 0, "1 session working", "Docs")))
+        } finally { Ui.inFront = was; Hub.conn.value = conn; Notify.live(ctx, Live(0, 0, "", "")) }
+    }
+
+    // The daemon told it once and saw no stream of this phone: it would not tell it again.
+    @Test fun openedOutOfReachTheAppLeavesItUpAndOnceLevelTakesItDown() {
+        InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(ctx.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        Notify.channels(ctx)
+        var reach = false
+        val d = Daemon { if (!reach) it.drop() else if (it.path.startsWith("/v1/events")) it.stream(Daemon.hello(3, "s-1")) else it.json(200, "{}") }
+        try {
+            Hub.reset(); Prefs.clear(); Keys.ensure()
+            Prefs.base = d.base; Prefs.token = "t-1"
+            Notify.live(ctx, Live(1, 0, "1 session working", "Docs"))
+            assertEquals(1, settled { it.size == 1 }.size)
+            ActivityScenario.launch(MainActivity::class.java).use { s ->
+                Daemon.until("a stream that fails") { d.asked("/v1/events").size > 1 }
+                s.moveToState(Lifecycle.State.CREATED)
+                Thread.sleep(500)
+                assertEquals("1 session working", title(shown()))
+                reach = true
+                s.moveToState(Lifecycle.State.RESUMED)
+                Daemon.until("the stream") { Hub.conn.value == Conn.LIVE }
+                assertEquals(0, settled { it.isEmpty() }.size)
+            }
+        } finally { Hub.reset(); Prefs.clear(); Keys.reset(); d.close(); Notify.live(ctx, Live(0, 0, "", "")) }
     }
 }

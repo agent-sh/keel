@@ -124,7 +124,7 @@ object Hub {
         val held = feed.held()?.let { "&held=$it" }.orEmpty()
         val req = Api.request("/v1/events?since=${feed.cursor}$held").header("Accept", "text/event-stream").build()
         val src = EventSources.createFactory(Api.sse).newEventSource(req, object : EventSourceListener() {
-            override fun onOpen(eventSource: EventSource, response: Response) { conn.value = Conn.LIVE; opened() }
+            override fun onOpen(eventSource: EventSource, response: Response) { if (k.isActive) { conn.value = Conn.LIVE; opened() } }
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
                 // (A frame read as the stream was closed here is of what was let go.)
                 if (!k.isActive) return
