@@ -376,6 +376,33 @@ test("a remote server that failed on the network is connected again in the backg
   }
 });
 
+test("a server whose event stream ended is connected again in the background", async () => {
+  const m = new McpManager({ capture() {} } as any, mkdtempSync(join(tmpdir(), "keel-mcp-")), "/");
+  const was = { ...RETRY };
+  Object.assign(RETRY, { first: 300, cap: 300 });
+  let s = startSseMcp();
+  const port = s.port!;
+  try {
+    (m as any).addEntry("sse", { url: s.url, transport: "sse", timeout_secs: 2 });
+    await m.ensure("sse");
+    const now = () => m.list().find((x) => x.name === "sse")!;
+    // Ended by the server, then cut with the server gone for a while.
+    await s.control({ close: true });
+    await until(() => now().state === "error", "the ended stream noticed");
+    expect(now().retry).toMatchObject({ attempt: 1 });
+    await until(() => now().state === "ready", "the server again, with no call made");
+    s.stop();
+    await until(() => (now().retry?.attempt ?? 0) >= 2, "a failed retry");
+    s = startSseMcp({ port });
+    await until(() => now().state === "ready", "the server back, with no call made");
+    expect(now().retry).toBeUndefined();
+  } finally {
+    Object.assign(RETRY, was);
+    m.dispose();
+    s.stop();
+  }
+});
+
 test("a refusal is not retried, and the waits double to the cap", () => {
   expect([1, 2, 3, 4, 5, 6, 7, 8].map((n) => retryDelay(n))).toEqual([5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000]);
   expect(networkFailure(Object.assign(new Error("Unable to connect."), { code: "ConnectionRefused" }))).toBe(true);

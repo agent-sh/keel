@@ -1317,6 +1317,7 @@ export class McpManager {
           e.state = "error";
           e.error = why;
           this.told(e, "failed", why);
+          this.retryLater(e, name, new Error(why));
         };
         // An answer to a request of the server's own that it did not take: its failure, in the scope of the call that asked.
         client.onAnswerRefused = (r) => this.errors.capture("server", new Error(`MCP server ${name} did not take Keel's answer to its ${r.method}: ${r.why}`), { mcp: name, at: "mcp answer", ...(r.session ? { session: r.session } : {}) });

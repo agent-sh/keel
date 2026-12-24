@@ -15,7 +15,7 @@ export function retryDelay(attempt: number, t = RETRY): number {
 // A failure of the road to the server, not of the server's answer: a connection that could not be made
 // or was lost, a request that timed out, a gateway that was down. A sign-in, a 4xx, a refused schema or a
 // bad reply is not one: retrying it changes nothing.
-const WORDS = /\b(timed out|ETIMEDOUT|ECONNRESET|ECONNABORTED|EPIPE|socket (?:hang up|connection was closed)|fetch failed|unable to connect|the connection (?:ended|was closed)|closed the response|HTTP 50[234])\b/i;
+const WORDS = /\b(timed out|ETIMEDOUT|ECONNRESET|ECONNABORTED|EPIPE|socket (?:hang up|connection was closed)|fetch failed|unable to connect|the connection (?:ended|was closed)|closed the response|closed its event stream|the event stream broke|HTTP 50[234])\b/i;
 export function networkFailure(e: unknown): boolean {
   return neverSent(e) || WORDS.test((e as Error | undefined)?.message ?? "");
 }
