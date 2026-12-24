@@ -39,13 +39,13 @@ import type { ReadOpts, View } from "./sandbox-view.ts";
 // own runtime (bun, or the keel binary as bun) inside the sandbox.
 //   relay.js listen SOCKET          prints the port it listens on, then relays
 //   relay.js connect SOCKET HOST PORT   ssh's ProxyCommand: stdin and stdout through a CONNECT
-//   relay.js into SOCKET PORT PID   the other direction (run by the daemon inside the sandbox's network
+//   relay.js into SOCKET PORT PID HOST   the other direction (run by the daemon inside the sandbox's network
 //                                   namespace): listens on SOCKET and passes connections to the sandbox's
-//                                   own 127.0.0.1:PORT, for as long as process PID lives
+//                                   own HOST:PORT (127.0.0.1 or ::1), for as long as process PID lives
 function relay() {
   // (No import here: the function's own text is the program.)
   const net = process.getBuiltinModule("node:net") as typeof import("node:net");
-  const [mode, sock, host, port] = process.argv.slice(2) as [string, string, string?, string?];
+  const [mode, sock, host, port, own] = process.argv.slice(2) as [string, string, string?, string?, string?];
   // The call the command runs for (KEEL_EGRESS_TAG, set by the daemon): said before each connection, so the
   // proxy's ledger names the call (src/safety/egress.ts).
   const tag = /^[0-9a-z]{1,40}$/.test(process.env.KEEL_EGRESS_TAG ?? "") ? `KEEL-TAG ${process.env.KEEL_EGRESS_TAG}\r\n` : "";
@@ -111,7 +111,7 @@ function relay() {
     try { fs.rmSync(sock, { force: true }); } catch {}
     const server = net.createServer((c) => {
       c.on("error", () => {});
-      const s = net.createConnection({ host: "127.0.0.1", port: Number(host) });
+      const s = net.createConnection({ host: own ?? "127.0.0.1", port: Number(host) });
       s.on("error", () => c.destroy());
       c.on("close", () => s.destroy());
       s.on("close", () => c.destroy());
@@ -123,7 +123,7 @@ function relay() {
     setInterval(() => { if (!fs.existsSync(`/proc/${port}`)) { try { fs.rmSync(sock, { force: true }); } catch {} process.exit(0); } }, 2000);
     return;
   }
-  process.stderr.write("usage: relay listen SOCKET | relay connect SOCKET HOST PORT | relay into SOCKET PORT PID\n");
+  process.stderr.write("usage: relay listen SOCKET | relay connect SOCKET HOST PORT | relay into SOCKET PORT PID HOST\n");
   process.exit(2);
 }
 export const RELAY_JS = `(${relay.toString()})();\n`;
@@ -461,7 +461,7 @@ export function refusedSince(dir: string, since: number): Refusal[] {
 // owns it, ownerOf): the relay listens on a unix socket in
 // the scope's folder and passes connections to the sandbox's port, and a
 // listener here on this machine's loopback passes connections to that
-// socket. `pid`: a process inside the sandbox (the one that listens).
+// socket. `pid`: a process inside the sandbox (the one that listens). `host`: the loopback address it listens on there.
 const reaches = new Map<string, Promise<number>>();
 // The user namespace a network namespace belongs to, as an open file: only from there may it be entered. bwrap puts
 // a command it gives a /dev in a second user namespace, inside the one its network namespace belongs to, so the
@@ -476,8 +476,8 @@ function ownerOf(pid: number): number {
     return fd;
   } finally { closeSync(net); lib.close(); }
 }
-export function reachInto(dir: string, pid: number, port: number, ns: string): Promise<number> {
-  const key = `${ns}:${port}`;
+export function reachInto(dir: string, pid: number, port: number, ns: string, host = "127.0.0.1"): Promise<number> {
+  const key = `${ns}:${host}:${port}`;
   const have = reaches.get(key);
   if (have) return have;
   const made = (async () => {
@@ -485,12 +485,12 @@ export function reachInto(dir: string, pid: number, port: number, ns: string): P
     if (!nsenter) throw new Error("nsenter (util-linux) is not installed: the portal cannot reach a server inside a sandbox");
     const into = join(dir, "in");
     mkdirSync(into, { recursive: true, mode: 0o700 });
-    const sock = join(into, `${ns.replace(/\W+/g, "")}-${port}.sock`);
+    const sock = join(into, `${ns.replace(/\W+/g, "")}-${port}${host === "::1" ? "-6" : ""}.sock`);
     const files = relayFiles(dirname(dir));
     const owner = ownerOf(pid);
     const p = (() => {
       try {
-        return Bun.spawn([nsenter, "--user=/proc/self/fd/3", `--net=/proc/${pid}/ns/net`, "--preserve-credentials", process.execPath, files.relay, "into", sock, String(port), String(pid)], { stdio: ["ignore", "pipe", "pipe", owner], env: { ...process.env, BUN_BE_BUN: "1" } as Record<string, string> });
+        return Bun.spawn([nsenter, "--user=/proc/self/fd/3", `--net=/proc/${pid}/ns/net`, "--preserve-credentials", process.execPath, files.relay, "into", sock, String(port), String(pid), host], { stdio: ["ignore", "pipe", "pipe", owner], env: { ...process.env, BUN_BE_BUN: "1" } as Record<string, string> });
       } finally { closeSync(owner); }
     })();
     const said = readText(p.stderr, "nsenter");

@@ -40,9 +40,9 @@ export function upHeaders(req: Request): Headers {
   return h;
 }
 
-// What the dev server on this machine answers, as it is. Throws when it does not answer.
-export async function upstream(req: Request, port: number, path: string): Promise<Response> {
-  return fetch(`http://127.0.0.1:${port}/${path}`, {
+// What the dev server on this machine answers, as it is. `at`: its loopback address and port. Throws when it does not answer.
+export async function upstream(req: Request, at: string, path: string): Promise<Response> {
+  return fetch(`http://${at}/${path}`, {
     method: req.method, headers: upHeaders(req), redirect: "manual",
     body: ["GET", "HEAD"].includes(req.method) ? undefined : await req.arrayBuffer(),
   });

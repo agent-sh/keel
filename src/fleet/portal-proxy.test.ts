@@ -1,7 +1,8 @@
 // What a dev server gets from the portal: the page's request, without the
 // owner's credentials for Keel.
-import { expect, test } from "bun:test";
-import { present, upHeaders, withoutOwn } from "./portal-proxy.ts";
+import { expect, spyOn, test } from "bun:test";
+import { listenersIn, portsOf, redirectTo } from "./portal.ts";
+import { present, upHeaders, upstream, withoutOwn } from "./portal-proxy.ts";
 
 test("a dev server behind the portal never gets the daemon's own credentials: the sign-in cookie, the API key, the authorization", () => {
   const req = new Request("http://127.0.0.1:1/portal/s/3000/k/", {
@@ -29,4 +30,28 @@ test("what a dev server sets for its whole origin stays out of the daemon's: its
     "b=; Path=/portal/s/3000/k/", "my_keel_token=3; Path=/portal/s/3000/k/last",
   ]);
   expect(["clear-site-data", "strict-transport-security", "alt-svc", "x-own"].map((k) => h.get(k))).toEqual([null, null, null, "kept"]);
+});
+
+test("a dev server that listens on [::1] alone is known as such and asked there", async () => {
+  // As /proc/net/tcp and tcp6 write them: loopback, every address, ::1, a mapped 127.0.0.1, another machine's address.
+  const row = (addr: string, port: number, inode: number) => `   0: ${addr}:${port.toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000 0 ${inode} 1`;
+  const table = ["  sl  local_address", row("0100007F", 3000, 1), row("00000000", 3001, 2), row("00000000000000000000000001000000", 5173, 3),
+    row("00000000000000000000000000000000", 3002, 4), row("0000000000000000FFFF00000100007F", 3003, 5), row("0A00000A", 3004, 6)].join("\n");
+  expect(listenersIn(table)).toEqual([{ port: 3000, inode: "1" }, { port: 3001, inode: "2" }, { port: 5173, inode: "3", v6: true }, { port: 3002, inode: "4" }, { port: 3003, inode: "5" }]);
+  const asked = spyOn(globalThis, "fetch").mockImplementation((async () => new Response("up")) as unknown as typeof fetch);
+  try {
+    await upstream(new Request("http://127.0.0.1:1/"), "[::1]:5173", "a?b=1");
+    expect(asked.mock.calls[0]![0]).toBe("http://[::1]:5173/a?b=1");
+  } finally { asked.mockRestore(); }
+  expect(redirectTo("http://[::1]:5173/next", 5173, "/portal/s/5173/k")).toBe("/portal/s/5173/k/next");
+});
+
+const six = (() => { try { Bun.listen({ hostname: "::1", port: 0, socket: { data() {} } }).stop(true); return process.platform === "linux"; } catch { return false; } })();
+test.skipIf(!six)("a server on [::1] alone is listed and answers the portal", async () => {
+  const srv = Bun.serve({ hostname: "::1", port: 0, fetch: () => new Response("six") });
+  try {
+    const at = portsOf(new Map([["s", [process.pid]]])).get("s")!.find((p) => p.port === srv.port)!;
+    expect(at.v6).toBe(true);
+    expect(await (await upstream(new Request("http://127.0.0.1:1/"), `[::1]:${at.port}`, "")).text()).toBe("six");
+  } finally { srv.stop(true); }
 });
