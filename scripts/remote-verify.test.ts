@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -118,4 +118,30 @@ test("a stage that fails with no line of a failed test shows its log's end, and 
   expect(install.out).toContain("    error: lockfile had changes");
   expect(install.out).toContain("the packages could not be installed: nothing else was run");
   expect(install.out).toMatch(/^install +1 /m);
+}, 30_000);
+
+// A clone with a copy of the script, and a stand-in ssh: it runs what it is given in a home of its own, and prints the run's command.
+test("a commit that changes the Qt engine runs its stage, however many other files it changes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rv-qt-"));
+  try {
+    const env = { PATH: `${dir}/bin:${process.env.PATH}`, HOME: join(dir, "home"), TMPDIR: tmpdir(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
+    const sh = (cmd: string) => Bun.spawnSync(["bash", "-c", cmd], { cwd: join(dir, "repo"), env, stdout: "pipe", stderr: "pipe" }).stdout.toString();
+    for (const d of ["bin", "home", "repo/scripts", "repo/desktop/qt", "repo/more"]) mkdirSync(join(dir, d), { recursive: true });
+    writeFileSync(join(dir, "bin", "ssh"), '#!/bin/bash\ncmd="${@: -1}"\ncase "$cmd" in *__remote*) echo "$cmd" ;; *) cd "$HOME" && exec bash -c "$cmd" ;; esac\n');
+    chmodSync(join(dir, "bin", "ssh"), 0o755);
+    copyFileSync(script, join(dir, "repo/scripts/remote-verify.sh"));
+    const qt = (change: () => void) => {
+      change();
+      sh("git add -A && git commit -qm change");
+      return /KEEL_VERIFY_QT=(\d)/.exec(sh(`bash scripts/remote-verify.sh --host x --out '${dir}/out' HEAD`))?.[1];
+    };
+    sh("git init -q && git add -A && git commit -qm base && git update-ref refs/remotes/origin/main HEAD");
+    // More names than a pipe holds.
+    expect(qt(() => { for (let i = 0; i < 1500; i++) writeFileSync(join(dir, "repo/more", `${"n".repeat(100)}${i}`), ""); })).toBe("0");
+    expect(qt(() => writeFileSync(join(dir, "repo/desktop/qt/main.cpp"), ""))).toBe("1");
+    sh("git update-ref refs/remotes/origin/main HEAD");
+    expect(qt(() => writeFileSync(join(dir, "repo/desktop/other.txt"), ""))).toBe("0");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }, 30_000);

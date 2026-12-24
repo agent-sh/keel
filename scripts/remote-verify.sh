@@ -102,7 +102,7 @@ if [ "${1:-}" != "__remote" ]; then
     # What is checked is a commit: changes that are not in one would not be.
     if [ -n "$(git status --porcelain)" ]; then
       echo "remote-verify: this tree has changes that are not committed; they would not be checked. Commit them, or name a commit." >&2
-      git status --short | head -n 10 >&2
+      git status --short | sed -n 1,10p >&2
       exit 2
     fi
     commit=HEAD
@@ -110,7 +110,7 @@ if [ "${1:-}" != "__remote" ]; then
   sha=$(git rev-parse --verify --quiet "$commit^{commit}") || { echo "remote-verify: $commit is not a commit of this repository" >&2; exit 2; }
   # Whether the commit changes what the Qt engine is built from (the qt stage runs by itself then).
   qt=0
-  if mb=$(git merge-base origin/main "$sha" 2> /dev/null) && git diff --name-only "$mb" "$sha" | grep -qE '^desktop/(qt/|build\.sh$|src/(said|clip|links|qt)\.rs$|test/paths\.txt$)'; then qt=1; fi
+  if mb=$(git merge-base origin/main "$sha" 2> /dev/null) && [ -n "$(git diff --name-only "$mb" "$sha" -- desktop/qt desktop/build.sh desktop/src/{said,clip,links,qt}.rs desktop/test/paths.txt)" ]; then qt=1; fi
   # A landing queue's own run (the queue gives its commands KEEL_LAND_QUEUE=1): its place on the host is kept for it.
   land=0; [ "${KEEL_LAND_QUEUE:-}" = 1 ] && land=1
   ssh_() { ssh -o BatchMode=yes -o ConnectTimeout=15 "$host" "$@"; }
