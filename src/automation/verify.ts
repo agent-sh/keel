@@ -12,7 +12,7 @@ import { check, extractJson } from "./schema.ts";
 // to pass it. So when the judge says met, a verifier with a clean context (a
 // read-only child session in the same folder, no network where the sandbox
 // runs) gets the objective and the worker's claim, not the conversation, and
-// checks the work itself: reads the files, runs what proves it, and looks for
+// checks the work itself: reads the files and what is on disk, and looks for
 // shortcuts (weakened or skipped tests, special cases for test inputs, faked
 // output). Only its "met" achieves the goal; its "not met" sends the next turn
 // its findings. An independent critic at completion is the harness mechanism
@@ -46,7 +46,7 @@ const EVIDENCE =
 export const task = (o: { objective: string; claim: string; judged: string; commands: string[]; cwd: string }) =>
   [
     "You are an independent verifier. Another agent worked toward the goal below in this folder and its session's judge says the goal is met. Do not trust that: check it yourself.",
-    "Read the files, the git state (git status, git diff) and the outputs that matter. Run the checks that prove it (the tests, the build, the command the goal names) where your read-only tools allow; a check that needs to write is judged from what is on disk and why it cannot run here.",
+    "Read the files, the git state (git status, git diff) and the outputs that matter. Your shell only reads: it cannot run tests or builds. Judge those from what is on disk, and say what you could not confirm.",
     "Look for shortcuts: tests weakened, skipped or deleted; special cases for test inputs; output printed instead of computed; work left as TODO or stubbed; a claim no file or run supports.",
     "Met means you saw the evidence. When something is missing or wrong, say exactly what, so the worker can fix it.",
     'Reply with only JSON: {"verdict": "met" | "not_met", "reason": "<what you checked and found, two sentences at most>", "evidence": ["<file:line, command and result, one per item>"]}.',

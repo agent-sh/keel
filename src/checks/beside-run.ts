@@ -104,7 +104,8 @@ function namedBeside(s: Session): { repo: Repo; checks: Check[] } | undefined {
   const checks = repo ? besideOf(namedFor(repo)?.checks ?? []) : [];
   return repo && checks.length ? { repo, checks } : undefined;
 }
-const isAgent = (s: Session) => !!s.parent_id && !s.machine && !!d?.agentOf(s.id);
+// (One that only reads, as a goal's verifier does, changes no file: what fails there is not its work's.)
+const isAgent = (s: Session) => !!s.parent_id && !s.machine && d?.perm(s.id)?.mode !== "read-only" && !!d?.agentOf(s.id);
 
 // A call that may have changed files: an edit, a patch, a command. A working agent's step is where a red
 // kept for it is told (it waited on a wait of its own when the run ended).

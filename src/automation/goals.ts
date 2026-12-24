@@ -155,7 +155,7 @@ const findings = (g: Goal) =>
   g.last_verdict === "not_met" && g.last_reason ? `\n\nThe last check found it not met${g.evidence ? " (an independent check of the work)" : ""}: ${g.last_reason}${bullets(g.evidence)}` : "";
 const resume = (g: Goal) => prompt(g, `[harness] The goal is back on. Continue toward it:\n${g.objective}${findings(g)}`, "resume");
 const kickoff = (g: Goal) =>
-  prompt(g, `${g.objective}\n\n(This is the session's goal: make it hold. After each turn a check reads the conversation, and before it counts as met an independent verifier checks the files and reruns what proves it, so leave evidence it can check: run the test, print the file.)`, "start");
+  prompt(g, `${g.objective}\n\n(This is the session's goal: make it hold. After each turn a check reads the conversation, and before it counts as met an independent verifier reads the files; it cannot run commands that write, so leave evidence it can read: the test and its output, the file.)`, "start");
 
 export async function patch(sessionId: string, p: { status?: "paused" | "pursuing"; objective?: string; token_budget?: number | null; max_turns?: number | null; verifier_model?: string | null }): Promise<Goal> {
   const g = get(sessionId);

@@ -99,7 +99,7 @@ export const checkRoutes: RouteModule = ({ store, errors, bus, engine }) => {
       const where = named!.source === "file" ? FILE : named!.source === "setting" ? "the owner's Keel setting" : `${FILE} and the owner's Keel setting`;
       const lines = checks.map((c) => `- ${c.name}: \`${c.run}\`${c.args ? " (more arguments allowed)" : ""}${c.dir !== "." ? ` in ${c.dir}` : ""}`);
       // An agent's checks beside it (src/checks/beside-run.ts): what it is told, and what it is not.
-      const beside = s.parent_id ? checks.filter((c) => c.beside).map((c) => c.name) : [];
+      const beside = s.parent_id && gate?.perm(s.id).mode !== "read-only" ? checks.filter((c) => c.beside).map((c) => c.name) : [];
       const besideText = beside.length ? ` After your edits Keel runs ${beside.join(" and ")} by itself on a copy of your files (a check that takes test files gets the tests your change touches) and tells you when one fails. A pass says nothing; it is kept in the record, so the same command on the same files is answered from it.` : "";
       return {
         name: "Checks this repository names", data,

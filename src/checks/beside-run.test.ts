@@ -181,6 +181,17 @@ test("no run beside while the agent's own run of the check on these files is on 
   dropCall(session.id, "c2");
 });
 
+test("nothing runs beside an agent that only reads (a goal's verifier): the files' faults are not its own", async () => {
+  const { session, write } = repo({ "lib.sh": "x=1\n", "lib.test.sh": "exit 1\n" });
+  toAgent.length = toParent.length = 0;
+  gate.setPerm(session.id, { mode: "read-only", sandbox: "off" });
+  write("lib.sh", "x=2\n"); // the worker's change, in the folder both work in
+  afterCall(store.session(session.id)!, { id: "s", tool: { kind: "shell" } } as any); // its shell call may have changed files, as any
+  afterStep(store.session(session.id)!);
+  expect(laneOf(session.id)).toBeUndefined();
+  expect(toAgent).toHaveLength(0);
+});
+
 test("the copy of the files goes when the agent's turn ends with nothing running or waiting", async () => {
   const { session, write } = repo({ "lib.sh": "x=1\n", "lib.test.sh": "exit 0\n" });
   write("lib.sh", "x=2\n");

@@ -673,7 +673,8 @@ under `~/.cache/keel-work/bun/research/`.
   time per agent, at most `checks.beside.per_hour` runs an agent an hour
   (`PER_HOUR`: a change inside the gap waits for it, and the gap's changes are
   one run), only for a tree that is not the one checked last and that
-  changes something over the base, never for an agent past the owner's Stop.
+  changes something over the base, never for an agent past the owner's Stop or
+  one in read-only mode (a goal's verifier: the files' faults are not its own).
   It runs on a copy of the agent's files in a folder of Keel's own (its
   installed packages linked from its `inputs`, their real places shown to the
   sandbox), in the agent's sandbox, behind every other command of the heavy
