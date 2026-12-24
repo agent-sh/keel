@@ -958,7 +958,9 @@ Keel reads hooks in the shape Claude Code and Codex share:
 Your own file, `hooks.json` in Keel's config folder, always runs. A
 repository's `.keel/hooks.json` runs only after you read it and pin it in
 Settings, Hooks. The pin holds the file and every script under `.keel/` its
-commands run, up to 500 files; with more the file is not pinned and says so.
+commands run, up to 500 files; with more the file is not pinned and says so. A
+command that works from inside `.keel/` (`cd .keel && ./check.sh`) or writes a
+path Keel does not read to its end (a space, a pattern) has the whole folder held.
 A changed file or script runs nothing until you pin it again.
 
 ### Events

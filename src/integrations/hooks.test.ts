@@ -393,3 +393,47 @@ test("a hook whose folder holds more files than a pin covers does not run and is
   for (let i = 0; i < 500; i++) mkdirSync(join(repo, `.keel/h/d${i}`));
   expect(project().problems[0]).toContain("more than 500 files");
 });
+
+test("a script is held by the pin however the command spells its path", async () => {
+  const run = async (command: string | { command: string; args: string[] }, script: string, others: string[] = []) => {
+    const repo = scratch("keel-hooks-spell-");
+    for (const f of [script, ...others]) { mkdirSync(join(repo, f, ".."), { recursive: true }); writeFileSync(join(repo, f), "#!/bin/sh\necho one\n"); chmodSync(join(repo, f), 0o755); }
+    writeFileSync(join(repo, ".keel/hooks.json"), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", ...(typeof command === "string" ? { command } : command) }] }] } }));
+    const h = new Hooks(new Store(scratch("keel-hooks-state-")));
+    const project = () => h.sources(repo).find((s) => s.scope === "project")!;
+    const said = async () => (await h.run("UserPromptSubmit", { id: "s", workspace: repo, model: "x:y" } as any, { prompt: "p" })).context;
+    expect(h.pin(repo, project().sha256)).toBeNull();
+    const before = await said();
+    writeFileSync(join(repo, script), "#!/bin/sh\necho two\n");
+    return { before, after: await said(), active: project().active, covers: project().covers };
+  };
+  for (const [command, script, others] of [
+    ["cd .keel && ./deny.sh", ".keel/deny.sh"],
+    ["cd .keel; sh hooks/x.sh", ".keel/hooks/x.sh"],
+    ["cd .keel/hooks && ../y.sh", ".keel/y.sh", [".keel/hooks/x.sh"]],
+    ['.keel/"hooks"/x.sh', ".keel/hooks/x.sh"],
+    ["sh .ke'el'/hooks/x.sh", ".keel/hooks/x.sh"],
+    ["bash .keel//hooks/x.sh", ".keel/hooks/x.sh"],
+    ['bash ".keel/hooks/my check.sh"', ".keel/hooks/my check.sh"],
+    ["bash .keel/my\\ check.sh", ".keel/my check.sh", [".keel/my"]],
+    ["bash -c 'sh \".keel/my check.sh\"'", ".keel/my check.sh", [".keel/my"]],
+    ["sh .keel/h*/x.sh", ".keel/hooks/x.sh", [".keel/h"]],
+    ["X=x; sh .keel/$X.sh", ".keel/x.sh"],
+    [{ command: "sh", args: [".keel/my check.sh"] }, ".keel/my check.sh", [".keel/my"]],
+  ] as [string, string, string[]?][]) {
+    const r = await run(command, script, others);
+    expect([command, r.before, r.after, r.active]).toEqual([command, ["one"], [], false]);
+  }
+  // A path read whole covers its own script, not the rest of .keel/.
+  for (const command of ['"$KEEL_PROJECT_DIR"/.keel/x.sh', '"$KEEL_PROJECT_DIR/.keel/x.sh" "two words"', "sh .keel/x.sh; ls ~/.keel ~/.claude/none.sh | wc -l >/dev/null"]) {
+    expect((await run(command, ".keel/x.sh", [".keel/other.sh"])).covers.filter((f) => f.startsWith(".keel"))).toEqual([".keel/x.sh"]);
+  }
+});
+
+test("a script run after a cd is named where it is", () => {
+  const root = "/r";
+  const named = (command: string) => scriptsOf(root, { Stop: [{ hooks: [{ type: "command", command }] }] } as any);
+  expect(named("cd .keel && ./deny.sh")).toContain("/r/.keel/deny.sh");
+  expect(named("cd .keel; sh hooks/x.sh")).toContain("/r/.keel/hooks");
+  expect(named("cd scripts && ./x.sh")).toContain("/r/scripts/x.sh");
+});

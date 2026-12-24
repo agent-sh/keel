@@ -183,9 +183,17 @@ export function projectRoot(cwd: string): string {
   }
 }
 
+// A shell command with its quotes and backslashes taken out, as its words then read; a space or an operator that
+// was quoted stands as \u0001, so a path that goes on past it is told from one that ends there.
+const unquoted = (command: string) => command
+  .replace(/\\\n/g, "")
+  .replace(/\\([\s\S])|"([^"\\]*(?:\\[\s\S][^"\\]*)*)"|'([^']*)'/g, (_, c, d, q) => (c ?? d?.replace(/\\([\s\S])/g, "$1") ?? q).replace(/["'\\]/g, "").replace(/[\s;|&<>()]/g, "\u0001"));
+
 // The files under <root>/.keel/ that hook commands name (a script, or a folder
 // of them): each named file, the rest of the folder it sits in when that is a
-// folder of .keel/ (what it sources), and every file under a named folder.
+// folder of .keel/ (what it sources), and every file under a named folder. A
+// command that names .keel/ itself, or a path not read to its end, covers the
+// folder it was read to.
 // A walk enters a folder once, by its device and inode, so links to a folder above them end; a link to one
 // it was in already is covered as itself (where it points). Names are taken in order, so every checkout of
 // the same tree lists the same files. `over`: there is more than a pin covers, so nothing the commands name runs.
@@ -219,12 +227,21 @@ export function coveredFiles(root: string, groups: Partial<Record<HookEvent, Gro
     visit(top);
   };
   // Scripts a hook runs from .keel/ or, for hooks brought from Claude Code, from .claude/.
-  for (const list of Object.values(groups)) for (const g of list ?? []) for (const h of g.hooks) {
-    // (A program run without a shell names its script in its arguments.)
-    for (const m of (h.type === "command" ? [h.command, ...(h.args ?? [])].join(" ") : "").matchAll(/(\.keel|\.claude)\/([\w./@+-]+)/g)) {
-      const base = join(root, m[1]!);
-      const p = resolve(base, m[2]!.replace(/\/+$/, ""));
-      if (!contains(base, p) || p === base || p === join(keel, "hooks.json")) continue;
+  // (A program run without a shell names its script in its arguments.)
+  for (const list of Object.values(groups)) for (const g of list ?? []) for (const h of g.hooks) if (h.type === "command") {
+    const text = h.args ? [h.command, ...h.args].map((a) => a.replace(/[\s;|&<>()]/g, "\u0001")).join(" ") : unquoted(h.command);
+    const up = [...text.matchAll(/(?<![\w.@+-])\.\.(?![\w.@+-])/g)].at(-1)?.index ?? -1; // the last way up (..)
+    for (const m of text.matchAll(/(~\/|\$\{?HOME\}?\/)?(\.keel|\.claude)(?:\/+([\w./@+-]*))?(?![\w.@+-])/g)) {
+      const base = join(root, m[2]!), named = m[3] ?? "", next = text[m.index + m[0].length] ?? " ";
+      const p = resolve(base, named.replace(/\/+$/, ""));
+      // The owner's own folder of that name is not this repository's.
+      const home = !!m[1];
+      // The folder by itself (a cd into it), or a way back up after it: what runs is anywhere in the folder.
+      if (!home && (p === base || up > m.index)) walk(base);
+      if (!contains(base, p) || p === base) continue;
+      // The path goes on in characters not read here (a space, a pattern, a variable): the folder it goes on in.
+      if (!home && !/[\s;|&<>()`]/.test(next)) walk(named.endsWith("/") ? p : dirname(p));
+      if (p === join(keel, "hooks.json")) continue;
       let st;
       try { st = statSync(p); } catch { out.add(p); continue; } // a missing script is covered as missing
       if (st.isDirectory()) walk(p);
@@ -378,16 +395,22 @@ export function scriptsOf(root: string, groups: Partial<Record<HookEvent, Group[
   const home = homeDir();
   for (const list of Object.values(groups)) for (const g of list ?? []) for (const h of g.hooks) {
     if (h.type !== "command") continue;
+    // Where a cd before the word left the command (`cd .keel && ./x.sh`): the word is read from there too.
+    let at = root, cd = false;
     for (const raw of [h.command, ...(h.args ?? [])].join(" ").split(/[\s;|&<>()=]+/).slice(0, 200)) {
       let w = raw.replace(/["']/g, "").replace(/\$\{?(?:KEEL|CLAUDE)_PROJECT_DIR\}?/g, root).replace(/^(?:~|\$\{?HOME\}?)(?=\/|$)/, home);
       if (skillDir) w = w.replace(/\$\{?(?:KEEL|CLAUDE)_SKILL_DIR\}?/g, skillDir);
+      const from = [...new Set([root, at])];
+      if (cd && !/[$`*?]/.test(w)) at = resolve(at, w);
+      cd = w === "cd" || w === "pushd" || (cd && w.startsWith("-"));
       if (!w.includes("/") && !/\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|rb|pl|php)$/.test(w)) continue;
       if (/[$`*?]/.test(w) || w.startsWith("/dev/") || w.startsWith("-")) continue;
-      w = resolve(root, w);
-      // (Not a folder the repository or the home sits in: `//` in a jq filter is no script.)
-      if (contains(w, root) || contains(w, home) || !/[A-Za-z0-9]/.test(basename(w))) continue;
-      const held = [".keel", ".claude"].map((d) => join(root, d)).find((d) => contains(d, w) && dirname(w) !== d);
-      out.add(held ? dirname(w) : w);
+      for (const p of from.map((d) => resolve(d, w))) {
+        // (Not a folder the repository or the home sits in: `//` in a jq filter is no script.)
+        if (contains(p, root) || contains(p, home) || !/[A-Za-z0-9]/.test(basename(p))) continue;
+        const held = [".keel", ".claude"].map((d) => join(root, d)).find((d) => contains(d, p) && dirname(p) !== d);
+        out.add(held ? dirname(p) : p);
+      }
     }
   }
   return [...out];
