@@ -1016,10 +1016,10 @@ export class ProvenanceBook {
         for (const b of d.blocks ?? []) {
           if (b?.type === "text") await this.noteAll(String(b.text ?? ""), "inside", MODEL_WORDS, e);
           else if (b?.type === "tool_use" && typeof b.id === "string") {
-            this.calls.set(b.id, { name: String(b.name), input: b.input });
+            // (A call whose arguments were not JSON never ran: its result is Keel's words and a quote of the model's.)
+            if (!b.json) this.calls.set(b.id, { name: String(b.name), input: b.input });
             const cmd = typeof b.input?.command === "string" ? b.input.command : typeof b.input?.cmd === "string" ? b.input.cmd : "";
-            // What the model's own call names is first seen as its own, before the call is judged. (Arguments that were
-            // not JSON are quoted in the call's result: they are the model's words, not the page's.)
+            // What the model's own call names is first seen as its own, before the call is judged.
             await this.noteAll(cmd || String(b.json?.raw ?? JSON.stringify(b.input ?? {})).slice(0, 20_000), "inside", MODEL_CALL, e, b.id);
             if (cmd) this.madeBy(cmd);
           }

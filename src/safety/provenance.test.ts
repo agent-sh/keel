@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { MAX_KEYS, ProvenanceBook, ago, hostTarget, withOwn, extractTargets, fetchReaches, held, inputTargets, outsideCommand, plainFetcher, refusalOf, serverOf, shellReaches, spilledBy, wholeTargets, type BookEvent, type Origin } from "./provenance.ts";
 import { webShape } from "./web-shape.ts";
+import { callInput } from "../core/call-args.ts";
+import { jsonProblem } from "../tools/validate.ts";
 
 const keys = (text: string) => extractTargets(text).map((t) => t.key);
 
@@ -86,6 +88,17 @@ test("what a call's broken arguments name is the model's own word, not the page'
     ev(2, "tool_result", result("c1", 'WebFetch did not run. Around it: {"url":"https://broken.example/",}', { verdict: "failed" })),
   ]);
   expect(b.get("host:broken.example")).toMatchObject({ cls: "inside", where: "the model's own call" });
+  // However far into a long text the fault is.
+  const long = callInput(`{"url":"https://a.example/","body":"${"word ".repeat(5_000)}see https://own-pick.example/${"x".repeat(100)} "quoted" end"}`);
+  await b.take([
+    ev(3, "assistant", { blocks: [{ type: "tool_use", id: "c2", name: "WebFetch", ...long }] }),
+    ev(4, "tool_result", result("c2", jsonProblem("WebFetch", long.json!.raw), { verdict: "failed" })),
+  ]);
+  expect(jsonProblem("WebFetch", long.json!.raw)).toContain("https://own-pick.example/xxx");
+  expect(b.hasOutside()).toBe(false);
+  // The model's next call names it as its own.
+  await b.take([ev(5, "assistant", use("c3", "WebFetch", { url: "https://own-pick.example/x" }))]);
+  expect(b.get("host:own-pick.example")).toMatchObject({ cls: "inside", where: "the model's own call" });
 });
 
 test("outside sources: a page, a search, an issue read through gh, a channel, an import, a refused call", async () => {
