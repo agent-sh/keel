@@ -917,6 +917,8 @@ export class Engine {
     store.migrate("CREATE TABLE IF NOT EXISTS idle_facts (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, head TEXT, model TEXT NOT NULL, wire TEXT NOT NULL, used INTEGER NOT NULL, warm INTEGER NOT NULL, sure INTEGER NOT NULL, max INTEGER NOT NULL)");
     store.migrate("CREATE TABLE IF NOT EXISTS queue_holds (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE)");
     if (!store.columnExists("queue_holds", "by")) store.migrate("ALTER TABLE queue_holds ADD COLUMN by TEXT");
+    // The turn the stop ended, by its turn_start event: a session can be held while a turn nobody stopped runs in it.
+    if (!store.columnExists("queue_holds", "turn")) store.migrate("ALTER TABLE queue_holds ADD COLUMN turn TEXT");
     this.held = new Map(store.db.query<{ session_id: string; by: string | null }, []>("SELECT session_id, by FROM queue_holds").all().map((r) => [r.session_id, r.by]));
     store.migrate("CREATE TABLE IF NOT EXISTS queue_owed (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE)");
     this.owed = new Set(store.db.query<{ session_id: string }, []>("SELECT session_id FROM queue_owed").all().map((r) => r.session_id));
@@ -961,6 +963,13 @@ export class Engine {
     if (by) return by;
     const end = this.lineage(id).findLast((e) => e.kind === "turn_end");
     return end?.data.reason === "interrupted" && typeof end.data.stopped_by === "string" ? end.data.stopped_by : undefined;
+  }
+
+  // Who stopped this turn (its turn_start), when the stop held the queue: kept with the hold, so a
+  // daemon that went down before the turn's end was stored does not lose the stop.
+  private turnStopper(id: string, turn: string | undefined): string | undefined {
+    const r = turn && this.held.has(id) ? this.store.db.query<{ by: string | null }, [string, string]>("SELECT by FROM queue_holds WHERE session_id = ? AND turn = ?").get(id, turn) : undefined;
+    return r ? r.by ?? "owner" : undefined;
   }
 
   // A stop of a session with no turn running (an agent stopped while it waits):
@@ -1345,7 +1354,11 @@ export class Engine {
     // is aborted whatever becomes of those.
     // (Each is owed with its record: a restart of the daemon keeps the stop: Store.orLater.)
     const owed = (write: () => void) => { try { write(); } catch (e) { this.errors.capture("server", e, { session: id, at: "interrupt" }); } };
-    if (holds(by)) owed(() => this.hold(id, by));
+    if (holds(by)) {
+      owed(() => this.hold(id, by));
+      const turn = this.turns.get(id);
+      if (turn) owed(() => this.store.db.run("UPDATE queue_holds SET turn = ? WHERE session_id = ?", [turn, id]));
+    }
     // Stopped while its provider and system prompt are still set up: the turn
     // is closed as stopped here, at once and in one write, not when the setup
     // settles. A daemon killed in between then finds a stopped turn with its
@@ -5377,13 +5390,16 @@ export class Engine {
     }
   }
 
-  // The second half: the turns still running are parked.
+  // The second half: the turns still running are parked. One that was stopped already is waited for and
+  // ends as stopped: the next daemon does not go on with it.
   async park() {
     // The outages stay as they are for the next daemon: a parked turn has not stopped waiting.
     this.providers.outages?.stop();
     await Promise.all([...this.running.entries()].map(async ([id, r]) => {
-      this.parking.add(id);
-      for (const h of allHooks()) try { h.turnParking?.(id); } catch (e) { this.errors.capture("server", e, { hook: "turnParking", session: id }); }
+      if (!this.stoppedBy.has(id)) {
+        this.parking.add(id);
+        for (const h of allHooks()) try { h.turnParking?.(id); } catch (e) { this.errors.capture("server", e, { hook: "turnParking", session: id }); }
+      }
       r.abort.abort();
       await r.done;
     }));
@@ -5575,11 +5591,13 @@ export class Engine {
       // Closed in the write that takes the working mark off the session: a
       // daemon killed here closes it at its next start, once.
       const closing: StoredEvent[] = [];
+      // Stopped, and the daemon went down before the turn's end was stored: it ends as stopped, and nothing goes on with it.
+      const by = lastStart > lastEnd ? this.turnStopper(id, line[lastStart]!.id) : undefined;
       this.store.atomic(id, () => {
         if (lastStart > lastEnd) {
           const results = new Set(line.slice(lastStart).flatMap((e) => (e.kind === "tool_result" ? e.data.results.map((r: any) => r.tool_use_id) : [])));
-          // A call whose card is still open is left for the continued turn (owedCalls).
-          const cut = line.slice(lastStart).flatMap((e) => (e.kind === "assistant" ? e.data.blocks.filter((b: any) => b.type === "tool_use" && !results.has(b.id) && !waitsOnOwner(id, b)) : []));
+          // A call whose card is still open is left for the continued turn (owedCalls); a stopped turn has none.
+          const cut = line.slice(lastStart).flatMap((e) => (e.kind === "assistant" ? e.data.blocks.filter((b: any) => b.type === "tool_use" && !results.has(b.id) && (by || !waitsOnOwner(id, b))) : []));
           if (cut.length) closing.push(this.store.append(id, "tool_result", { results: cut.map((u: any) => ({ type: "tool_result", tool_use_id: u.id, ...cutResult(id, u, this.cutReading) })) }));
           // It ran until the daemon went down (its last sign of life, or the
           // turn's own last event when that is later), not until this start.
@@ -5587,7 +5605,7 @@ export class Engine {
           const waiting = !cut.length ? this.providers.outages?.carriedWait(id) : undefined;
           const duration = Math.max(0, down - line[lastStart]!.ts);
           const waitMs = waiting === undefined ? 0 : Math.max(0, down - Math.max(waiting.at, line[lastStart]!.ts));
-          closing.push(this.store.append(id, "turn_end", { reason: "restart", usage: emptyUsage(), ms: duration - waitMs, crashed: true, down_ms: down,
+          closing.push(this.store.append(id, "turn_end", { ...(by ? { reason: "interrupted", stopped_by: by } : { reason: "restart" }), usage: emptyUsage(), ms: duration - waitMs, crashed: true, down_ms: down,
             ...(waiting === undefined ? {} : { provider_waiting: true, provider_wait_ms: waitMs, provider_retry: waiting.retry }),
           }));
         } else if (owedTurn(line.slice(lastEnd + 1))) {
@@ -5597,7 +5615,7 @@ export class Engine {
         this.store.bootSettled(id);
       });
       const end = closing.at(-1);
-      if (end) this.cutAtBoot.set(id, cutOf(id, this.lineage(id), end));
+      if (end && !by) this.cutAtBoot.set(id, cutOf(id, this.lineage(id), end));
       for (const e of closing) this.emitEvent(e);
       this.emitSession(id);
     }
@@ -5630,6 +5648,9 @@ export class Engine {
         for (const h of allHooks()) try { h.cutTurnHeld?.(s, text); } catch (e) { this.errors.capture("server", e, { hook: "cutTurnHeld", session: s.id }); }
         this.tellCut(s, cut, "held", text);
       };
+      // Stopped as the daemon was already parking the turn: the stop stands.
+      const by = this.turnStopper(s.id, cut.turn_event);
+      if (by) return held(`This turn was ${stopSays(by)} as the daemon went down, so it was not resumed.`);
       const verdict = allHooks().map((h) => h.cutTurn?.(s, { stalled })).find(Boolean);
       if (verdict !== "continue" && (verdict || stalled >= STALLED_MAX)) return held(verdict ? verdict.hold : `This turn was resumed after a daemon restart ${stalled} times in a row, and each time the daemon went down again before a tool call finished, so it was not resumed again. Resume when you want it to go on.`);
       try {

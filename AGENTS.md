@@ -494,7 +494,9 @@ under `~/.cache/keel-work/bun/research/`.
   stores their prompt (`flush` in `src/automation/core.ts`). A stopping daemon
   starts no turn: a queue it left with a prompt owed a start is started by the
   next one (`queue_owed`), again when its model lists if it does not yet. A
-  hold says who made it (`queue_holds.by`): nothing but the owner starts a
+  hold says who made it (`queue_holds.by`) and which turn that stop ended
+  (`turn`, so a daemon killed before the turn's end is stored closes it as
+  stopped and does not go on with it): nothing but the owner starts a
   session the owner stopped, so a message to it waits in its queue behind the
   hold and its sender is told, and a sender's message releases only a hold
   that sender's own stop made. A message read in the turn of an agent's final
