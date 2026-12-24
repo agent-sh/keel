@@ -1,4 +1,4 @@
-// Routes that tie the process to their store (the MCP manager), asked in a process of their own by the
+// Routes that tie the process to their store (the gate, the MCP manager), asked in a process of their own by the
 // tests beside them. Run: bun routes.child.ts <case> <state dir>; it prints the answers as one line of JSON.
 import { Bus } from "../../core/bus.ts";
 import { ErrorTracker } from "../../core/errors.ts";
@@ -11,6 +11,20 @@ const id = store.createSession({ workspace: dir, model: "m", title: "task" }).id
 const said: unknown[] = [];
 const ask = (route: any, method: string, body: object, params: object = {}, host = "localhost:47960"): Promise<Response> =>
   route[method](Object.assign(new Request(`http://${host}/x`, { method, headers: { host, "content-type": "application/json" }, body: method === "GET" ? undefined : JSON.stringify(body) }), { params }));
+
+if (name === "permissions") {
+  const permissions = await import("./permissions.ts");
+  const routes = permissions.permissionRoutes(deps) as any;
+  const g = permissions.gate!;
+  // A setting refused leaves the others of its request as they were.
+  const kept = () => ({ mode: g.defaultMode(), sandbox: g.defaultSandbox(), policy: g.setting("reviewer_policy") ?? null });
+  const before = kept();
+  for (const bad of [{ default_sandbox: "bogus" }, { reviewer_model: "p:none" }]) {
+    const status = await ask(routes["/api/permissions/settings"], "PUT", { default_mode: "full-auto", reviewer_policy: "all", ...bad }).then((r) => r.status, () => "refused");
+    said.push({ status, same: JSON.stringify(kept()) === JSON.stringify(before) });
+  }
+  said.push((await ask(routes["/api/permissions/settings"], "PUT", { default_mode: "auto", default_sandbox: "read-only" })).status, kept());
+}
 
 if (name === "sign-in") {
   const { mcpRoutes } = await import("./mcp.ts");

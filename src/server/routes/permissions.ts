@@ -158,19 +158,14 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
         const guard = needs(req, "settings");
         if (guard) return guard;
         const b = await body(req);
-        if (b.default_mode !== undefined) {
-          if (!isMode(b.default_mode)) return bad(`unknown mode: ${b.default_mode}`);
-          g.setDefaultMode(b.default_mode);
-        }
+        // The whole change is checked before anything is written.
+        if (b.default_mode !== undefined && !isMode(b.default_mode)) return bad(`unknown mode: ${b.default_mode}`);
+        if (b.default_sandbox !== undefined && !PROFILES.includes(b.default_sandbox)) return bad(`unknown sandbox profile: ${b.default_sandbox}`);
+        if (b.reviewer_model) await deps.providers.resolve(String(b.reviewer_model));
+        if (b.default_mode !== undefined) g.setDefaultMode(b.default_mode);
         if (typeof b.reviewer_policy === "string") g.setSetting("reviewer_policy", b.reviewer_policy.trim().slice(0, 8000) || null);
-        if (b.reviewer_model !== undefined) {
-          if (b.reviewer_model) await deps.providers.resolve(String(b.reviewer_model));
-          g.setSetting("reviewer_model", b.reviewer_model ? String(b.reviewer_model) : null);
-        }
-        if (b.default_sandbox !== undefined) {
-          if (!PROFILES.includes(b.default_sandbox)) return bad(`unknown sandbox profile: ${b.default_sandbox}`);
-          g.setDefaultSandbox(b.default_sandbox as SandboxProfile);
-        }
+        if (b.reviewer_model !== undefined) g.setSetting("reviewer_model", b.reviewer_model ? String(b.reviewer_model) : null);
+        if (b.default_sandbox !== undefined) g.setDefaultSandbox(b.default_sandbox as SandboxProfile);
         return json(settings());
       },
     },
