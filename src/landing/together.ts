@@ -43,7 +43,7 @@ import type { Store } from "../core/store.ts";
 import { pool } from "../tools/heavy.ts";
 import { git as worktreeGit } from "../worktree/manager.ts";
 import type { Overlaps } from "../worktree/overlap-scan.ts";
-import { brokenText, carried, commandOf, due, meetOf, fastChecks, graphOf, hubsOf, hunksOf, IMPORT_PATHS, noTestFiles, pairKey, pairTests, redText, relatedPairs, setupLineOf, testMatcher, verdictOf, type Graph, type Related, type Res, type Side, type Verdict } from "./pairs.ts";
+import { brokenText, carried, commandOf, due, meetOf, fastChecks, graphOf, hubsOf, hunksOf, IMPORT_PATHS, noTestFiles, pairKey, pairTests, redText, relatedPairs, setupLineOf, stepsFor, testMatcher, unmade, verdictOf, type Graph, type Related, type Res, type Side, type Verdict } from "./pairs.ts";
 import { readTail } from "./queue.ts";
 import { importLines, readTree } from "./repo-map.ts";
 import { readLand } from "./rules.ts";
@@ -127,6 +127,9 @@ type Job = { id: string; repo: string; base: string; baseTip: string; rules: str
 type Step = { check: Check; command: string };
 // (`text`: the end of the output, where a host's run has no log file here.)
 type Ran = Res & { ms: number; answered?: true; log?: string; text?: string };
+
+// What a row keeps of its runs.
+const runsText = (all: { on: string; ran: Ran[] }[]) => JSON.stringify(all.map((x) => ({ on: x.on, ran: x.ran.map((r) => ({ check: r.check, exit: r.exit, ms: r.ms, names: r.names.slice(0, 20), ...(r.answered ? { answered: true } : {}), ...(r.log ? { log: r.log } : {}) })) })));
 
 export class Together {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -460,22 +463,30 @@ export class Together {
       let v = verdictOf(together);
       if (v.state !== "green") {
         if (await gone()) return;
-        const red = steps.filter((s) => together.some((r) => r.check === s.check.name && r.exit !== 0));
-        const a = await runner.run(built.a, red);
-        const b = await runner.run(built.b, red);
-        all.push({ on: j.a.branch, ran: a }, { on: j.b.branch, ran: b });
+        // A tree the checks could not be made ready for says nothing of either side: an error of the run.
+        const unready = (on: string, ran: Ran[], names: Set<string>) => {
+          all.push({ on, ran });
+          const r = unmade(ran, names);
+          if (r) set({ state: "error", error: `${MISSING}${r.check} failed for ${on}, exit ${r.exit ?? "stopped"}`.slice(0, 400), runs: runsText(all), ended: Date.now(), place: runner.place });
+          return !!r;
+        };
+        const red = new Set(together.filter((r) => r.exit !== 0).map((r) => r.check));
+        const a = await runner.run(built.a, stepsFor(steps, red));
+        if (unready(j.a.branch, a, red)) return;
+        const b = await runner.run(built.b, stepsFor(steps, red));
+        if (unready(j.b.branch, b, red)) return;
         v = verdictOf(together, { a, b });
         if (v.state === "red") {
           if (await gone()) return;
-          const broke = v.checks;
-          const again = await runner.run(built.together, steps.filter((s) => broke.some((c) => c.name === s.check.name)));
-          all.push({ on: "together again", ran: again });
+          const broke = new Set(v.checks.map((c) => c.name));
+          const again = await runner.run(built.together, stepsFor(steps, broke));
+          if (unready("together again", again, broke)) return;
           v = verdictOf(together, { a, b }, again);
         }
       }
       // A side red alone is named by its branch.
       const said = v.state === "own" ? v.checks.map((c) => ({ name: c.name, branch: c.branch === "a" ? j.a.branch : c.branch === "b" ? j.b.branch : "both" })) : "checks" in v ? v.checks : [];
-      set({ state: v.state, checks: JSON.stringify(said), runs: JSON.stringify(all.map((x) => ({ on: x.on, ran: x.ran.map((r) => ({ check: r.check, exit: r.exit, ms: r.ms, names: r.names.slice(0, 20), ...(r.answered ? { answered: true } : {}), ...(r.log ? { log: r.log } : {}) })) }))), place: runner.place, ended: Date.now() });
+      set({ state: v.state, checks: JSON.stringify(said), runs: runsText(all), place: runner.place, ended: Date.now() });
       if (v.state === "broken") {
         // Red alone on both sides because the checks could not start (a package, a type file, a program is not there):
         // the setup's, said with its first line; else the base or the setup is red.

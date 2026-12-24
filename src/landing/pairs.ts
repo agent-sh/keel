@@ -307,6 +307,17 @@ export function breaks(together: readonly Res[], a: readonly Res[], b: readonly 
   return { broke, own };
 }
 
+// The steps that run the checks `names` again on another tree: those, and before them each check whose answer is
+// never kept (`cache: false`), run for what it leaves there (the packages a tree's own lockfile names).
+export function stepsFor<S extends { check: Check }>(steps: readonly S[], names: ReadonlySet<string>): S[] {
+  const last = steps.findLastIndex((s) => names.has(s.check.name));
+  return steps.filter((s, i) => names.has(s.check.name) || (i < last && !s.check.cache));
+}
+// The check that was run only for what it leaves and failed where one of `names` then failed too: that red
+// is not the tree's answer.
+export const unmade = <R extends Res>(ran: readonly R[], names: ReadonlySet<string>): R | undefined =>
+  ran.find((r, i) => r.exit !== 0 && !names.has(r.check) && ran.slice(i + 1).some((x) => x.exit !== 0 && names.has(x.check)));
+
 // The verdict from the runs: together, the sides alone (only when together failed), and together again
 // (only the checks that broke).
 export function verdictOf(together: readonly Res[], apart?: { a: readonly Res[]; b: readonly Res[] }, again?: readonly Res[]): Verdict {

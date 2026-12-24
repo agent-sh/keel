@@ -659,7 +659,8 @@ under `~/.cache/keel-work/bun/research/`.
   nearest first, at most `PAIR_TESTS` (`pairs` in `.keel/checks.json` names others, or `false`). A hub
   file (one much of the base's recent work touches, or many files import: `hubsOf`) relates a pair
   only where both change lines of it near each other; an import of a hub relates nothing. The sides
-  run a failing check alone only when it failed together, and red together, green apart and red again
+  run a failing check alone only when it failed together (after the `cache: false` checks named before it,
+  which make each tree ready: `stepsFor`), and red together, green apart and red again
   is told to each agent's parent once and shown on both cards; red on both sides alone (or a setup
   that fails) is the base's or the setup's, told to the owner once, and holds the repository's pairs
   until its base or its checks change. A result is kept by the two heads; a pair whose head moves is
