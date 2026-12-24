@@ -86,7 +86,7 @@ type TokenFile = { client_id?: string; client_secret?: string; refresh_token?: s
 export class GoogleSource implements MailSource {
   id = "google";
   label = "Gmail and Calendar";
-  private access: { token: string; until: number } | null = null;
+  private access: { token: string; until: number; from: string } | null = null;
   constructor(readonly path: string) {}
 
   private file(): TokenFile | null {
@@ -106,9 +106,11 @@ export class GoogleSource implements MailSource {
   }
 
   private async token(): Promise<string> {
-    if (this.access && this.access.until > Date.now() + 60_000) return this.access.token;
     const f = this.file();
     if (!f?.refresh_token || !f.client_id || !f.client_secret) throw new Error(`no Google sign-in at ${this.path}`);
+    // Good only for the sign-in it was made from: the owner may have put another account's file there.
+    const from = JSON.stringify([f.client_id, f.refresh_token]);
+    if (this.access?.from === from && this.access.until > Date.now() + 60_000) return this.access.token;
     const r = await fetch(f.token_uri || "https://oauth2.googleapis.com/token", {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -117,8 +119,8 @@ export class GoogleSource implements MailSource {
     });
     const j = (await r.json().catch(() => ({}))) as any;
     if (!r.ok || !j.access_token) throw new Error(`Google sign-in refresh failed (${r.status}): ${j.error_description ?? j.error ?? "no token"}`);
-    this.access = { token: j.access_token, until: Date.now() + Number(j.expires_in ?? 3000) * 1000 };
-    return this.access.token;
+    this.access = { token: j.access_token, until: Date.now() + Number(j.expires_in ?? 3000) * 1000, from };
+    return j.access_token;
   }
 
   private async api(url: string, init: RequestInit = {}): Promise<any> {

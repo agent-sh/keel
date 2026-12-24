@@ -1,11 +1,13 @@
 // The helper's mail check and its mail tools, over a source that is not a real account.
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { tempTree } from "../../test/env.ts";
 import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
 import { allHooks } from "../engine/hooks.ts";
 import { Helper } from "./helper.ts";
-import { type MailMsg, type MailSource } from "./mail.ts";
+import { GoogleSource, type MailMsg, type MailSource } from "./mail.ts";
 
 const hooksAtStart = allHooks().length;
 const helpers: Helper[] = [];
@@ -40,4 +42,29 @@ test("mail whose triage a restart cut is triaged and told by the next daemon, on
   expect(await next.checkMail()).toEqual({ new: 1, important: 0 });
   expect(await next.checkMail()).toEqual({ new: 0, important: 0 });
   expect(next.events(50).filter((e) => e.kind === "mail").map((e) => e.title)).toEqual(["Dana: Mail m1"]);
+});
+
+test("a mail is sent as the account the sign-in file holds now", async () => {
+  const path = join(tempTree("mail-token-"), "token.json");
+  const signIn = (who: string) => writeFileSync(path, JSON.stringify({ client_id: "c", client_secret: "s", refresh_token: who, account: who }));
+  const sent: string[] = [];
+  let made = 0;
+  const net = spyOn(globalThis, "fetch").mockImplementation((async (url: unknown, init: any) => {
+    if (String(url).includes("/token")) { made++; return Response.json({ access_token: `at-${init.body.get("refresh_token")}`, expires_in: 3600 }); }
+    sent.push(new Headers(init.headers).get("authorization")!);
+    return Response.json({ id: "x" });
+  }) as any);
+  try {
+    const src = new GoogleSource(path);
+    const send = () => src.send({ to: "dana@example.com", subject: "s", body: "b" });
+    signIn("old");
+    await send();
+    await send();
+    expect(made).toBe(1);
+    signIn("new");
+    await send();
+    expect(sent).toEqual(["Bearer at-old", "Bearer at-old", "Bearer at-new"]);
+    rmSync(path);
+    await expect(send()).rejects.toThrow("no Google sign-in");
+  } finally { net.mockRestore(); }
 });
