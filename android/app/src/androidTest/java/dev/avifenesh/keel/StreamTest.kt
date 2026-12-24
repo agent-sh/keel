@@ -90,6 +90,20 @@ class StreamTest {
         assertEquals("0", b.asked("/v1/events").first().path.substringAfter("since=").substringBefore('&'))
     }
 
+    @Test fun aPairingAgainWithTheSameDaemonKeepsWhatWasNotSent() = runBlocking<Unit> {
+        val d = daemon { it.json(200, if (it.path == "/v1/pair") """{"token":"t-2","device_id":"d-2","server":{"name":"a"}}""" else "{}") }
+        pairedWith(d)
+        val file = Picked("k-1", "notes.txt", "text/plain", 5, Up.READY)
+        try {
+            Unsent.put("s-1", "half a thought")
+            Attach.pending.value = mapOf("s-1" to listOf(file))
+            Hub.pair(Wire.PairLink(d.base, "c", "a"))
+            assertEquals("t-2", Prefs.token)
+            assertEquals("half a thought", Unsent.of("s-1"))
+            assertEquals(listOf(file), Attach.pending.value["s-1"])
+        } finally { Attach.reset() }
+    }
+
     // The clocks were apart for a moment, and the daemon knew the phone all the time.
     @Test fun aRefusedSignatureIsTriedAgainAndAnUnknownPhoneIsNot() {
         val refusals = ArrayDeque(listOf("bad signature"))

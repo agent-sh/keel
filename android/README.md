@@ -33,7 +33,8 @@ Unpairing (Settings, then Unpair) deletes the phone's keys and asks the daemon
 to revoke it. When the daemon does not confirm (it is out of reach), the app
 says so on the pairing screen: revoke the phone in Settings, then Phone, on the
 computer. A phone with no screen lock can approve once only. Once it
-has a lock, pair again: the new pairing gets an approval key that needs it.
+has a lock, pair again: the new pairing gets an approval key that needs it, and
+at the same address what you had not sent yet stays.
 
 ## Reading a request before allowing it
 

@@ -91,8 +91,15 @@ object Hub {
         note.value = ""; conn.value = Conn.OFF
     }
 
-    /** Pairs with a link. What was held of the daemon paired before goes with it, its stream too; a pairing that fails leaves both. */
-    suspend fun pair(link: Wire.PairLink) { Api.pair(link); reset(); Attach.reset() }
+    /**
+     * Pairs with a link. What was held of the daemon paired before goes with it, its stream too; a pairing that fails
+     * leaves both. Paired again at the same address, the words and files not sent yet stay.
+     */
+    suspend fun pair(link: Wire.PairLink) {
+        val again = Prefs.base == link.base
+        Api.pair(link); reset()
+        if (!again) Attach.reset()
+    }
 
     // The stream opens from the cursor and brings what was missed with it
     // (`hello` with `sync`), so there is no second request to race the live
