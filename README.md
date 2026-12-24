@@ -1870,10 +1870,11 @@ A backup is made in a worker, so the daemon keeps answering meanwhile. The
 database is kept compressed (`keel.db.zst`, which `zstd -d` reads too). When
 few pages changed since the newest full backup, a backup holds only those
 pages (`keel.db.delta.zst`) and names that full backup; `keel restore` reads
-both. A delta is taken while the changed pages are at most one in `keep`
-(the number of backups kept, 5 by default), so the deltas beside a full
-backup never outweigh a second one. A full backup stays for as long as a
-kept backup is read over it. Each backup records the SHA-256 of the
+both. A delta is taken while the changed pages are at most one in
+`backup.keep` (5 by default), so a delta stays small beside its full backup.
+`keep` does not say how many backups stay: the newest `backup.recent` (2) do,
+and the newest of each of the last `backup.days` (7) days. A full backup stays
+for as long as a kept backup is read over it. Each backup records the SHA-256 of the
 database it restores to (of the file, or of its pages' hashes in order), and
 a restore checks it.
 
