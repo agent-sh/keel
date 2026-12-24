@@ -292,6 +292,9 @@ test("an embedded file reaches the prompt or the prompt is refused", async () =>
   expect(img.images).toEqual([{ type: "image", media_type: "image/png", data: "iVBO" }, { type: "image", media_type: "image/png", data: "iVBO" }]);
   const text = await promptOf([{ type: "resource", resource: { uri: "file:///a.txt", text: "hi" } }, { type: "resource_link", uri: "file:///b.txt", name: "b" }]);
   expect(text.text).toBe('<file path="/a.txt">\nhi\n</file>\n\n@/b.txt');
+  // An address is percent-encoded; the path it names is not. One that is no path stays as it came.
+  const encoded = await promptOf([{ type: "resource", resource: { uri: "file:///w/caf%C3%A9.ts", text: "hi" } }, { type: "resource_link", uri: "file:///w/my%20notes.md", name: "n" }, { type: "resource_link", uri: "file:///w/100%.md", name: "n" }, { type: "resource_link", uri: "https://x.example/a%20b", name: "n" }]);
+  expect(encoded.text).toBe('<file path="/w/café.ts">\nhi\n</file>\n\n@/w/my notes.md\n\n@/w/100%.md\n\n@https://x.example/a%20b');
 });
 
 test("the editor's MCP servers go to the daemon with the session, the whole list each time, and one it cannot take is said by name", async () => {

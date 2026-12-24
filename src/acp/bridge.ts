@@ -23,6 +23,7 @@ import { RESTARTED, retryNotice, streamStep } from "./stream.ts";
 import { childDirs, childInput, isLive, spawnTask, subagentUpdate, taskLine, type AgentSeen } from "./subagents.ts";
 import { statSync } from "node:fs";
 import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -150,6 +151,12 @@ export function userContent(d: Json): Json[] {
   return out;
 }
 
+// A file:// address as the path it names (its percent encoding read); any other address as it is.
+function pathOf(uri: string): string {
+  if (!uri.startsWith("file://")) return uri;
+  try { return fileURLToPath(uri); } catch { return uri.slice("file://".length); }
+}
+
 // The editor's prompt blocks as one keel-bun message: text, resource links and
 // embedded text resources as text, images and embedded images as images, other
 // embedded files as attachments (uploaded through `upload`). A block Keel cannot
@@ -159,11 +166,11 @@ export async function promptOf(blocks: Json[], upload?: (name: string, type: str
   const images: Json[] = [];
   for (const b of blocks ?? []) {
     if (b.type === "text") parts.push(b.text);
-    else if (b.type === "resource_link") parts.push(`@${b.uri?.replace(/^file:\/\//, "") ?? b.name}`);
+    else if (b.type === "resource_link") parts.push(`@${b.uri ? pathOf(String(b.uri)) : b.name}`);
     else if (b.type === "resource" && b.resource) {
       const r = b.resource;
       const uri = String(r.uri ?? "");
-      const path = uri.replace(/^file:\/\//, "");
+      const path = pathOf(uri);
       if (typeof r.text === "string") parts.push(`<file path="${path}">\n${r.text}\n</file>`);
       else if (typeof r.blob === "string") {
         const type = String(r.mimeType ?? "application/octet-stream");
