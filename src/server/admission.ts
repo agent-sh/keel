@@ -15,8 +15,8 @@
 // it reads its own session and changes nothing. Any other direct call on
 // loopback from a process of this daemon's own user (or root) is the owner's
 // machine. Everything else needs the access token (`<state>/api-token`, 0600):
-// a call through a proxy or tunnel (a forwarding header), a peer that is not
-// on loopback, and a loopback call from another account (its owner is read
+// a call through a proxy or tunnel (a forwarding header, or a Host that is not
+// a loopback name), a peer that is not on loopback, and a loopback call from another account (its owner is read
 // from the kernel's socket table). The token comes as `Authorization: Bearer`,
 // the `keel_token` cookie (set by /api/remote/enter for a remote browser) or
 // `?token=` on /ws. The phone API (/v1, /pair) signs its own requests and the
@@ -356,6 +356,8 @@ export function callerCheck(req: Request, srv: Bun.Server<unknown> | undefined):
     if (forwarded(req)) return answer("a request through a proxy or tunnel");
     if (ip && !loopback) return answer(`a request from ${ip.address}`);
     if (!ip || !srv?.port) return answer(null);
+    // A tunnel that adds no header still hands on the name it was reached at.
+    if (!LOOPBACK.test(hostName(req.headers.get("host") ?? ""))) return answer("a request under a name other than this machine's loopback");
     const owner = (who: Owner) => {
       const me = process.getuid?.();
       if (who === "unlisted") return answer("a connection the kernel does not list");

@@ -4,7 +4,10 @@
 // between two reads, or two connections on one port pair.
 import { expect, test } from "bun:test";
 import { connect, createServer, type Socket } from "node:net";
-import { tableAddresses, uidLookup, type Tables } from "./admission.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { accessToken, addAllowedHosts, admit, initAccess, tableAddresses, uidLookup, type Tables } from "./admission.ts";
 
 const HEAD = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
 const hex = (p: number) => p.toString(16).toUpperCase().padStart(4, "0");
@@ -170,4 +173,27 @@ test("the holder found by searching for the line is the one the pattern finds ov
     seen.add(typeof want === "number" ? "one" : want);
   }
   expect([...seen].sort()).toEqual(["one", "shared", "unlisted"]);
+});
+
+test("a loopback request under an allowed public name needs the token, with or without a forwarding header", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keel-access-"));
+  initAccess(dir);
+  addAllowedHosts(() => ["keel.example.com"]);
+  const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (req, s) => (await admit(req, s)) ?? new Response("admitted") });
+  const ask = async (path: string, headers: Record<string, string>) => (await fetch(`http://127.0.0.1:${srv.port}${path}`, { headers })).status;
+  const auth = { authorization: `Bearer ${accessToken()}` };
+  try {
+    for (const host of ["keel.example.com", "KEEL.example.com:443"]) {
+      expect([host, await ask("/api/sessions", { host })]).toEqual([host, 403]);
+      expect([host, await ask("/api/sessions", { host, ...auth })]).toEqual([host, 200]);
+    }
+    expect(await ask("/api/sessions", { host: "keel.example.com", "x-forwarded-for": "203.0.113.7" })).toBe(403);
+    // A path with its own authentication asks for none.
+    expect(await ask("/api/health", { host: "keel.example.com" })).toBe(200);
+    // The machine's own names need no token.
+    for (const host of [`127.0.0.1:${srv.port}`, `localhost:${srv.port}`, "keel.localhost", `[::1]:${srv.port}`]) expect([host, await ask("/api/sessions", { host })]).toEqual([host, 200]);
+  } finally {
+    srv.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
