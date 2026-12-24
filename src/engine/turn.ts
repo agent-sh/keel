@@ -3502,6 +3502,10 @@ export class Engine {
     // The code of the error that ended the turn (context_over_window, summary_truncated), kept on its turn_end.
     let failed: string | undefined;
     let steps = 0;
+    // Of `steps`, the requests that ended with no reply and were taken again.
+    let unreplied = 0;
+    // The message that says the step budget's last step has come, by its event.
+    let lastStepSaid: string | undefined;
     // A budget a hook keeps for the session (an agent's) is spent: this step is its last, a report in
     // words with no call run, and the turn ends "budget" after it.
     let closing = false;
@@ -3604,9 +3608,11 @@ export class Engine {
         if (this.store.pacing?.()) await this.store.clear(signal);
         // The owner's step budget for one turn (none by default). Asked before a steer is taken: one sent
         // during the last step stays queued, and starts the next turn.
-        const budget = this.store.session(id)!.settings.max_steps ?? 0;
+        // (A request no reply came for, taken again after a compaction or on another model, spends none of it.)
+        const maxSteps = this.store.session(id)!.settings.max_steps ?? 0;
+        const budget = maxSteps > 0 ? maxSteps + unreplied : 0;
         if (budget > 0 && steps >= budget && !signal.aborted) {
-          this.append(id, "note", { kind: "max_steps", text: `Stopped after ${steps} model steps: the step budget of this session. Resume to go on.` });
+          this.append(id, "note", { kind: "max_steps", text: `Stopped after ${steps - unreplied} model steps: the step budget of this session. Resume to go on.` });
           reason = "max_steps";
           break;
         }
@@ -3660,7 +3666,11 @@ export class Engine {
         steps++;
         // The last step of the budget answers in words: the request keeps its
         // tools (the cached prefix), and calls it still makes are not run.
-        if (budget > 0 && steps === budget) this.append(id, "user", { text: `[harness] This is the last model step this turn may take (the session's step budget is ${budget}). Do not call tools: reply with where the work stands and what is left to do.`, origin: "harness", system: true });
+        // (Said again to a step taken again only when a compaction took the message away.)
+        if (budget > 0 && steps === budget) {
+          const line = this.lineage(id);
+          if (!lastStepSaid || !line.slice(checkpointAt(line).keepFrom).some((e) => e.id === lastStepSaid)) lastStepSaid = this.append(id, "user", { text: `[harness] This is the last model step this turn may take (the session's step budget is ${maxSteps}). Do not call tools: reply with where the work stands and what is left to do.`, origin: "harness", system: true }).id;
+        }
         // (A history not counted yet is counted here in slices: the counts below then read what is kept.)
         const toCount = this.lineage(id);
         await this.warmContext(id, toCount, "step");
@@ -3771,6 +3781,7 @@ export class Engine {
             const change = { why: e.why, from: fromName, to: `${st.info.name} (${st.info.provider})`, ms: e.ms, ...(e.extra ? { extra: e.extra } : {}), ...(wasEffort !== settings.effort ? { effort: { from: wasEffort, to: settings.effort } } : {}) };
             this.append(id, "note", { kind: "fallback", route_change: true, why: e.why, from, to: st.info.id, waited_ms: e.ms, text: routeNote(change) });
             this.measure(id, (h) => h.routeChanged?.(session, { ...change, fromModel: from, toModel: st.info.id }));
+            unreplied++;
             continue;
           }
           if (e instanceof MovedToFallback && (signal.aborted || movedOn)) throw e.cause;
@@ -3781,6 +3792,7 @@ export class Engine {
             const span = e.overloadedMs < 60_000 ? `${Math.max(1, Math.round(e.overloadedMs / 1000))} s` : `${Math.round(e.overloadedMs / 60_000)} min`;
             const said = e.why === "asked" ? `${from} is overloaded and asked for a wait longer than a turn waits` : `${from} has answered that it is overloaded for ${span}`;
             this.append(id, "note", { kind: "fallback", overloaded: true, why: e.why, from: session.model, to: st.info.id, waited_ms: e.overloadedMs, text: `${said}. This turn continues on ${st.info.name}; the next turn tries ${from} first.` });
+            unreplied++;
             continue;
           }
           // Counted over the window before it was sent: the provider said nothing about its own count.
@@ -3793,6 +3805,7 @@ export class Engine {
           if (!signal.aborted && (e as any)?.kind === "context" && !compactedForFit && worthSummarizing(summarizable(events))) {
             compactedForFit = true;
             await this.compactNow(id, { auto: true, trigger: unsent ? "threshold" : "overflow", signal, step: st });
+            unreplied++;
             continue;
           }
           if (signal.aborted) {
