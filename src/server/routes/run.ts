@@ -80,6 +80,15 @@ export const runRoutes: RouteModule = (deps) => {
   if (!store.columnExists("cli_runs", "fingerprint")) store.migrate("ALTER TABLE cli_runs ADD COLUMN fingerprint TEXT");
   if (!store.columnExists("cli_runs", "queue_id")) store.migrate("ALTER TABLE cli_runs ADD COLUMN queue_id TEXT");
 
+  // The keyed requests being carried out now: a receipt is stored only once its prompt is.
+  const inflight = new Map<string, { fingerprint: string | null; done: Promise<void> }>();
+  const carrying = (key: string, fingerprint: string | null) => {
+    const { promise: done, resolve: end } = Promise.withResolvers<void>();
+    inflight.set(key, { fingerprint, done });
+    return { [Symbol.dispose]: () => { inflight.delete(key); end(); } };
+  };
+  const reused = () => fail("this idempotency key was used for a different request (another prompt, files, session or option); use a new key", 409);
+
   const model = async (want?: string, provider?: string) => {
     if (!want) {
       const d = await providers.defaultModel();
@@ -156,13 +165,17 @@ export const runRoutes: RouteModule = (deps) => {
           ? String(Bun.hash(JSON.stringify([text, b.images ?? [], b.session_id ?? null, !!b.continue, b.session_id ? null : resolve(b.cwd || deps.workspace), b.model ?? null, b.provider ?? null, b.permission_mode ?? null, b.effort ?? null, b.worktree ?? null, b.peer ?? null, b.mode ?? null])))
           : null;
         if (key) {
+          // The same key while its first request is still at work: this one waits for that receipt. A first
+          // one that was refused left none: one that waited is carried out in its place.
+          for (let now; (now = inflight.get(key)); await now.done) if (now.fingerprint !== fingerprint) throw reused();
           const prior = store.db.query<{ session_id: string; after_seq: number; event_id: string | null; queue_id: string | null; fingerprint: string | null }, [string]>("SELECT session_id, after_seq, event_id, queue_id, fingerprint FROM cli_runs WHERE key = ?").get(key);
           if (prior && store.session(prior.session_id)) {
-            if (prior.fingerprint && prior.fingerprint !== fingerprint) throw fail("this idempotency key was used for a different request (another prompt, files, session or option); use a new key", 409);
+            if (prior.fingerprint && prior.fingerprint !== fingerprint) throw reused();
             const { fingerprint: _f, queue_id, ...receipt } = prior;
             return json({ ...receipt, ...(queue_id ? { queue_id, queued: true } : {}), replayed: true });
           }
         }
+        using _held = key ? carrying(key, fingerprint) : null;
         if (b.permission_mode !== undefined && !isMode(b.permission_mode)) throw fail(`unknown permission mode ${b.permission_mode}`);
         if (b.mode !== undefined && !["send", "steer", "queue"].includes(b.mode)) throw fail(`unknown mode ${b.mode}`);
 

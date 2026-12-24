@@ -25,3 +25,35 @@ test("a prompt POST /api/run sends is not marked as a person's typing, and carri
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a retry that comes while its first request is still at work gets that one's answer", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "run-route-"));
+  const store = new Store(dir);
+  try {
+    let listed = Promise.withResolvers<void>();
+    const engine = { send: (id: string, text: string) => ({ event: store.append(id, "user", { text }) }) };
+    const providers = { models: async () => { await listed.promise; return [{ id: "p:m", provider: "p", model: "m", name: "M", efforts: [] }]; }, resolve: async () => ({}) };
+    const routes = runRoutes({ store, bus: { emit() {} }, engine, providers, workspace: dir } as any) as any;
+    const run = (b: object): Promise<Response> => routes["/api/run"].POST(new Request("http://keel/api/run", { method: "POST", body: JSON.stringify({ text: "go", model: "p:m", idempotency_key: "k1", ...b }) }));
+    const both = [run({}), run({})];
+    // Another request under the key is refused at once.
+    expect(await run({ text: "other" }).catch((e) => e)).toMatchObject({ status: 409 });
+    listed.resolve();
+    const [first, retry] = await Promise.all(both.map(async (r) => (await r).json()));
+    expect([first.replayed, retry.replayed]).toEqual([false, true]);
+    expect({ ...retry, replayed: false }).toEqual(first);
+    expect(store.sessions().length).toBe(1);
+
+    // A first request that is refused leaves the key to the one that waited.
+    listed = Promise.withResolvers();
+    const { resolve } = providers;
+    providers.resolve = async () => { providers.resolve = resolve; throw new Error("no such model"); };
+    const again = [run({ idempotency_key: "k2" }).catch((e) => e.message), run({ idempotency_key: "k2" }).then((r) => r.status)];
+    listed.resolve();
+    expect(await Promise.all(again)).toEqual(["no such model", 201]);
+    expect(store.sessions().length).toBe(2);
+  } finally {
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
