@@ -789,12 +789,12 @@ function modeOfChild(parentId: string, def: AgentDef): Mode | null {
 // started in a mode that writes nothing keeps such a mode: it was started
 // without a worktree or a write scope of its own, so a looser parent does
 // not make it write in the parent's checkout.
-function inheritPermissions(parentId: string, childId: string, mode: Mode | null, def: AgentDef) {
-  const g = perm.gate;
+export function inheritPermissions(parentId: string, childId: string, mode: Mode | null, def: AgentDef, g = perm.gate) {
   if (!g || !mode) return;
   const p = g.perm(parentId);
   const want = writesNothing(mode) ? mode : wantOf(def);
-  g.setPerm(childId, { mode, sandbox: p.sandbox, network: p.network }, { follows: true, ...(want ? { want } : {}) });
+  // (From the parent's mode as it is now: the owner may have tightened it since `mode` was read, while the agent was placed.)
+  g.setPerm(childId, { mode: childMode(p.mode, want), sandbox: p.sandbox, network: p.network }, { follows: true, ...(want ? { want } : {}) });
 }
 
 // --- spawn, settle, report ---------------------------------------------------

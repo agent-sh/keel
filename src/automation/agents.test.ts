@@ -19,6 +19,7 @@ import { bindBefore, latest } from "../checks/before-run.ts";
 import { bindLedger } from "../checks/ledger.ts";
 import { Worktrees } from "../worktree/manager.ts";
 import * as writeAsks from "./write-asks.ts";
+import { Gate } from "../safety/gate.ts";
 import { scopes } from "../safety/write-scope.ts";
 import { patchSettings } from "../admin/settings.ts";
 import { registerTrialRunning } from "../engine/model-trial.ts";
@@ -2058,11 +2059,29 @@ test("an agent started in a turn a skill narrowed keeps the skill's disallowed-t
     expect(agents.gate(b.session_id, "Bash", { command: "git push origin main" }, ["Bash"])).toContain("Bash(git push *)");
     expect(agents.gate(b.session_id, "Bash", { command: "git status" }, ["Bash"])).toBeUndefined();
     end(b, "end_turn");
-    await settled();
     end(a, "end_turn");
+    await settled();
   } finally {
     dropChoice(parent.id);
   }
+});
+
+test("an agent takes no looser mode than its parent has when it is made, whatever it had when the spawn began", () => {
+  const g = new Gate(store, new Bus());
+  const p = store.createSession({ model: "m:x", workspace: dir, title: "tightened" });
+  const child = (mode: "full-auto" | "read-only", def: object = {}) => {
+    const c = store.createSession({ model: "m:x", workspace: dir, title: "child" });
+    agents.inheritPermissions(p.id, c.id, mode, { name: "x", description: "", source: "built-in", body: "", ...def } as agents.AgentDef, g);
+    return g.perm(c.id).mode;
+  };
+  g.setPerm(p.id, { mode: "full-auto" });
+  expect(child("full-auto")).toBe("full-auto");
+  g.setPerm(p.id, { mode: "read-only" }); // while an agent of it is placed
+  expect(child("full-auto")).toBe("read-only");
+  expect(child("full-auto", { permissionMode: "auto-edits" })).toBe("read-only");
+  // One that began where nothing is written stays so when the parent is loosened meanwhile.
+  g.setPerm(p.id, { mode: "full-auto" });
+  expect(child("read-only")).toBe("read-only");
 });
 
 // RSH-S54: an agent takes its parent's effort and speed when its spawn names none, and a spawn may name either.
