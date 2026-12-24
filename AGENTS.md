@@ -163,7 +163,8 @@ under `~/.cache/keel-work/bun/research/`.
   file held kept as `<name>.prev`. The MCP manager reads and writes the file
   it is given (`configPath()` from the daemon's route) and merges a file that
   changed under it. `bun test` gets scratch config and state folders before
-  any test loads (`test/preload.ts`, from the repository root), and the
+  any test loads (`test/preload.ts`, from the repository root; never under
+  `/tmp`, which Keel's rules take for throwaway), and the
   defaults refuse the owner's folders under a test. A probe or script that
   imports Keel source sets `KEEL_CONFIG_DIR` and a state folder first.
 - The loop is never held by a read over a whole table. A report over the
