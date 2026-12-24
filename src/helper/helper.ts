@@ -463,24 +463,31 @@ ${TOLD_SCHEMA}`);
     const seen = new Set(db.query<{ id: string }, []>("SELECT id FROM helper_mail_seen").all().map((r) => r.id));
     const fresh = found.filter((m) => !seen.has(m.id));
     await this.syncLabels(found);
-    const ins = db.query("INSERT OR IGNORE INTO helper_mail_seen (id, ts) VALUES (?, ?)");
-    for (const m of fresh) ins.run(m.id, Date.now());
-    db.query("DELETE FROM helper_mail_seen WHERE ts < ?").run(Date.now() - 14 * 86400_000);
+    const markSeen = () => {
+      const ins = db.query("INSERT OR IGNORE INTO helper_mail_seen (id, ts) VALUES (?, ?)");
+      for (const m of fresh) ins.run(m.id, Date.now());
+      db.query("DELETE FROM helper_mail_seen WHERE ts < ?").run(Date.now() - 14 * 86400_000);
+    };
     if (!this.state().mail_baseline) {
+      markSeen();
       this.save({ mail_baseline: true });
       return { new: 0, important: 0 };
     }
     const real = fresh.filter((m) => !m.labels.some((l) => BULK.has(l)));
-    if (!real.length) return { new: fresh.length, important: 0 };
+    if (!real.length) { markSeen(); return { new: fresh.length, important: 0 }; }
     const verdict = await this.triage(s, real);
     let important = 0;
-    for (const m of real) {
-      const v = verdict.get(m.id);
-      if (v?.level === "ignore") continue;
-      const wake = v ? v.level === "now" : m.labels.includes("IMPORTANT");
-      if (wake) important++;
-      this.record("mail", null, `${m.from.replace(/\s*<[^>]*>/, "") || m.from}: ${m.subject}`, `${v?.why ? `${v.why} ` : ""}(mail id ${m.id})`, wake ? "wake" : "feed");
-    }
+    // Seen once it is told, with it: a restart while the triage runs leaves the mail to the next daemon's check.
+    db.transaction(() => {
+      for (const m of real) {
+        const v = verdict.get(m.id);
+        if (v?.level === "ignore") continue;
+        const wake = v ? v.level === "now" : m.labels.includes("IMPORTANT");
+        if (wake) important++;
+        this.record("mail", null, `${m.from.replace(/\s*<[^>]*>/, "") || m.from}: ${m.subject}`, `${v?.why ? `${v.why} ` : ""}(mail id ${m.id})`, wake ? "wake" : "feed");
+      }
+      markSeen();
+    })();
     return { new: fresh.length, important };
   }
 
