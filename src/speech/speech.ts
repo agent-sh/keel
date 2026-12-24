@@ -50,14 +50,13 @@ export type SpeechDeps = {
 };
 
 export class Speech {
-  private seen = new Map<string, { at: number; identity: string; models: SpeechModel[]; error?: string }>();
+  private seen = new Map<string, { at: number; identity: string; models: SpeechModel[] }>();
   constructor(private deps: SpeechDeps) {}
 
   private async forProvider(p: Provider, fresh: boolean): Promise<{ models: SpeechModel[]; error?: string }> {
     const identity = p.identity?.() ?? p.id;
     const hit = this.seen.get(p.id);
     if (!fresh && hit && hit.identity === identity && Date.now() - hit.at < KEEP_MS) return hit;
-    let out: { models: SpeechModel[]; error?: string };
     try {
       const a = await p.speech!();
       if (!a) return { models: [] };
@@ -74,12 +73,11 @@ export class Speech {
         const voices = await getJson(p.label ?? p.id, `${a.base}/audio/voices`, a.headers, a.secrets, Date.now() + LISTING_MS).then(parseVoices, () => []);
         if (voices.length) for (const m of models) if (m.kind === "tts") m.voices = voices;
       }
-      out = { models };
+      this.seen.set(p.id, { at: Date.now(), identity, models });
+      return { models };
     } catch (e) {
-      out = { models: [], error: (e as Error).message };
+      return { models: [], error: (e as Error).message }; // not kept: the next request asks again
     }
-    this.seen.set(p.id, { at: Date.now(), identity, ...out });
-    return out;
   }
 
   // Every speech model of every provider that is set up and speaks the audio routes.
@@ -96,7 +94,9 @@ export class Speech {
     const r = splitRoute(route);
     const p = r && this.deps.providers().find((x) => x.id === r.provider);
     if (!r || !p?.speech) throw new SpeechError(404, `no provider takes speech under ${route || "an empty route"}`);
-    const listed = (await this.forProvider(p, false)).models.find((m) => m.model === r.model);
+    const { models, error } = await this.forProvider(p, false);
+    if (error) throw new SpeechError(502, error);
+    const listed = models.find((m) => m.model === r.model);
     // A model the provider's listing does not name as a speech model of this kind is not sent.
     if (!listed || listed.kind !== kind) throw new SpeechError(404, `${route} is not a ${kind === "stt" ? "speech to text" : "text to speech"} model its provider lists`);
     const a = await p.speech();

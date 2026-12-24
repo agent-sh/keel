@@ -117,3 +117,13 @@ test("no voice is sent when none was chosen, and a provider that refuses for it 
   // With a voice named, the same provider answers.
   expect((await s.speak("lab:tts-1", "Hello.", { voice: "ash" })).status).toBe(200);
 });
+
+test("a listing that failed is told as such, and asked for again by the next recording", async () => {
+  let down = true;
+  const p = provider();
+  const s = speech([{ ...p, speech: async () => { if (down) throw new Error("Lab: HTTP 503"); return p.speech!(); } }]);
+  const say = () => s.transcribe("lab:whisper-1", new Blob([new Uint8Array(4)]));
+  await expect(say()).rejects.toMatchObject({ status: 502, message: "Lab: HTTP 503" });
+  down = false;
+  expect(await say()).toBe("hello there");
+});
