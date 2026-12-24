@@ -231,6 +231,8 @@ export function classify(tool: { name: string; readOnly: boolean; kind?: ToolKin
 }
 
 const BASH = /^(\/usr)?(\/bin\/)?bash$/;
+// Whether a command's line is a shell's, whose words the rules read (undefined: bash).
+export const runsShell = (interpreter?: string) => interpreter === undefined || /(^|\/)(sh|bash|zsh|dash|ksh)$/.test(interpreter);
 
 // The command of a shell call as one bash line. An argument list is quoted
 // word by word, so a word is never read as shell syntax; `bash -c SCRIPT` is
@@ -1043,7 +1045,7 @@ function accountDecision(hit: { write: Write; account: ReturnType<typeof foreign
 // of a program hidden in a variable, which the card shows him, and gain the written line's findings besides.
 const SEVERITY = (d: Decision) => ("deny" in d ? 4 : "ask" in d ? (d.ask.unparsed ? 3 : d.ask.risk === "high" ? 2 : 1) : 0);
 function decideShell(command: string, f: Facts, cwd = f.workspace, interpreter?: string): Decision {
-  const shell = interpreter === undefined || /(^|\/)(sh|bash|zsh|dash|ksh)$/.test(interpreter);
+  const shell = runsShell(interpreter);
   const written = shell ? resolvedLine(command, f.home ?? homeOf()) : null;
   const d = written === null ? decideLine(command, f, cwd, interpreter) : decideBoth(command, written, f, cwd, interpreter);
   // (It raises a verdict and lowers none: its answer stands only where it is stricter than the one above.)

@@ -46,7 +46,7 @@ import { UNSPLIT } from "./risk.ts";
 import { onlyScript } from "./nested-shell.ts";
 import { AddressBook, addressOf, dataIn, decoded, groupOf, sendShown, textCarries, withScheme, wholeOf, type WebUse } from "./addresses.ts";
 import { ownerPrompt, PEER_PREFIX } from "../core/owner.ts";
-import { accountContext, childMode, classify, decide, isMode, shellCredentialReads, unspeltCredentials, ownPath, pathsNamed, readPaths, programEntries, programRules, shellText, wordsNaming, type Ask, type CallClass, type Decision, type Mode, type Rule, type RuleKind, type Suggest } from "./policy.ts";
+import { accountContext, childMode, classify, decide, isMode, runsShell, shellCredentialReads, unspeltCredentials, ownPath, pathsNamed, readPaths, programEntries, programRules, shellText, wordsNaming, type Ask, type CallClass, type Decision, type Mode, type Rule, type RuleKind, type Suggest } from "./policy.ts";
 import { cardOrder } from "./card-order.ts";
 import { timed } from "../admin/stall.ts";
 import { buildId } from "../core/build.ts";
@@ -1565,7 +1565,7 @@ export class Gate {
   private async credentialValuesOf(session: Session, cls: CallClass): Promise<void> {
     let paths: string[] = [];
     if (cls.kind === "read") paths = (cls.paths ?? []).map((p) => this.credentialOf(p)?.path).filter((p): p is string => !!p);
-    else if (cls.kind === "shell" && cls.interpreter === undefined) {
+    else if (cls.kind === "shell" && runsShell(cls.interpreter)) {
       const parts = splitCommand(cls.command);
       // (The folders it searches are looked through off the loop, as for the decision: the look is kept, so this is a stat of each.)
       let reads: ReturnType<typeof shellCredentialReads> = null;
