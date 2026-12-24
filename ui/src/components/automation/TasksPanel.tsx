@@ -199,7 +199,7 @@ function TaskRow({ t, sid }: { t: Task; sid: string }) {
           <span data-testid="task-text" onDoubleClick={begin} className={cn("min-w-0 flex-1 text-ui", done && "text-faint line-through", t.status === "in_progress" && "font-medium")}>{t.text}</span>
         )}
         {t.by === "owner" && <span className="mt-0.5 shrink-0 rounded bg-sunken px-1 text-micro text-faint">you</span>}
-        <span className={cn("shrink-0 items-center", linked ? "flex" : "hidden group-hover:flex")}>
+        <span className={cn("shrink-0 items-center", linked ? "flex" : "hidden group-hover:flex group-focus-within:flex touch:flex")}>
           {linked ? (
             <IconButton title="Open its session" onClick={() => openSession(dest!)} testid="task-open"><ExternalLink className="size-3.5" /></IconButton>
           ) : !done && !destGone && (

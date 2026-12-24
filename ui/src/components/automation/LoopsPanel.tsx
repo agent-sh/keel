@@ -324,7 +324,7 @@ function LoopItem({ l, picked, onPick }: { l: LoopRecord; picked: boolean; onPic
       data-testid="loop-item"
       data-waits={waits ? "" : undefined}
       onClick={onPick}
-      onKeyDown={(e) => e.key === "Enter" && onPick()}
+      onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && onPick()}
       className={cn("group flex cursor-default items-center gap-2 rounded-lg px-2.5 py-2 outline-none hover:bg-hover", picked && "k-picked")}
     >
       {waits ? <span className="grid size-2 shrink-0 place-items-center"><Mark w="need" /></span> : <span className={cn("size-2 shrink-0 rounded-full", l.last_status === "running" ? "bg-st-work animate-pulse-dot" : l.enabled ? (l.last_status === "failed" ? "bg-danger" : "bg-ok") : "bg-line-strong")} />}
@@ -336,7 +336,8 @@ function LoopItem({ l, picked, onPick }: { l: LoopRecord; picked: boolean; onPic
           {l.last_ms ? ` · ran ${ago(l.last_ms)}` : ""}
         </div>
       </div>
-      <span className="hidden items-center group-hover:flex">
+      {/* Shown on hover, from the keyboard once the row has the focus, and always where nothing hovers. */}
+      <span className="hidden items-center group-hover:flex group-focus-within:flex touch:flex">
         {/* A run that waits for the owner goes on when they answer: another run would only be refused. */}
         {!waits && <IconButton title="Run now" onClick={() => act(auto.runLoop(l.id))}><Play className="size-3.5" /></IconButton>}
         {/* The gate command now, and the prompt when it says so: the run by hand above never asks the gate. */}
