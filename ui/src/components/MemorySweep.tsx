@@ -73,7 +73,7 @@ function OfferItem({ o, onChange }: { o: Offer; onChange: () => void }) {
   const dismiss = () => api(`${base}/dismiss`, { method: "POST", body: "{}" }).then(onChange, reportError);
   const open = o.state === "open";
   return (
-    <Item name={o.title} sub={o.state === "applied" ? o.done : o.why} testid="sweep-offer" data-kind={o.kind} data-state={o.state}
+    <Item name={o.title} open={!!err} sub={o.state === "applied" ? o.done : o.why} testid="sweep-offer" data-kind={o.kind} data-state={o.state}
       status={open ? undefined : <Status tone={o.state === "applied" ? "ok" : "quiet"}>{o.state === "applied" ? "Applied" : "Left alone"}</Status>}
       actions={open ? <>
         <button type="button" className="k-btn" data-ink disabled={busy} data-testid="sweep-apply" onClick={apply}>{busy ? "Applying" : o.kind === "tacit_note" ? "Review the note" : "Apply"}</button>

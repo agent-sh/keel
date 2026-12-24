@@ -80,6 +80,13 @@ test("the daily sweep: a card with a figure per system, and offers applied only 
     await expect(offer("tidy_index")).toContainText("~/.claude/projects/e2e/memory/MEMORY.md");
     expect(readFileSync(join(memory, "MEMORY.md"), "utf8")).toContain("- [feedback_tests](feedback_tests.md): run the focused tests, not the suite");
 
+    // A note the store refuses says so on its offer, which stays open.
+    await page.route("**/api/memory/sweep/offers/*/apply", (r) => r.fulfill({ json: { preview: { state: "refused", error: "the store is read-only" } } }));
+    await offer("tacit_note").getByTestId("sweep-apply").click();
+    await expect(offer("tacit_note").getByTestId("sweep-error")).toContainText("the store is read-only");
+    await expect(offer("tacit_note")).toHaveAttribute("data-state", "open");
+    await page.unroute("**/api/memory/sweep/offers/*/apply");
+
     // A note to the memory store shows its command first; Cancel sends nothing, Send does.
     expect(existsSync(log) ? readFileSync(log, "utf8") : "").not.toContain("add ");
     await offer("tacit_note").getByTestId("sweep-apply").click();
