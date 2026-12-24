@@ -58,7 +58,7 @@ import { agentTiers } from "../engine/agent-defaults.ts";
 import { pickTier, tierLine, type TierPick } from "../engine/tiers.ts";
 import { STALLED_MAX, type Sent } from "../engine/turn.ts";
 import { spawnContext } from "../admin/trace.ts";
-import { agentMemory, memoryDir, memoryOff, memoryOver, SCOPES, type MemoryScope } from "./agent-memory.ts";
+import { agentMemory, memoryDir, memoryOff, memoryOver, memoryText, SCOPES, type MemoryScope } from "./agent-memory.ts";
 import { lessonStart } from "./lesson-start.ts";
 import { targetsOf } from "../engine/nested.ts";
 import type { Tool } from "../tools/types.ts";
@@ -514,7 +514,7 @@ export function memoryWrite(sessionId: string, tool: Pick<Tool, "name" | "kind">
   if (!dir) return undefined;
   const index = join(dir, "MEMORY.md");
   if (!targetsOf(tool, input, s.workspace).paths.some((p) => resolve(p) === index)) return undefined;
-  try { return memoryOver(readFileSync(index, "utf8")); } catch { return undefined; }
+  try { const text = memoryText(def.memory, dir, s.workspace); return text === undefined ? undefined : memoryOver(text); } catch { return undefined; }
 }
 
 // A frontmatter list: a YAML list or one comma-separated line. A comma inside
@@ -582,7 +582,6 @@ function claudeFields(meta: Record<string, any>, plugin: boolean): Pick<AgentDef
   return out;
 }
 
-// An agent file's text; none for one over the bound or that is no file (a repository's link to a device reads without end).
 function readDir(dir: string, source: string, plugin = false): AgentDef[] {
   if (!existsSync(dir)) return [];
   return readFiles(readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => join(dir, f)), source, plugin);

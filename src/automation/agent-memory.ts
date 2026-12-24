@@ -10,6 +10,7 @@
 import { closeSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { importHome } from "../mcp/sources.ts";
+import { contains, realOf } from "../core/paths.ts";
 import { rootOf } from "../safety/trust.ts";
 import { withoutHidden } from "../core/hidden-chars.ts";
 import { openRegular } from "../core/regular.ts";
@@ -104,10 +105,25 @@ export function memoryBlock(scope: MemoryScope, dir: string, memory: string | nu
   ].join("\n");
 }
 
+// Why MEMORY.md is not read, if it is not: a project's or local scope's folder comes with the repository, whose
+// links could name any file of the owner's, and no call of the agent asks for this read.
+function linkedOut(scope: MemoryScope, dir: string, cwd: string): string | undefined {
+  if (scope === "user" || contains(realOf(rootOf(cwd) ?? cwd), realOf(join(dir, "MEMORY.md")))) return undefined;
+  return "its MEMORY.md is reached through a link that leaves the project";
+}
+
+// Its whole text after a write of the agent's (memoryOver), when it is a file Keel reads.
+export function memoryText(scope: MemoryScope, dir: string, cwd: string): string | undefined {
+  const file = join(dir, "MEMORY.md");
+  return !linkedOut(scope, dir, cwd) && statSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, "utf8") : undefined;
+}
+
 // The block for an agent, with its MEMORY.md read now.
 export function agentMemory(scope: MemoryScope, agent: string, cwd: string): { dir: string; block: string } | { refused: string } {
   const dir = memoryDir(scope, agent, cwd);
   if (dir === null) return { refused: `the agent's name "${agent}" is no name a folder can have` };
+  const out = linkedOut(scope, dir, cwd);
+  if (out) return { refused: out };
   // Only its start is read: past the byte bound nothing of it is given.
   let memory: string | null = null, more = false;
   try {

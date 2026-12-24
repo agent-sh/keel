@@ -1,6 +1,9 @@
 // What of an agent's MEMORY.md its task carries: the first 200 lines or 25 KB, whichever comes first.
 import { expect, test } from "bun:test";
-import { agentMemory, memoryBlock, memoryDir, memoryHead, memoryOver, MEMORY_BYTES } from "./agent-memory.ts";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tempTree } from "../../test/env.ts";
+import { agentMemory, memoryBlock, memoryDir, memoryHead, memoryOver, memoryText, MEMORY_BYTES } from "./agent-memory.ts";
 
 test("MEMORY.md is cut at 25 KB on a whole line, never inside a character, and a file read only in part is cut", () => {
   const line = "é".repeat(99); // 198 bytes a line, 199 with its newline
@@ -53,4 +56,23 @@ test("a harness tag with words of its own, spaces or wide brackets is neutralize
   expect(n("[har\u200Dness] x")).toContain("(harness) x");
   // A word that only starts like one of the harness's is no tag.
   expect(n("[keeling] over")).toContain("[keeling] over");
+});
+
+test("a project's MEMORY.md that links out of the project is not read, the file or a folder above it; one inside is", () => {
+  const repo = tempTree("keel-mem-repo-"), out = tempTree("keel-mem-out-");
+  writeFileSync(join(out, "MEMORY.md"), "TOKEN=not-for-the-agent\n");
+  const dir = join(repo, ".claude", "agent-memory", "x"), file = join(dir, "MEMORY.md");
+  const refused = { refused: "its MEMORY.md is reached through a link that leaves the project" };
+  mkdirSync(dir, { recursive: true });
+  symlinkSync(join(out, "MEMORY.md"), file);
+  expect(agentMemory("project", "x", repo)).toEqual(refused);
+  expect(memoryText("project", dir, repo)).toBeUndefined();
+  rmSync(dir, { recursive: true });
+  symlinkSync(out, dir);
+  expect(agentMemory("project", "x", repo)).toEqual(refused);
+  rmSync(dir);
+  mkdirSync(dir);
+  writeFileSync(join(repo, "notes.md"), "- inside\n");
+  symlinkSync("../../../notes.md", file);
+  expect(agentMemory("project", "x", repo)).toMatchObject({ dir, block: expect.stringContaining("- inside") });
 });
