@@ -361,6 +361,11 @@ const { values, positionals } = parseArgs({
   args: Bun.argv.slice(2), allowPositionals: true,
   options: { resume: { type: "string" }, experiment: { type: "string" }, daemon: { type: "string" }, model: { type: "string" }, plan: { type: "boolean", default: false }, label: { type: "string" }, reps: { type: "string", default: "1" }, tasks: { type: "string", default: "" }, gap: { type: "string" }, without: { type: "string", default: "" }, "no-defer": { type: "boolean", default: false } },
 });
+// Without this a plan asked of a plain bench would start the paid run.
+if (values.plan && (!values.experiment || values.resume || positionals.length)) {
+  console.error("--plan needs --experiment: only an experiment has a plan");
+  process.exit(2);
+}
 if (positionals[0] === "compare") compare(positionals.slice(1));
 else if (values.resume) process.exit((await finish(Uploads.open(values.resume))) ? 0 : 1);
 else if (values.experiment) {

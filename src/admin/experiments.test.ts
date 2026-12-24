@@ -887,9 +887,15 @@ Smallest drop from 90% it finds in 4 of 5 tries: 25 points.`);
   expect(all).toBeLessThan(asked / 5);
 
   // --plan says it and stops: no model is named, and an unknown task is refused before anything starts.
-  const plan = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../scripts/bench/run.ts"), "--experiment", "run_code", "--plan", ...args], { env: { ...process.env, KEEL_BENCH_DIR: join(tmpdir(), "keel-no-bench") } });
+  const bench = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../scripts/bench/run.ts"), "--plan", ...args], { env: { ...process.env, KEEL_BENCH_DIR: join(tmpdir(), "keel-no-bench") } });
+  const plan = (...args: string[]) => bench("--experiment", "run_code", ...args);
   const said = plan("--tasks", "readlog,readspec,readlog");
   expect([said.exitCode, said.stdout.toString()]).toEqual([0, `${planText(codeMode, 2, 5)}\n`]);
   const unknown = plan("--tasks", "readlog,nosuch");
   expect([unknown.exitCode, unknown.stderr.toString()]).toEqual([1, expect.stringContaining("no task nosuch")]);
+  // Only an experiment has a plan: with anything else it is refused, not left out of a paid run.
+  for (const args of [["--model", "none:none", "--label", "x", "--tasks", "nosuch"], ["--resume", join(tmpdir(), "keel-no-receipts")], ["compare", "x"]]) {
+    const refused = bench(...args);
+    expect([args[0], refused.exitCode, refused.stderr.toString()]).toEqual([args[0], 2, "--plan needs --experiment: only an experiment has a plan\n"]);
+  }
 });
