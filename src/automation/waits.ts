@@ -13,7 +13,7 @@ import { localTime, zonedClock } from "../core/clock.ts";
 import { waitsFor } from "../core/state-words.ts";
 import { addressBytes, carried as mappedV4 } from "../core/hosts.ts";
 import { conceal } from "../core/conceal.ts";
-import { endNoticeOwed, findJob, jobHasProcesses, jobLive, jobPidsOf, jobsOf, running, type Job } from "../tools/jobs.ts";
+import { endNoticeOwed, findJob, jobHasProcesses, jobLive, jobPidsOf, jobsOf, running, sessionVars, toolEnv, type Job } from "../tools/jobs.ts";
 import { CARRY_MAX, carryText, HELD_ON_FILE, jobLine, opensForWrite, othersText, spentAtTurnEnd, stalled, waitingProc, WRITER_GRACE_MS, writerGone, writesPath, type ProcLook, type ThreadLook } from "./wait-carry.ts";
 import type { Session } from "../core/types.ts";
 import { shownTo } from "../safety/sandbox-view.ts";
@@ -1133,7 +1133,7 @@ function startMonitor(w: WaitRecord) {
   st.dropped = 0;
   const proc = Bun.spawn(["bash", "-c", s.command], {
     cwd: session.workspace, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true,
-    env: { ...process.env, TERM: "dumb" },
+    env: { ...toolEnv(w.session_id, { TERM: "dumb" }), ...sessionVars(w.session_id) },
   });
   st.proc = proc;
   D().store.db.query("UPDATE waits SET state = ? WHERE id = ?").run(JSON.stringify({ pgid: proc.pid, start: startTime(proc.pid) }), w.id);
