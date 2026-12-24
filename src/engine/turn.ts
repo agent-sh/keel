@@ -3497,8 +3497,11 @@ export class Engine {
     // What this step runs on, and the notes about an inline skill's choice already said this turn.
     let want: { model: string; effort?: string } = { model: session.model, effort: session.settings.effort };
     const told = new Set<string>();
-    let compactedForFit = false;
-    let summaryFailed = false;
+    // The turn compacted because a request did not fit, or its summary at the line failed: not done again on the
+    // same context. Each holds the checkpoint it stood on, and is over once a later one has carried a step.
+    let compactedForFit: string | undefined;
+    let summaryFailed: string | undefined;
+    const checkpointId = (line: readonly StoredEvent[]) => line.findLast((e) => e.kind === "compaction")?.id ?? "none";
     // The code of the error that ended the turn (context_over_window, summary_truncated), kept on its turn_end.
     let failed: string | undefined;
     let steps = 0;
@@ -3696,7 +3699,7 @@ export class Engine {
           // compactNow says so at once, with no request, and the turn says it once.)
           if (!this.applyPrepared(id, events, undefined, st, false)) await this.compactNow(id, { auto: true, trigger: "threshold", signal, step: st }).catch((e) => {
             if (signal.aborted || over) throw e;
-            summaryFailed = true;
+            summaryFailed = checkpointId(events);
             const rec = this.errors.capture("provider", e, { session: id, at: "threshold compaction" });
             this.append(id, "note", { kind: "compaction_failed", text: `The context was not compacted (${rec.message}); this turn goes on with it whole.` });
           });
@@ -3803,7 +3806,7 @@ export class Engine {
           // (A context that is a fresh summary, or only the prompts that opened
           // the turn, has nothing left to compact: the provider's error stands.)
           if (!signal.aborted && (e as any)?.kind === "context" && !compactedForFit && worthSummarizing(summarizable(events))) {
-            compactedForFit = true;
+            compactedForFit = checkpointId(events);
             await this.compactNow(id, { auto: true, trigger: unsent ? "threshold" : "overflow", signal, step: st });
             unreplied++;
             continue;
@@ -3867,6 +3870,9 @@ export class Engine {
         this.emitSession(id);
         this.emitEvent(stored);
         replies++;
+        const stands = checkpointId(events);
+        if (compactedForFit !== stands) compactedForFit = undefined;
+        if (summaryFailed !== stands) summaryFailed = undefined;
 
         if (res.stop === "model_context_window_exceeded") {
           await this.compactNow(id, { auto: true, trigger: "overflow", signal, step: st });
