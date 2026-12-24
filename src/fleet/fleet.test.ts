@@ -1113,6 +1113,22 @@ test("the refs a landing saves a folder's own state to are pruned, and go with t
   }
 });
 
+test("deleting a moved session leaves a branch made in its worktree over there, and takes the move's own", async () => {
+  const rig = await moveRig();
+  try {
+    await rig.moved("m1");
+    const repo = join(rig.root, "home"), id = rig.session().id;
+    rig.sh(rig.session().workspace, "git switch -q -c feature-x; git commit -qam work");
+    rig.sh(repo, "git branch keel/handoff-another-1 feature-x");
+    await rig.moves.cleanup(id);
+    expect(rig.refs(repo, "refs/heads")).toEqual(["refs/heads/feature-x", "refs/heads/keel/handoff-another-1"]);
+    expect(rig.git(repo, "log", "-1", "--format=%s", "feature-x").trim()).toBe("work");
+    expect(rig.worktrees()).toEqual([]);
+  } finally {
+    rig.close();
+  }
+});
+
 test("a move cut at the switch: the machine and the folder are both old or both new", async () => {
   const rig = await moveRig();
   try {

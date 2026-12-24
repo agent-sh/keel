@@ -713,7 +713,8 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
     this.bus.emit({ t: "event", event: e });
   }
 
-  // When the session is deleted: its refs here; the worktree, its branch and refs there.
+  // When the session is deleted: its refs here; the worktree, the branches the moves made and its
+  // refs there. A branch made in that worktree since stays.
   async cleanup(id: string) {
     const m = this.moves(id);
     const ref = `refs/keel/handoff/${id}`;
@@ -725,7 +726,7 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
     for (const [mid, wt] of there) {
       const mr = this.fleet.row(mid);
       if (!mr?.workspace_root) continue;
-      await this.sh(mr, mr.workspace_root, `if [ -d ${q(wt)} ]; then b=$(git -C ${q(wt)} rev-parse --abbrev-ref HEAD); c=$(git -C ${q(wt)} rev-parse --git-common-dir); repo=$(cd ${q(wt)} && cd "$c/.." && pwd); git -C "$repo" worktree remove --force ${q(wt)}; p=$(dirname ${q(wt)}); case "$(basename "$p")" in handoff-*) rmdir "$p" 2>/dev/null;; esac; git -C "$repo" branch -D "$b" >/dev/null 2>&1; git -C "$repo" update-ref -d ${q(ref)}; git -C "$repo" for-each-ref --format='%(refname)' ${q(before)} | xargs -r -n 1 git -C "$repo" update-ref -d; fi; true`).catch(() => {});
+      await this.sh(mr, mr.workspace_root, `if [ -d ${q(wt)} ]; then c=$(git -C ${q(wt)} rev-parse --git-common-dir); repo=$(cd ${q(wt)} && cd "$c/.." && pwd); git -C "$repo" worktree remove --force ${q(wt)}; p=$(dirname ${q(wt)}); case "$(basename "$p")" in handoff-*) rmdir "$p" 2>/dev/null;; esac; git -C "$repo" for-each-ref --format='%(refname:lstrip=2)' ${q(`refs/heads/keel/handoff-${id.slice(-12)}-*`)} | xargs -r -n 1 git -C "$repo" branch -D >/dev/null 2>&1; git -C "$repo" update-ref -d ${q(ref)}; git -C "$repo" for-each-ref --format='%(refname)' ${q(before)} | xargs -r -n 1 git -C "$repo" update-ref -d; fi; true`).catch(() => {});
     }
     // A bundle a cut move left on a machine it went to or came from.
     for (const mid of new Set([...there.map(([mid]) => mid), m.last?.to.machine_id, m.last?.from.machine_id])) {
