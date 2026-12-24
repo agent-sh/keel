@@ -23,7 +23,7 @@ import { allHooks, type ElicitAnswer, type ElicitAsk } from "../engine/hooks.ts"
 import { askFor, DECLINED, type Answers } from "../tools/interact.ts";
 import type { Asked } from "../core/types.ts";
 import { canon, expand, importable, mergeServers, parseConfig, RESERVED, validate, writeConfig, type McpConfigFile, type McpServerConfig } from "./config.ts";
-import { binding, endpoint, maskedServer, maskedTarget, readSources, sourceFiles, sourced, type SourceFailure } from "./sources.ts";
+import { binding, endpoint, maskedServer, maskedTarget, OWNERS, readSources, sourceFiles, sourced, type SourceFailure } from "./sources.ts";
 import { ClientRefused, OAuthStore, type Forgotten } from "./oauth.ts";
 import { reapLeft, track } from "./procs.ts";
 import { Links, placeKept, touchKept } from "./links.ts";
@@ -2884,7 +2884,7 @@ export class McpManager {
   private labels = new Map<string, string>();
 
   // Read the sources again; a copy whose source changed takes the change
-  // (only what the source decides; on/off and reads stay the owner's), and
+  // (only what the source decides; on/off and his other settings stay the owner's), and
   // restarts. A copy whose source no longer has it stays, marked.
   syncSources(): McpReloadedServer[] {
     const failed: SourceFailure[] = [];
@@ -2911,9 +2911,7 @@ export class McpManager {
       if (own.length) next.owner_env_vars = own;
       if (canon(sourced(c)) === canon(sourced(next))) continue;
       if (c.enabled === false) next.enabled = false;
-      if (c.read_tools) next.read_tools = c.read_tools;
-      if (c.channel) next.channel = true;
-      if (c.class) next.class = c.class;
+      for (const k of OWNERS) if (c[k] !== undefined) Object.assign(next, { [k]: c[k] });
       if (validate(name, next)) continue;
       changed[name] = next;
     }
