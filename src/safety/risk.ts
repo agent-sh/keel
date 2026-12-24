@@ -416,7 +416,8 @@ const CODE_DELETES = /\b(rmtree|os\.(remove|unlink|rmdir|removedirs|truncate)|rm
 // A delete in code whose path is written out in the call: `shutil.rmtree("dist")`, `rmSync("dist", ...)`.
 const CODE_DELETE_OF = /\b(?:rmtree|remove|unlink|rmdir|removedirs|rmSync|rmdirSync|unlinkSync|removeSync|rm|rm_rf|rm_r|remove_dir|remove_tree|delete)\s*\(\s*(?:"([^"]*)"|'([^']*)')/g;
 const CODE_NETWORK = /https?:\/\/|urlopen|urllib|requests\.|\bfetch\s*\(|socket|http\.client|net\.connect|XMLHttpRequest/;
-const CODE_EVALS = /\b(exec|eval|Function|compile)\s*\(|\bnew\s+Function\b/;
+// (Not a pattern's own compile and exec, nor a model's eval(): they run no text.)
+const CODE_EVALS = /(?<!\/[a-z]{0,8}\.)\bexec\s*\(|\beval\s*\((?!\s*\))|\bFunction\s*\(|(?<!\bre\.)\bcompile\s*\(|\bnew\s+Function\b/;
 const CODE_SOURCE = /https?:\/\/|urlopen|urllib|requests\.|\bfetch\s*\(|b64decode|\batob\s*\(|base64|fromhex|unhexlify|marshal|pickle|codecs\.decode/;
 const CODE_PIPES = /\|\s*(sh|bash|zsh|python3?)\b/;
 // What code given to an interpreter does that the rules can see in its text.
@@ -430,7 +431,8 @@ function codeRisks(prog: string, code: string, judge?: (path: string) => Risk[])
     return [{ rule: "destroys", why: `deletes files from code given to ${prog}, which no rule reads as a command` }];
   }
   // Code that reads a credential file and talks to the network.
-  if (CODE_NETWORK.test(code)) { const f = [...code.matchAll(/["']([^"'\s]{2,200})["']/g)].map((m) => m[1]!).find(secretFile); if (f) return [{ rule: "exposes", why: `gives ${prog} code that reads ${f}, a file that holds credentials, and talks to the network` }]; }
+  // (A plain word that is a key, headers["token"], {"token": t}, get("token"), names no file.)
+  if (CODE_NETWORK.test(code)) { const f = [...code.matchAll(/([\w)\]]\s?\[|\bget(?:env)?\()?["']([^"'\s]{2,200})["'](\s?:)?/g)].filter((m) => !(m[1] ?? m[3]) || /[./]/.test(m[2]!)).map((m) => m[2]!).find(secretFile); if (f) return [{ rule: "exposes", why: `gives ${prog} code that reads ${f}, a file that holds credentials, and talks to the network` }]; }
   if ((CODE_EVALS.test(code) && CODE_SOURCE.test(code)) || CODE_PIPES.test(code)) return [{ rule: "hidden", why: `gives ${prog} code that runs what it fetches or decodes` }];
   return [];
 }
@@ -954,6 +956,15 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
     if (s.words.length === 1 && !s.dyn && !s.heredoc && body.flow && /^\{(\s|$)/.test(body.text)) (passes ??= new Set()).add(s.words[0]!);
   }
   if (passes && !parts.some((s) => s.flow && s.words.length && /^\$(@|\*|1)$/.test(s.words[0]!) && s.words.slice(1).every((a) => /^\$(@|\*|\d)$/.test(a)))) passes = null;
+  // What a write-open of a path outside the folder, written out in code, would be as a command.
+  const codeWrites = (code: string, i: number, dir: string | null, vals: Values, to: Where): Risk[] => [...code.matchAll(CODE_WRITES)].slice(0, 16).flatMap((m): Risk[] => {
+    if (to.sandboxed || w.away) return [];
+    const t = target(m[1] ?? m[2]!, undefined, dir, w, vals, i);
+    if (!("place" in t) || (t.place !== "outside" && t.place !== "folder") || t.path.startsWith("/dev/")) return [];
+    const e = w.looked?.exists(t.path);
+    return e === "late" || e === "file" ? [{ rule: "destroys", why: `overwrites ${t.shown}, outside the session's folder` }] : [];
+  });
+  let docEnd = 0; // where the lines of the here-document of code read last end
   const lined: number[] = []; // the parts the line's own rules look at again
   const copies = new Map<string, string>(); // the names the line gave a copy of a credential file
   // The first command of the line that declares a name an integer: its later assignments are evaluated as arithmetic.
@@ -981,10 +992,14 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
     const old = highRisk(s) ?? (run.at > 0 && !run.deep ? highRisk({ ...s, words: run.words }) : null);
     const first = run.words[0];
     if (old) at(i).push({ rule: OLD(old), why: old, said: true, ...(name(first) === "git" ? { git: true as const } : {}) });
-    // A line of a here-document that no shell here runs: code is read for what it deletes or evaluates.
+    // A line of a here-document that no shell here runs: code is read whole, at its first line, for what it does.
     if (s.heredoc) {
       const f = fed.get(i)!;
-      if (f.as === "code") { const found = codeRisks(f.by, s.text); if (found.length) at(i).push(...found); }
+      if (f.as === "code" && s.doc !== undefined && i >= docEnd) {
+        docEnd = i + (s.docSpan ?? 1);
+        const found = [...codeRisks(f.by, s.doc), ...codeWrites(s.doc, i, dirs[i] ?? null, values, w)];
+        if (found.length) at(i).push(...found);
+      }
       if (f.as !== "shell" || f.long) continue;
     }
     if (run.deep) { at(i).push({ rule: "hidden", why: "starts its command through more wrappers than the rules read" }); continue; }
@@ -1134,14 +1149,6 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
         for (const one of [...[...r.per.values()].flat(), ...r.line]) if (one.rule === "destroys") out.push({ rule: "destroys", why: `${one.why} (through the folder the container mounts)` });
       }
     }
-    // What a write-open of a path outside the folder, written out in code, would be as a command.
-    const opened = (path: string): Risk[] => {
-      if (cx.w.sandboxed || w.away) return [];
-      const t = target(path, undefined, dir, w, vals, i);
-      if (!("place" in t) || (t.place !== "outside" && t.place !== "folder") || t.path.startsWith("/dev/")) return [];
-      const e = w.looked?.exists(t.path);
-      return e === "late" || e === "file" ? [{ rule: "destroys", why: `overwrites ${t.shown}, outside the session's folder` }] : [];
-    };
     // What a delete written in code would be as a command, for code whose every delete names its path.
     const judge = (path: string) => deletes({ ...x, run: { words: ["rm", "-r", path], at: 0, set: [] }, p: "rm", args: ["-r", path], plain: [path], made: () => undefined }, cx, null);
     // A script given to a shell, to eval, or to a program that runs one, is read as the commands it holds.
@@ -1194,7 +1201,7 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
     } else if (x.p === "alias" && args.some((a) => /^[^=\s-][^=\s]*=/.test(a))) out.push({ rule: "hidden", why: "gives a word another meaning (alias): what a later command runs is not what it says" });
     else if (INTERPRETERS.test(x.p) || x.p === "lua") {
       const code = x.p === "lua" ? args[args.indexOf("-e") + 1] ?? null : inline(x.p, args);
-      if (code !== null) out.push(...codeRisks(x.p, code, judge), ...[...code.matchAll(CODE_WRITES)].slice(0, 16).flatMap((m) => opened(m[1] ?? m[2]!)));
+      if (code !== null) out.push(...codeRisks(x.p, code, judge), ...codeWrites(code, i, dir, vals, cx.w));
     } else if (x.p === "awk" || x.p === "gawk") {
       // awk runs what its script hands to system() or pipes into a shell.
       const code = x.plain[0] ?? "";
