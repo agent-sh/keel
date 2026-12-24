@@ -85,7 +85,9 @@ export class Installer {
     const home = pluginsHome();
     let names: string[];
     try { names = readdirSync(home); } catch { return; }
-    const units = new Map(installedUnits().map((u) => [u.id, u]));
+    const reg = readRegistry();
+    if (!reg.whole) return;
+    const units = new Map(reg.plugins.map((u) => [u.id, u]));
     for (const n of names) {
       if (n === ".staging") continue;
       const u = units.get(n);

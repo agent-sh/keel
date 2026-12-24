@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { classify } from "../mcp/class.ts";
 import { Installer, type Plan } from "./installer.ts";
-import { writeRegistry } from "./registry.ts";
+import { pluginsHome, registryPath, writeRegistry } from "./registry.ts";
 
 const git = (cwd: string, ...args: string[]) => {
   const p = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "init.defaultBranch=main", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
@@ -90,4 +90,32 @@ test("the hooks in a plugin's skill or command are part of what the owner agrees
   expect(p.update?.runs_changed).toBe(true);
   await expect(w.inst.install(p.token, null)).rejects.toMatchObject({ status: 409 });
   expect((await w.inst.install(p.token, p.consent)).consent.lines).toEqual(p.runs);
+});
+
+test("a plugins.json that cannot be read whole costs no plugin its files, and is not written over", async () => {
+  const w = world({});
+  const p = await w.prepare();
+  const u = await w.inst.install(p.token, null);
+  const note = join(u.data, "notes.db"), file = registryPath(), stray = join(pluginsHome(), "stray");
+  writeFileSync(note, "x");
+  const good = readFileSync(file, "utf8");
+  for (const text of [good.replace(/\]\s*\}\s*$/, "],}"), "[]", '{ "plugins": [{ "id": "kit" }] }', null]) {
+    if (text === null) rmSync(file); else writeFileSync(file, text);
+    w.make();
+    await Bun.sleep(50);
+    expect(existsSync(note)).toBe(true);
+    if (text === null) continue;
+    // Nothing is installed as far as it can be read: the same plugin is prepared as a new one, and refused.
+    const again = await w.prepare();
+    await expect(w.inst.install(again.token, null)).rejects.toThrow("cannot be read whole");
+    expect(existsSync(join(u.dir, ".claude-plugin", "plugin.json"))).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe(text);
+  }
+  // Read whole again, a folder it does not name still goes.
+  writeFileSync(file, good);
+  mkdirSync(stray);
+  w.make();
+  for (let i = 0; i < 100 && existsSync(stray); i++) await Bun.sleep(20);
+  expect(existsSync(stray)).toBe(false);
+  expect(existsSync(note)).toBe(true);
 });
