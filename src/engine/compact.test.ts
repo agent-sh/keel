@@ -707,3 +707,16 @@ test("a measured context grows by what was added since, and the opening says wha
   expect(contextTokens([...line, note], "lab:m61").used).toBe(533_012 + Math.round((373 + 5_000_000) / bytesPerToken("lab:m61")));
   expect(openingBytes([prompt, note], "lab:m61")).toEqual({ prompt: 373, notes: 5_000_000, other: 0 });
 });
+
+// A quote is found by its place in the text, not by trying every run of its
+// sentences: a brief of thousands of short bullets is checked at once.
+test("a quote over two bullets of a long list is checked in no time, and a run of sentences comes back whole", () => {
+  const list = `${Array.from({ length: 2_000 }, (_, i) => `- rule ${i} holds`).join("\n")}\n- Never push to main\n- Never delete tags`;
+  const line = [ev("user", { text: list }), ev("user", { text: "Hi. Keep it. **Ask first** before you\npush. Then go. Keep it. Ask me." })];
+  const t0 = performance.now();
+  const s = settle(line, '## Statements\n- owner: "Never push to main - Never delete tags"\n- owner: "Never push to main Never delete tags"\n- owner: "it. Ask first before you push. Then"\n- owner: "it. Ask me"\n\n## Story\nx');
+  expect(performance.now() - t0).toBeLessThan(1_000);
+  // The bullets' own words as quoted; the fewest whole sentences that hold the other.
+  expect(s.statements!.map((x) => x.text)).toEqual(["Never push to main - Never delete tags", "Keep it. **Ask first** before you push. Then go.", "Keep it. Ask me."]);
+  expect(s.statements_dropped).toEqual(["Never push to main Never delete tags"]);
+});

@@ -228,15 +228,20 @@ export function sourceOf(quote: string, texts: string[], retold = true): string 
   if (!q) return null;
   for (const t of texts) {
     if (!norm(t).includes(q)) continue;
-    const ss = sentences(t);
-    // The fewest sentences that hold it.
-    for (let n = 1; n <= ss.length; n++) {
-      for (let i = 0; i + n <= ss.length; i++) {
-        const run = ss.slice(i, i + n).join(" ");
-        if (norm(run).includes(q)) return run;
-      }
-      if (ss.slice(0, n).join(" ").length > q.length + 4_000) break;
+    // The fewest sentences that hold it, the first such run: each sentence as norm() makes it, once, and where it
+    // starts in their join, so a place the quote is found at names its sentences.
+    const ss = sentences(t), at: { i: number; from: number }[] = [];
+    let joined = "";
+    ss.forEach((s, i) => { const n = norm(s); if (n) { if (joined) joined += " "; at.push({ i, from: joined.length }); joined += n; } });
+    let run: [number, number] | null = null;
+    for (let k = 0, p = joined.indexOf(q); p >= 0; p = k + 1 < at.length ? joined.indexOf(q, at[++k]!.from) : -1) {
+      while (k + 1 < at.length && at[k + 1]!.from <= p) k++;
+      let e = k;
+      while (e + 1 < at.length && at[e + 1]!.from < p + q.length) e++;
+      if (!run || at[e]!.i - at[k]!.i < run[1] - run[0]) run = [at[k]!.i, at[e]!.i];
+      if (run[0] === run[1]) break;
     }
+    if (run) return ss.slice(run[0], run[1] + 1).join(" ");
     return q; // the quote spans what the split cannot rejoin (a code block): its own words are the conversation's
   }
   if (!retold) return null;
@@ -822,7 +827,7 @@ export function coveredSpan(lineage: readonly StoredEvent[]): StoredEvent[] {
 export const supportOf = (prev: any): string => (prev ? [prev.summary ?? "", prev.trail_text ?? "", ...keptTexts(prev), ...(prev.fixed ?? []).map((f: { text: string }) => f.text)].join("\n") : "");
 
 // The statements the branch's last summary stored.
-function earlierStatements(lineage: readonly StoredEvent[]): StoredStatement[] {
+export function earlierStatements(lineage: readonly StoredEvent[]): StoredStatement[] {
   const cp = checkpointAt(lineage);
   return (cp.at >= 0 && lineage[cp.at]!.data.mode === "summary" ? lineage[cp.at]!.data.statements : undefined) ?? [];
 }

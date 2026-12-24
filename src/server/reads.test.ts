@@ -71,7 +71,9 @@ test("a thread that ends or stops answering fails the reads that wait on it, and
       expect(await Promise.all(waiting)).toEqual([`the read thread failed: ${why}`, `the read thread failed: ${why}`]);
       // The next read is answered by a new thread (its first read again).
       expect(await said(reads.sql("SELECT 4"))).toEqual([1]);
-      expect(reads.counts).toEqual({ thread: 4, loop: 0 });
+      // Only a read the deadline ended says so in its error's code: it is not one to make again on the loop.
+      expect(await reads.sql("SELECT 5").catch((e) => e.code)).toBe(name === "silent.ts" ? "no_answer" : undefined);
+      expect(reads.counts).toEqual({ thread: 5, loop: 0 });
     } finally {
       reads.close();
     }

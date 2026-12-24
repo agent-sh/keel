@@ -710,3 +710,19 @@ test("a lapsed cache clears old results once; a warm one and a tree that does no
     setSystemTime();
   }
 });
+
+// The check of a summary's quotes that the read thread gave no answer to in its time would hold the loop as long:
+// it is not made there. One whose thread failed otherwise is.
+test("a summary check that ran out of time on the read thread is not made again on the loop", async () => {
+  for (const code of ["no_answer", undefined]) {
+    const r = rig((req) => req.purpose === "summary" ? { blocks: [{ type: "text", text: '## Statements\n- owner: "Never push to main."\n\n## Story\nThe export works.' }], stop: "end_turn" } : undefined);
+    const id = r.session(BIG.id);
+    r.engine.send(id, "Export it. Never push to main.");
+    await r.idle(id);
+    r.store.settleOff = async () => { throw Object.assign(new Error("the read thread failed"), { code }); };
+    const cp = await r.engine.compactNow(id);
+    expect(cp.data.summary).toContain("The export works.");
+    expect(cp.data.statements).toEqual(code ? [] : [{ by: "owner", text: "Never push to main.", kind: "standing" }]);
+    expect(cp.data.owner_messages).toEqual(["Export it. Never push to main."]);
+  }
+});

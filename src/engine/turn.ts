@@ -65,7 +65,7 @@ import { STALE_BIND } from "../providers/wires/binding.ts";
 import { derived } from "../core/message-facts.ts";
 import { hasTerminalStyle, modelResults } from "./terminal-result.ts";
 import { clearedFile, clearedText, clearingOf, pickCleared, resultProjection } from "./cold-clear.ts";
-import { TRANSCRIPT_PARTS_MAX, transcriptPartsPaced, countPaced, bytesPerToken, capRatio, checkpointAt, OWNER_WORDS_BYTES, COMPACT_SHARE, contextBytes, contextTokens, openingBytes, messagesBytes, RATIO_MAX, headMoved, learnRatio, partPrompt, setRatio, transcriptParts, splitTranscriptPart, condensePrompt, shorterPrompt, utf8Bytes, IDLE_MARGIN_MS, idleDue, idleMinTokens, type IdleFacts, checkpointData, settle, settleAsk, type Settled, lastWarm, preparedWarm, preparedFits, preparedHolds, PREPARE_SHARE, summarizable, summaryMessage, summaryPrompt, worthSummarizing, keptMessages, keptTexts, fixedContext } from "./compact.ts";
+import { TRANSCRIPT_PARTS_MAX, transcriptPartsPaced, countPaced, bytesPerToken, capRatio, checkpointAt, OWNER_WORDS_BYTES, COMPACT_SHARE, contextBytes, contextTokens, openingBytes, messagesBytes, RATIO_MAX, headMoved, learnRatio, partPrompt, setRatio, transcriptParts, splitTranscriptPart, condensePrompt, shorterPrompt, utf8Bytes, IDLE_MARGIN_MS, idleDue, idleMinTokens, type IdleFacts, checkpointData, earlierStatements, settle, settleAsk, type Settled, lastWarm, preparedWarm, preparedFits, preparedHolds, PREPARE_SHARE, summarizable, summaryMessage, summaryPrompt, worthSummarizing, keptMessages, keptTexts, fixedContext } from "./compact.ts";
 import { effectiveEffort, LONGEST_KEEP_MS, longestSure, PAUSE_MARGIN_MS, retention, switchWarning } from "./cachewarn.ts";
 import { askedLife, cacheLives } from "../providers/wires/common.ts";
 import { CachePlans, cacheOf, marginOf } from "./cache-plans.ts";
@@ -4718,16 +4718,19 @@ export class Engine {
   // A summary's statements checked against every message of the branch it
   // summarizes (settle). The messages before the last checkpoint are in
   // nobody's memory, so the check is made on the read thread from the stored
-  // events; undefined where it cannot be (no thread, a part of a branch):
-  // checkpointData then makes it in place.
-  private async settled(lineage: readonly StoredEvent[], summary: string): Promise<Settled | undefined> {
+  // events, and in place where it cannot be (no thread, a part of a branch, a
+  // thread that failed). One the thread gave no answer to in its time is not
+  // made again on the loop, which it would hold as long: the summary's quotes
+  // are left out as unchecked, and the statements before it carry on.
+  private async settled(lineage: readonly StoredEvent[], summary: string): Promise<Settled> {
+    const here = (of: readonly StoredEvent[]) => timed(() => "checking a summary against its conversation", () => settle(of, summary, earlierStatements(lineage)));
     const ask = this.store.settleOff && settleAsk(lineage, summary);
-    if (!ask) return undefined;
+    if (!ask) return here(lineage);
     try {
       return await this.store.settleOff!(ask);
     } catch (e) {
       this.errors.capture("server", e, { at: "settling a summary off the loop", session: ask.session });
-      return undefined;
+      return here((e as { code?: string })?.code === "no_answer" ? [] : lineage);
     }
   }
 
@@ -4889,7 +4892,7 @@ export class Engine {
     const prev = cp.at >= 0 && events[cp.at]!.data.mode === "summary" ? String(events[cp.at]!.data.summary ?? "") : "";
     const words = text(prev ? storyOf(prev) : undefined);
     const PLACE = "\u0000capsule\u0000";
-    const settled = (await this.settled(events, PLACE)) ?? settle(events, PLACE, events[cp.at]?.data.statements ?? []);
+    const settled = await this.settled(events, PLACE);
     if ((signal ? signal.aborted : this.running.has(id)) || this.store.session(id)?.head !== head) return undefined;
     const story = { ...settled, summary: settled.summary.replace(PLACE, () => words) };
     return { capsule: { ...timed(() => what, () => checkpointData(events, words, this.wordsBudget(st), story)), capsule: true }, text: words };
