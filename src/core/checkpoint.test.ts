@@ -653,6 +653,28 @@ test("a full disk: the store takes no writes and says so, and with room again wr
   } finally { r.end(); }
 }, 60_000);
 
+// The thread fails in words that do not say the disk is full, while it is: the room is still looked for.
+test("a thread that fails for another reason while the disk is full: writes are taken again when there is room", async () => {
+  const r = rig({ deadlineMs: 60_000, goneMs: 100 });
+  try {
+    const id = r.store.createSession({ model: "p:m", workspace: "/" }).id;
+    r.c.start();
+    expect(await until(() => r.c.armed)).toBe(true);
+    let free = 5, made = 0;
+    (r.c as any).freeMb = () => free;
+    r.store.full!();
+    r.store.orLater("a write", () => { if (free < 64) throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }); made++; });
+    (r.c as any).failed((r.c as any).worker, new Error("the checkpoint thread failed: disk I/O error"));
+    expect([r.c.armed, r.c.refusing, r.store.refusing, r.store.owes]).toEqual([false, true, true, 1]);
+    expect(r.c.said).toMatchObject({ full: { free_mb: 5 }, refusing: true });
+    free = 900;
+    (r.c as any).lookFull();
+    expect([r.c.refusing, r.store.refusing, r.store.owes, made, r.c.said]).toEqual([false, false, 0, 1, null]);
+    r.store.append(id, "note", { text: "taken again" });
+    expect(await until(() => r.c.armed)).toBe(true);
+  } finally { r.end(); }
+}, 60_000);
+
 // A thread that fails (a sync that did not happen, a statement that threw) is ended. It copies
 // nothing more: it closes its three connections itself before it says that it failed, and a
 // connection closed while the daemon's is open leaves the log alone. (Left open, they would be
