@@ -3,6 +3,7 @@
 // leave one, and a store is opened on the folder.
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Vault } from "../safety/secrets.ts";
@@ -152,6 +153,42 @@ test("the file is held to its size: what is owed past it stays in memory, is sai
 
 // A result that holds a secret the vault has not seen: the placeholder it gets is a write too. It is
 // owed like the result (its id and kind, never the value), so the result is kept, and redacted.
+// A disk with no room takes a part of a write and says how much, and refuses the next.
+test("a record the disk took only a part of is named as lost, and the ones around it are whole", async () => {
+  const w = left();
+  const store = new Store(w.dir);
+  store.db.exec("PRAGMA query_only = ON");
+  store.refuse(true);
+  const probe = await open(join(w.dir, "probe"), "w");
+  const proto = Object.getPrototypeOf(probe), write = proto.write;
+  await probe.close();
+  const owe = (kind: "tool_result" | "turn_end" | "error") => store.appendOrLater(w.a, kind, { message: "x".repeat(400) });
+  // Each write the disk may still make, by how many bytes of it.
+  const room: number[] = [];
+  proto.write = function (this: { fd: number }, b: string | Buffer, at = 0) {
+    const n = room.shift();
+    if (n === undefined) return write.call(this, b, at);
+    if (!n) return Promise.reject(Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }));
+    return write.call(this, Buffer.from(b).subarray(at, at + n));
+  };
+  try {
+    owe("tool_result");
+    await store.closeOwed(2_000);
+    room.push(100, 0);
+    owe("turn_end");
+    expect(await store.closeOwed(2_000)).toEqual({ made: 0, owed: 2, synced: true, lost: ["a turn's end"] });
+    // A write that is made in parts, and all of it.
+    room.length = 0;
+    room.push(100, 50);
+    owe("error");
+    expect((await store.closeOwed(2_000)).lost).toEqual(["a turn's end"]);
+  } finally { proto.write = write; }
+  store.db.close();
+  const next = new Store(w.dir);
+  expect([next.owedAtStart, w.facts(next).kinds(w.a)]).toEqual([{ made: 2, failed: [], notes: [] }, ["user", "turn_start", "tool_result", "error"]]);
+  next.db.close();
+});
+
 test("a result with a new secret is owed redacted: the secret is in no line of the file, and its placeholder is made at the next start", async () => {
   const w = left();
   const store = new Store(w.dir);

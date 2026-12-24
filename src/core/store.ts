@@ -507,9 +507,8 @@ export class Store {
   private inLockedOut = false;
   private flushing = false;
   private later: { what: string; write: () => void; records: OwedRecord[]; filed: boolean }[] = [];
-  // The file's writes, one after another; `journalFailed`: why one of them was not made.
+  // The file's writes, one after another.
   private journalled: Promise<void> = Promise.resolve();
-  private journalFailed?: string;
   private journalBytes = 0;
   private notes: OwedLine[] = [];
   // The key the file's lines are marked with, and this daemon's name in them.
@@ -525,9 +524,10 @@ export class Store {
       try { write(); return true; } catch (e) { if (!refusedWrite(e) && !((busyWrite(e) || diskFull(e)) && this.refusing)) throw e; }
     }
     if (this.later.length >= OWED_MAX) { this.unkept.memory++; this.sayUnkept(); return false; }
-    const filed = records.length ? this.journal(records.map((r) => ({ ...r, v: OWED_V, life: this.life, what }))) : false;
-    this.later.push({ what, write, records, filed });
-    if (records.length && !filed) { this.unkept.file++; this.sayUnkept(); }
+    const o = { what, write, records, filed: false };
+    o.filed = !!records.length && this.journal(records.map((r) => ({ ...r, v: OWED_V, life: this.life, what })), () => { o.filed = false; });
+    this.later.push(o);
+    if (records.length && !o.filed) { this.unkept.file++; this.sayUnkept(); }
     return false;
   }
   // Said once for each time the store takes no writes: the count is in the words when the daemon stops.
@@ -590,22 +590,27 @@ export class Store {
     this.notes.push(line);
     this.journalAppend(encodeOwed(this.owedKey, line));
   }
-  // False: the file is full, and these are not in it.
-  private journal(lines: OwedLine[]): boolean {
+  // False: the file is full, and these are not in it. `lost`: told when they could not be written to it after all.
+  private journal(lines: OwedLine[], lost: () => void): boolean {
     const text = lines.map((l) => encodeOwed(this.owedKey, l)).join("");
     if (this.journalBytes + text.length > OWED_FILE_MAX) return false;
-    this.journalAppend(text);
+    this.journalAppend(text, false, lost);
     return true;
   }
   // (Opened without following a link, made for its owner alone: the file is the daemon's.)
-  private journalAppend(text: string, replace = false) {
+  // (A disk with no room can take a part of a text and say no error: the rest is asked for, and a text that
+  // does not fit is taken back whole, so the next one starts on a line of its own.)
+  private journalAppend(text: string, replace = false, lost?: () => void) {
     this.journalBytes = (replace ? 0 : this.journalBytes) + text.length;
     const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | (replace ? constants.O_TRUNC : constants.O_APPEND);
     this.journalled = this.journalled.then(async () => {
       const f = await open(join(this.stateDir, OWED_FILE), flags, 0o600);
-      try { await f.write(text); } finally { await f.close(); }
+      try {
+        const { size } = await f.stat(), bytes = Buffer.from(text);
+        try { for (let at = 0; at < bytes.length;) at += (await f.write(bytes, at)).bytesWritten; } catch (e) { await f.truncate(size); throw e; }
+      } finally { await f.close(); }
       this.journalSync();
-    }).catch((e) => { this.journalFailed ??= (e as Error).message; });
+    }).catch(() => { this.journalBytes -= text.length; lost?.(); });
   }
   // What was appended is synced, off the loop and beside the appends (one sync at a time; an append
   // never waits for it): on a disk that answers, an owed write is on the disk moments after it was
@@ -678,7 +683,7 @@ export class Store {
     if (notes) this.journalAppend(notes, true);
     else {
       this.journalBytes = 0;
-      this.journalled = this.journalled.then(() => unlink(path)).then(() => { this.journalFailed = undefined; }, () => {});
+      this.journalled = this.journalled.then(() => unlink(path)).catch(() => {});
     }
   }
   get owes(): number { return this.later.length; }
@@ -719,7 +724,7 @@ export class Store {
       return { made, owed: 0, synced: true, lost: [] };
     }
     const path = join(this.stateDir, OWED_FILE);
-    const written = (await within(this.journalled.then(() => true), ms)) && !this.journalFailed;
+    const written = await within(this.journalled.then(() => true), ms);
     if (!written) return { made, owed: left.length, synced: false, lost: left.map((o) => o.what) };
     // (Off the loop and bounded: a sync is what this disk may never answer.)
     const synced = await within((async () => { const f = await open(path, constants.O_RDWR | constants.O_NOFOLLOW); try { await f.sync(); } finally { await f.close(); } return true; })().catch(() => false), ms);
