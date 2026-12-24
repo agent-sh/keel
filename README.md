@@ -383,8 +383,8 @@ What this does not catch:
   the environment, a data file or another program's output when the command
   runs;
 - a script on another machine, over 256 KB, in `node_modules` or a virtual
-  environment, a module a script imports, or what `make` or a
-  `package.json` script runs;
+  environment, a module a script imports, or what `make`, `find -exec`, a
+  `package.json` script or a Python module (`python3 -m coverage run x.py`) runs;
 - a host named in the files of a repository cloned during the session, or in a
   commit that a script dated back, which counts as the project's;
 - another customer's name on a shared host;

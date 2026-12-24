@@ -8,7 +8,8 @@ import { name as baseName, unwrap } from "./risk-words.ts";
 // `values`: what the line writes out for a name (an assignment, export, a loop's items). `loose`: the text of the parts
 // that give a name something else (a substitution, `read`, the arguments of a function or a script, under `@`).
 export type Given = { values: Map<string, string[]>; loose: Map<string, string> };
-const ASSIGNED = /^([A-Za-z_]\w*)\+?=/;
+// (An element of an array is given by its index or its key: `H[1]=x`.)
+const ASSIGNED = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/;
 const DECLARES = /^(?:export|declare|typeset|local|readonly)$/;
 const READS = /^(?:read|mapfile|readarray|printf|getopts)$/;
 // The most values of one name that are tried. Past it the name is loose: its text is looked through whole.
@@ -17,7 +18,16 @@ const MOST = 32;
 const LONGEST = 4096;
 const LOOSE = 16_384;
 
+// A function's body stands before the call that gives it its arguments: the line is read again with what the calls give.
+const PASSES = 3;
 export function givenBy(parts: Simple[], from?: Given): Given {
+  const defs = new Set(parts.filter((p) => p.def).map((p) => p.words.at(-1)!));
+  let g = pass(parts, defs, from);
+  for (let n = 1; n < PASSES && defs.size && g.loose.has("@"); n++) g = pass(parts, defs, { values: from?.values ?? new Map(), loose: new Map([...(from?.loose ?? []), ["@", g.loose.get("@")!]]) });
+  return g;
+}
+
+function pass(parts: Simple[], defs: Set<string>, from?: Given): Given {
   const g: Given = { values: new Map(from?.values), loose: new Map(from?.loose) };
   const loose = (n: string, text: string) => { const was = g.loose.get(n) ?? ""; if (was.length < LOOSE) g.loose.set(n, `${was} ${text}`); };
   const value = (n: string, v: string) => {
@@ -28,7 +38,6 @@ export function givenBy(parts: Simple[], from?: Given): Given {
   const madeFrom = (n: string, text: string) => loose(n, `${text} ${named(text, g)}`);
   let ends: string | undefined;
   const fed = () => { if (ends === undefined) { const t = loopFeeds(parts).slice(0, LOOSE); ends = `${t} ${named(t, g)}`; } return ends; };
-  const defs = new Set(parts.filter((p) => p.def).map((p) => p.words[0]));
   for (const [at, p] of parts.entries()) {
     if (p.heredoc || p.unknown) continue;
     for (const item of p.loop?.items ?? []) {
@@ -60,7 +69,7 @@ export function givenBy(parts: Simple[], from?: Given): Given {
       madeFrom(w, `${p.text} ${p.here ?? ""} ${/^\|&?$/.test(p.led ?? "") || p.inputs?.length ? printedBefore(parts, at) : ""}`);
       if (p.flow) loose(w, fed());
     }
-    if (prog === "set" || (defs.has(prog) && !p.def)) loose("@", p.words.slice(1).join(" "));
+    if (prog === "set" || (defs.has(prog) && !p.def)) madeFrom("@", p.words.slice(1).join(" "));
   }
   return g;
 }
@@ -104,7 +113,11 @@ function filled(word: string, m: Made | undefined, g: Given): string[] | null {
 }
 
 // What the line says of the names a text holds.
-const named = (text: string, g: Given): string => [...new Set([...text.matchAll(/\$\{?([A-Za-z_]\w*|[\d@*])/g)].map((m) => (/^[A-Za-z_]/.test(m[1]!) ? m[1]! : "@")))]
+const named = (text: string, g: Given): string => [...new Set([...text.matchAll(/\$\{?(!?)([A-Za-z_]\w*|[\d@*])/g)].flatMap((m) => {
+  const n = /^[A-Za-z_]/.test(m[2]!) ? m[2]! : "@";
+  // (`${!R}`: the variable that R names.)
+  return m[1] ? [n, ...(g.values.get(n) ?? [])] : [n];
+}))]
   .flatMap((n) => [g.loose.get(n) ?? "", ...(g.values.get(n) ?? [])]).join(" ");
 
 // What gives a word that is not written out its text: the word itself (`${H:-host}`) and the parts its names come from.
@@ -134,13 +147,51 @@ export function writtenOut(p: Simple, g: Given): Simple[] {
 }
 
 // Whether a line only reads pages and prints them: every part is a fetch program, a filter or an assignment, so nothing on
-// it can give a name a value that is not read here, and an address its variables write out is read as the plain fetch it is.
+// it can give a name a value that is not read here.
 // What gives a value with no word for it fails the test: arithmetic, `${x:=y}`, `printf -v`, a `~`, a text added to a name.
+// So does an empty value: a loop over it takes no turn.
+// Names whose value is the shell's, whatever a line gives them.
+const SHELLS_OWN = /^(?:_|E?UID|PPID|S?RANDOM|SECONDS|LINENO|GROUPS|HISTCMD|DIRSTACK|FUNCNAME|EPOCH\w*|BASH\w*|SHELLOPTS)$/;
 const PRINTS = /^(?:curl|wget|echo|printf|head|tail|grep|wc|jq|sleep)$/;
-const PLAINLY = (w: string): boolean => { const n = ASSIGNED.exec(w); return !!n && !n[0].endsWith("+=") && !/[:=]~/.test(w) && !new RegExp(`\\$\\{?${n[1]}\\b`).test(w); };
-export const onlyReads = (parts: Simple[]): boolean => parts.every((p) => p.words.length > 0 && !p.unknown && !p.heredoc && !p.def && p.here === undefined && p.after === undefined
-  && !p.redirects && !p.inputs?.length && !p.how?.some((m) => m.rest) && !p.loop?.items.some((x) => /[$`]/.test(x) && !WHOLE.test(x))
+const PLAINLY = (w: string): boolean => { const n = ASSIGNED.exec(w); return !!n && !n[0].endsWith("+=") && !/[:=]~|=\s*$/.test(w) && !new RegExp(`\\$\\{?${n[1]}\\b`).test(w) && !w.startsWith(`${n[1]}[`) && !SHELLS_OWN.test(n[1]!); };
+const onlyReads = (parts: Simple[]): boolean => parts.every((p) => p.words.length > 0 && !p.unknown && !p.heredoc && !p.def && p.sep !== "&" && p.led !== "&" && p.here === undefined && p.after === undefined
+  && !p.redirects && !p.inputs?.length && !p.how?.some((m) => m.rest) && !p.loop?.items.some((x) => !x || (/[$`*?~{\[]/.test(x) && !WHOLE.test(x)))
   && (PRINTS.test(p.words[0]!) ? !(p.words[0] === "printf" && p.words[1]?.startsWith("-")) : p.words.every(PLAINLY)));
+
+// Whether the variables of a part surely hold what the line gives them where the part runs, so an address they write out is
+// read as the plain fetch it is. A name counts when it was given before that point, in the same shell, by a part that runs
+// whatever the ones before it did: not in a subshell, a pipe or the background, nor behind `||`, or `&&` after anything
+// but assignments. A value made from another variable counts when that one held a written-out value there.
+export function surely(parts: Simple[]): (at: number) => boolean {
+  if (!onlyReads(parts)) return () => false;
+  const sure = new Set<string>(), copied = new Set<string>(), bad = new Set<string>();
+  const from = new Map<string, Set<string>>();
+  const give = (n: string, sources: string[]) => {
+    for (const s of sources) { copied.add(n); if (!sure.has(s)) bad.add(n); from.set(n, (from.get(n) ?? new Set()).add(s)); }
+  };
+  const held: boolean[] = [];
+  let lone = true; // every loop so far runs whatever stands before it, in this shell
+  let chained = false; // the part before this one is assignments alone and runs: `&&` after it goes on
+  for (const [at, p] of parts.entries()) {
+    const straight = !p.flow || (!!p.loops && lone), prev = parts[at - 1];
+    const runs = straight && !p.nested && !p.led && (!prev || (!prev.nested && (!prev.sep || (prev.sep === "&&" && chained))));
+    const loop = p.nested ? undefined : p.loop;
+    if (p.loop && !runs) lone = false;
+    if (loop) { give(loop.name, loop.items.flatMap((x) => WHOLE.exec(x)?.[1] ?? [])); if (runs) sure.add(loop.name); }
+    held.push((p.how ?? []).every((m) => m.vars.every((v) => v.name === loop?.name || (straight && sure.has(v.name)))));
+    chained = false;
+    const made = madeOf(p);
+    for (const [i, w] of p.words.entries()) {
+      const n = ASSIGNED.exec(w)?.[1];
+      if (n === undefined) break;
+      give(n, made.get(i)?.vars.map((v) => v.name) ?? []);
+      if (runs && !/^\|/.test(p.sep ?? "")) { sure.add(n); chained = !made.get(i)?.subs.length; }
+    }
+  }
+  // (A copy of a copy is not followed: a loop may give the first its value after the second took it.)
+  const lost = (n: string) => bad.has(n) || [...(from.get(n) ?? [])].some((s) => copied.has(s));
+  return (at) => held[at]! && !parts[at]!.how?.some((m) => m.vars.some((v) => lost(v.name)));
+}
 
 // ---- a script the line runs ----
 

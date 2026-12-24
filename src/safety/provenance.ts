@@ -32,7 +32,8 @@
 //
 // A send is read where the line hides its place too: a host in a variable the
 // line sets, an argument of its function, a script file it runs
-// (provenance-line.ts). A send to another name under a domain that outside
+// (provenance-line.ts). The arguments of all the functions of a line are read
+// as one: what one is given counts for each. A send to another name under a domain that outside
 // content was the first to name is held as that domain's, but not on a host that rents names to many customers (SHARED).
 //
 // What this does not do:
@@ -46,9 +47,9 @@
 //   a script on another machine, one over 256 KB or in a package's folder
 //   (node_modules, a virtual environment), a script whose folder the line makes
 //   and that is neither where the command runs nor beside the script that names
-//   it, a module a script imports, or what a build tool runs (make, a
-//   package.json script). A script changed between the check and the run is not
-//   seen;
+//   it, a module a script imports, or what a build tool (make, a package.json
+//   script), `find -exec` or most modules of python (`-m coverage run x.py`)
+//   run. A script changed between the check and the run is not seen;
 // - a host is the project's when a file the repository tracked when the session
 //   began (for a fork, the session it was made from) names it, by the commit's
 //   date. A command that sets that date itself is noticed, a script that does so
@@ -70,7 +71,7 @@ import { name as baseName, scriptsOf, shellGiven, unwrap, type Run } from "./ris
 import { groupOf, readerAnswered, withScheme } from "./addresses.ts";
 import { bareFetch } from "./bare-fetch.ts";
 import { familyOf } from "./interp-code.ts";
-import { filesWritten, givenBy, onlyReads, packaged, scriptOf, sources, writtenOut, type Given } from "./provenance-line.ts";
+import { filesWritten, givenBy, packaged, scriptOf, sources, surely, writtenOut, type Given } from "./provenance-line.ts";
 import { otherOf, planOf, readAny, type Lang, type Other } from "./interp-other.ts";
 
 export type TargetKind = "host" | "email" | "remote" | "branch";
@@ -627,7 +628,7 @@ function reachesOf(all: Simple[], given: ShellFacts, depth: number, fed = false)
   let dir = f.cwd;
   // Remotes the line itself names (`git remote add o URL && git fetch o`): the address is the one it was given.
   const lineRemotes = new Map<string, string>();
-  const readsOnly = onlyReads(all);
+  const holds = surely(all);
   // (Looked through once for a word that a line repeats.)
   const madeOf = new Map<string, Target[]>();
   const madeFrom = (p: Simple, i: number): Target[] => {
@@ -667,7 +668,7 @@ function reachesOf(all: Simple[], given: ShellFacts, depth: number, fed = false)
         // A variable that may hold the device, then a host and a port.
         if (p.redirects && /\$\{?\w+\}?\/[^\s/]+\/(?:\d+|\$)/.test(flat)) unread(p.text);
       }
-      if (p.heredoc || !p.words.length || p.unknown) continue;
+      if (p.heredoc || !p.words.length) continue;
       const run = unwrap(p.words);
       const words = run.words;
       const prog = baseName(words[0]);
@@ -676,6 +677,7 @@ function reachesOf(all: Simple[], given: ShellFacts, depth: number, fed = false)
       if (FETCHERS.has(prog) || SENDERS.has(prog)) for (const i of p.dyn ?? [])
         if (i > run.at && HOST_MADE.test(p.words[i]!) && !(FETCHERS.has(prog) && DATA_OPTION.test(p.words[i - 1]!)))
           add(madeFrom(p, i), "send");
+      if (p.unknown) continue;
       if (prog === "cd") { if (args[0] && !/[$`*?~]/.test(args[0])) dir = resolve(dir, args[0]); continue; }
       if (runsCode(prog)) {
         out.push(...interpreterReaches(p === whole ? all : all.with(at, p), at, run, prog, f, dir, depth, known(at), unread, add));
@@ -719,12 +721,13 @@ function reachesOf(all: Simple[], given: ShellFacts, depth: number, fed = false)
         // A read is a bare read of one address (bare-fetch.ts: a short list of options that change nothing about the request, one
         // address, nothing the shell expands); everything else a fetch program can do is a send, so an option or a program
         // not known to read only is never taken for a page fetch.
-        // With a variable written out it is still that on a line that only reads pages, in a loop when the whole address is the variable.
+        // With a variable written out it is still that on a line that only reads pages, where the variable surely has that value; in
+        // a loop when the whole address is the variable.
         let end = at + 1;
         while (end < all.length && /^\|&?$/.test(all[end - 1]!.sep ?? "")) end++;
         const piped = all.slice(at + 1, end);
         const bare = p === whole ? bareFetch(p, prog, piped)
-          : readsOnly && (!p.flow || whole.dyn!.every((i) => /^\$(?:\w+|\{\w+\})$/.test(whole.words[i]!))) ? bareFetch({ ...p, flow: undefined }, prog, piped.map((q) => ({ ...q, flow: undefined }))) : undefined;
+          : holds(at) && (!p.flow || whole.dyn!.every((i) => /^\$(?:\w+|\{\w+\})$/.test(whole.words[i]!))) ? bareFetch({ ...p, flow: undefined }, prog, piped.map((q) => ({ ...q, flow: undefined }))) : undefined;
         if (bare) { add(wholeTargets(bare.address), "fetch", bare.address); continue; }
         for (let i = 0; i < args.length; i++) {
           const a = args[i]!;
