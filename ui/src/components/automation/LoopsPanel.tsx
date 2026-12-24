@@ -1,6 +1,6 @@
 import { copyOrSay } from "../../lib/copy.ts";
 import { Dialog } from "@base-ui/react/dialog";
-import { Check, CircleAlert, CircleCheck, CircleDashed, CircleSlash, Copy, ExternalLink, KeyRound, ListChecks, Pause, Play, Plus, Repeat, ShieldCheck, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, CircleCheck, CircleDashed, CircleSlash, Copy, ExternalLink, KeyRound, ListChecks, Pause, Play, Plus, Repeat, ShieldCheck, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { auto, autoState, inMs, openSession, useAuto, type LoopRecord, type RunRecord } from "../../lib/automation.ts";
 import { api, reportError, useStore, failed, workspaces } from "../../lib/store.ts";
@@ -358,6 +358,8 @@ export function LoopsPanel({ open, onOpenChange }: { open: boolean; onOpenChange
   const loops = useMemo(() => Object.values(all).sort((a, b) => Number(b.enabled) - Number(a.enabled) || b.created - a.created), [all]);
   const [sel, setSel] = useState<string | "new" | null>(null);
   const current = sel === "new" ? null : loops.find((l) => l.id === sel) ?? loops[0];
+  // On a phone one of the two shows: the list, or what was picked in it (the form, when there is no loop to list).
+  const detail = sel === "new" || !loops.length || current?.id === sel;
   const act = (p: Promise<unknown>) => p.catch(reportError);
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -375,7 +377,7 @@ export function LoopsPanel({ open, onOpenChange }: { open: boolean; onOpenChange
             <Dialog.Close className="k-surface-close" aria-label="Close"><X /></Dialog.Close>
           </div>
           <div className="flex min-h-0 flex-1">
-            <div className="flex w-80 shrink-0 flex-col border-r border-line">
+            <div className={cn("flex w-80 shrink-0 flex-col border-r border-line max-md:w-full max-md:border-r-0", detail && "max-md:hidden")}>
               <div className="min-h-0 flex-1 overflow-y-auto p-2" data-testid="loop-list">
                 {loops.length === 0 && <Empty>No loops yet.</Empty>}
                 {loops.map((l) => <LoopItem key={l.id} l={l} picked={current?.id === l.id} onPick={() => setSel(l.id)} />)}
@@ -391,7 +393,8 @@ export function LoopsPanel({ open, onOpenChange }: { open: boolean; onOpenChange
                 </button>
               </div>
             </div>
-            <div className="flex min-w-0 flex-1 flex-col">
+            <div className={cn("flex min-w-0 flex-1 flex-col max-md:overflow-y-auto", !detail && "max-md:hidden")}>
+              {loops.length > 0 && <button type="button" data-testid="loops-back" onClick={() => setSel(null)} className="k-btn mx-5 mt-3 self-start md:hidden"><ArrowLeft /> Loops</button>}
               {/* Keyed by the loop: the history of the loop picked before is never shown under this one. */}
               {sel === "new" || !current ? <NewLoop onDone={setSel} onUse={() => setSel("new")} /> : <History key={current.id} loop={current} />}
             </div>

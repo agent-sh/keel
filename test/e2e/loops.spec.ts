@@ -379,3 +379,34 @@ test("loops and tasks: a row's actions are reached by keyboard and by touch", as
     await request.delete(`/api/sessions/${session.id}`);
   }
 });
+
+test("loops: on a phone the list and a loop or the form each take the whole sheet", async ({ browser, baseURL, request }) => {
+  const { session } = await (await request.post("/api/sessions", { data: { model: HAIKU, title: "Loops on a phone" } })).json();
+  const { id } = await (await request.post("/api/loops", { data: { session_id: session.id, name: "Phone loop", schedule: "10h", prompt: "Check later." } })).json();
+  const ctx = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const wide = async (l: import("@playwright/test").Locator) => { await expect(l).toBeInViewport(); expect((await l.boundingBox())!.width).toBeGreaterThan(280); };
+  try {
+    const page = await ctx.newPage();
+    await page.goto("/");
+    await page.getByTestId("show-sidebar").tap();
+    await page.getByTestId("loops-button").tap();
+    const list = page.getByTestId("loop-list");
+    await wide(list);
+    await expect(page.getByTestId("loop-history")).toBeHidden();
+    await shoot(page, "loops-10-phone-list");
+    await page.getByTestId("new-loop-button").tap();
+    await wide(page.getByTestId("new-loop-prompt"));
+    await expect(list).toBeHidden();
+    await shoot(page, "loops-11-phone-form");
+    await page.getByTestId("loops-back").tap();
+    await page.getByTestId("loop-item").filter({ hasText: "Phone loop" }).tap();
+    await wide(page.getByTestId("loop-history"));
+    await shoot(page, "loops-12-phone-history");
+    await page.getByTestId("loops-back").tap();
+    await wide(list);
+  } finally {
+    await ctx.close();
+    await request.delete(`/api/loops/${id}`);
+    await request.delete(`/api/sessions/${session.id}`);
+  }
+});
