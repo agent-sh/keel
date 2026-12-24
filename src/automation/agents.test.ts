@@ -2120,6 +2120,17 @@ test("a background spawn cut while its agent is made starts nothing: the turn st
   await settled();
 });
 
+test("a report schema the check cannot read is refused at the spawn, and one stored before ends its agent as failed", async () => {
+  const malformed = { type: "object", properties: { loc: { type: "object", required: true } } };
+  await expect(spawn({ output_schema: malformed })).rejects.toThrow("output_schema is malformed at $.properties.loc.required: it must be a list");
+  const a = await spawn({ output_schema: { type: "object" } });
+  store.db.query("UPDATE agents SET output_schema = ? WHERE id = ?").run(JSON.stringify(malformed), a.id);
+  end(a, "end_turn", '{"loc":{"a":1}}');
+  await settled();
+  expect(agents.get(a.id)).toMatchObject({ status: "failed" });
+  expect(agents.get(a.id)!.result).toContain("could not be checked against its schema");
+});
+
 // RSH-S54: an agent takes its parent's effort and speed when its spawn names none, and a spawn may name either.
 // What the child's model does not list is left off and said; a speed it does not list is refused with the ones it does.
 test("an agent inherits its parent's effort and speed, a spawn may set either, and what a model lacks is said", async () => {

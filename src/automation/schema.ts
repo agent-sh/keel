@@ -67,5 +67,23 @@ export function validSchema(s: unknown): string | undefined {
   if (!s || typeof s !== "object" || Array.isArray(s)) return "output_schema is a JSON schema object";
   const text = JSON.stringify(s);
   if (text.length > 16_000) return "output_schema is at most 16,000 characters";
+  const bad = malformed(s as Schema, "$");
+  return bad && `output_schema is malformed at ${bad}`;
+}
+
+// The first keyword whose value is of a kind the check cannot read, in the parts of the schema the check walks.
+function malformed(s: unknown, at: string): string | undefined {
+  if (!s || typeof s !== "object") return undefined;
+  const o = s as Schema;
+  for (const k of ["required", "enum", "anyOf", "oneOf"]) {
+    if (o[k] != null && !Array.isArray(o[k])) return `${at}.${k}: it must be a list${k === "required" ? " of property names, on the object that holds them" : ""}`;
+  }
+  if (o.properties != null && (typeof o.properties !== "object" || Array.isArray(o.properties))) return `${at}.properties: it must be an object of schemas`;
+  const parts: [string, unknown][] = [
+    ...Object.entries(o.properties ?? {}).map(([k, v]): [string, unknown] => [`properties.${k}`, v]),
+    ["items", o.items], ["additionalProperties", o.additionalProperties],
+    ...["anyOf", "oneOf"].flatMap((k) => ((o[k] ?? []) as unknown[]).map((v, i): [string, unknown] => [`${k}[${i}]`, v])),
+  ];
+  for (const [k, v] of parts) { const bad = malformed(v, `${at}.${k}`); if (bad) return bad; }
   return undefined;
 }

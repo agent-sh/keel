@@ -2421,9 +2421,11 @@ async function finish(a: AgentRecord, status: AgentStatus, how: { stopped_by: St
   if (row.output_schema && status === "completed") {
     const text = lastRound(a);
     const got = extractJson(text);
-    const why = "error" in got ? got.error : checkSchema(JSON.parse(row.output_schema), got.value);
+    const schema = JSON.parse(row.output_schema);
+    const bad = validSchema(schema); // (one stored before its spawn was checked for this: no answer can be held to it)
+    const why = bad ?? ("error" in got ? got.error : checkSchema(schema, got.value));
     if (!why) result = JSON.stringify((got as { value: unknown }).value, null, 2);
-    else if (row.schema_tries < SCHEMA_TRIES) {
+    else if (!bad && row.schema_tries < SCHEMA_TRIES) {
       // One more round to fix the shape; the agent stays live.
       D().store.db.query("UPDATE agents SET schema_tries = schema_tries + 1 WHERE id = ?").run(a.id);
       deliver(a.session_id, `[harness] Your report does not match the schema you were given: ${why}. Reply with only the JSON value, nothing else.`, { kind: "harness", agent_id: a.id });
@@ -2431,7 +2433,7 @@ async function finish(a: AgentRecord, status: AgentStatus, how: { stopped_by: St
     } else {
       status = "failed";
       cls = "schema";
-      result = `The report never matched its schema (${why}). Its last answer:\n${text}`;
+      result = `${bad ? "The report could not be checked against its schema" : "The report never matched its schema"} (${why}). Its last answer:\n${text}`;
     }
   }
   // What it did goes with its words: steps, calls, which tools failed, files edited (report-did.ts).
