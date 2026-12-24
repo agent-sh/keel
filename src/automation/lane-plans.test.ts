@@ -59,14 +59,16 @@ function bench() {
   const store = new Store(join(dir, "state"));
   store.migrate("CREATE TABLE IF NOT EXISTS worktrees (session_id TEXT PRIMARY KEY, base_commit TEXT NOT NULL)");
   const made = new Map<string, { id: string; title: string; status: string; session_id: string; branch?: string }>();
+  const parents = new Map<string, string>(); // an agent: the session it was started for
   const refuse = new Map<string, string>(); // a title: why its spawn fails
   let n = 0;
   const agents = {
-    spawn: async (_parent: string, input: { title: string }) => {
+    spawn: async (parent: string, input: { title: string }) => {
       const why = refuse.get(input.title);
       if (why) throw new Error(why);
       const a = { id: `a${++n}`, title: input.title, status: "running", session_id: `s${n}` };
       made.set(a.id, a);
+      parents.set(a.id, parent);
       return a;
     },
     get: (id: string) => made.get(id),
@@ -86,7 +88,7 @@ function bench() {
   // Two lanes that meet in src/z.ts (one file of four: not proposed as one): lane 2 after lane 1.
   const plan = () => lp.make(session.id, [{ title: "a", brief: "Edit src/z.ts.", files: ["src/z.ts", "src/x.ts", "src/a1.ts", "src/a2.ts"] }, { title: "b", brief: "Edit src/z.ts too.", files: ["src/z.ts", "src/y.ts", "src/b1.ts", "src/b2.ts"] }], "session");
   const byTitle = (t: string) => [...made.values()].find((a) => a.title === t);
-  return { store, repo, lp, deps, made, refuse, told, errors, plan, byTitle, setHeld: (w: string | undefined) => void (held = w), holdAfter: (n: number) => { asks = 0; holdAfter = n; } };
+  return { store, repo, lp, deps, made, parents, session, refuse, told, errors, plan, byTitle, setHeld: (w: string | undefined) => void (held = w), holdAfter: (n: number) => { asks = 0; holdAfter = n; } };
 }
 
 test("a plan starts nothing while its session is held, and goes on when the hold ends", async () => {
@@ -106,6 +108,20 @@ test("a plan starts nothing while its session is held, and goes on when the hold
   await b.lp.look();
   expect(b.byTitle("b")?.status).toBe("running");
   expect((await b.lp.view(v.id))!.lanes[1]!.state).toBe("started");
+});
+
+test("a plan whose session's context was lost goes to the successor, whose agents the owed lanes are", async () => {
+  const b = bench();
+  const v = await b.plan();
+  await b.lp.start(v.id, "order");
+  const next = b.store.createSession({ model: "m:x", workspace: b.repo, title: "coord" }).id;
+  b.byTitle("a")!.status = "completed"; // no branch: nothing of it to land
+  const pass = b.lp.look(); // it moves while the pass reads git
+  b.lp.moveTo(b.session.id, next);
+  await pass;
+  expect([b.lp.owns(b.session.id, v.id), b.lp.owns(next, v.id), b.lp.ids(next)]).toEqual([false, true, [v.id]]);
+  expect(b.parents.get(b.byTitle("b")!.id)).toBe(next);
+  expect([b.lp.heldChanged(b.session.id, true), b.lp.heldChanged(next, true)]).toEqual([false, true]);
 });
 
 test("a start that fails marks the lane failed, tells the plan's session once, and blocks the lane after it", async () => {

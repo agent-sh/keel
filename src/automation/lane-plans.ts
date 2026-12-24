@@ -207,6 +207,18 @@ export class LanePlans {
     return true;
   }
 
+  // An agent's lost context hands its plans to its successor: the lanes still owed start as the successor's agents.
+  moveTo(from: string, to: string) {
+    const ids = this.store.db.query<{ id: string }, [string]>("SELECT id FROM lane_plans WHERE session_id = ?").all(from);
+    if (!ids.length) return;
+    this.store.db.query("UPDATE lane_plans SET session_id = ? WHERE session_id = ?").run(to, from);
+    this.planSessions.add(to);
+    this.planSessions.delete(from);
+    this.lastHeld.delete(from);
+    for (const { id } of ids) this.d.changed(to, id);
+    this.nudge();
+  }
+
   // ---- reading
 
   private planRow = (id: string) => this.store.db.query<PlanRow, [string]>("SELECT * FROM lane_plans WHERE id = ?").get(id);
@@ -359,7 +371,7 @@ export class LanePlans {
     const plans = this.store.db.query<{ plan_id: string }, []>("SELECT DISTINCT plan_id FROM plan_lanes WHERE state = 'waiting'").all();
     const heldNow = new Set<string>();
     for (const { plan_id } of plans) {
-      const p = this.planRow(plan_id);
+      let p = this.planRow(plan_id);
       if (!p) continue;
       const s = this.store.session(p.session_id);
       if (!s || s.archived) continue;
@@ -368,7 +380,7 @@ export class LanePlans {
       const baseTip = await this.baseTip(p);
       if (!baseTip) continue;
       const stands = new Map<number, Stand>();
-      const standOf = async (i: number) => stands.get(i) ?? stands.set(i, await this.stand(p, rows.find((x) => x.idx === i), baseTip)).get(i)!;
+      const standOf = async (i: number) => stands.get(i) ?? stands.set(i, await this.stand(p!, rows.find((x) => x.idx === i), baseTip)).get(i)!;
       // The units that wait, each as its lanes.
       const units = new Map<string, LaneRow[]>();
       const proposal = parse<Proposal>(p.proposal, { units: [], waves: 0 });
@@ -386,6 +398,8 @@ export class LanePlans {
           ready = false;
           if (st !== "pending" && !blocker) blocker = { lane: i, ...st };
         }
+        // (Its session can have changed while git was read: moveTo.)
+        p = this.planRow(plan_id) ?? p;
         if (ready) {
           // (A hold made while this pass awaited git: nothing starts under it, the lanes keep waiting.)
           if (this.held(p.session_id)) { heldNow.add(p.session_id); break; }

@@ -2584,6 +2584,9 @@ async function worktreeFacts(a: AgentRecord): Promise<{ head?: { id: string; sub
   return { head: id ? { id, subject } : undefined, files };
 }
 
+// The plans of lanes a lost context made go to its successor (src/automation/lane-plans.ts moveTo).
+export const lanePlans: { moveTo?: (from: string, to: string) => void } = {};
+
 // The task of an agent whose context was lost is taken up by a fresh one:
 // the same record, place and worktree, a new session on the same model (or one
 // of another family after a second refusal), started from a capsule the
@@ -2660,6 +2663,7 @@ async function succeed(a: AgentRecord, loss: LossKind, got: { error: string; eve
     store.db.query("UPDATE agent_limits SET parent_id = ? WHERE parent_id = ?").run(c.id, a.session_id);
     // So do the failures of its agents it was owed: told to the successor, never to the lost context at a start.
     failures.moveTo(a.session_id, c.id);
+    lanePlans.moveTo?.(a.session_id, c.id);
     return c;
   })();
   if (!child) return "gone";

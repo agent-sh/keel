@@ -433,6 +433,8 @@ test("new work of an agent that ended before its parent's context was lost is re
     return k;
   };
   const [k, m] = [await kid(), await kid()];
+  const plans: string[][] = [];
+  agents.lanePlans.moveTo = (from, to) => void plans.push([from, to]);
   flush(a.session_id);
   store.append(a.session_id, "assistant", { blocks: [{ type: "text", text: "I will not" }], stop: "refusal" });
   store.append(a.session_id, "turn_end", { reason: "refusal" });
@@ -440,6 +442,8 @@ test("new work of an agent that ended before its parent's context was lost is re
   await settled();
   const next = agents.get(a.id)!.session_id;
   expect(next).not.toBe(a.session_id);
+  agents.lanePlans.moveTo = undefined;
+  expect(plans).toEqual([[a.session_id, next]]); // its plans of lanes go too
   const from = sends.length;
   // One is written to on its page, the other gets a message of the successor, which finds it as its own.
   store.append(k.session_id, "user", { text: "look again" });
