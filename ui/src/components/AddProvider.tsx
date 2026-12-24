@@ -5,7 +5,7 @@
 // its models for a word is a second action of its own: it costs tokens. A typed
 // key goes to the system keyring; the endpoint file only names it.
 import { Dialog } from "@base-ui/react/dialog";
-import { Check, CircleAlert, KeyRound, Loader2, Plus, Radar, Search, Server, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, KeyRound, Loader2, Plus, Radar, Search, Server, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { actions, api, failed } from "../lib/store.ts";
 import { cn } from "../lib/utils.ts";
@@ -104,7 +104,7 @@ function Label({ text, hint, children }: { text: string; hint?: string; children
   );
 }
 
-function Starts({ setup, pick, chosen }: { setup: Setup | null; pick: (t: Template | "blank") => void; chosen?: string }) {
+function Starts({ setup, pick, chosen, className }: { setup: Setup | null; pick: (t: Template | "blank") => void; chosen?: string; className?: string }) {
   const [q, setQ] = useState("");
   const [scan, setScan] = useState<{ busy: boolean; found?: { template: string; label: string; base_url: string; models: string[]; configured?: string }[] }>({ busy: false });
   const hosted = useMemo(() => {
@@ -138,7 +138,7 @@ function Starts({ setup, pick, chosen }: { setup: Setup | null; pick: (t: Templa
   };
   const head = (t: string) => <div className="px-2.5 pt-4 pb-1 k-label first:pt-1">{t}</div>;
   return (
-    <div className="flex min-h-0 flex-col overflow-y-auto border-r border-line bg-sunken p-2" data-testid="provider-starts">
+    <div className={cn("flex min-h-0 flex-col overflow-y-auto border-r border-line bg-sunken p-2", className)} data-testid="provider-starts">
       {head("Compatible endpoint")}
       <button type="button" data-testid="provider-start" data-start="blank" onClick={() => pick("blank")} className={cn("flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ui hover:bg-hover", chosen === "blank" && "bg-hover")}>
         <Plus className="size-3.5 text-faint" /> Any OpenAI, Anthropic or Gemini compatible server
@@ -211,6 +211,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
   useLayoutEffect(() => { currentForm.current = form; }, [form]);
   const [kept, setKept] = useState<any>(null); // fields of an edited endpoint the form does not show (model overrides, extra_body)
   const [chosen, setChosen] = useState<string>();
+  const [starting, setStarting] = useState(true); // on a phone, which of the two columns shows: the starting points, or the form
   const [test, setTest] = useState<TestResult | null>(null);
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState<"" | "test" | "model" | "save" | "remove">("");
@@ -246,6 +247,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
   const set = (p: Partial<Form>) => { cancelCheck(); setForm((f) => (f ? { ...f, ...p } : f)); setTest(null); setError(""); setListingError(""); };
   const pick = (t: Template | "blank") => {
     cancelCheck();
+    setStarting(false);
     setChosen(t === "blank" ? "blank" : t.id);
     setForm(t === "blank" ? { ...BLANK } : fromTemplate(t, setup?.taken ?? []));
     setTest(null); setError(""); setModel(""); setListingError(""); setUnsavedAfterSave(false);
@@ -358,9 +360,10 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
           </div>
         </div>
       )}
-      <div className={cn("grid min-h-0 flex-1", edit ? "grid-cols-1" : "grid-cols-[19rem_minmax(0,1fr)]")}>
-        {!edit && <Starts setup={setup} pick={pick} chosen={chosen} />}
-        <div className="min-h-0 overflow-y-auto scroll-pb-16 px-6 pt-5">
+      <div className={cn("grid min-h-0 flex-1", "grid-cols-1", !edit && "md:grid-cols-[19rem_minmax(0,1fr)]")}>
+        {!edit && <Starts setup={setup} pick={pick} chosen={chosen} className={starting ? undefined : "max-md:hidden"} />}
+        <div className={cn("min-h-0 overflow-y-auto scroll-pb-16 px-6 pt-5", !edit && starting && "max-md:hidden")}>
+          {!edit && <button type="button" data-testid="provider-starts-back" onClick={() => setStarting(true)} className="k-btn mb-4 md:hidden"><ArrowLeft /> Starting points</button>}
           {!form && (
             <div className="k-empty p-6">
               <div>
@@ -372,7 +375,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
           {form && (
             <form className="mx-auto max-w-2xl space-y-4" data-testid="provider-form" onSubmit={(e) => { e.preventDefault(); runTest("test"); }}>
               {form.note && <p className="rounded-md border border-line bg-sunken px-3 py-2 text-caption text-muted">{form.note}</p>}
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-3 sm:grid-cols-2">
                 <Label text="Name"><input className={field} data-testid="provider-label" value={form.label} onChange={(e) => set({ label: e.target.value, ...(edit || busy === "save" || chosen !== "blank" ? {} : { id: slug(e.target.value) }) })} placeholder="My server" /></Label>
                 <Label text="Id" hint="Models are named id:model."><input className={cn(field, "font-mono")} data-testid="provider-id" value={form.id} disabled={!!edit || busy === "save"} onChange={(e) => set({ id: slug(e.target.value) })} placeholder="my-server" /></Label>
               </div>
@@ -418,7 +421,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
                 <span className={label}>Billing</span>
                 <Segmented label="Billing" value={form.billing} onChange={(b) => set({ billing: b })} options={[{ value: "per_token", label: "Per token" }, { value: "subscription", label: "Plan" }, { value: "free", label: "Free" }]} />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-3 sm:grid-cols-2">
                 <Label text="Catalog section" hint="The models.dev section with its prices and windows. Prices can also be set per model.">
                   <input className={cn(field, "font-mono")} data-testid="provider-catalog" value={form.catalog} onChange={(e) => set({ catalog: e.target.value.trim() })} placeholder="none" />
                 </Label>
@@ -429,7 +432,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
               <div>
                 <span className={label}>Headers</span>
                 {form.headers.map((h, i) => (
-                  <div key={i} className="mb-1.5 grid grid-cols-[12rem_minmax(0,1fr)_2rem] gap-2">
+                  <div key={i} className="mb-1.5 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2rem] gap-2 sm:grid-cols-[12rem_minmax(0,1fr)_2rem]">
                     <input className={cn(field, "font-mono")} value={h.name} placeholder="x-title" onChange={(e) => set({ headers: form.headers.map((x, k) => (k === i ? { ...x, name: e.target.value } : x)) })} />
                     <input className={cn(field, "font-mono")} value={h.value} placeholder="Keel, or {env:TEAM_KEY}" onChange={(e) => set({ headers: form.headers.map((x, k) => (k === i ? { ...x, value: e.target.value } : x)) })} />
                     <button type="button" aria-label="Remove header" onClick={() => set({ headers: form.headers.filter((_, k) => k !== i) })} className="grid size-8 place-items-center rounded-md text-faint hover:bg-hover hover:text-fg"><Trash2 className="size-3.5" /></button>
@@ -440,7 +443,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
               </div>
               {test && <Steps r={test} onUse={(u) => set({ base_url: u })} />}
               {error && <p className="text-ui text-danger" data-testid="provider-error">{error}</p>}
-              <div className="sticky bottom-0 -mx-6 flex items-center gap-2 border-t border-line bg-bg px-6 py-3">
+              <div className="sticky bottom-0 -mx-6 flex flex-wrap items-center gap-2 border-t border-line bg-bg px-6 py-3">
                 <button type="submit" data-testid="provider-test-run" disabled={!!busy || !form.base_url} className="k-btn k-btn-lg">
                   {busy === "test" && <Loader2 className="size-3.5 animate-spin" />} Test connection
                 </button>

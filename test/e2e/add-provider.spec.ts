@@ -483,3 +483,25 @@ test("removing a provider asks first", async ({ page, request }) => {
     await request.delete(url);
   }
 });
+
+test("on a phone the starting points and the form take the whole width in turn", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/settings/providers");
+  await page.getByTestId("providers-add").click();
+  const dlg = page.getByTestId("add-provider");
+  await expect(dlg.getByTestId("provider-starts")).toBeVisible();
+  await dlg.locator('[data-start="blank"]').click();
+  await expect(dlg.getByTestId("provider-starts")).toBeHidden();
+  for (const field of ["provider-id", "provider-base-url", "provider-models"]) expect((await dlg.getByTestId(field).boundingBox())!.width).toBeGreaterThan(200);
+  expect(await dlg.getByTestId("provider-form").evaluate((el) => [...el.querySelectorAll("*")].every((n) => n.getBoundingClientRect().right <= window.innerWidth))).toBe(true);
+  await shoot(page, "add-provider-15-phone");
+  await dlg.getByTestId("provider-starts-back").click();
+  await expect(dlg.getByTestId("provider-form")).toBeHidden();
+  await dlg.locator('[data-start="ollama"]').click();
+  await expect(dlg.getByTestId("provider-label")).toHaveValue("Ollama");
+  // Beside each other again where there is room.
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await expect(dlg.getByTestId("provider-starts")).toBeVisible();
+  await expect(dlg.getByTestId("provider-form")).toBeVisible();
+  await expect(dlg.getByTestId("provider-starts-back")).toBeHidden();
+});
