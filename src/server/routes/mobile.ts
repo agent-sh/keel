@@ -135,33 +135,34 @@ export const mobileRoutes: RouteModule = (deps: Deps) => {
   // The budget of interruptions (src/integrations/mobile/budget.ts): an alert that is due goes through it,
   // told alone, inside the digest of the hour, or held until a slot opens.
   type Due = Held & { alert: Alert; open: () => boolean };
+  // A push no phone took is a failed delivery (a throw: the alert says so, and can be sent again).
+  const sendDue = async (msg: push.PushMessage, about: Record<string, unknown>) => {
+    const recs = await push.send(mobile, mobile.globalSeq(), msg);
+    if (recs.length) changed();
+    if (recs.length && !recs.some((r) => r.ok)) throw new Error(`phone push failed: ${recs[0]!.error}`);
+    for (const r of recs) if (!r.ok) errors.capture("server", new Error(`phone push failed: ${r.error}`), { ...about, device: r.device_id });
+    return recs.length > 0;
+  };
   const sendAlone = async (a: Alert) => {
     const msg = pushOf(a);
-    const recs = await push.send(mobile, mobile.globalSeq(), msg);
-    if (recs.some((r) => r.ok)) shown.pushed(msg);
-    for (const r of recs) if (!r.ok) errors.capture("server", new Error(`phone push failed: ${r.error}`), { alert: a.id, device: r.device_id });
-    if (recs.length) changed();
+    if (await sendDue(msg, { alert: a.id })) shown.pushed(msg);
   };
   // A digest is an agent's word with no session: its tap opens the app, where the inbox has each of them.
   const sendDigest = async (items: Due[]) => {
     const d = digestOf(items);
-    const recs = await push.send(mobile, mobile.globalSeq(), {
+    await sendDue({
       kind: "agent", session_id: null, high: d.need + d.failed > 0,
       data: { title: d.title, body: d.body, ek: "digest", pri: d.need + d.failed > 0 ? "high" : "normal", reply: "0" },
-    });
-    for (const r of recs) if (!r.ok) errors.capture("server", new Error(`phone push failed: ${r.error}`), { digest: items.length, device: r.device_id });
-    if (recs.length) changed();
+    }, { digest: items.length });
   };
   // What needs the owner when the hour has no slot left: the one alone, several in one push of their own.
   const sendOver = async (items: Due[]) => {
     if (items.length === 1) return sendAlone(items[0]!.alert);
     const d = needsOf(items);
-    const recs = await push.send(mobile, mobile.globalSeq(), {
+    await sendDue({
       kind: "agent", session_id: null, high: true,
       data: { title: d.title, body: d.body, ek: "digest", pri: "high", reply: "0" },
-    });
-    for (const r of recs) if (!r.ok) errors.capture("server", new Error(`phone push failed: ${r.error}`), { needs: items.length, device: r.device_id });
-    if (recs.length) changed();
+    }, { needs: items.length });
   };
   // What an earlier run of the daemon pushed in the last hour: the device that got the most of it.
   const pushedBefore = () => {

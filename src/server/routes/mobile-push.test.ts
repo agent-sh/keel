@@ -21,10 +21,12 @@ import { secretRoutes } from "./secrets.ts";
 
 const root = tempTree("keel-mobile-push-");
 const pushed: Record<string, string>[] = [];
+let down = false; // the push service refuses every message
 const fcm = Bun.serve({
   hostname: "127.0.0.1", port: 0,
   fetch: async (req) => {
     if (new URL(req.url).pathname === "/token") return Response.json({ access_token: "t", expires_in: 3600 });
+    if (down) return Response.json({}, { status: 500 });
     pushed.push(((await req.json()) as any).message.data);
     return Response.json({});
   },
@@ -79,4 +81,21 @@ test("a plan and a secret that wait are pushed, and neither is once it was answe
   await asked;
   expect(await remind({ secret_id: "k1" }, s)).toEqual([]);
   expect(failed).toEqual([]);
+}, 30_000);
+
+test("a push no phone took is a failed delivery, said once, and is sent again when asked", async () => {
+  const s = store.createSession({ workspace: root, model: "m", title: "task" }).id;
+  const a = alerts.raise("failed", s, "Stopped", "the turn failed", {})!;
+  const state = async (want: string) => {
+    for (const until = Date.now() + 10_000; alerts.get(a.id)!.delivery?.push?.state !== want && Date.now() < until;) await Bun.sleep(20);
+    return alerts.get(a.id)!.delivery?.push;
+  };
+  failed.length = 0;
+  down = true;
+  alerts.deliverTo(a, ["push"], { reminder: true });
+  expect(await state("failed")).toMatchObject({ state: "failed", error: expect.stringContaining("answered 500") });
+  expect(failed).toHaveLength(1);
+  down = false;
+  alerts.retry(a.id);
+  expect(await state("sent")).toEqual({ state: "sent" });
 }, 30_000);
