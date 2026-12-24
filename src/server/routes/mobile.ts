@@ -1,7 +1,7 @@
 // The phone: pairing and the device list for the workbench (/api/mobile), the
 // Hermes Mobile API the phone app calls (/v1), and phone push as an alert channel.
 import { renderSVG } from "uqr";
-import { atDesk, liveWait, get as alertOf, opensErrors, registerChannel, settings as alertSettings, type Alert } from "../../automation/alerts.ts";
+import { atDesk, liveWait, get as alertOf, opensErrors, registerChannel, resumeDelivery, settings as alertSettings, type Alert } from "../../automation/alerts.ts";
 import { costLine, costs } from "../../core/wait-rank.ts";
 import { digestOf, needsOf, PushBudget, WINDOW_MS, type Held } from "../../integrations/mobile/budget.ts";
 import { holdThenSend, screenUnlocked } from "../../integrations/mobile/hold.ts";
@@ -228,6 +228,8 @@ export const mobileRoutes: RouteModule = (deps: Deps) => {
       await takeDown(msg, { withdraw: a.id });
     },
   });
+  // What the last run of the daemon still held for a slot.
+  resumeDelivery("push", Date.now() - WINDOW_MS);
 
   return {
     ...mobileApi({ ...deps, mobile, gate: () => gate, changed, checkpoints: () => checkpoints, fleetMachines: () => fleetMachines?.() ?? Promise.resolve([]), startFleetSession: (b) => (startFleetSession ? startFleetSession(b) : Promise.resolve(Response.json({ error: "this daemon has no machines to start a session on" }, { status: 409 }))),

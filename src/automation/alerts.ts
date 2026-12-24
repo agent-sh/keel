@@ -441,6 +441,19 @@ export function retry(id: string): Alert | undefined {
   return next;
 }
 
+// The alerts whose handoff to a channel a stopped daemon left unsettled (a push held for the next slot of the hour),
+// handed to it again: the channel's module calls this once as it starts. Not an ask of this daemon's, whose card is
+// raised again by itself.
+export function resumeDelivery(channel: string, since: number) {
+  try {
+    if (!channels.get(channel)?.available()) return;
+    const rows = D().store.db.query<Row, [number, string]>("SELECT * FROM alerts WHERE read = 0 AND ts > ? AND json_extract(delivery, ?) = 'pending' ORDER BY ts, id").all(since, `$.${channel}.state`);
+    for (const a of rows.map(toAlert)) if (!ASK_KINDS.includes(a.kind) || a.data?.far) deliverTo(a, [channel]);
+  } catch (e) {
+    capture(e, { at: "alert delivery resumed", channel });
+  }
+}
+
 const DECISION: Partial<Record<AlertKind, string>> = { approval: "approval_id", question: "call_id" };
 // A decision's key as the text of its JSON path: written in the statement (a bound path cannot use the
 // card's index: alerts_approval_id, alerts_call_id), one fixed text a key.
