@@ -207,3 +207,14 @@ test("a project's name is private only for a live folder whose repository is not
   await sh(folder, "remote", "remove", "origin");
   expect(await held("git push origin main", same, deps(p([folder])), "s")).toBeNull();
 });
+
+test("a push that names an address counts only what that repository has, not what another remote has", async () => {
+  const dir = await repo("ran on buildbox", "a.txt", "plain\n", "git@github.com:acme/closed.git");
+  await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  const d = { ...deps(), visibility: async (r: { path: string[] }): Promise<Visibility> => (r.path[1] === "closed" ? "private" : "public") };
+  expect((await held("git push https://github.com/acme/open.git main", dir, d, "s"))?.found[0]?.where).toMatch(/^commit \w+ message$/);
+  // The same repository under a remote's name, by another address: what it has says nothing new.
+  await sh(dir, "remote", "add", "pub", "git@github.com:acme/open.git");
+  await sh(dir, "update-ref", "refs/remotes/pub/main", "main");
+  expect(await held("git push https://github.com/acme/open.git main", dir, d, "s")).toBeNull();
+});

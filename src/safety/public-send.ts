@@ -435,7 +435,12 @@ async function pushTarget(dir: string, args: string[], added?: ReadonlyMap<strin
   if (!rewired && named !== undefined && !known(named) && LOCAL_PLACE.test(named)) return there;
   let remote: string | undefined, url: string | undefined, refs = pos.slice(1), fresh = rewired;
   if (named !== undefined && known(named)) remote = named;
-  else if (named !== undefined && slug(named)) { url = named; }
+  else if (named !== undefined && slug(named)) {
+    // (What the place has is known by the tracking refs of a remote that is the same repository, or not at all.)
+    url = named;
+    remote = Object.keys(remotes?.fetch ?? {}).find((n) => sameRepo(slug(remotes!.fetch[n]!), slug(named)));
+    if (!remote) fresh = true;
+  }
   else if (named !== undefined) { refs = pos; remote = remotes ? pushRemote(remotes) : undefined; }
   else remote = remotes ? pushRemote(remotes) : undefined;
   // A remote the line gave an address. Where its name leads by then depends on what the repository holds for it:
@@ -444,7 +449,7 @@ async function pushTarget(dir: string, args: string[], added?: ReadonlyMap<strin
   // repository read here among them), the place is not read.
   // A `set-url` the push may run without (not joined to it by `&&`) may not have run: the remote then leads where the
   // disk says, which counts too (`also`); where the line gave the name an address before as well, the place is not read.
-  const given = remote !== undefined ? added?.get(remote) : undefined;
+  const given = remote !== undefined && url === undefined ? added?.get(remote) : undefined;
   let lost = rewired, also: string | undefined, folder = false;
   if (url !== undefined && rewrites) lost = true;
   if (given && !lost) {
