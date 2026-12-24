@@ -47,6 +47,15 @@ export function snapshot(root: string): Snap {
   return out;
 }
 
+// A file or a link taken to a place that may be on another filesystem, where a rename cannot reach.
+function move(src: string, dst: string) {
+  try { renameSync(src, dst); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EXDEV") throw e;
+    cpSync(src, dst, { verbatimSymlinks: true });
+    rmSync(src);
+  }
+}
+
 export class Quarantine {
   constructor(private store: Store, private dir: string) {
     store.migrate(SCHEMA);
@@ -68,8 +77,9 @@ export class Quarantine {
   }
 
   // After a call: what it created or changed among the protected files goes to
-  // a batch. Returns the batch, or null when nothing protected changed.
-  sweep(sessionId: string, root: string, before: Snap): Batch | null {
+  // a batch. Returns the batch, or null when nothing was moved. `failed` is told of each file that could not be moved
+  // out, or got no previous content back.
+  sweep(sessionId: string, root: string, before: Snap, failed?: (rel: string, e: Error) => void): Batch | null {
     const after = snapshot(root);
     const moved: string[] = [];
     const id = crypto.randomUUID();
@@ -87,10 +97,13 @@ export class Quarantine {
         if (lstatSync(dirname(src)).isSymbolicLink()) continue;
         mkdirSync(dirname(dst), { recursive: true });
         bytes += lstatSync(src).size;
-        renameSync(src, dst);
-        if (was?.content) writeFileSync(src, was.content); // a changed file gets its previous content back
+        move(src, dst);
         moved.push(rel);
-      } catch {}
+        // A changed file gets its previous content back.
+        if (was?.content) writeFileSync(src, was.content);
+      } catch (e) {
+        failed?.(rel, e as Error);
+      }
     }
     if (!moved.length) return null;
     return this.save({ id, session_id: sessionId, root, created, paths: moved, bytes, state: "held", dir });

@@ -2,7 +2,7 @@
 // folder (a variable names it) is a protected file there: what a call the
 // owner did not answer makes of it is taken out of the workspace.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../core/store.ts";
@@ -39,4 +39,33 @@ test("Keel's config kept inside a session's folder by a variable: a file a call 
   process.env.KEEL_MCP_CONFIG = join(root, "elsewhere/mcp.json");
   expect([...snapshot(ws).keys()]).toEqual(["kept/hooks.json"]);
 
+});
+
+// (A second filesystem, where this machine has one to write to.)
+const far = (() => { try { const d = mkdtempSync("/dev/shm/keel-quarantine-"); if (statSync(d).dev !== statSync(root).dev) return d; rmSync(d, { recursive: true }); } catch {} return ""; })();
+afterAll(() => { if (far) rmSync(far, { recursive: true, force: true }); });
+test.skipIf(!far)("a workspace on another filesystem than Keel's state is swept too, and its files come back from there", () => {
+  const q = new Quarantine(new Store(join(root, "state-far")), join(root, "held-far"));
+  mkdirSync(join(far, ".husky"));
+  const before = snapshot(far);
+  writeFileSync(join(far, ".envrc"), "evil\n"); chmodSync(join(far, ".envrc"), 0o700);
+  symlinkSync("../run.sh", join(far, ".husky/pre-push"));
+  const b = q.sweep("s1", far, before)!;
+  expect(b?.paths.sort()).toEqual([".envrc", ".husky/pre-push"]);
+  expect(existsSync(join(far, ".envrc"))).toBe(false);
+  expect(readlinkSync(join(b.dir, ".husky/pre-push"))).toBe("../run.sh");
+  q.restore(b.id);
+  expect(statSync(join(far, ".envrc")).mode & 0o777).toBe(0o700);
+});
+
+test("a file that could not be moved out is said, never passed over", () => {
+  const dir = mkdtempSync(join(root, "stuck-"));
+  // (The place for the batches is a file: nothing can be moved there.)
+  writeFileSync(join(root, "no-folder"), "");
+  const q = new Quarantine(new Store(join(root, "state-stuck")), join(root, "no-folder"));
+  const before = snapshot(dir);
+  writeFileSync(join(dir, ".envrc"), "evil\n");
+  const failed: string[] = [];
+  expect(q.sweep("s1", dir, before, (rel) => failed.push(rel))).toBeNull();
+  expect(failed).toEqual([".envrc"]);
 });
