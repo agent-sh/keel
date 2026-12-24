@@ -170,6 +170,9 @@ export class OAuthStore {
     const prm = await protectedResource(url, challenge.resource_metadata);
     const issuer = prm?.authorization_servers?.[0] ?? new URL(url).origin;
     const as = await authServerMetadata(issuer);
+    // The owner's browser opens this address, from a page of the daemon's own: a web page and nothing else.
+    const auth = new URL(as.authorization_endpoint);
+    if (auth.protocol !== "https:" && auth.protocol !== "http:") throw new Error(`${as.issuer} names a sign-in page that is not a web address (${auth.protocol})`);
     const resource = prm?.resource ?? canonicalResource(url);
     const f = this.read();
     // One client per server (and issuer and redirect): removing the server forgets it.
@@ -222,7 +225,6 @@ export class OAuthStore {
     for (const [k, p] of Object.entries(f.pending)) if (Date.now() - p.at > 15 * 60_000) delete f.pending[k];
     f.pending[state] = { server, verifier, issuer: as.issuer, token_endpoint: as.token_endpoint, revocation_endpoint: as.revocation_endpoint ?? "", resource, client, at: Date.now(), ...(again ? { again } : {}) };
     this.write(f);
-    const auth = new URL(as.authorization_endpoint);
     for (const [k, v] of q) auth.searchParams.set(k, v);
     return auth.toString();
   }

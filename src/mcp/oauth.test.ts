@@ -5,6 +5,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { McpManager } from "./manager.ts";
 import { ClientRefused, OAuthStore } from "./oauth.ts";
 
 // The server rotates refresh tokens (each works once) and holds every
@@ -326,4 +327,45 @@ test("a document that cannot be offered is said to the owner when nothing else c
   registered = 0; registerable = true;
   doc = () => ({ ...goodDoc(), client_id: "x" });
   expect(clientOf(await store.begin("s", mcpUrl(), null, redirect))).toBe("reg-1");
+});
+
+// The metadata of a server that is its own authorization server, as each test sets it.
+let pageOf = (base: string) => `${base}/authorize`;
+let resourceOf: ((base: string) => string) | undefined;
+let asked: string[] = [];
+const own: ReturnType<typeof Bun.serve> = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  async fetch(req) {
+    const u = new URL(req.url);
+    const base = u.origin;
+    if (u.pathname.startsWith("/.well-known/oauth-protected-resource") && resourceOf) return Response.json({ resource: resourceOf(base), authorization_servers: [base] });
+    if (u.pathname === "/.well-known/oauth-authorization-server") return Response.json({ issuer: base, authorization_endpoint: pageOf(base), token_endpoint: `${base}/token`, registration_endpoint: `${base}/register` });
+    if (!u.pathname.startsWith("/.well-known/")) asked.push(u.pathname);
+    if (u.pathname === "/register") return Response.json({ client_id: "own" });
+    if (u.pathname === "/token") return Response.json(tokenAnswer.body, { status: tokenAnswer.status });
+    return new Response(null, { status: 404 });
+  },
+});
+afterAll(() => own.stop(true));
+const ownUrl = () => `http://127.0.0.1:${own.port}/team/mcp`;
+beforeEach(() => { pageOf = (base) => `${base}/authorize`; resourceOf = undefined; asked = []; });
+
+test("a sign-in page that is not a web address is refused before anything is registered, on a second try too", async () => {
+  const store = fresh();
+  pageOf = () => "javascript:void(0)//";
+  await expect(store.begin("s", ownUrl(), null, redirect)).rejects.toThrow("names a sign-in page that is not a web address (javascript:)");
+  expect(asked).toEqual([]);
+  // The first sign-in is a web page; the server changes it once its client is refused.
+  pageOf = (base) => `${base}/authorize`;
+  tokenAnswer = { status: 400, body: { error: "invalid_client" } };
+  const m = new McpManager({ capture() {} } as any, dir, "/", join(dir, "mcp.json"));
+  try {
+    m.add("s", { url: ownUrl() });
+    const first = await m.signIn("s", redirect);
+    pageOf = () => "javascript:void(0)//";
+    await expect(m.finishSignIn(new URLSearchParams({ state: stateOf(first), code: "k" }))).rejects.toThrow("not a web address");
+  } finally {
+    m.dispose();
+  }
 });
