@@ -266,6 +266,10 @@
    "chat_id": "string",
    "delta": "string"
   },
+  "draft_cleared": {
+   "type": "string",
+   "chat_id": "string"
+  },
   "approval": {
    "type": "string",
    "approval": "object"
@@ -2175,6 +2179,12 @@
     "type": "delta",
     "chat_id": "s-2",
     "delta": " build"
+   }
+  ],
+  "draft_cleared": [
+   {
+    "type": "draft_cleared",
+    "chat_id": "s-2"
    }
   ],
   "approval": [

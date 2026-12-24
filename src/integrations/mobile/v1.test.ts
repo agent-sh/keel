@@ -1654,6 +1654,7 @@ describe("the wire contract", () => {
       bus.emit({ t: "event", event: ev } as any);
       bus.emit({ t: "session", session: store.session(s.id)! } as any);
       bus.emit({ t: "delta", session_id: parent.id, kind: "text", index: 0, text: " build" } as any);
+      bus.emit({ t: "status", session_id: parent.id, status: { kind: "retry", message: "HTTP 529" } } as any);
       take("resolved", (await approve(`q-${s.id}.call-w`, { choice: "once", answers: { build: "Debug", checks: ["Unit", "by hand"] } })).body);
       const res = store.append(s.id, "tool_result", { results: [{ type: "tool_result", tool_use_id: "call-w", content: "answered" }] });
       bus.emit({ t: "event", event: res } as any);
@@ -1671,7 +1672,7 @@ describe("the wire contract", () => {
     await st.close();
     const SHAPE: Record<string, string> = { message: "message_frame", chat: "chat_frame" };
     for (const f of st.frames) take(SHAPE[f.type] ?? f.type, f);
-    expect(new Set(st.frames.map((f) => f.type))).toEqual(new Set(["hello", "message", "chat", "working", "delta", "approval", "chat_reset", "chat_removed", "error_changed", "seq"]));
+    expect(new Set(st.frames.map((f) => f.type))).toEqual(new Set(["hello", "message", "chat", "working", "delta", "draft_cleared", "approval", "chat_reset", "chat_removed", "error_changed", "seq"]));
     expect(st.frames.filter((f) => f.type === "error_changed").map((f) => f.gone)).toContain(true);
 
     // Catch-ups that say more than events: a branch that changed, a cursor that cannot be caught up from.
@@ -1966,6 +1967,18 @@ test("the phone's drafts hold the reply a session of its own streams, never one 
   expect(drafts.find((d) => d.chat_id === mine.id)?.text).toBe("mine so far");
   expect(JSON.stringify(drafts)).not.toContain("CANARY-DRAFT");
   expect(drafts.some((d) => d.chat_id === out.id)).toBe(false);
+});
+
+test("a reply started again after a retry clears what the phone holds of the abandoned one, never another harness's", async () => {
+  const s = session("Retried"), out = session("Codex retried");
+  store.updateSession(out.id, { outside: { harness: "codex", source_id: "src-retry", state: "working", since: Date.now(), files: 0, failures: 0 } });
+  const st = await openStream(mobile.globalSeq());
+  const says = (id: string, text: string) => bus.emit({ t: "delta", session_id: id, kind: "text", index: 0, text } as any);
+  const retried = (id: string) => bus.emit({ t: "status", session_id: id, status: { kind: "retry", message: "the stream broke" } } as any);
+  says(s.id, "Hello wor"); retried(out.id); retried(s.id); says(s.id, "Hello world");
+  await st.read((f) => f.some((x) => x.type === "delta" && x.delta === "Hello world"));
+  await st.close();
+  expect(st.frames.slice(1).map((f) => [f.type, f.chat_id, f.delta])).toEqual([["delta", s.id, "Hello wor"], ["draft_cleared", s.id, undefined], ["delta", s.id, "Hello world"]]);
 });
 
 // Whether a session's reply streams to the phone is kept per session, and its session frame asks again: a session

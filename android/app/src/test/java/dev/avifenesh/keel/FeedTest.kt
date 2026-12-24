@@ -57,6 +57,14 @@ class FeedTest {
         assertEquals(null, Feed().held())
     }
 
+    @Test fun aReplyStartedAgainAfterARetryHoldsOnlyTheSecondAttempt() {
+        val f = level()
+        f.frame(frame("delta").put("chat_id", "c1").put("delta", "Hello wor"))
+        f.frame(frame("draft_cleared").put("chat_id", "c1"))
+        f.frame(frame("delta").put("chat_id", "c1").put("delta", "Hello world"))
+        assertEquals(mapOf("c1" to "Hello world"), f.drafts.value)
+    }
+
     @Test fun whatAPhoneHoldingManyRowsSaysStaysSmall() {
         val many = (0 until 5000).map { Chat("01a207a7-14cd-7521-82a1-%012d".format(it), "Row $it", "idle", 1.0, 0, false, false, "", "", null, h = "f81933b8") }
         val held = heldOf(many)!!

@@ -195,6 +195,8 @@ class Feed {
                 advance(e)
             }
             "delta" -> { val c = e.str("chat_id"); val d = e.str("delta"); drafts.update { it + (c to (it[c].orEmpty() + d)) } }
+            // The daemon asks the model again: the next words are the reply from its start.
+            "draft_cleared" -> { val c = e.str("chat_id"); drafts.update { it - c } }
             "chat" -> e.optJSONObject("chat")?.let { putChat(Chat.of(it)) }
             // Another branch is shown on the desktop: its newest page replaces the transcript.
             "chat_reset" -> {

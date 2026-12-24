@@ -967,6 +967,8 @@ export function mobileApi(ctx: MobileCtx) {
                   for (const q of closedQuestions(f.event.ts - 60_000)) if (q.session_id === f.event.session_id && ids.has(q.call_id)) send({ type: "approval", seq: gseq, approval: closedQuestion(q) });
                 }
               } else if (f.t === "delta" && f.kind === "text") { if (streamsHere(f.session_id)) send({ type: "delta", chat_id: f.session_id, delta: f.text }); }
+              // The turn starts its reply again: what streamed of the abandoned one goes.
+              else if (f.t === "status" && f.status.kind === "retry") { if (streamsHere(f.session_id)) send({ type: "draft_cleared", chat_id: f.session_id }); }
               else if (f.t === "session") {
                 if (isOutside(f.session)) return;
                 // Gone on the desktop: the phone drops it. Renamed, archived or

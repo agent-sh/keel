@@ -166,7 +166,7 @@ class ContractTest {
         "push" to { o -> PushMsg.of(o.keys().asSequence().associateWith { k -> o.get(k).toString() }).toString() },
         "hello" to { o -> state(Feed().also { it.frame(o) }) },
         "message_frame" to ::framed, "chat_frame" to ::framed, "chat_reset" to ::framed, "chat_removed" to ::framed,
-        "working" to ::framed, "delta" to ::framed, "approval" to ::framed, "seq" to ::framed,
+        "working" to ::framed, "delta" to ::framed, "draft_cleared" to ::framed, "approval" to ::framed, "seq" to ::framed,
     )
 
     private fun has(o: JSONObject, path: String): Boolean {
