@@ -614,3 +614,25 @@ test("an entry taken out while its conflict is read again gets no rebase task", 
   expect(a.sent).toHaveLength(1);
   expect(t.rows()[0]!.state).toBe("removed");
 });
+
+// The after step may stop the daemon that runs it: how the push went is told by the next one, also when it never ended.
+test("how the push went is told after a stop during the after step, and a push a stop cut is told as not known", async () => {
+  const t = setup({ origin: true, land: { push: "origin", after: "true" } });
+  t.deps.mayPush = () => "no network";
+  t.branch("keel/a", 1, "line 1 ALPHA", t.coord);
+  // The store as the stop leaves it: taken while the step runs, laid back after the pass.
+  let cut: { push: string } | undefined;
+  (t.q as any).after = async () => { cut = t.store.db.query<{ push: string }, []>("SELECT push FROM landing_batches").get()!; return { exit: 0, log: "/l" }; };
+  await t.land(["keel/a"]);
+  const restart = async (push: string) => {
+    t.store.db.query("UPDATE landing_batches SET push = ?, after_exit = NULL").run(push);
+    const q = new LandingQueue(t.store, t.ov, t.deps);
+    await q.recover();
+    await q.idle(t.repo);
+    return q.outcomeFor(t.coord)!.text;
+  };
+  const told = await restart(cut!.push);
+  expect(told).toContain("It was not pushed to origin: no network.");
+  expect(told).toContain("The after-land step did not finish");
+  expect(await restart("origin")).toContain("Whether it was pushed to origin is not known: the daemon stopped after the move");
+});

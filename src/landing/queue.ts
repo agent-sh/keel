@@ -239,6 +239,8 @@ export class LandingQueue {
     // is owed no more, and the outcome says so. No pass runs before this (recoverIn), so every such batch was cut.
     for (const batch of landedIn.keys()) this.store.db.query("UPDATE landing_batches SET after_exit = -2 WHERE id = ? AND after IS NOT NULL AND after_exit IS NULL").run(batch);
     this.store.db.query("UPDATE landing_batches SET after_exit = -2 WHERE after IS NOT NULL AND after_exit IS NULL AND to_sha IS NOT NULL AND EXISTS (SELECT 1 FROM landing_queue q WHERE q.batch = landing_batches.id AND q.state = 'landed')").run();
+    // The same for its push: while a batch holds the remote's name alone, how the push went was not written.
+    for (const b of this.store.db.query<{ id: string; push: string }, []>("SELECT id, push FROM landing_batches WHERE push IS NOT NULL AND push NOT LIKE '{%' AND EXISTS (SELECT 1 FROM landing_queue q WHERE q.batch = landing_batches.id AND q.state = 'landed')").all()) this.store.db.query("UPDATE landing_batches SET push = ? WHERE id = ?").run(JSON.stringify({ remote: b.push, cut: true } satisfies Push), b.id);
     for (const r of this.store.db.query<{ repo: string }, []>("SELECT DISTINCT repo FROM landing_queue").all()) await this.dropScratch(r.repo).catch((e) => this.d.error(e, "landing recover"));
     this.prune();
     // An agent's task the stop cut before it was sent is built again; one that was sent is read when the agent ends (or now, if it has).
@@ -593,6 +595,8 @@ export class LandingQueue {
       }
       // Pushed after the base moved here: a remote never holds what this repository does not.
       if (rules.push) outcome.push = await this.push(repo, rules.push, base, tip, who, readTip === tip);
+      // Written before the after step, which may stop this daemon: the outcome told after that still says how the push went.
+      if (outcome.push) this.store.db.query("UPDATE landing_batches SET push = ? WHERE id = ?").run(JSON.stringify(outcome.push), batch);
       if (rules.after) {
         const a = await this.after(repo, base, tip, from, passed.map((p) => p.e.branch), batch, who, rules.timeoutMs, landText(rules, r!.named), outcome.push);
         if ("held" in a) outcome.afterHeld = a.held;
