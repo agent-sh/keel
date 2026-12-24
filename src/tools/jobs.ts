@@ -837,7 +837,7 @@ function finish(job: Job, code: number | null, signal: string | null, at?: numbe
   reportEnd(job, at);
 }
 
-// An already finished program only owes its notice. Reuse the recorded outcome without
+// A command or program whose end is recorded only owes its notice. Reuse the recorded outcome without
 // watching its former process, running finish hooks again, or assigning a new end time.
 function reportEnd(job: Job, at?: number) {
   if (!job.background || job.ended === undefined) return;
@@ -1271,12 +1271,14 @@ function* scanJobs(spillRoot: string, refused?: AdoptionRefusal): Generator<void
       if (m.pty && m.ended === undefined) { terminals.push(j); patchMeta(log, { ended: m.started }); }
       return;
     }
-    if (m.kind === "code" && m.ended !== undefined) {
+    // Its daemon saw it end and went down before that was told: only the notice is owed, with the end as recorded.
+    if (m.ended !== undefined) {
       const job = historyOf(m, dir);
       job.result = m.code_result;
       jobs.set(job.id, job);
       reportEnd(job);
       finishStop(job);
+      n++;
       return;
     }
     let resolve!: () => void;

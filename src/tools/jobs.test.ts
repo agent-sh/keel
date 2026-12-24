@@ -4,7 +4,7 @@ import { darwinMarkName, darwinProcess } from "./darwin-jobs.ts";
 import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stopKind } from "../core/stops.ts";
-import { ackNotices, adoptJobs, adoptStats, awaited, cutCommand, drainNotices, endKey, hasNotice, jobEnded, findJob, jobsOf, procfs, running, startJob, stateIdFrom, stateIdOf, stopJob, takeUnread, toolEnv, UNREAD_CAP, waitJob, registerEnvDrop } from "./jobs.ts";
+import { ackNotices, adoptJobs, adoptStats, awaited, cutCommand, drainNotices, endKey, hasNotice, jobDone, jobEnded, findJob, jobsOf, procfs, running, startJob, stateIdFrom, stateIdOf, stopJob, takeUnread, toolEnv, UNREAD_CAP, waitJob, registerEnvDrop } from "./jobs.ts";
 import { listJobs, readJobLog } from "./terminal.ts";
 import { sandboxStatus } from "../safety/sandbox.ts";
 import { ownEnv } from "../../test/env.ts";
@@ -1184,4 +1184,31 @@ test("commands that end after a start push out the oldest of the history, not th
   // (What is past the cap goes once the look for its processes has answered.)
   expect(await until(() => !findJob("s-oldest", "old-5"), 5000)).toBe(true);
   expect(findJob("s-oldest", `old-${total - 1}`)).toBeDefined();
+});
+
+test("a command that was stopped or ended before a restart is told as it was recorded, and not ended again", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-recorded-"));
+  const dir = join(root, "spill", "s-recorded", "jobs");
+  const code = `
+    import { startJob, stopJob, waitJob } from ${JOBS};
+    const o = { sessionId: "s-recorded", cwd: ${JSON.stringify(root)}, logDir: ${JSON.stringify(dir)}, background: true };
+    const j = startJob({ ...o, command: "sleep 321.01" });
+    await waitJob(startJob({ ...o, command: "exit 4" }), 5000);
+    await stopJob(j, "was stopped by the owner");
+    process.exit(0);`;
+  expect(await daemonBefore(code)).toBe(0);
+  const records = () => Object.fromEntries(readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => { const m = JSON.parse(readFileSync(join(dir, f), "utf8")); return [m.command, [m.ended, m.exit_code, m.signal, m.stop_reason]]; })) as Record<string, unknown[]>;
+  const before = records();
+  expect(before["sleep 321.01"]![3]).toBe("was stopped by the owner");
+  await Bun.sleep(50);
+  const done: string[] = [];
+  const was = jobDone.tell;
+  jobDone.tell = (j) => void done.push(j.id);
+  try { expect(adoptJobs(join(root, "spill"))).toBe(2); await Bun.sleep(100); } finally { jobDone.tell = was; }
+  expect(records()).toEqual(before);
+  expect(done).toEqual([]);
+  expect(jobsOf("s-recorded").map((j) => [j.command, j.ended, j.exitCode, j.signal ?? null, j.stopReason]).sort()).toEqual(Object.entries(before).map(([c, m]) => [c, ...m]).sort() as any);
+  const notes = drainNotices("s-recorded");
+  expect(notes.map((x) => x.text).sort()).toEqual([expect.stringContaining("`exit 4`"), expect.stringMatching(/`sleep 321\.01` \(ID \w+\) was stopped by the owner\. Output: /)]);
+  expect(notes.map((x) => x.text).join()).toContain("exited with code 4");
 });
