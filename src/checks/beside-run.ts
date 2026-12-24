@@ -637,7 +637,7 @@ async function changesOf(repo: Repo, tree: string, head: string | null, scratch:
 
 const SSH = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
 async function sshOut(host: string, script: string, timeout: number): Promise<string> {
-  const p = Bun.spawn(["ssh", ...SSH, host, script], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout, killSignal: "SIGKILL" });
+  const p = Bun.spawn(["ssh", ...SSH, host, script], { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout, killSignal: "SIGKILL" });
   return (await outputOf(p, { where: "ssh" })).out;
 }
 // The copy sent to the host (its installed packages left there), the lockfile's install run there when the
@@ -648,7 +648,7 @@ async function onHost(cfg: Setting, id: string, scratch: string, check: Check, c
   const rdir = `.cache/keel-beside/${scratchName(id)}`;
   const started = performance.now();
   // (The links to this machine's packages are not sent: the host installs its own, and keeps them.)
-  const sync = Bun.spawn(["rsync", "-a", "--delete", "--exclude=/.git", "--exclude=/node_modules", "--exclude=/.keel-lock", ...links.map((l) => `--exclude=/${l}`), "-e", `ssh ${SSH.join(" ")}`, `${scratch}/`, `${host}:${rdir}/`], { stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 300_000, killSignal: "SIGKILL", signal });
+  const sync = Bun.spawn(["rsync", "-a", "--delete", "--exclude=/.git", "--exclude=/node_modules", "--exclude=/.keel-lock", ...links.map((l) => `--exclude=/${l}`), "-e", `ssh ${SSH.join(" ")}`, `${scratch}/`, `${host}:${rdir}/`], { env: process.env, stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 300_000, killSignal: "SIGKILL", signal });
   const { err, code: synced } = await outputOf(sync, { where: "rsync" });
   if (synced !== 0) return { error: `rsync to ${host}: ${err.trim().split("\n").at(-1) ?? ""}` };
   const lock = LOCKS.find((l) => existsSync(join(scratch, l.file)));
@@ -656,13 +656,16 @@ async function onHost(cfg: Setting, id: string, scratch: string, check: Check, c
   const path = cfg.host_path.map((p) => p.replace(/^~(?=\/|$)/, "$HOME")).join(":");
   const install = lock ? `if [ "$(cat .keel-lock 2>/dev/null)" != ${mark} ]; then ${lock.install} >/dev/null 2>&1 && echo ${mark} > .keel-lock; fi; ` : "";
   const cd = check.dir === "." ? "" : `cd ${quote(check.dir)} && `;
-  const script = `${path ? `PATH="${path}:$PATH"; ` : ""}cd ${quote(rdir)} && ${install}${cd}CI=1 nice -n 10 bash -c ${quote(command)} 2>&1`;
-  const p = Bun.spawn(["ssh", ...SSH, host, script], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: limitMs, killSignal: "SIGKILL", signal });
-  const { out, err: errOut, code } = await outputOf(p, { where: "ssh", cap: 256 * 1024, keep: "tail" });
+  // The last line says the command ended, and how: without it the link broke, whatever was printed before.
+  const end = `@@keel-beside-end ${crypto.randomUUID()} `;
+  const script = `${path ? `PATH="${path}:$PATH"; ` : ""}cd ${quote(rdir)} && ${install}${cd}CI=1 nice -n 10 bash -c ${quote(command)} 2>&1; printf '\\n%s\\n' "${end}$?"`;
+  const p = Bun.spawn(["ssh", ...SSH, host, script], { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: limitMs, killSignal: "SIGKILL", signal });
+  const { out: text, err: errOut, code: ssh } = await outputOf(p, { where: "ssh", cap: 256 * 1024, keep: "tail" });
   const ms = Math.round(performance.now() - started);
   const timedOut = p.signalCode === "SIGKILL" && ms >= limitMs;
-  // (ssh's own 255: the host could not be reached, or the link broke.)
-  if (code === 255 && !out) return { error: `ssh ${host}: ${errOut.trim().split("\n").at(-1) ?? ""}` };
+  const at = text.lastIndexOf(`\n${end}`);
+  if (at < 0 && !timedOut) return { error: `ssh ${host}: ${errOut.trim().split("\n").at(-1) || `ended with ${p.signalCode ?? ssh} before the check did`}` };
+  const out = at < 0 ? text : text.slice(0, at), code = at < 0 ? ssh : parseInt(text.slice(at + 1 + end.length), 10);
   return { code: timedOut ? null : code, signal: timedOut || p.signalCode == null ? null : String(p.signalCode), timedOut, out: (out + errOut).slice(-256 * 1024), ms, cpu_ms: null };
 }
 
