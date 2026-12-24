@@ -400,3 +400,40 @@ test("a restored draft leaves the other draft's points with that draft", async (
   expect((await sent).postDataJSON().text).toBe("The parked message.");
   await request.delete(`/api/sessions/${a}`);
 });
+
+// Queued prompts go one after the other, but not behind a request that went into a link that was
+// lost: the first is sent again under its id, and the next one goes out too.
+test("a prompt queued after a reconnect does not wait for the request the link lost", async ({ page, request }) => {
+  let cut: (() => void) | undefined;
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer();
+    server.onMessage((m) => ws.send(m));
+    ws.onMessage((m) => server.send(m));
+    cut = () => { ws.close({ code: 4000, reason: "cut by the test" }); server.close({ code: 1000 }); };
+  });
+  const a = (await (await request.post("/api/sessions", { data: { model: HAIKU, title: "Queued twice" } })).json()).session.id as string;
+  // A turn runs, so the queue key queues.
+  expect((await request.post(`/api/sessions/${a}/messages`, { data: { text: "script:hold /nonexistent/keel-e2e" } })).ok()).toBe(true);
+  const held = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  await page.route(`**/api/sessions/${a}/messages`, (r) => {
+    seen.push(r.request().postDataJSON().text);
+    return seen.length === 1 ? held.resolve() : r.fulfill({ status: 201, json: { ok: true } });
+  });
+  await page.goto(`/s/${a}`);
+  await expect(page.getByTestId("stop")).toBeVisible();
+  const queue = async (text: string) => {
+    await composer(page).fill(text);
+    await composer(page).press("ControlOrMeta+Shift+Enter");
+    await expect(composer(page)).toHaveValue("");
+  };
+  await queue("The first.");
+  await held.promise;
+  cut!();
+  await expect.poll(() => seen, { timeout: 20_000 }).toEqual(["The first.", "The first."]);
+  await queue("The second.");
+  await expect.poll(() => seen).toEqual(["The first.", "The first.", "The second."]);
+  await expect(saved(page)).toHaveCount(0);
+  await request.post(`/api/sessions/${a}/interrupt`, { data: { by: "owner" } });
+  await request.delete(`/api/sessions/${a}`);
+});

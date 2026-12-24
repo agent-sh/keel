@@ -1097,12 +1097,18 @@ const SessionComposer = memo(function SessionComposer({
         // succession are three requests, and the daemon keeps the order they arrive in, which is
         // not the order they were sent in once one of them waits for a connection.
         const before = outgoing.get(shelf);
-        const go = () => onQueue(text.trim(), images.map(toBlock), id);
-        const mine = before ? before.then(go) : Promise.resolve(go());
+        // (Behind a request the link lost it waits no longer than that one is waited for. The link is still
+        // down then: it waits on its shelf, and is not also posted here.)
+        const go = () => {
+          if (named && !getState().connected) throw new TypeError("Failed to fetch: Keel stopped answering");
+          return onQueue(text.trim(), images.map(toBlock), id);
+        };
+        const asked = before ? before.then(go) : Promise.resolve(go());
+        const mine = named ? whileHeard(asked) : asked;
         const settled = mine.then(() => {}, () => {});
         outgoing.set(shelf, settled);
         void settled.then(() => { if (outgoing.get(shelf) === settled) outgoing.delete(shelf); });
-        await (named ? whileHeard(mine) : mine);
+        await mine;
       } else {
         const out = background && onSendBackground ? onSendBackground(text.trim(), images.map(toBlock), id) : onSend(text.trim(), images.map(toBlock), id);
         await (named ? whileHeard(Promise.resolve(out)) : out);
