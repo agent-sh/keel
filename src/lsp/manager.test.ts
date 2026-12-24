@@ -153,3 +153,21 @@ test("an edit whose result has no room for a block: its answer is kept and goes 
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test("every edit of a file is checked with a server whose pushes name no version", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "keel-lsp-push-"));
+  const m = manager({ overrides: () => ({ one: { command: [process.execPath, standin, "push"], extensions: { ".one": "plaintext" } } }) });
+  const s = { id: "s1", workspace: ws }, path = join(ws, "a.one");
+  try {
+    for (const [i, text] of ["an ERROR\n", "an ERROR\nmore ERROR\n", "fine\n"].entries()) {
+      await m.before(s, perm, `c${i}`, [path]);
+      writeFileSync(path, text);
+      const r = (await m.after(s, `c${i}`, 5000))!;
+      expect([i, r.unchecked, r.pending]).toEqual([i, [], []]);
+      expect(r.files[0]!.diff[i < 2 ? "added" : "fixed"]).toHaveLength(i < 2 ? 1 : 2);
+    }
+  } finally {
+    m.dispose();
+    rmSync(ws, { recursive: true, force: true });
+  }
+}, 25_000);
