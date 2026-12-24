@@ -15,6 +15,7 @@ import type { Server } from "bun";
 import type { ErrorRecord, Session, StoredEvent } from "../../core/types.ts";
 import { isOutside, outsideIds } from "../../core/outside.ts";
 import { closedWhy, type Approval, type Gate } from "../../safety/gate.ts";
+import { asksLess } from "../../safety/policy.ts";
 import { cardLines, fromSaid, type CardForm } from "../../safety/card.ts";
 import { spelled } from "../../safety/chars.ts";
 import type { Deps } from "../../server/app.ts";
@@ -88,9 +89,9 @@ async function bodyUpTo(req: Request, limit: number): Promise<Uint8Array | null>
 type Req = Request & { params: Record<string, string> };
 type Signed = (req: Req, dev: Device, body: Uint8Array, srv: Server<unknown>) => Response | Promise<Response>;
 
-// Modes where a tool call may run without asking. A phone without a screen lock
+// A mode where a tool call may run without asking. A phone without a screen lock
 // may be in anyone's hand: it cannot prompt a session in one of them.
-const UNASKED = new Set(["auto-edits", "auto", "full-auto"]);
+const unasked = (mode = "ask") => asksLess(mode, "ask");
 
 // `checkpoints`: what each turn changed in the session's folder (src/safety/checkpoints.ts), for the
 // phone's Changes; absent where no checkpoints are kept.
@@ -1236,7 +1237,7 @@ export function mobileApi(ctx: MobileCtx) {
       if (clientId) mobile.recordSend(dev.id, clientId, { session_id: s.id, fingerprint, event_id: null, queue_id: null, receipt: "{}" });
     }
     if (text && !prior?.event_id && !prior?.queue_id) {
-      if (dev.nolock && UNASKED.has(ctx.gate()?.perm(s.id).mode ?? "ask"))
+      if (dev.nolock && unasked(ctx.gate()?.perm(s.id).mode))
         return json({ chat: chatFull(s), error: "This phone has no screen lock, so it can only prompt chats where every tool call asks" }, 403);
       store.atomic(s.id, () => {
         const r: any = engine.send(s.id, text, { mode: "send" });
@@ -1507,7 +1508,7 @@ export function mobileApi(ctx: MobileCtx) {
         const s = chat(req.params.cid!);
         if (!s) return err("unknown chat", 404);
         if (s.archived) return err("the chat is archived", 409);
-        if (dev.nolock && UNASKED.has(ctx.gate()?.perm(s.id).mode ?? "ask"))
+        if (dev.nolock && unasked(ctx.gate()?.perm(s.id).mode))
           return err("This phone has no screen lock, so it can only prompt chats where every tool call asks", 403);
         // While a turn runs: steer (the default) joins it, queue waits for it.
         const mode = b.mode === "queue" ? "queue" : b.mode === "steer" ? "steer" : "send";

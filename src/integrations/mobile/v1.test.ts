@@ -27,6 +27,7 @@ import { landCard } from "../../board/card.ts";
 import { startJob, stopJob } from "../../tools/jobs.ts";
 import { alertPush } from "../../server/routes/mobile.ts";
 import { Gate, type Approval } from "../../safety/gate.ts";
+import { MODES } from "../../safety/policy.ts";
 import { planRoutes, plansWaiting } from "../../server/routes/plan.ts";
 import { Checkpoints } from "../../safety/checkpoints.ts";
 import { searchRoutes } from "../../server/routes/search.ts";
@@ -960,6 +961,24 @@ describe("plans", () => {
       expect((await signedApprove(`plan-${s.id}.call-plan-3`, { choice: "once", seen: "whole" })).status).toBe(200);
     } finally { store.db.query("UPDATE mobile_devices SET nolock = 0 WHERE id = ?").run(dev.device_id); }
   });
+});
+
+test("a phone with no screen lock prompts only sessions in a mode where every tool call asks", async () => {
+  store.db.query("UPDATE mobile_devices SET nolock = 1 WHERE id = ?").run(dev.device_id);
+  try {
+    const said: Record<string, number[]> = {};
+    for (const mode of MODES.map((m) => m.id)) {
+      const s = session(`No lock, ${mode}`);
+      gate.setPerm(s.id, { mode });
+      const sentTo = (await call("POST", `/v1/chats/${s.id}/messages`, { text: "go on", client_id: `nolock-${mode}` })).status;
+      gate.setDefaultMode(mode);
+      said[mode] = [sentTo, (await call("POST", "/v1/chats", { text: "start", client_id: `nolock-new-${mode}`, model: "fx:default", workspace: dir })).status];
+    }
+    expect(said).toEqual({ ask: [200, 200], plan: [200, 200], "read-only": [200, 200], reviewer: [403, 403], "auto-edits": [403, 403], auto: [403, 403], "full-auto": [403, 403] });
+  } finally {
+    gate.setDefaultMode("ask");
+    store.db.query("UPDATE mobile_devices SET nolock = 0 WHERE id = ?").run(dev.device_id);
+  }
 });
 
 describe("questions", () => {
