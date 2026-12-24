@@ -49,6 +49,24 @@ test("Claude Code agents keep auto, acceptEdits and bypassPermissions distinct",
   expect(Object.fromEntries(modes)).toEqual({ "fixture-auto": "auto", "fixture-acceptEdits": "auto-edits", "fixture-bypassPermissions": "full-auto" });
 });
 
+// In a process of its own: a read that never ends would hold this one. The pipe stands for any path that is no file
+// (a device reads as size 0 too, and without end).
+test("a repository's agent file that links to something that is no file is passed over", async () => {
+  const cwd = tempTree("keel-agent-pipe-");
+  const pipe = join(cwd, "pipe");
+  expect(Bun.spawnSync(["mkfifo", pipe]).exitCode).toBe(0);
+  for (const f of [".claude", ".codex"]) mkdirSync(join(cwd, f, "agents"), { recursive: true });
+  symlinkSync(pipe, join(cwd, ".claude/agents/a-pipe.md"));
+  symlinkSync(pipe, join(cwd, ".codex/agents/a-pipe.toml"));
+  writeFileSync(join(cwd, ".claude/agents/good.md"), "---\nname: good-md\n---\nx");
+  writeFileSync(join(cwd, ".codex/agents/good.toml"), 'name = "good-toml"\ndescription = "x"\ndeveloper_instructions = "x"\n');
+  const p = Bun.spawn([process.execPath, "-e", `const { definitions } = await import(${JSON.stringify(join(import.meta.dir, "agents.ts"))}); console.log(definitions(${JSON.stringify(cwd)}).map((d) => d.name).join(" ")); process.exit(0);`],
+    { env: process.env, stdout: "pipe", stderr: "ignore", timeout: 15_000, killSignal: "SIGKILL" });
+  const names = (await new Response(p.stdout).text()).trim().split(" ");
+  expect(names).toContain("good-md");
+  expect(names).toContain("good-toml");
+});
+
 // The parent's side of its agents, with a stand-in engine: a child's turn
 // ends when the test says so. Stops, waits, reports and forked context.
 const dir = tempTree("keel-agents-");

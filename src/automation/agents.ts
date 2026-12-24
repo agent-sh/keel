@@ -582,6 +582,7 @@ function claudeFields(meta: Record<string, any>, plugin: boolean): Pick<AgentDef
   return out;
 }
 
+// An agent file's text; none for one over the bound or that is no file (a repository's link to a device reads without end).
 function readDir(dir: string, source: string, plugin = false): AgentDef[] {
   if (!existsSync(dir)) return [];
   return readFiles(readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => join(dir, f)), source, plugin);
