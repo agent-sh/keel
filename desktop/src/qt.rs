@@ -790,7 +790,10 @@ impl Win {
                 self.inner.drew.set(true);
                 self.loading.set(false);
                 self.slow.set(false);
-                self.failed.set(0);
+                // (The app's own page is no page of the daemon's: the failures in a row go on.)
+                if self.showing.get() == Showing::App {
+                    self.failed.set(0);
+                }
                 self.pill_now();
                 // A state the away page was told before it had loaded is told again.
                 if self.showing.get() == Showing::Away && !self.away_js.borrow().is_empty() {
@@ -969,6 +972,89 @@ mod tests {
     use super::*;
 
     const HERE: &str = "http://127.0.0.1:47960";
+
+    /// The engine with a script in the drawing program's place, on this thread's main loop
+    /// (one test at a time: the loop is the process's). Returns it and how often it gave up.
+    fn stand_in(name: &str, script: &str, test: impl FnOnce(&Qt, &dyn Fn(&dyn Fn() -> bool) -> bool, &Rc<Cell<u32>>)) {
+        use std::os::unix::fs::PermissionsExt;
+        static LOOP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = LOOP.lock().unwrap_or_else(|e| e.into_inner());
+        let main = glib::MainContext::default();
+        let _own = main.acquire().unwrap();
+        let dir = std::env::temp_dir().join(format!("keel-qt-test-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("draws");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let gave_up = Rc::new(Cell::new(0));
+        let g = gave_up.clone();
+        let inner = Rc::new(Inner {
+            program,
+            dir: dir.clone(),
+            app_id: "test".into(),
+            devtools: false,
+            running: RefCell::new(None),
+            started: Cell::new(Instant::now()),
+            starts: Cell::new(0),
+            drew: Cell::new(false),
+            gave_up: Cell::new(false),
+            quick: Cell::new(0),
+            reader: Cell::new(false),
+            wins: RefCell::new(HashMap::new()),
+            next: Cell::new(1),
+            look: RefCell::new(Look::of(false)),
+            questions: RefCell::new(HashMap::new()),
+            note: Box::new(|_, _| {}),
+            give_up: Box::new(move || g.set(g.get() + 1)),
+        });
+        assert!(inner.spawn());
+        QT.with(|q| *q.borrow_mut() = Some(inner.clone()));
+        // Turns the loop until `done`, for eight seconds at most.
+        let turn = |done: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(8);
+            while !done() && Instant::now() < until {
+                if !main.iteration(false) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            done()
+        };
+        test(&Qt { inner }, &turn, &gave_up);
+        QT.with(|q| *q.borrow_mut() = None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A window that is filled as the app fills it while the daemon is up; `loads` counts the pages asked for.
+    fn filled(qt: &Qt, loads: &Rc<Cell<u32>>) -> Rc<dyn View> {
+        let n = loads.clone();
+        let opening = Opening { main: true, size: (800, 600), maximized: false, look: Look::of(false), can: Can { tray: true, shortcuts: false }, devtools: false };
+        let win = qt.open(opening, Rc::new(move |win, ask| match ask {
+            Ask::Lost => {
+                n.set(n.get() + 1);
+                win.load(HERE, &win.wanted());
+            }
+            Ask::Failing => win.away(&Look::of(false), &Away { link: Link::Up, starting: false, url: HERE.into(), note: String::new(), refused: false, failing: true }),
+            _ => {}
+        }));
+        loads.set(1);
+        win.load(HERE, "/");
+        win
+    }
+
+    // The review's case: the page that says the app keeps trying had itself counted as a page that loaded, and ended the tries.
+    #[test]
+    fn a_page_that_keeps_failing_is_asked_for_again_after_the_window_said_so() {
+        let script = r#"echo '{"t":"ready"}'
+while read -r m; do case "$m" in
+  *'"t":"load"'*) echo '{"t":"loaded","win":1,"url":"http://127.0.0.1:47960/","how":"failed"}' ;;
+  *'"t":"html"'*) echo '{"t":"loaded","win":1,"url":"about:blank","how":"ok"}' ;;
+esac; done"#;
+        stand_in("failing", script, |qt, turn, _| {
+            let loads = Rc::new(Cell::new(0));
+            let _win = filled(qt, &loads);
+            assert!(turn(&|| loads.get() > FAILS_SAID + 1), "asked for the page {} times", loads.get());
+        });
+    }
 
     // The first review's case, for this engine: content opened windows and sent addresses to the
     // browser with no click. The engine tells of every window asked for; only the owner's press makes one.

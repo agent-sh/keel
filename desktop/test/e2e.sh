@@ -816,7 +816,7 @@ PORT_B=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)
 failing=$(logged away); sleep 0.5; (export KEEL_URL="http://127.0.0.1:$PORT_B"; launch)
 check "the window says Keel's page does not open, whichever engine draws it" "wait_for 14 \"[ \\\"\\\$(grep -c '\\\"failing\\\":true' '$D/shell.jsonl')\\\" -gt $(grep -c '"failing":true' "$D/shell.jsonl") ]\""
 sleep 4
-check "a page whose load keeps failing is asked for a few times in those seconds, not as fast as it can fail" "[ \"\$(grep -c 'REQUEST GET / ' '$D/dropper.out')\" -ge 3 ] && [ \"\$(grep -c 'REQUEST GET / ' '$D/dropper.out')\" -le 9 ]"
+check "a page whose load keeps failing goes on being asked for once the window said so, a few times in those seconds and not as fast as it can fail" "[ \"\$(grep -c 'REQUEST GET / ' '$D/dropper.out')\" -ge 4 ] && [ \"\$(grep -c 'REQUEST GET / ' '$D/dropper.out')\" -le 9 ]"
 shot 13a-page-does-not-open
 wait_for 12 "grep -q '^END' '$D/dropper.out'" || true
 
