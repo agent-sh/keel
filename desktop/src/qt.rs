@@ -433,13 +433,18 @@ pub fn owner_said(word: Option<&str>) -> Option<bool> {
     }
 }
 
-/// The place of the page an address is, when it is one of the daemon at `here`: its path alone
-/// (a query names something to do once, not where the window is).
+/// The place of the page an address is, when it is one of the daemon at `here`: its path, with
+/// the panel of a window that shows one (the rest of a query names something to do once, not
+/// where the window is).
 pub fn place_of(url: &str, here: &str) -> Option<String> {
     if here.is_empty() {
         return None;
     }
-    links::page_path(links::place(url.strip_prefix(here)?))
+    let rest = url.strip_prefix(here)?;
+    let path = links::place(rest);
+    let query = rest.split('#').next().and_then(|r| r.split_once('?')).map_or("", |(_, q)| q);
+    let panel = query.split('&').find(|pair| pair.starts_with("panel="));
+    panel.and_then(|p| links::page_path(&format!("{path}?{p}"))).or_else(|| links::page_path(path))
 }
 
 /// What a navigation the engine did not make leads to. It makes none by itself: a window asked
@@ -1012,6 +1017,10 @@ mod tests {
         // What a query asked for was done once: the place is the path.
         assert_eq!(place_of(&format!("{HERE}/s/abc?approval=ap_1#x"), HERE).as_deref(), Some("/s/abc"));
         assert_eq!(place_of(&format!("{HERE}/settings/models"), HERE).as_deref(), Some("/settings/models"));
+        // The review's case: a side panel's own window came back as the whole session.
+        assert_eq!(place_of(&format!("{HERE}/s/abc?panel=changes"), HERE).as_deref(), Some("/s/abc?panel=changes"));
+        assert_eq!(place_of(&format!("{HERE}/s/abc?approval=x&panel=changes#y"), HERE).as_deref(), Some("/s/abc?panel=changes"));
+        assert_eq!(place_of(&format!("{HERE}/s/abc?panel=../x"), HERE).as_deref(), Some("/s/abc"));
         // Not a place of the page, or not this daemon's: nothing to come back to.
         assert_eq!(place_of(&format!("{HERE}/api/health"), HERE), None);
         assert_eq!(place_of("http://127.0.0.1:479601/s/abc", HERE), None);
