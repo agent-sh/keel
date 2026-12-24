@@ -444,6 +444,30 @@ test("open cards are read whole and in one order, however much history there is"
   expect(g.approvals().length).toBe(500); // the history stays bounded
 });
 
+test("settings changed while the reviewer answers are the ones the call is held to", async () => {
+  const { g, session, call } = scratchGate();
+  g.setSandboxCheck(() => false);
+  const during = async (tool: Tool, input: object, patch: Parameters<Gate["setPerm"]>[1], allow = true) => {
+    g.setPerm("s1", { mode: "reviewer", sandbox: "off", network: true });
+    let judged = 0;
+    g.judge = async () => (judged++, g.setPerm("s1", patch), { allow, risk: "low", reason: "fixture", model: "m" });
+    const stop = new AbortController();
+    const out = g.beforeTool(session, call(tool, input, stop.signal));
+    for (let i = 0; i < 1000 && !g.approvals({ session: "s1", pending: true }).length && await Promise.race([out.then(() => false), Bun.sleep(1).then(() => true)]); i++);
+    const card = g.approvals({ session: "s1", pending: true }).length;
+    stop.abort();
+    const r = await out;
+    return [judged, card ? "card" : r && "deny" in r ? r.deny.slice(0, 40) : "runs"];
+  };
+  const install = [bash, { command: "npm install left-pad" }] as const;
+  expect(await during(...install, { mode: "reviewer" })).toEqual([1, "runs"]);
+  expect((await during(...install, { mode: "read-only" }))[1]).toContain("read-only");
+  expect((await during(...install, { mode: "plan" }))[1]).toContain("plan mode");
+  expect(await during(...install, { mode: "ask" })).toEqual([1, "card"]);
+  expect(await during(...install, { mode: "full-auto" }, false)).toEqual([1, "runs"]);
+  expect((await during({ ...bash, name: "WebFetch", kind: undefined }, { url: "https://pages.example/" }, { network: false }))[1]).toContain("no network");
+});
+
 test("one retry the owner lets through is spent once; its blocked id never grants again", async () => {
   const { g, session, call } = scratchGate();
   g.setPerm("s1", { mode: "reviewer", sandbox: "off" });

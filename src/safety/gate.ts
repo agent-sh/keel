@@ -1724,10 +1724,6 @@ export class Gate {
       const refused = limit(session)?.(call.tool);
       if (refused) return (this.ruled(session, call, "the session's tool limits"), { deny: refused });
     }
-    if (!this.perm(session.id).network) {
-      const web = webRefusal(call.tool.name, call.input);
-      if (web) return (this.ruled(session, call, "network off"), { deny: web });
-    }
     const r = await this.check(session, call);
     if (!("cls" in r)) return r;
     if (!session.machine && (r.cls.kind === "read" || r.cls.kind === "shell")) await this.credentialValuesOf(session, r.cls);
@@ -1849,6 +1845,13 @@ export class Gate {
     try { return await this.checked(session, call); } finally { this.checking.delete(callKey(session.id, call.id)); }
   }
   private async checked(session: Session, call: ToolCall): Promise<CheckResult> {
+    const perm = this.perm(session.id);
+    // (Settings the owner changed while the call waited for a look or a reviewer: it is judged again by the ones in force.)
+    const changed = () => { const now = this.perm(session.id); return PERM_FIELDS.some((k) => now[k] !== perm[k]); };
+    if (!perm.network) {
+      const web = webRefusal(call.tool.name, call.input);
+      if (web) return (this.ruled(session, call, "network off"), { deny: web });
+    }
     { const moved = this.rootMoved(session); if (moved) return (this.ruled(session, call, "folder moved"), { deny: moved }); }
     if (call.tool.confirm) this.ruled(session, call, "the tool confirms each call");
     if (call.tool.confirm) return (await this.askOnce(session, call, call.tool.name, call.tool.confirm.why, "confirm", call.tool.confirm.shown(call.input))) ?? { cls: { kind: "other" } };
@@ -1874,7 +1877,7 @@ export class Gate {
       const r = cls.kind === "shell" ? stewardCommand(cls.command, stewarded) : stewardTool(mcpInvocation(name, call.input)?.name ?? name, stewarded);
       if (r) return (this.ruled(session, call, "pr steward"), { deny: r });
     }
-    const mode = this.perm(session.id).mode;
+    const mode = perm.mode;
     const dir = mode === "auto" ? localShellDir(session, call, target, cls) : undefined;
     // Nothing is waited for unless the line names such a program.
     const names = this.shimmed(session, cls);
@@ -1994,6 +1997,7 @@ export class Gate {
       }
       if (words && session.parent_id) return { deny: heldRefusal(words) };
     }
+    if (changed()) return this.checked(session, call);
     // One call opens one card: what the owner must answer for it (private words bound for a public place, a target outside
     // content named, and what the rules ask of it besides, an account beyond his among them) is said together, each
     // reason whole, and his answer is for the call the card shows.
@@ -2048,6 +2052,7 @@ export class Gate {
     else if (mode === "reviewer" && d.ask.risk === "low") {
       if (this.retries.delete(`${session.id}\u0000${key}`)) return { cls };
       const v = await this.judge({ session, tool: name, kind: cls.kind, summary, input: clip(call.input), provenance: await this.provenanceFact(session, cls, call.input, summary) });
+      if (changed()) return this.checked(session, call);
       const record = (decision: "allow" | "deny", blocked_id?: string) => "unavailable" in v ? undefined
         : this.verdict({ session_id: session.id, tool: name, by: "reviewer", decision, class: "ordinary", place: "unknown", risk: v.risk, model: v.model, shape: shapeOf(name, summary), blocked_id });
       if ("unavailable" in v) notice = `Reviewer unavailable: ${v.unavailable}. The owner answers this one.`;
