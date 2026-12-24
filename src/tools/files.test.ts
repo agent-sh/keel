@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeTools } from "./claude.ts";
-import { applyEdit, editFile, fileId, GLOB_SCAN_MAX, globFiles, hold, lineRange, readFile, writeFile, writeHeld } from "./files.ts";
+import { applyEdit, changing, editFile, fileId, GLOB_SCAN_MAX, globFiles, hold, lineRange, readFile, writeFile, writeHeld } from "./files.ts";
 import { geminiTools } from "./gemini.ts";
+import { gptTools } from "./gpt.ts";
 import { notFound, similar } from "./missing.ts";
 
 test("an edit whose lines differ only in trailing whitespace applies once", () => {
@@ -300,4 +301,42 @@ test("a write is held to the names its file had at the check: a hard link made b
     expect(await writeFile(fresh, "x\n", { seen: new Map(), cwd: root, judged: [fresh], looked: { [fresh]: null }, links: { [fresh]: 0 } } as any)).toBeUndefined();
     expect(readFileSync(fresh, "utf8")).toBe("x\n");
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("changes of one file asked for together all land, whichever tool makes them", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "together-")));
+  const signal = new AbortController().signal;
+  // (Judged as the gate judges the calls of a reply: all of them before any has written.)
+  const ctxFor = (p: string) => ({ seen: new Map([[p, statSync(p).mtimeMs]]), cwd: root, signal, judged: [p], looked: { [p]: fileId(p) } }) as any;
+  const p = join(root, "list.txt"), names = ["one", "two", "three", "four"];
+  const all = async (run: (name: string, ctx: any) => Promise<any>) => {
+    writeFileSync(p, names.join("\n") + "\n");
+    const ctx = ctxFor(p);
+    for (const r of await Promise.all(names.map((n) => run(n, ctx)))) expect([r.is_error, r.content]).toEqual([undefined, expect.any(String)]);
+    expect(readFileSync(p, "utf8")).toBe(names.join("\n").toUpperCase() + "\n");
+  };
+  const tool = (tools: any[], name: string) => tools.find((t) => t.name === name)!;
+  await all((n, ctx) => tool(claudeTools, "Edit").run({ file_path: p, old_string: n, new_string: n.toUpperCase() }, ctx));
+  await all((n, ctx) => tool(gptTools, "apply_patch").run({ input: `*** Begin Patch\n*** Update File: list.txt\n@@\n-${n}\n+${n.toUpperCase()}\n*** End Patch` }, ctx));
+
+  const nb = join(root, "book.ipynb");
+  writeFileSync(nb, JSON.stringify({ cells: names.map((n) => ({ id: n, cell_type: "markdown", metadata: {}, source: [n] })), nbformat: 4, nbformat_minor: 5 }));
+  const ctx = ctxFor(nb);
+  for (const r of await Promise.all(names.map((n) => tool(claudeTools, "NotebookEdit").run({ notebook_path: nb, cell_id: n, new_source: n.toUpperCase() }, ctx)))) expect(r.is_error).toBeUndefined();
+  expect(JSON.parse(readFileSync(nb, "utf8")).cells.map((c: any) => c.source.join(""))).toEqual(names.map((n) => n.toUpperCase()));
+});
+
+test("a change that waits for another of its file is not made once its call is stopped", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "stopped-")));
+  const p = join(root, "a.txt");
+  writeFileSync(p, "one\ntwo\n");
+  let release = () => {};
+  const first = changing([p], undefined, () => new Promise<void>((r) => { release = r; }));
+  const stop = new AbortController();
+  const second = editFile(p, "two", "TWO", false, { seen: new Map(), cwd: root, signal: stop.signal } as any).then(() => "made", () => "not made");
+  stop.abort();
+  release();
+  await first;
+  expect(await second).toBe("not made");
+  expect(readFileSync(p, "utf8")).toBe("one\ntwo\n");
 });

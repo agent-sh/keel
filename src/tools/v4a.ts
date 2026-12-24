@@ -19,7 +19,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { buildDiff } from "./diff.ts";
 import { atCwd, contains, realOf } from "../core/paths.ts";
 import { heldWrite } from "../core/store-files.ts";
-import { hold, type HoldContext } from "./files.ts";
+import { changing, hold, noteSwap, type HoldContext } from "./files.ts";
 
 export * from "./v4a-parse.ts";
 import { parsePatch, patchTargetPaths, type Chunk, type PatchFile, type PatchResult } from "./v4a-parse.ts";
@@ -199,6 +199,7 @@ type Staged = {
   original: string | null;  // on disk before the patch; null when absent
   current: string | null;   // after the actions so far
   mode: number | null;
+  id: string | null;        // the file on disk before the patch (files.ts fileId)
   movedFrom: { display: string; text: string } | null;
 };
 
@@ -209,12 +210,16 @@ export type ApplyOptions = {
   looked?: Record<string, string | null>; // and the file each was at the gate's look (ToolContext.looked)
   sessionId?: string;        // the session the patch is applied for (what its gate cleared lately holds a call with no `judged`)
   instructionEdit?: (path: string) => ((before: string, after: string) => void) | undefined;
+  signal?: AbortSignal;      // the call's stop: a patch still waiting for another change of its files is not applied
 };
 
-// Parses and applies a V4A patch inside the workspace `cwd`.
+// Parses and applies a V4A patch inside the workspace `cwd`, after the changes of its files that are under way.
 export async function applyPatch(cwd: string, text: string, opts: ApplyOptions = {}): Promise<PatchResult> {
   const hunks = parsePatch(text);
   if (!hunks.length) throw new Error("V4A patch contained no file operations");
+  return changing([...new Set(patchTargetPaths(text).map((p) => realOf(atCwd(opts.base ?? cwd, p))))], opts.signal, () => applyHunks(cwd, hunks, opts));
+}
+async function applyHunks(cwd: string, hunks: ReturnType<typeof parsePatch>, opts: ApplyOptions): Promise<PatchResult> {
   const root = await realpath(cwd);
   const base = opts.base ?? cwd;
   const allowed = new Set(opts.allowOutside ?? []);
@@ -235,7 +240,7 @@ export async function applyPatch(cwd: string, text: string, opts: ApplyOptions =
     if (e) return e;
     const display = contains(root, real) ? relative(root, real) || "." : real;
     let original: string | null = null;
-    let mode: number | null = null;
+    let mode: number | null = null, id: string | null = null;
     // The file is held while it is read: the file that was judged, by its descriptor (files.ts hold).
     const h = await hold(real, opts, "read");
     if ("refused" in h) throw new Error(h.refused);
@@ -247,11 +252,12 @@ export async function applyPatch(cwd: string, text: string, opts: ApplyOptions =
         try { original = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
         catch { throw new Error(`${display} is not UTF-8 text and cannot be patched`); }
         mode = st.mode & 0o7777;
+        id = `${st.dev}:${st.ino}`;
       }
     } catch (err: any) {
       if (err?.code !== "ENOENT") throw err;
     } finally { h.close(); }
-    e = { display, original, current: original, mode, movedFrom: null };
+    e = { display, original, current: original, mode, id, movedFrom: null };
     files.set(real, e);
     order.push(real);
     return e;
@@ -314,7 +320,7 @@ export async function applyPatch(cwd: string, text: string, opts: ApplyOptions =
   for (const real of order) {
     const f = files.get(real)!;
     if (f.original !== f.current && f.current !== null) {
-      try { await writeAtomic(real, f.current, f.mode, opts); }
+      try { await writeAtomic(real, f.current, f.mode, opts, f.id); }
       catch (e) { throw new Error(`cannot write ${f.display}: ${(e as Error).message}`); }
     }
   }
@@ -332,7 +338,7 @@ export async function applyPatch(cwd: string, text: string, opts: ApplyOptions =
 }
 
 // Writes through a temp file in the same directory, keeping the permission bits.
-async function writeAtomic(path: string, content: string, mode: number | null, ctx: HoldContext) {
+async function writeAtomic(path: string, content: string, mode: number | null, ctx: HoldContext, was: string | null) {
   // The folder is held (made when missing): the temp file is made in it and takes the file's name there, which is
   // not followed if it is a link by then.
   const h = await hold(path, ctx, "folder");
@@ -341,7 +347,9 @@ async function writeAtomic(path: string, content: string, mode: number | null, c
   try {
     await writeFile(tmp, content, { flag: "wx" });
     if (mode !== null) await chmod(tmp, mode);
+    const { dev, ino } = await stat(tmp);
     await rename(tmp, h.beside(basename(path)));
+    if (was) noteSwap(path, was, `${dev}:${ino}`);
   } catch (e) {
     await rm(tmp, { force: true });
     throw e;

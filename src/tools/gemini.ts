@@ -6,7 +6,7 @@ import { heldFile } from "../core/store-files.ts";
 import { decodeText } from "../core/text.ts";
 import { join } from "node:path";
 import { notFound } from "./missing.ts";
-import { abs, editFile, editShown, fileOf, globFiles, guardOverwrite, hold, lineRange, mtime, mtimeOf, numbered, readFile, ripgrep, textPage, WHOLE_FILE_BYTES, writeFile, type ReadResult } from "./files.ts";
+import { abs, changing, editFile, editShown, fileOf, globFiles, guardOverwrite, hold, lineRange, mtime, mtimeOf, numbered, readFile, ripgrep, textPage, WHOLE_FILE_BYTES, writeFile, type ReadResult } from "./files.ts";
 import { GEMINI_RAW } from "./reading.ts";
 import { answerText, ask, ruledText, shownOf, type Question } from "./interact.ts";
 import { jobsOf, running, waitJob } from "./jobs.ts";
@@ -139,11 +139,13 @@ const write_file: Tool = {
     const at = fileOf(input, "file_path", ctx);
     if ("error" in at) return fail(at.error);
     const p = at.p;
-    const existed = (await mtimeOf(p)) !== -1;
-    const g = await guardOverwrite(p, ctx);
-    if (g) return fail(g);
-    { const no = await writeFile(p, String(input.content ?? ""), ctx); if (no) return fail(no); }
-    return ok(existed ? `Successfully overwrote file: ${p}.` : `Successfully created and wrote to new file: ${p}.`);
+    return changing([p], ctx.signal, async () => {
+      const existed = (await mtimeOf(p)) !== -1;
+      const g = await guardOverwrite(p, ctx);
+      if (g) return fail(g);
+      { const no = await writeFile(p, String(input.content ?? ""), ctx); if (no) return fail(no); }
+      return ok(existed ? `Successfully overwrote file: ${p}.` : `Successfully created and wrote to new file: ${p}.`);
+    });
   },
 };
 

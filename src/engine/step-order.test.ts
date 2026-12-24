@@ -2,7 +2,7 @@
 // can write: a model that sends a command and the read of the file it makes in one reply means that order, and
 // the read otherwise ran first and found nothing.
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Gate } from "../safety/gate.ts";
 import { rig } from "./delivery.fixture.ts";
@@ -39,6 +39,31 @@ test("a read after a same-reply command is checked against the file the command 
       [undefined, expect.stringMatching(/1[\t ]+new-contents/)],
       [undefined, expect.stringMatching(/1[\t ]+created/)],
     ]));
+  } finally {
+    allHooks().length = before;
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("two edits of one file in a reply are both on the disk", async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "step-order-"));
+  const { engine, store, bus } = rig(join(dir, "state"), { family: "claude" });
+  const gate = new Gate(store, bus);
+  const workspace = join(dir, "work");
+  mkdirSync(workspace);
+  const s = store.createSession({ model: "scripted:stand-in", workspace, title: "Delivery" });
+  gate.setPerm(s.id, { mode: "full-auto", sandbox: "off" });
+  const before = allHooks().length;
+  registerHooks({ beforeTool: (session, call) => session.id === s.id ? gate.beforeTool(session, call) : undefined });
+  try {
+    const file = join(workspace, "list.txt");
+    writeFileSync(file, "one\ntwo\nthree\n");
+    const calls = [["one", "ONE"], ["three", "THREE"]].map(([old_string, new_string]) => ({ name: "Edit", input: { file_path: file, old_string, new_string } }));
+    engine.send(s.id, `script:batch ${JSON.stringify(calls)}`);
+    await engine.idle(s.id);
+    expect(resultsOf(store.events(s.id)).map((r) => r.is_error)).toEqual([undefined, undefined]);
+    expect(readFileSync(file, "utf8")).toBe("ONE\ntwo\nTHREE\n");
   } finally {
     allHooks().length = before;
     store.db.close();

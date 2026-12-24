@@ -90,6 +90,29 @@ export function noteLook(path: string, id: string | null) {
 }
 const latestLook = (path: string): string | null | undefined => { const l = looks.get(path); return l && l.until >= Date.now() ? l.id : undefined; };
 
+// The file a patch put in the place of another at a path (it writes a new file and gives it the name), for a moment: a
+// call judged when an earlier one of these had the name finds the last of them there, which is no stranger's.
+const swaps = new Map<string, { until: number; was: Set<string>; now: string }>();
+export function noteSwap(path: string, was: string, now: string) {
+  const at = Date.now(), had = swaps.get(path);
+  if (swaps.size > 1024) for (const [k, v] of swaps) if (v.until < at) swaps.delete(k);
+  swaps.set(path, { until: at + LATELY_MS, was: had && had.until >= at && had.now === was ? had.was.add(was) : new Set([was]), now });
+}
+const swappedIn = (path: string, judged: string, id: string) => { const s = swaps.get(path); return !!s && s.until >= Date.now() && s.now === id && s.was.has(judged); };
+
+// The changes of a file that read it first, one after another. The calls of a reply start together, and so do those of
+// two agents in one folder: each read the same text, and the last to write dropped what the others changed. `run` is
+// the whole change, from the read to the write, by the files' real paths; it starts when the changes asked for before
+// it on any of them have ended, and not at all when the call was stopped while it waited.
+const changes = new Map<string, Promise<void>>();
+export function changing<T>(paths: string[], signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+  const ahead = paths.map((p) => changes.get(p)).filter((x) => !!x);
+  const turn = ahead.length ? Promise.all(ahead).then(() => { signal?.throwIfAborted(); return run(); }) : run();
+  const done: Promise<void> = turn.then(() => {}, () => {}).then(() => { for (const p of paths) if (changes.get(p) === done) changes.delete(p); });
+  for (const p of paths) changes.set(p, done);
+  return turn;
+}
+
 // What the gate judged lately for each session: the paths of the calls it let run, for a moment, by what the call
 // does (read or write). A caller that runs a tool for a session without the context the gate's hook made (no
 // `judged`) is held to these: a tool run for a session opens nothing its gate did not just clear for that.
@@ -211,7 +234,7 @@ async function holdWith(given: string, ctx: HoldContext, how: "read" | "write" |
     if (st?.isSymbolicLink()) return moved(p, "it is a link now");
     const odd = st && KINDS.find(([is]) => is(st!));
     if (odd) return { refused: `${p} is ${odd[1]}, not a file: nothing is read from it or written to it.` };
-    if (st && typeof judged === "string" && `${st.dev}:${st.ino}` !== judged) return moved(p, "another file has its name now");
+    if (st && typeof judged === "string" && `${st.dev}:${st.ino}` !== judged && !swappedIn(p, judged, `${st.dev}:${st.ino}`)) return moved(p, "another file has its name now");
     { const no = st && relinked(Number(st.nlink)); if (no) return no; }
     if (!st && how === "read") return absent();
     if (how !== "read") await mkdir(dirname(p), { recursive: true });
@@ -255,7 +278,7 @@ async function holdWith(given: string, ctx: HoldContext, how: "read" | "write" |
         const odd = KINDS.find(([is]) => is(st));
         if (odd) { close(); return { refused: `${p} is ${odd[1]}, not a file: nothing is read from it or written to it.` }; }
         // The file the gate saw under this name, when it saw one: another file moved there (a hard link of one) is not it.
-        if (typeof judged === "string" && `${st.dev}:${st.ino}` !== judged) { close(); return moved(p, "another file has its name now"); }
+        if (typeof judged === "string" && `${st.dev}:${st.ino}` !== judged && !swappedIn(p, judged, `${st.dev}:${st.ino}`)) { close(); return moved(p, "another file has its name now"); }
         if (judged === null) { close(); return moved(p, "it was not there when the call was checked"); }
         { const no = relinked(st.nlink); if (no) { close(); return no; } }
         links = st.nlink;
@@ -601,7 +624,7 @@ export async function guardOverwrite(p: string, ctx: ToolContext): Promise<strin
   return null;
 }
 
-// Writes a file. It answers with words when the write was refused (the tool gives them to the model as its result).
+// Writes a file (within changing(), when what is written follows from what was read). It answers with words when the write was refused (the tool gives them to the model as its result).
 export async function writeFile(p: string, content: string, ctx: ToolContext, createOnly = false): Promise<string | undefined> {
   { const held = await heldWriteOf(p); if (held) throw new Error(held); }
   // The file is held while it is written: made in its folder and nowhere else when it is new, the same file when
@@ -772,7 +795,10 @@ export function editShown(before: string, oldS: string): { line: number } | unde
 }
 
 // `form`: how the caller's family reads a file itself, for an edit refused over lines it has only a reading of.
-export async function editFile(p: string, oldS: string, newS: string, all: boolean, ctx: ToolContext, form: RawForm = CLAUDE_RAW): Promise<{ ok: string; before: string; after: string } | { error: string }> {
+type Edited = { ok: string; before: string; after: string } | { error: string };
+export const editFile = (p: string, oldS: string, newS: string, all: boolean, ctx: ToolContext, form: RawForm = CLAUDE_RAW): Promise<Edited> =>
+  changing([p], ctx.signal, () => editAlone(p, oldS, newS, all, ctx, form));
+async function editAlone(p: string, oldS: string, newS: string, all: boolean, ctx: ToolContext, form: RawForm): Promise<Edited> {
   const m = mtime(p);
   if (m === -1) return { error: notFound(p, ctx.cwd) };
   { const held = heldWrite(p); if (held) return { error: held }; }

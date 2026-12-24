@@ -3,7 +3,7 @@
 import { realOf } from "../core/paths.ts";
 import { shellPreview } from "../core/shell-preview.ts";
 import { heldWrite } from "../core/store-files.ts";
-import { abs, editFile, editShown, fileOf, globFiles, guardOverwrite, hold, mtime, mtimeOf, readFile, ripgrep, writeFile } from "./files.ts";
+import { abs, changing, editFile, editShown, fileOf, globFiles, guardOverwrite, hold, mtime, mtimeOf, readFile, ripgrep, writeFile } from "./files.ts";
 import { CLAUDE_RAW } from "./reading.ts";
 import { answerText, ask, ruledText, shownOf, type Question } from "./interact.ts";
 import { findJob, jobsOf, running, stopJob } from "./jobs.ts";
@@ -11,7 +11,7 @@ import { memoryWords } from "./job-slice.ts";
 import { noMatch } from "./no-match.ts";
 import { headTail, runShell, shellCwd, shellOutput, syntaxBash } from "./shell.ts";
 import { skillTool } from "./skills.ts";
-import { fail, ok, type Tool } from "./types.ts";
+import { fail, ok, type Tool, type ToolContext, type ToolOutput } from "./types.ts";
 import { fetched, fetchFor, webSearch } from "./web.ts";
 
 const INLINE_OK = 30_000;
@@ -166,12 +166,14 @@ const Write: Tool = {
     if ("error" in at) return fail(at.error);
     const p = at.p;
     const content = String(input.content ?? "");
-    const existed = (await mtimeOf(p)) !== -1;
-    const g = await guardOverwrite(p, ctx);
-    if (g) return fail(g);
-    if (existed && content.includes("�")) return fail("The content holds U+FFFD, the mark of bytes that did not decode; write the real characters.");
-    { const no = await writeFile(p, content, ctx); if (no) return fail(no); }
-    return ok(existed ? `The file ${p} has been updated successfully.` : `File created successfully at: ${p}`);
+    return changing([p], ctx.signal, async () => {
+      const existed = (await mtimeOf(p)) !== -1;
+      const g = await guardOverwrite(p, ctx);
+      if (g) return fail(g);
+      if (existed && content.includes("�")) return fail("The content holds U+FFFD, the mark of bytes that did not decode; write the real characters.");
+      { const no = await writeFile(p, content, ctx); if (no) return fail(no); }
+      return ok(existed ? `The file ${p} has been updated successfully.` : `File created successfully at: ${p}`);
+    });
   },
 };
 
@@ -222,37 +224,39 @@ const NotebookEdit: Tool = {
   async run(input, ctx) {
     const at = fileOf(input, "notebook_path", ctx);
     if ("error" in at) return fail(at.error);
-    const p = at.p;
-    if (!ctx.seen.has(p)) return fail(`Read ${p} before editing it.`);
-    { const held = heldWrite(p); if (held) return fail(held); }
-    let nb: any;
-    const h = await hold(p, ctx, "read");
-    if ("refused" in h) return fail(h.refused);
-    if (!h.existed) { h.close(); return fail(`${p} does not exist.`); }
-    try { nb = JSON.parse(await Bun.file(h.io).text()); } catch (e) { return fail(`Cannot parse the notebook: ${(e as Error).message}`); } finally { h.close(); }
-    const cells: any[] = nb.cells ?? [];
-    const mode = input.edit_mode ?? "replace";
-    const idx = input.cell_id === undefined ? -1 : cells.findIndex((c, i) => (c.id ?? `cell-${i}`) === input.cell_id);
-    if (mode !== "insert" && idx === -1) return fail(`No cell ${input.cell_id}. Read the notebook for the ids.`);
-    const source = String(input.new_source ?? "").split(/(?<=\n)/);
-    if (mode === "delete") cells.splice(idx, 1);
-    else if (mode === "insert") {
-      if (!input.cell_type) return fail("cell_type is required to insert a cell.");
-      const cell: any = { cell_type: input.cell_type, id: Math.random().toString(36).slice(2, 10), metadata: {}, source };
-      if (input.cell_type === "code") Object.assign(cell, { execution_count: null, outputs: [] });
-      cells.splice(idx + 1, 0, cell);
-    } else {
-      const c = cells[idx];
-      c.source = source;
-      if (input.cell_type) c.cell_type = input.cell_type;
-      if (c.cell_type === "code") Object.assign(c, { execution_count: null, outputs: [] });
-      else { delete c.outputs; delete c.execution_count; }
-    }
-    nb.cells = cells;
-    { const no = await writeFile(p, JSON.stringify(nb, null, 1) + "\n", ctx); if (no) return fail(no); }
-    return ok(`Updated cell ${input.cell_id ?? "(start)"} of ${p} (${mode}).`);
+    return changing([at.p], ctx.signal, () => editNotebook(at.p, input, ctx));
   },
 };
+async function editNotebook(p: string, input: any, ctx: ToolContext): Promise<ToolOutput> {
+  if (!ctx.seen.has(p)) return fail(`Read ${p} before editing it.`);
+  { const held = heldWrite(p); if (held) return fail(held); }
+  let nb: any;
+  const h = await hold(p, ctx, "read");
+  if ("refused" in h) return fail(h.refused);
+  if (!h.existed) { h.close(); return fail(`${p} does not exist.`); }
+  try { nb = JSON.parse(await Bun.file(h.io).text()); } catch (e) { return fail(`Cannot parse the notebook: ${(e as Error).message}`); } finally { h.close(); }
+  const cells: any[] = nb.cells ?? [];
+  const mode = input.edit_mode ?? "replace";
+  const idx = input.cell_id === undefined ? -1 : cells.findIndex((c, i) => (c.id ?? `cell-${i}`) === input.cell_id);
+  if (mode !== "insert" && idx === -1) return fail(`No cell ${input.cell_id}. Read the notebook for the ids.`);
+  const source = String(input.new_source ?? "").split(/(?<=\n)/);
+  if (mode === "delete") cells.splice(idx, 1);
+  else if (mode === "insert") {
+    if (!input.cell_type) return fail("cell_type is required to insert a cell.");
+    const cell: any = { cell_type: input.cell_type, id: Math.random().toString(36).slice(2, 10), metadata: {}, source };
+    if (input.cell_type === "code") Object.assign(cell, { execution_count: null, outputs: [] });
+    cells.splice(idx + 1, 0, cell);
+  } else {
+    const c = cells[idx];
+    c.source = source;
+    if (input.cell_type) c.cell_type = input.cell_type;
+    if (c.cell_type === "code") Object.assign(c, { execution_count: null, outputs: [] });
+    else { delete c.outputs; delete c.execution_count; }
+  }
+  nb.cells = cells;
+  { const no = await writeFile(p, JSON.stringify(nb, null, 1) + "\n", ctx); if (no) return fail(no); }
+  return ok(`Updated cell ${input.cell_id ?? "(start)"} of ${p} (${mode}).`);
+}
 
 const Glob: Tool = {
   name: "Glob",
