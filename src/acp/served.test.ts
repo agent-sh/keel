@@ -96,3 +96,20 @@ test("a client that sends a line longer than Keel reads is cut off, and another 
     rmSync(root, { recursive: true, force: true });
   }
 }, 15_000);
+
+test("an agent's connection that ends late leaves the served tools of the session's next one", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-served-"));
+  const a = new ServedTools(root, "sess-1", deps), b = new ServedTools(root, "sess-1", deps);
+  try {
+    await a.listen();
+    await b.listen();
+    a.close();
+    expect(existsSync(a.dir)).toBe(false);
+    expect(existsSync(b.sock)).toBe(true);
+    (await client(b.sock)).destroy();
+  } finally {
+    a.close();
+    b.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

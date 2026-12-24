@@ -292,7 +292,7 @@ export class AcpRunner {
     const have = this.live.get(s.id);
     if (have && have.conn.alive && have.agent.id === id && have.under === this.under(s)) return have;
     if (have) {
-      // (It ends before the next one starts: that one takes up the same conversation, and Keel's tools at the same place.)
+      // (It ends before the next one starts: that one takes up the same conversation.)
       this.live.delete(s.id);
       this.closeLive(have);
       await have.conn.finish(2_000);
@@ -308,7 +308,7 @@ export class AcpRunner {
   private async open(s: Session, id: string, io: ExternalIO): Promise<Live> {
     const agent = this.agents.get(id);
     if (!agent?.run) throw Object.assign(new Error(`the ACP agent ${id} is not installed here`), { expected: true });
-    // Keel's tools, served on a socket of the session's own: a server that cannot listen leaves the agent without them, said once.
+    // Keel's tools, served on a socket of the connection's own: a server that cannot listen leaves the agent without them, said once.
     const live = { agent, under: this.under(s), acpSession: "", sid: s.id, caps: {}, choices: {}, offered: new Set<string>(), terms: new AcpTerminals(this.store.stateDir), closed: new AbortController(), children: new Map(), chunks: new Map(), v: 1, book: new Book(), texts: new Map(), pending: new Map() } as Live;
     const served = new ServedTools(this.store.stateDir, s.id, {
       list: () => this.offer(s, live),
