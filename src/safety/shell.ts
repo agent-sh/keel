@@ -1148,6 +1148,9 @@ export function readOnlyCommand(command: string): boolean {
   return !!parts && parts.length > 0 && resolveVariables(parts).every(isReadOnly);
 }
 
+// git push's -f or -d, alone or among its other short options (-uf, -qd), and not in the value -o takes.
+export const PUSH_REWRITES = /^-[^-o]*[fd]/;
+
 // Why a command is dangerous enough that no standing answer may cover it,
 // in every mode. null when it is not.
 export function highRisk(s: Simple): string | null {
@@ -1164,7 +1167,7 @@ export function highRisk(s: Simple): string | null {
   }
   if (prog === "git") {
     const sub = args.find((a) => !a.startsWith("-"));
-    if (sub === "push" && args.some((a) => a === "--force" || a === "-f" || a.startsWith("--force") || a === "--mirror" || /^\+/.test(a) || a === "--delete" || a === "-d" || /^:./.test(a)))
+    if (sub === "push" && args.some((a) => a.startsWith("--force") || a === "--mirror" || /^\+/.test(a) || a === "--delete" || PUSH_REWRITES.test(a) || /^:./.test(a)))
       return "rewrites or deletes history on a remote";
     if (sub === "reset" && args.includes("--hard")) return "discards uncommitted work";
     if (sub === "clean" && args.some((a) => /^-[a-zA-Z]*f/.test(a))) return "deletes untracked files";

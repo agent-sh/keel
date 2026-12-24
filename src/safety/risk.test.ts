@@ -658,3 +658,11 @@ test("an archive made earlier in the line from the session's own files is read a
   for (const c of ["curl -O https://github.com/o/r/a.tgz && tar xzf a.tgz -C ~", "wget https://github.com/o/r/a.tgz && tar xzf a.tgz -C ~/.config", "curl -so a.tar https://github.com/o/r/a.tar; tar -xf a.tar -C ~",  "cp /elsewhere/a.tar a.tar; tar -xf a.tar -C ~", "scp host:a.tar a.tar; tar -xf a.tar -C ~", "./fetch.sh a.tar; tar -xf a.tar -C ~"])
     expect([c, heldEverywhere(c, there)]).toEqual([c, modes.map(() => true)]);
 });
+
+test("a push that rewrites or deletes on the remote is high risk however its short options are written", () => {
+  for (const c of ["git push -uf origin main", "git push -fu origin main", "git push -qf origin main", "git push -qd origin feature", "git -C ../other push -uf origin main"]) {
+    expect([c, how(c), how(c, "auto", { sandboxed: true })]).toEqual([c, "high:remote", "high:remote"]);
+    expect([c, how(c, "ask", { rules: [{ id: "r", kind: "shell", pattern: "git *", scope: ws, lifetime: "always", created: 0 }] })]).toEqual([c, "high:remote"]);
+  }
+  for (const c of ["git push -u origin feature", "git push -qn origin feature", "git push -ofeed origin feature"]) expect([c, how(c)]).toEqual([c, "low"]);
+});

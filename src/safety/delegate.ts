@@ -52,7 +52,7 @@ import { mcpInvocation } from "../core/mcp-call.ts";
 import { lstatSync, statSync } from "node:fs";
 import { basename, relative } from "node:path";
 import { name as base, unwrap, type RiskRule } from "./risk-words.ts";
-import { splitCommand, type Simple } from "./shell.ts";
+import { PUSH_REWRITES, splitCommand, type Simple } from "./shell.ts";
 import { isOwnPort } from "./net-proxy.ts";
 import { privateHost } from "../core/hosts.ts";
 import { contains, realOf } from "../core/paths.ts";
@@ -224,7 +224,7 @@ function wordsClass(words: string[], line: string): Hit {
   if (/^(wrangler|vercel|netlify|firebase|flyctl|fly|railway|heroku|surge)$/.test(p) && has(/^(deploy|publish|--prod|release)$/)) return { cls: "publish", what: said };
   if (p === "git" && verb === "push") {
     if (has(/^--tags$|^--follow-tags$|^refs\/tags\//) || args.some((a, k) => k > 0 && /^v?\d+\.\d+/.test(a))) return { cls: "publish", what: said };
-    if (has(/^(-d|--delete|--mirror|--prune|-f|--force|--force-with-lease.*|\+.*|:.*)$/)) return { cls: "delete", what: said };
+    if (has(PUSH_REWRITES) || has(/^(--delete|--mirror|--prune|--force|--force-with-lease.*|\+.*|:.*)$/)) return { cls: "delete", what: said };
   }
   // Deletion through a service's own client.
   if ((p === "gh" || p === "glab") && (has(/^delete$/) || method === "DELETE")) return { cls: "delete", what: said };
