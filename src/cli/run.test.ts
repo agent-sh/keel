@@ -2,6 +2,7 @@
 // work, over histories a real daemon gives only with a failing provider and a
 // subagent timed against it: a stand-in daemon serves them.
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import { Client } from "./client.ts";
 import { resultObject, treeUsage, watch } from "./run.ts";
 
@@ -124,3 +125,24 @@ test("a plan and a secret the model asks for are declined under deny, and end th
   const left = await run("exit");
   expect(left).toEqual({ end: ["needs_input", 2, 0], posts: [] });
 });
+
+// The entry exits as soon as the command returned: what a slow reader of a pipe has not taken goes out first.
+test("an answer longer than a pipe holds reaches a reader that starts late, whole", async () => {
+  const answer = "x".repeat(300_000);
+  const events = [{ kind: "user", data: { text: "go" } }, { kind: "turn_start" }, say(answer), end].map((e, i) => ({ data: {}, ...e, id: `e${i + 1}`, session_id: SID, seq: i + 1, ts: 0 }));
+  const server = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    fetch(req) {
+      const u = new URL(req.url);
+      if (u.pathname === "/api/health") return Response.json({ pid: 1 });
+      if (u.pathname === "/api/run") return Response.json({ session_id: SID, event_id: "e1", after_seq: 0 });
+      if (u.pathname.endsWith("/events")) return Response.json({ events: events.filter((e) => e.seq > Number(u.searchParams.get("after"))) });
+      if (u.pathname.startsWith("/api/cli/state/")) return Response.json({ last_seq: events.length, running: false, queue: 0, held: false, approvals: [], questions: [], background: { agents: 0, waits: 0, jobs: 0 } });
+      return new Response("{}", { status: 404 });
+    },
+  });
+  try {
+    const p = Bun.spawn(["bash", "-c", '"$@" < /dev/null | { sleep 1.5; cat; }', "_", process.execPath, join(import.meta.dir, "../main.ts"), "run", "--output-format", "json", "--url", `http://127.0.0.1:${server.port}`, "go"], { stdout: "pipe", stderr: "inherit", env: { ...process.env, KEEL_STATE_DIR: join(process.env.TMPDIR ?? "/tmp", `keel-run-${process.pid}`) } });
+    expect(JSON.parse(await new Response(p.stdout).text()).result).toBe(answer);
+  } finally { server.stop(true); }
+}, 20_000);
