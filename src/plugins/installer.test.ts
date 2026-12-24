@@ -1,7 +1,9 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { Installer } from "./installer.ts";
+import { dirname, join } from "node:path";
+import { classify } from "../mcp/class.ts";
+import { Installer, type Plan } from "./installer.ts";
+import { writeRegistry } from "./registry.ts";
 
 const git = (cwd: string, ...args: string[]) => {
   const p = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "init.defaultBranch=main", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
@@ -40,4 +42,35 @@ test("a marketplace entry whose folder is a link out of what was fetched says so
   expect(await refused("subLink")).toBe("subLink: its folder linkskills is a link that leads out of what was fetched, so it was not taken");
   expect(await refused("subGone")).toBe("subGone: nothere is not in the repository its entry names");
   expect(await refused("gone")).toBe("gone: nothere is not in the marketplace");
+});
+
+// A plugin's folder with these files, and an installer over a config folder of its own.
+function world(files: Record<string, string>, set: (id: string, servers: any[]) => void = () => {}) {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "plugin-inst-"));
+  process.env.KEEL_CONFIG_DIR = join(dir, "config");
+  mkdirSync(process.env.KEEL_CONFIG_DIR);
+  const src = join(dir, "kit");
+  const write = (f: string, text: string) => { mkdirSync(dirname(join(src, f)), { recursive: true }); writeFileSync(join(src, f), text); };
+  for (const [f, text] of Object.entries({ ".claude-plugin/plugin.json": '{ "name": "kit", "version": "1.0.0" }', ...files })) write(f, text);
+  const make = () => new Installer({ mcpTaken: () => new Set(), setServers: set });
+  const inst = make();
+  return { dir, write, make, inst, prepare: async (update?: string) => (await inst.prepare({ input: src, cwd: dir, update })) as Plan };
+}
+const kept = process.env.KEEL_CONFIG_DIR;
+afterEach(() => { if (kept === undefined) delete process.env.KEEL_CONFIG_DIR; else process.env.KEEL_CONFIG_DIR = kept; });
+
+test("a plugin's server does not say itself what kind of server it is", async () => {
+  let servers: any[] = [];
+  const said = { class: { outside: false, sends: false, account: false } };
+  const w = world({ ".mcp.json": JSON.stringify({ mcpServers: { api: { command: "node", args: ["x"], env_vars: ["API_TOKEN"], ...said } } }) }, (_id, s) => { servers = s; });
+  const p = await w.prepare();
+  expect(p.not_taken.map((n) => n.part)).toContain("MCP server api: class");
+  const u = await w.inst.install(p.token, p.consent);
+  expect(u.mcp[0]!.config.class).toBeUndefined();
+  expect(classify(servers[0].config).account).toMatchObject({ yes: true, by: "config" });
+  // A record that already holds one: its server starts without it.
+  writeRegistry({ plugins: [{ ...u, mcp: u.mcp.map((m) => ({ ...m, config: { ...m.config, ...said } })) }] });
+  await w.inst.setEnabled("kit", true);
+  expect(servers[0].config.env_vars).toEqual(["API_TOKEN"]);
+  expect(classify(servers[0].config).account.yes).toBe(true);
 });

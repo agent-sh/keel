@@ -120,7 +120,9 @@ export class Installer {
     if (!now || !now.enabled) return this.host.setServers(u.id, []);
     const v = valuesOf(now);
     if (v.missing.length) return this.host.setServers(u.id, []);
-    this.host.setServers(u.id, now.options ? now.mcp.map((m) => ({ ...m, config: substitute(m.config, v.text), shown: substitute(m.config, shownValues(v.specs, v.text)) })) : now.mcp);
+    // (A record from before `class` was left out at install may hold one.)
+    const mcp = now.mcp.map(({ config: { class: _, ...config }, ...m }) => ({ ...m, config }));
+    this.host.setServers(u.id, now.options ? mcp.map((m) => ({ ...m, config: substitute(m.config, v.text), shown: substitute(m.config, shownValues(v.specs, v.text)) })) : mcp);
   }
 
   // The owner's values for a plugin's settings. `values`: key to value; an
@@ -279,7 +281,10 @@ export class Installer {
       try { config = parseConfig(JSON.stringify({ servers: { [name]: raw } })).servers[name]!; } catch (e) { notTaken.push({ part: `MCP server ${name}`, why: (e as Error).message }); continue; }
       // Which tools run without asking is the owner's word, never a plugin's; and a plugin's server follows no other agent's entry.
       if (config.read_tools) notTaken.push({ part: `MCP server ${name}: read_tools`, why: "which tools run without asking is yours to mark in Customize > MCP servers" });
+      // What kind of server it is (src/mcp/class.ts) is the owner's word too: it is read from the config instead.
+      if (config.class) notTaken.push({ part: `MCP server ${name}: class`, why: "what a server reads, sends and holds an account for is not its own to say" });
       delete config.read_tools;
+      delete config.class;
       delete config.sync;
       if ((raw as any).type === "ws") { notTaken.push({ part: `MCP server ${name}`, why: "a WebSocket server, which Keel's MCP client does not speak" }); continue; }
       const label = names.mcp[name]!;
