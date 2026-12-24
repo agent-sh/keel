@@ -12,7 +12,8 @@
 // - `*** Add File` or `*** Move to` over an existing file is an error, not a
 //   silent overwrite;
 // - every action is staged in memory first: a later action sees an earlier one
-//   on the same file, and a failing hunk leaves every file untouched;
+//   on the same file, and a failing hunk leaves every file untouched; a file
+//   that cannot be written then puts back the ones written before it;
 // - paths are resolved through symlinks and must stay inside the workspace.
 import { chmod, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -197,6 +198,7 @@ export async function patchTargets(root: string, base: string, text: string): Pr
 type Staged = {
   display: string;
   original: string | null;  // on disk before the patch; null when absent
+  disk: { bytes: Uint8Array; mode: number } | null; // the same, as it is put back when a later write fails
   current: string | null;   // after the actions so far
   mode: number | null;
   movedFrom: { display: string; text: string } | null;
@@ -210,6 +212,9 @@ export type ApplyOptions = {
   sessionId?: string;        // the session the patch is applied for (what its gate cleared lately holds a call with no `judged`)
   instructionEdit?: (path: string) => ((before: string, after: string) => void) | undefined;
 };
+
+// A patch that fits its files and could not be written.
+export class PatchNotWritten extends Error {}
 
 // Parses and applies a V4A patch inside the workspace `cwd`.
 export async function applyPatch(cwd: string, text: string, opts: ApplyOptions = {}): Promise<PatchResult> {
@@ -236,6 +241,7 @@ export async function applyPatch(cwd: string, text: string, opts: ApplyOptions =
     const display = contains(root, real) ? relative(root, real) || "." : real;
     let original: string | null = null;
     let mode: number | null = null;
+    let disk: Staged["disk"] = null;
     // The file is held while it is read: the file that was judged, by its descriptor (files.ts hold).
     const h = await hold(real, opts, "read");
     if ("refused" in h) throw new Error(h.refused);
@@ -247,11 +253,12 @@ export async function applyPatch(cwd: string, text: string, opts: ApplyOptions =
         try { original = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
         catch { throw new Error(`${display} is not UTF-8 text and cannot be patched`); }
         mode = st.mode & 0o7777;
+        disk = { bytes, mode };
       }
     } catch (err: any) {
       if (err?.code !== "ENOENT") throw err;
     } finally { h.close(); }
-    e = { display, original, current: original, mode, movedFrom: null };
+    e = { display, original, disk, current: original, mode, movedFrom: null };
     files.set(real, e);
     order.push(real);
     return e;
@@ -311,28 +318,39 @@ export async function applyPatch(cwd: string, text: string, opts: ApplyOptions =
   if (!out.length) throw new Error("the patch applies and changes nothing: what it would write is already there. Do not repeat it.");
 
   // New contents first, deletions last: a failed write never loses the source of a move.
-  for (const real of order) {
+  // One that fails puts back what was done before it, so the model can send the patch again as it is.
+  const changes = order.filter((real) => files.get(real)!.original !== files.get(real)!.current);
+  const done: string[] = [];
+  for (const gone of [false, true]) for (const real of changes) {
     const f = files.get(real)!;
-    if (f.original !== f.current && f.current !== null) {
-      try { await writeAtomic(real, f.current, f.mode, opts); }
-      catch (e) { throw new Error(`cannot write ${f.display}: ${(e as Error).message}`); }
+    if ((f.current === null) !== gone) continue;
+    try { await (f.current === null ? remove(real, opts) : writeAtomic(real, f.current, f.mode, opts)); }
+    catch (e) {
+      const left: string[] = [];
+      for (const path of done.reverse()) {
+        const { disk, display, original, current } = files.get(path)!;
+        try { await (disk ? writeAtomic(path, disk.bytes, disk.mode, opts) : remove(path, opts)); }
+        catch { left.push(display); opts.instructionEdit?.(path)?.(original ?? "", current ?? ""); }
+      }
+      throw new PatchNotWritten(`cannot ${gone ? "remove" : "write"} ${f.display}: ${(e as Error).message}\n${left.length
+        ? `The patch is applied in part: ${left.join(", ")} could not be put back as before. Read ${left.length === 1 ? "it" : "them"} before you send a patch again.`
+        : "No file is changed: what the patch had written before that was put back."}`);
     }
-  }
-  for (const real of order) {
-    const f = files.get(real)!;
-    if (f.original !== null && f.current === null) {
-      // (Removed by its name inside its folder, held: a name is not followed when it is removed.)
-      const h = await hold(real, opts, "folder");
-      if ("refused" in h) throw new Error(h.refused);
-      try { await rm(h.beside(basename(real))); } finally { h.close(); }
-    }
+    done.push(real);
   }
   for (const [real, f] of files) if (f.original !== f.current) opts.instructionEdit?.(real)?.(f.original ?? "", f.current ?? "");
   return { files: out, summary: `Success. Updated the following files:\n${summary.join("\n")}` };
 }
 
+// Removed by its name inside its folder, held: a name is not followed when it is removed.
+async function remove(path: string, ctx: HoldContext) {
+  const h = await hold(path, ctx, "folder");
+  if ("refused" in h) throw new Error(h.refused);
+  try { await rm(h.beside(basename(path))); } finally { h.close(); }
+}
+
 // Writes through a temp file in the same directory, keeping the permission bits.
-async function writeAtomic(path: string, content: string, mode: number | null, ctx: HoldContext) {
+async function writeAtomic(path: string, content: string | Uint8Array, mode: number | null, ctx: HoldContext) {
   // The folder is held (made when missing): the temp file is made in it and takes the file's name there, which is
   // not followed if it is a link by then.
   const h = await hold(path, ctx, "folder");

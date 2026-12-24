@@ -16,7 +16,7 @@ import { BASH_PROGRAM, goneCwd, logDir, shellCwd, syntaxBash } from "./shell.ts"
 import { skillTool } from "./skills.ts";
 import { typedTarget, typedWrite, typedWrote } from "./typed.ts";
 import { fail, ok, type Tool, type ToolContext } from "./types.ts";
-import { applyPatch, extractShellApplyPatch, patchTargetPaths } from "./v4a.ts";
+import { applyPatch, extractShellApplyPatch, PatchNotWritten, patchTargetPaths } from "./v4a.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[]) =>
   ({ type: "object", properties, required, additionalProperties: false });
@@ -85,7 +85,7 @@ async function runPatch(text: string, base: string, ctx: ToolContext) {
     for (const f of r.files) ctx.seen.set(resolve(base, f.path), Date.now());
     return ok(r.summary);
   } catch (e) {
-    return fail(`apply_patch verification failed: ${(e as Error).message}`);
+    return fail(`apply_patch ${e instanceof PatchNotWritten ? "failed" : "verification failed"}: ${(e as Error).message}`);
   }
 }
 

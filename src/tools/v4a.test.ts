@@ -200,6 +200,23 @@ test("mode and line endings survive; overwrites are refused", async () => {
   expect(await msg(P("*** Update File: missing.txt\n@@\n-a\n+b"))).toContain("does not exist");
 });
 
+test("a patch that cannot be written whole changes no file, and says so", async () => {
+  const { applyPatchTool } = await import("./gpt.ts");
+  const d = tmp();
+  put(d, "ok.txt", "\ufeffone\n");
+  chmodSync(join(d, "ok.txt"), 0o755);
+  put(d, "from.txt", "moved\n");
+  // (A name that fits, and whose temp file's name does not.)
+  const long = "n".repeat(230);
+  const r = await applyPatchTool.run({ input: P(`*** Update File: ok.txt\n@@\n-one\n+two\n*** Add File: made.txt\n+new\n*** Update File: from.txt\n*** Move to: to.txt\n*** Add File: ${long}\n+x`) }, { sessionId: "v4a-unwritten", cwd: d, seen: new Map(), signal: new AbortController().signal } as any);
+  expect(r.is_error).toBe(true);
+  expect(String(r.content)).toStartWith(`apply_patch failed: cannot write ${long}: `);
+  expect(String(r.content)).toContain("No file is changed");
+  expect(read(d, "ok.txt")).toBe("\ufeffone\n");
+  expect(statSync(join(d, "ok.txt")).mode & 0o777).toBe(0o755);
+  expect(readdirSync(d).sort()).toEqual(["from.txt", "ok.txt"]);
+});
+
 test("symlinks and .. cannot carry a patch out of the workspace", async () => {
   const ws = tmp();
   const outside = tmp();
