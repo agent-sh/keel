@@ -64,6 +64,20 @@ class StreamTest {
         assertEquals(1, d.asked("/v1/approvals/ap-1").size)
     }
 
+    // The daemon closes a connection nothing used for some seconds, which OkHttp does not see at once: a
+    // decision, which is not sent again, must not go out on one.
+    @Test fun aDecisionReachesADaemonThatClosedTheIdleConnection() = runBlocking<Unit> {
+        val d = daemon { it.json(200, "{}") }
+        pairedWith(d)
+        Api.get("/v1/me")
+        d.hangUp()
+        Api.post("/v1/approvals/ap-1", Wire.answerBody("once", null))
+        // Nor on the one the decision before it used.
+        d.hangUp()
+        Api.post("/v1/approvals/ap-2", Wire.answerBody("deny", null))
+        assertEquals(listOf("/v1/approvals/ap-1", "/v1/approvals/ap-2"), d.asked("/v1/approvals/").map { it.path })
+    }
+
     @Test fun aPairingOverAnotherLeavesNothingOfTheFirst() = runBlocking<Unit> {
         val a = daemon { if (it.path.startsWith("/v1/events")) it.stream(hello(50, "of-a")) else it.json(200, "{}") }
         var takes = false

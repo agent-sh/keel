@@ -14,6 +14,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -201,8 +202,9 @@ object Api {
             .followRedirects(false).followSslRedirects(false).addInterceptor(bearer).addNetworkInterceptor(signer).build()
     }
     // For what the daemon would do twice, or refuse the second time (an approval's own signature is taken once
-    // too): a lost connection is told, never tried again unseen.
-    private val once: OkHttpClient by lazy { http.newBuilder().retryOnConnectionFailure(false).build() }
+    // too): a lost connection is told, never tried again unseen. Each goes on a connection of its own: a kept
+    // one may be closed already (the daemon ends an idle one after about 10 s), and OkHttp would not notice.
+    private val once: OkHttpClient by lazy { http.newBuilder().retryOnConnectionFailure(false).connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build() }
     val sse: OkHttpClient by lazy { http.newBuilder().readTimeout(45, TimeUnit.SECONDS).build() }
     // An upload as large as the daemon takes (20 MB) needs under three minutes at 1 Mbit/s: the write gets five, not the minute a request of words gets.
     private val slow: OkHttpClient by lazy { http.newBuilder().writeTimeout(5, TimeUnit.MINUTES).readTimeout(2, TimeUnit.MINUTES).build() }

@@ -51,7 +51,9 @@ class Daemon(private val answer: (Got) -> Unit) {
         while (true) when (val c = i.read()) { -1 -> return null; '\n'.code -> return b.toString().trimEnd('\r'); else -> b.append(c.toChar()) }
     }
 
-    fun close() { server.close(); open.forEach { runCatching { it.close() } } }
+    /** Closes the connections made so far, as the daemon does with idle ones; new ones are still taken. */
+    fun hangUp() = open.forEach { runCatching { it.close() } }
+    fun close() { server.close(); hangUp() }
 
     companion object {
         /** The stream's first frame: level at `seq`, with one session. */
