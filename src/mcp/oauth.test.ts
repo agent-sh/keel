@@ -243,6 +243,39 @@ for (const [name, answer] of [
   });
 }
 
+test("a sign-in that is being started keeps what a refresh, a sign-out and another sign-in write meanwhile", async () => {
+  let registering = 0, go = () => {};
+  const waits = new Promise<void>((r) => (go = r));
+  const as = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    const { pathname, origin: o } = new URL(req.url);
+    if (pathname === "/.well-known/oauth-authorization-server") return Response.json({ issuer: o, authorization_endpoint: `${o}/authorize`, token_endpoint: `${o}/token`, registration_endpoint: `${o}/register` });
+    if (pathname === "/token") return Response.json({ access_token: "at-new" });
+    if (pathname !== "/register") return new Response(null, { status: 404 });
+    const id = `reg-${++registering}`;
+    await waits;
+    return Response.json({ client_id: id });
+  } });
+  try {
+    const f = file();
+    f.servers.gone = { ...f.servers.s };
+    writeFileSync(join(dir, "mcp-oauth.json"), JSON.stringify(f));
+    const store = new OAuthStore(dir), url = `http://127.0.0.1:${as.port}/mcp`;
+    const begun = ["b", "c"].map((name) => store.begin(name, url, null, redirect));
+    while (registering < 2) await Bun.sleep(5);
+    expect(await store.token("s", "https://r/mcp")).toBe("at-1");
+    store.signOut("gone");
+    go();
+    const states = (await Promise.all(begun)).map(stateOf);
+    expect(file().servers.s.tokens.refresh_token).toBe("rt-1");
+    expect(file().servers.gone).toBeUndefined();
+    // Both can be finished, and both registrations are kept.
+    expect(await Promise.all(states.map((state) => store.finish(new URLSearchParams({ state, code: "k" }))))).toEqual(["b", "c"]);
+    expect(Object.keys(file().clients)).toHaveLength(3);
+  } finally {
+    as.stop(true);
+  }
+});
+
 test("a refresh the server refuses as invalid_client drops the cached registration", async () => {
   registered = 0;
   tokenAnswer = { status: 400, body: { error: "invalid_client" } };

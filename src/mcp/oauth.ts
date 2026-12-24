@@ -187,7 +187,6 @@ export class OAuthStore {
     const auth = new URL(as.authorization_endpoint);
     if (auth.protocol !== "https:" && auth.protocol !== "http:") throw new Error(`${as.issuer} names a sign-in page that is not a web address (${auth.protocol})`);
     const resource = prm?.resource ?? canonicalResource(url);
-    const f = this.read();
     // One client per server (and issuer and redirect): removing the server forgets it.
     const key = `${server} ${as.issuer} ${redirectUri}`;
     let client: Client | undefined = cfg.client_id
@@ -199,7 +198,8 @@ export class OAuthStore {
       cimdWhy = await metadataProblem(this.metadataUrl(), redirectUri);
       if (!cimdWhy) client = { client_id: this.metadataUrl(), redirect_uri: redirectUri };
     }
-    client ??= f.clients[key];
+    client ??= this.read().clients[key];
+    const registers = !client;
     if (!client) {
       if (!as.registration_endpoint && cimdWhy) throw new Error(`${as.issuer} wants a client metadata document, and Keel's cannot be used: ${cimdWhy}`);
       if (!as.registration_endpoint) throw new Error(`${as.issuer} offers no client registration; set oauth.client_id for this server in mcp.json`);
@@ -219,7 +219,6 @@ export class OAuthStore {
       if (!r.ok) throw new Error(`client registration at ${as.issuer} failed: HTTP ${r.status} ${(await textWithin(r, ANSWER_MAX)).slice(0, 200)}`);
       const reg: any = JSON.parse(await textWithin(r, ANSWER_MAX));
       client = { client_id: reg.client_id, client_secret: reg.client_secret, redirect_uri: redirectUri };
-      f.clients[key] = client; // credentials are bound to the issuer that made them
     }
     const verifier = rand(48);
     const state = rand(24);
@@ -234,6 +233,9 @@ export class OAuthStore {
       resource,
     });
     if (scope) q.set("scope", scope);
+    // Read only now, after the last wait: what a refresh, a sign-out or another sign-in wrote meanwhile stays.
+    const f = this.read();
+    if (registers) f.clients[key] = client; // credentials are bound to the issuer that made them
     // drop stale sign-ins (older than 15 minutes)
     for (const [k, p] of Object.entries(f.pending)) if (Date.now() - p.at > 15 * 60_000) delete f.pending[k];
     f.pending[state] = { server, verifier, issuer: as.issuer, token_endpoint: as.token_endpoint, revocation_endpoint: as.revocation_endpoint ?? "", resource, client, at: Date.now(), ...(again ? { again } : {}) };
