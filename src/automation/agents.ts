@@ -2834,7 +2834,8 @@ export async function send(id: string, message: string, interrupt = false, key?:
     if (ownerHolds(a.session_id) || ((peer || harness) && engine.isHeld(a.session_id))) return sent(engine.message(a.session_id, text, meta, opts));
     if (!isEnded(a)) {
       // (Only its parent redirects it: a peer's message waits for its next step.)
-      if (interrupt && !peer && engine.isRunning(a.session_id)) {
+      // (Nor does the same message sent again: the turn it would stop is the one it started.)
+      if (interrupt && !peer && engine.isRunning(a.session_id) && !(key && engine.hasInput(a.session_id, key))) {
         // The turn is stopped first, and the stop is not the agent's end: the
         // message is its next turn (onTurnEnd leaves it alone meanwhile).
         redirecting.add(id);
