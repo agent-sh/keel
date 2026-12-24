@@ -217,3 +217,28 @@ test("goal: typed in the start box it starts its session", async ({ page, reques
   const errors = (await (await request.get("/api/errors")).json()).errors;
   expect(errors.length, JSON.stringify(errors.slice(0, 3))).toBe(errorsBefore);
 });
+
+// A goal that ended is replaced from its card: once the new one is set, the form gives way to its card.
+test("goal: replacing an ended goal shows the new goal's card", async ({ page, request }) => {
+  const { session } = await (await request.post("/api/sessions", { data: { model: HAIKU } })).json();
+  const api = `/api/sessions/${session.id}/goal`;
+  await request.put(api, { data: { objective: "script:say done. The first goal." } });
+  await page.route(`**${api}`, async (r) => {
+    if (r.request().method() !== "GET") return r.continue();
+    const res = await r.fetch();
+    await r.fulfill({ response: res, json: { goal: { ...(await res.json()).goal, status: "achieved" } } });
+  });
+  await request.patch(api, { data: { status: "paused" } }); // (no later turn of it changes what the page shows)
+  try {
+    await page.goto(`/s/${session.id}`);
+    await openPanel(page, "tasks");
+    await expect(page.getByTestId("goal-status")).toHaveText("Met");
+    await page.getByRole("button", { name: "Set a new goal" }).click();
+    await page.getByTestId("goal-objective").fill("script:say done. The second goal.");
+    await page.getByRole("button", { name: "Replace goal" }).click();
+    await expect(page.getByTestId("goal-card")).toContainText("The second goal.");
+    await expect(page.getByTestId("goal-form")).toHaveCount(0);
+  } finally {
+    await request.delete(api);
+  }
+});

@@ -21,7 +21,7 @@ const GOAL_TONE: Record<Goal["status"], string> = {
 const field = "k-field h-auto w-full py-2";
 const button = "k-btn";
 
-function NewGoal({ sid, replace }: { sid: string; replace: boolean }) {
+function NewGoal({ sid, replace, onDone }: { sid: string; replace: boolean; onDone?: () => void }) {
   const [objective, setObjective] = useState("");
   const [turns, setTurns] = useState("");
   const [err, setErr] = useState("");
@@ -32,7 +32,7 @@ function NewGoal({ sid, replace }: { sid: string; replace: boolean }) {
       onSubmit={(e) => {
         e.preventDefault();
         setErr("");
-        auto.setGoal(sid, { objective, max_turns: turns ? Number(turns) : null, replace }).catch((x) => setErr(failed(x, { at: "TasksPanel" })));
+        auto.setGoal(sid, { objective, max_turns: turns ? Number(turns) : null, replace }).then(onDone, (x) => setErr(failed(x, { at: "TasksPanel" })));
       }}
     >
       <textarea
@@ -60,7 +60,7 @@ function GoalCard({ g, sid }: { g: Goal; sid: string }) {
   const live = g.status === "pursuing";
   const open = g.status !== "achieved" && g.status !== "impossible";
   const state = checkState(g);
-  if (edit) return <><NewGoal sid={sid} replace /><button type="button" onClick={() => setEdit(false)} className="mx-3 mt-1 text-caption text-muted hover:text-fg">Cancel</button></>;
+  if (edit) return <><NewGoal sid={sid} replace onDone={() => setEdit(false)} /><button type="button" onClick={() => setEdit(false)} className="mx-3 mt-1 text-caption text-muted hover:text-fg">Cancel</button></>;
   return (
     <div className="mx-3 rounded-lg border border-line bg-raised px-3 py-2.5 shadow-1" data-testid="goal-card" data-status={g.status}>
       <div className="flex items-center gap-2">
