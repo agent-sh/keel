@@ -70,5 +70,33 @@ if (name === "archived-prompt") {
   await run();
   await run();
 }
+
+// The owner's command on a paired machine whose link drops while it runs.
+if (name === "far-command") {
+  const { fleetRoutes } = await import("./fleet.ts");
+  const { terminalRoutes } = await import("./terminal.ts");
+  const { LinkError } = await import("../../fleet/link.ts");
+  const { drainNotices } = await import("../../tools/jobs.ts");
+  fleetRoutes({ ...deps, engine: { ...deps.engine, isRunning: () => false } });
+  const routes = terminalRoutes(deps) as any;
+  const far = { id: "m1", name: "far", workspace_root: dir };
+  store.db.query("UPDATE sessions SET machine = 'm1' WHERE id = ?").run(id);
+  let waits: (() => Response)[] = [];
+  Object.assign((globalThis as any).__keelFleet, {
+    row: () => far,
+    hands: async (_id: string, _path: string, init: { body: string }) => JSON.parse(init.body).op === "run" ? Response.json({ job: { id: "j1" } }) : waits.shift()!(),
+  });
+  const ended = () => Response.json({ job: { id: "j1", command: "make", cwd: dir, running: false, exit_code: 3, tail: "" }, log: "/far/j1.log" });
+  for (const answers of [
+    [() => { throw new LinkError("cannot reach far"); }, () => new Response("  "), ended], // refused, then cut on its way
+    [() => Response.json({ log: "/far/j1.log" })], // the machine no longer knows the command
+  ]) {
+    waits = answers;
+    const status = (await ask(routes["/api/sessions/:id/terminal/run"], "POST", { command: "make" }, { id })).status;
+    let told: { text: string }[] = [];
+    for (let i = 0; i < 100 && !told.length; i++) { await Bun.sleep(100); told = drainNotices(id); }
+    said.push([status, waits.length, told.map((n) => /exited with code 3|could not be read/.exec(n.text)?.[0])]);
+  }
+}
 console.log(JSON.stringify(said));
 process.exit(0);

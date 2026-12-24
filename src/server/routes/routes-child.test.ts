@@ -32,3 +32,7 @@ test("a server's prompt starts no turn in an archived session", async () => {
   // The status, the events stored and the prompts sent: as asked in an open session, archived while the server answers, archived before.
   expect(await answers("archived-prompt")).toEqual([[201, 1, 1], [409, 1, 1], [409, 1, 1]]);
 }, 30_000);
+
+test("the model is told how the owner's command on another machine ended after its link dropped, or that it could not be read", async () => {
+  expect(await answers("far-command")).toEqual([[201, 0, ["exited with code 3"]], [201, 0, ["could not be read"]]]);
+}, 30_000);
