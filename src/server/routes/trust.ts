@@ -212,6 +212,9 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
       PUT: async (req: any) => {
         const b = await body(req);
         if (b.new_files !== "auto" && b.new_files !== "ask") return bad('new_files is "auto" or "ask"');
+        // "auto" loads a new repository's files unasked.
+        const no = b.new_files === "auto" ? needs(req, "trust") : null;
+        if (no) return no;
         trust.setNewFiles(b.new_files);
         return json({ new_files: trust.newFiles() });
       },

@@ -41,6 +41,7 @@ const MANY = 100;
 
 export let gate: Gate | undefined;
 export let presence: Presence | undefined;
+export const usePresence = (p: Presence | undefined) => void (presence = p);
 
 // A mode that asks less than another (a remote device needs the owner's passkey to loosen one).
 export { asksLess };

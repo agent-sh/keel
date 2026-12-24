@@ -17,6 +17,7 @@ import { namedFor, repoOf } from "../../checks/ledger.ts";
 import { headHold } from "../../safety/head-trust.ts";
 import { headHeld, SetupPins, setupHook } from "../../worktree/setup.ts";
 import { skillFilter } from "../../tools/skills.ts";
+import { usePresence } from "./permissions.ts";
 import { trustRoutes } from "./trust.ts";
 import { worktreeRoutes } from "./worktrees.ts";
 
@@ -104,6 +105,7 @@ function scenario(baseExtra: Record<string, string> = {}, headExtra: Record<stri
       return (await r.json()).session as { id: string; workspace: string };
     },
     head: async (id: string) => (await (await call(trust, "/api/sessions/:id/head", "GET", undefined, { id })).json()).head,
+    newFiles: (new_files: string) => call(trust, "/api/trust/settings", "PUT", { new_files }),
     trust: (id: string) => call(trust, "/api/sessions/:id/head/trust", "POST", {}, { id }),
     // The Trust panel's route, for one file.
     async trustFile(cwd: string, rel: string) {
@@ -226,4 +228,16 @@ test("a fork's head runs no worktree setup while it is held, and runs it once wh
   await t.trust(s.id); // trusted already: nothing again
   await Bun.sleep(500);
   expect(readFileSync(marker, "utf8")).toBe("ran\n");
+});
+
+test("loading a new repository's files unasked needs the passkey from a remote device; asking first does not", async () => {
+  const t = scenario();
+  usePresence({ allows: () => false } as any);
+  try {
+    expect((await t.newFiles("auto")).status).toBe(428);
+    expect((await t.newFiles("ask")).status).toBe(200);
+  } finally {
+    usePresence(undefined);
+  }
+  expect((await t.newFiles("auto")).status).toBe(200);
 });
