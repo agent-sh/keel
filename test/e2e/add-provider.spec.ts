@@ -428,3 +428,29 @@ test("a model's price is saved without losing the owner's window and other words
     fake.server.close();
   }
 });
+
+test("a new provider does not replace the one that has its id", async ({ page, request }) => {
+  const id = "lab-taken-e2e";
+  const url = `/api/providers/endpoints/${id}`;
+  try {
+    expect((await request.put(url, { data: { config: { label: "The first", base_url: "http://127.0.0.1:9/v1", auth: "none" }, create: true } })).ok()).toBe(true);
+    const again = await request.put(url, { data: { config: { label: "The second", base_url: "http://127.0.0.1:10/v1", auth: "none" }, create: true } });
+    expect(again.status()).toBe(409);
+    expect((await again.json()).error).toContain(`${id} is set up already`);
+    expect((await (await request.get(url)).json()).config.label).toBe("The first");
+    await page.goto("/settings/providers");
+    await page.getByTestId("providers-add").click();
+    const dlg = page.getByTestId("add-provider");
+    await dlg.locator('[data-start="blank"]').click();
+    await dlg.getByTestId("provider-base-url").fill("http://127.0.0.1:10/v1");
+    await dlg.getByTestId("provider-id").fill(id);
+    await expect(dlg.getByTestId("provider-id-taken")).toContainText(`${id} is set up already`);
+    await expect(dlg.getByTestId("provider-save")).toBeDisabled();
+    await shoot(page, "add-provider-13-id-taken");
+    await dlg.getByTestId("provider-id").fill(`${id}-2`);
+    await expect(dlg.getByTestId("provider-id-taken")).toHaveCount(0);
+    await expect(dlg.getByTestId("provider-save")).toBeEnabled();
+  } finally {
+    await request.delete(url);
+  }
+});

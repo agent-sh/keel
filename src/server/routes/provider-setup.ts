@@ -1,6 +1,8 @@
 // Adding a provider by hand: starting points, the connection test, the
 // scan for local servers, writing and removing an endpoint (its key goes to
 // the keyring, never to a file), and probing what a model can do.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { catalogTemplates, LOCAL_SERVERS, scanLocal, testEndpoint } from "../../providers/connect.ts";
 import { checkEndpoint, endpoints, endpointsDir, moveEndpoint, providersFile, removeEndpoint, writeEndpoint, type EndpointConfig } from "../../providers/config.ts";
 import { deleteKey, keyringRead, keyringService, lastKeyStore, saveKey, systemKeyringOff } from "../../providers/creds.ts";
@@ -94,8 +96,9 @@ export const providerSetupRoutes: RouteModule = ({ providers, errors }) => {
         const e = endpoints().find((x) => x.id === req.params.id) ?? (providersFile().endpoint ?? []).find((x: EndpointConfig) => x.id === req.params.id);
         return e ? json(endpointDetails(e)) : bad(`no endpoint ${req.params.id}`, 404);
       },
-      // { config, key? }: writes endpoints/<id>.toml. A typed key goes to the
-      // keyring under key_cred (named <id>-api-key when none is given).
+      // { config, key?, create? }: writes endpoints/<id>.toml. A typed key goes to the
+      // keyring under key_cred (named <id>-api-key when none is given). With `create` an
+      // id in use is refused (a file that is off or does not parse counts): nothing is replaced.
       PUT: async (req: Request & { params: { id: string } }) => {
         const id = req.params.id;
         const b = (await req.json().catch(() => null)) as any;
@@ -106,6 +109,7 @@ export const providerSetupRoutes: RouteModule = ({ providers, errors }) => {
         if (key) cfg.key_cred ??= `${id}-api-key`;
         const problems = checkEndpoint(cfg);
         if (problems.length) return bad(problems);
+        if (b.create === true && (providers.get(id) || existsSync(join(endpointsDir(), `${id}.toml`)))) return bad(`${id} is set up already: choose another id, or edit that provider`, 409);
         if (key) {
           if (systemKeyringOff()) return bad("System keyring access is disabled. Save a credential helper entry name or an environment variable name.", 409);
           try { await saveKey(cfg.key_cred!, key); } catch (e) {

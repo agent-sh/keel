@@ -289,13 +289,14 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
   const keyringOff = setup?.keyring.enabled === false;
   const temporaryKey = keyringOff && form?.key === "keyring" && !!form.secret.trim();
   const needsEntry = form?.key === "keyring" && !form.secret.trim() && !form.key_cred.trim();
+  const taken = !edit && !!form && !!setup?.taken.includes(form.id);
   const save = async () => {
-    if (!form || temporaryKey || needsEntry) return;
+    if (!form || temporaryKey || needsEntry || taken) return;
     setBusy("save"); setError(""); setListingError(""); setUnsavedAfterSave(false);
     const opened = openState;
     try {
       const saved = await api<{ config: { id: string; key_cred?: string }; key_store?: string; listing: { state: string; error?: string } }>(
-        `/api/providers/endpoints/${encodeURIComponent(form.id)}`, { method: "PUT", body: JSON.stringify({ config: toConfig(form, kept), key: form.key === "keyring" ? form.secret || undefined : undefined }) },
+        `/api/providers/endpoints/${encodeURIComponent(form.id)}`, { method: "PUT", body: JSON.stringify({ config: toConfig(form, kept), create: !edit, key: form.key === "keyring" ? form.secret || undefined : undefined }) },
       );
       let refreshError = "";
       try { await Promise.all([actions.loadProviders(), actions.loadModels()]); }
@@ -373,6 +374,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
                 <Label text="Name"><input className={field} data-testid="provider-label" value={form.label} onChange={(e) => set({ label: e.target.value, ...(edit || busy === "save" || chosen !== "blank" ? {} : { id: slug(e.target.value) }) })} placeholder="My server" /></Label>
                 <Label text="Id" hint="Models are named id:model."><input className={cn(field, "font-mono")} data-testid="provider-id" value={form.id} disabled={!!edit || busy === "save"} onChange={(e) => set({ id: slug(e.target.value) })} placeholder="my-server" /></Label>
               </div>
+              {taken && <p role="alert" className="text-ui text-danger" data-testid="provider-id-taken">{form.id} is set up already. Choose another id, or edit that provider in the list.</p>}
               <div>
                 <span className={label}>Speaks</span>
                 <Segmented<Wire> label="Wire" value={form.wire} onChange={(w) => set({ wire: w })} options={WIRES} />
@@ -452,7 +454,7 @@ function AddProvider({ initialId, focusCredential }: { initialId?: string; focus
                 ) : null}
                 {edit && <button type="button" data-testid="provider-remove" onClick={remove} disabled={!!busy} className="h-8 rounded-md px-3 text-ui text-danger hover:bg-hover disabled:opacity-50">Remove</button>}
                 {temporaryKey && <button type="button" onClick={() => { set({ secret: "" }); entryName.current?.focus(); }} className="k-btn k-btn-lg ml-auto">Clear test key</button>}
-                <button type="button" data-testid="provider-save" onClick={save} disabled={!!busy || temporaryKey || needsEntry || !form.id || !form.base_url} data-ink="" className={cn("k-btn k-btn-lg", !temporaryKey && "ml-auto")}>
+                <button type="button" data-testid="provider-save" onClick={save} disabled={!!busy || temporaryKey || needsEntry || taken || !form.id || !form.base_url} data-ink="" className={cn("k-btn k-btn-lg", !temporaryKey && "ml-auto")}>
                   {busy === "save" && <Loader2 className="size-3.5 animate-spin" />} {!test || test.ok ? "Save" : "Save anyway"}
                 </button>
               </div>
