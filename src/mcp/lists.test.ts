@@ -145,6 +145,22 @@ test("the latest tool list wins, whatever order the replies land in", async () =
   m.dispose();
 });
 
+test("a tool list change told while the server is first listed is not lost", async () => {
+  let n = 0;
+  const client = fake(() => {
+    // Told in the same write as the first answer.
+    if (++n === 1) { (client as any).onListChanged?.(); return { tools: [{ name: "a" }] }; }
+    return { tools: [{ name: "a" }, { name: "b" }] };
+  });
+  McpClient.connect = async () => client;
+  const m = manager({ a: { command: "a" } });
+  await m.ensure("a");
+  await Bun.sleep(0);
+  expect(m.list()[0]!.tool_names).toEqual(["a", "b"]);
+  expect(n).toBe(2);
+  m.dispose();
+});
+
 test("a browser a server left open is closed when idle only where the owner switched it on, once, and a call during the close waits for it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "keel-mcp-idle-"));
   const closes: string[] = [];

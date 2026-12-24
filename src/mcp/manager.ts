@@ -1321,6 +1321,18 @@ export class McpManager {
         };
         // An answer to a request of the server's own that it did not take: its failure, in the scope of the call that asked.
         client.onAnswerRefused = (r) => this.errors.capture("server", new Error(`MCP server ${name} did not take Keel's answer to its ${r.method}: ${r.why}`), { mcp: name, at: "mcp answer", ...(r.session ? { session: r.session } : {}) });
+        // The latest list wins: an older reply that lands last is dropped. A change told before the client is in use
+        // (the server registered a tool while it was first listed) is listed again once it is.
+        // (Its prompts and resources are not listed before that, so a change of theirs needs no such care.)
+        let asked = 0, early = false;
+        client.onListChanged = () => {
+          if (e.client !== client) return void (early = true);
+          const mine = ++asked;
+          client.listTools().then(
+            (t) => { if (mine === asked && e.client === client) { e.tools = t; this.settle(e, client.instructions); this.keep(e); } },
+            (err) => { if (mine === asked && e.client === client) this.errors.capture("server", err, { mcp: name, at: "tools/list after a change" }); },
+          );
+        };
         // A server without the tools capability may still answer; one that
         // does not just has no tools (unless it went away meanwhile).
         let tools: McpTool[];
@@ -1365,15 +1377,7 @@ export class McpManager {
         e.subscribed.clear();
         // What a loop subscribed to went with the old connection: asked again once this one is up.
         if (this.onReady) setTimeout(() => this.onReady?.(e.label ?? name), 0).unref?.();
-        // The latest list wins: an older reply that lands last is dropped.
-        let asked = 0;
-        client.onListChanged = () => {
-          const mine = ++asked;
-          client.listTools().then(
-            (t) => { if (mine === asked && e.client === client) { e.tools = t; this.settle(e, client.instructions); this.keep(e); } },
-            (err) => { if (mine === asked && e.client === client) this.errors.capture("server", err, { mcp: name, at: "tools/list after a change" }); },
-          );
-        };
+        if (early) client.onListChanged();
         client.onPrompts = () => { if (e.client === client) e.promptsRev++; };
         // (A modern server is not asked: the 2026-07-28 revision deprecates logging.)
         if (client.era === "legacy" && client.capabilities.logging)
