@@ -385,6 +385,23 @@ test("after a restart in the middle, an entry the base holds is landed and told"
   expect(g(t.repo, "log", "--format=%s", "main").split("\n")).toEqual(["keel/a", "init"]);
 });
 
+test("a commit made on a branch while it was checked did not land, and the outcome says so, also after a restart", async () => {
+  // The check commits to the branch it checks, as its agent would meanwhile (only once: main moves no more).
+  const t = setup({ files: { "check.sh": "cd \"$KEEL_LAND_REPO\" && git update-ref refs/heads/keel/a $(git commit-tree -p keel/a -m late 'keel/a^{tree}')\n" } });
+  t.branch("keel/a", 1, "line 1 ALPHA", t.coord);
+  t.branch("keel/b", 12, "line 12 BETA", t.coord);
+  await t.land(["keel/a", "keel/b"]);
+  expect(t.rows().map((r) => r.state)).toEqual(["landed", "landed"]);
+  expect(g(t.repo, "log", "--format=%s", "main").split("\n")).not.toContain("late");
+  const says = "- keel/a moved while it was checked: what came after the checked tip is not landed; queue it again.";
+  expect(t.q.outcomeFor(t.coord)!.text).toContain(says);
+  t.store.db.query("UPDATE landing_queue SET state = 'checking', landed = NULL, moved = 0, owed = 0").run();
+  const q2 = new LandingQueue(t.store, t.ov, t.deps);
+  await q2.recover();
+  await q2.idle(t.repo);
+  expect(q2.outcomeFor(t.coord)!.text).toContain(says);
+});
+
 test("a base that keeps moving while an entry is checked: it leaves after a few tries", async () => {
   // Each run of the check moves main.
   const t = setup({ files: { "check.sh": "cd \"$KEEL_LAND_REPO\" && date +%s%N >> moved.txt && git add moved.txt && git commit -qm moved\n" } });

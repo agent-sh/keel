@@ -107,7 +107,7 @@ export type Entry = {
   tip: string; state: EntryState; step: string | null; built: string | null; landed: string | null;
   why: string | null; log: string | null; batch: string | null; owed: number; created: number; updated: number;
   tries: number; agent: string | null; agent_task: number | null; sent_tip: string | null;
-  owner_tip: string | null; owner_via: string | null;
+  owner_tip: string | null; owner_via: string | null; moved: number;
 };
 export type QueueView = { repo: string | null; base: string | null; entries: Entry[]; running: boolean; rules?: { checks: string[]; push?: string; after?: string; after_held?: string; method: string; problems: string[] } };
 
@@ -208,6 +208,8 @@ export class LandingQueue {
     store.migrate(SCHEMA);
     this.afterPins = new AfterPins(store);
     for (const [c, t] of RESOLVE_COLUMNS) if (!store.columnExists("landing_queue", c)) store.migrate(`ALTER TABLE landing_queue ADD COLUMN ${c} ${t}`);
+    // Whether the branch had more commits when it landed than the tip that was checked: the outcome says they did not land.
+    if (!store.columnExists("landing_queue", "moved")) store.migrate("ALTER TABLE landing_queue ADD COLUMN moved INTEGER NOT NULL DEFAULT 0");
     // Which install the after step said it made (installedOf in rules.ts): what the work board counts as running.
     if (!store.columnExists("landing_batches", "after_install")) store.migrate("ALTER TABLE landing_batches ADD COLUMN after_install TEXT");
   }
@@ -231,7 +233,7 @@ export class LandingQueue {
       const base = await this.baseOf(e.repo).catch(() => null);
       const holds = !!e.built && !!base && (await git(e.repo, ["merge-base", "--is-ancestor", e.built, base], { read: true })).code === 0;
       if (holds) {
-        this.set(e.id, { state: "landed", step: null, landed: e.built, owed: e.queued_by ? 1 : 0 });
+        this.set(e.id, { state: "landed", step: null, landed: e.built, moved: await this.movedOn(e.repo, e.branch, e.tip), owed: e.queued_by ? 1 : 0 });
         landedIn.set(e.batch ?? "", [...(landedIn.get(e.batch ?? "") ?? []), e]);
       } else this.set(e.id, { state: "queued", step: null, built: null });
     }
@@ -449,7 +451,7 @@ export class LandingQueue {
     this.d.changed([...ids]);
   }
 
-  private set(id: string, f: Partial<Pick<Entry, "state" | "step" | "built" | "landed" | "why" | "log" | "batch" | "owed" | "tip" | "holder" | "tries" | "agent" | "agent_task" | "sent_tip" | "owner_tip" | "owner_via">>) {
+  private set(id: string, f: Partial<Pick<Entry, "state" | "step" | "built" | "landed" | "why" | "log" | "batch" | "owed" | "tip" | "holder" | "tries" | "agent" | "agent_task" | "sent_tip" | "owner_tip" | "owner_via" | "moved">>) {
     const keys = Object.keys(f);
     if (!keys.length) return;
     this.store.db.query(`UPDATE landing_queue SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated = ? WHERE id = ?`).run(...(Object.values(f) as any[]), Date.now(), id);
@@ -583,10 +585,10 @@ export class LandingQueue {
       }
       outcome = { repo, base: baseName, from, to: tip, landed: [], left: [], checks: checks.map((c) => c.check.name) };
       for (const p of passed) {
-        const cur = (await git(repo, ["rev-parse", "-q", "--verify", `refs/heads/${p.e.branch}`], { read: true })).out.trim();
-        this.set(p.e.id, { state: "landed", step: null, landed: p.at, owed: p.e.queued_by && this.store.session(p.e.queued_by) ? 1 : 0 });
+        const moved = await this.movedOn(repo, p.e.branch, p.tip);
+        this.set(p.e.id, { state: "landed", step: null, landed: p.at, moved, owed: p.e.queued_by && this.store.session(p.e.queued_by) ? 1 : 0 });
         this.moves.delete(p.e.id);
-        outcome.landed.push({ branch: p.e.branch, tip: p.tip, at: p.at, ...(cur && cur !== p.tip ? { moved: true as const } : {}) });
+        outcome.landed.push({ branch: p.e.branch, tip: p.tip, at: p.at, ...(moved ? { moved: true as const } : {}) });
       }
       // The checkout that followed the base: the pins of its instruction files move with what landed, where it is vouched for.
       const followed = this.d.landed ? await this.checkoutOf(repo, base) : undefined;
@@ -615,6 +617,12 @@ export class LandingQueue {
       for (const x of order) { const s = this.entry(x.id)?.state; if (s === "building" || s === "checking") this.set(x.id, { state: "queued", step: null }); }
       finish(outcome, checks.map((c) => c.check.name));
     }
+  }
+
+  // Whether the branch is at another commit than the tip that was checked (one that is gone is not).
+  private async movedOn(repo: string, branch: string, tip: string): Promise<0 | 1> {
+    const cur = (await git(repo, ["rev-parse", "-q", "--verify", `refs/heads/${branch}`], { read: true })).out.trim();
+    return cur && cur !== tip ? 1 : 0;
   }
 
   // The base moved under the pass: what passed is built again, unless it was too often.
@@ -1043,7 +1051,7 @@ export class LandingQueue {
       try { push = b?.push?.startsWith("{") ? JSON.parse(b.push) : undefined; } catch {}
       const o: Outcome = {
         repo: es[0]!.repo, base: b?.base ?? "the base", from: b?.from_sha ?? "", to: b?.to_sha ?? "", checks: b ? JSON.parse(b.checks) : [],
-        landed: es.filter((e) => e.state === "landed").map((e) => ({ branch: e.branch, tip: e.tip, at: e.landed ?? "" })),
+        landed: es.filter((e) => e.state === "landed").map((e) => ({ branch: e.branch, tip: e.tip, at: e.landed ?? "", ...(e.moved ? { moved: true as const } : {}) })),
         left: es.filter((e) => e.state === "left").map((e) => ({ branch: e.branch, why: e.why ?? "", ...(e.log ? { log: e.log } : {}) })),
         ...(push ? { push } : {}),
         ...(b && b.after_exit === -2 ? { afterCut: true as const } : b && b.after_exit === -3 ? { afterHeld: b.after_log ?? "" } : b && b.after_exit !== null ? { after: { exit: b.after_exit === -1 ? null : b.after_exit, log: b.after_log ?? "" } } : {}),
