@@ -225,7 +225,11 @@ export class XaiProvider implements Provider {
     if (!g) throw new ProviderError("auth", "Grok: not signed in: sign in from the providers panel");
     if (!force && g.expires_at_ms - Date.now() > MARGIN) return g;
     this.refreshing ??= this.renew(g).finally(() => (this.refreshing = null));
-    return this.refreshing;
+    return this.refreshing.catch((e) => {
+      // The sign-in server fails for now: the token still works until it expires.
+      if (!force && (e as ProviderError).retryable && g.expires_at_ms > Date.now()) return g;
+      throw e;
+    });
   }
 
   private async renew(before: Grant): Promise<Grant> {
@@ -252,6 +256,8 @@ export class XaiProvider implements Provider {
       return g;
     }
     if (r.status === 403) throw new ProviderError("quota", "Grok: xAI refused to renew the sign-in for this plan (HTTP 403)", 403);
+    // xAI's own fault or rate limit is no word on the sign-in.
+    if (r.status === 429 || r.status >= 500) throw new ProviderError(r.status === 429 ? "rate" : "server", `Grok: the sign-in could not be renewed for now (HTTP ${r.status})`, r.status);
     throw new ProviderError("auth", `Grok: the sign-in was revoked or used up (${r.json.error ?? r.status}): sign in again`, r.status);
   }
 
