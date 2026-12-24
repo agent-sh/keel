@@ -90,3 +90,37 @@ test("a run's usage is the tree's, and its agents come grouped by definition wit
   await treeUsage(new Client("http://127.0.0.1:1"), w, "s1", 0);
   expect(w.usage.cost).toBe(0.1);
 });
+
+// A plan and a secret wait on an answer as an approval does: nothing else ends the call that asked.
+test("a plan and a secret the model asks for are declined under deny, and end the wait under exit", async () => {
+  const run = async (onAsk: "deny" | "exit") => {
+    const posts: [string, any][] = [];
+    const plans = [{ id: "p1", session_id: SID, plan: "1. Go." }], secrets = [{ id: "r1", session_id: SID, name: "TOKEN" }];
+    const events = own.map((e, i) => ({ data: {}, ...e, id: `e${i + 1}`, session_id: SID, seq: i + 1, ts: 0 }));
+    const server = Bun.serve({
+      port: 0, hostname: "127.0.0.1",
+      async fetch(req) {
+        const u = new URL(req.url);
+        const waiting = plans.length + secrets.length > 0;
+        const there = waiting ? events.slice(0, 2) : events;
+        if (req.method === "POST") {
+          posts.push([u.pathname, await req.json()]);
+          (u.pathname.includes("/plan/") ? plans : secrets).length = 0;
+          return Response.json({ ok: true });
+        }
+        if (u.pathname.endsWith("/events")) return Response.json({ events: there.filter((e) => e.seq > Number(u.searchParams.get("after"))) });
+        if (u.pathname.startsWith("/api/cli/state/")) return Response.json({ last_seq: there.length, running: waiting, queue: 0, held: false, approvals: [], questions: [], plans, secrets, background: { agents: 0, waits: 0, jobs: 0 } });
+        return new Response("", { status: 404 });
+      },
+    });
+    try {
+      const w = await watch({ c: new Client(`http://127.0.0.1:${server.port}`), sessionId: SID, afterSeq: 0, eventId: "e1", prompt: "go", stay: "all", onAsk, t0: Date.now(), timeoutS: 5 });
+      return { end: [w.subtype, w.pending, w.refused], posts };
+    } finally { server.stop(true); }
+  };
+  const denied = await run("deny");
+  expect(denied.end).toEqual(["success", 0, 2]);
+  expect(denied.posts.map(([p, b]) => [p, b.approve ?? b.deny])).toEqual([[`/api/sessions/${SID}/plan/p1`, false], [`/api/sessions/${SID}/secrets/r1`, true]]);
+  const left = await run("exit");
+  expect(left).toEqual({ end: ["needs_input", 2, 0], posts: [] });
+});

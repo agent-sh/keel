@@ -11,7 +11,7 @@ import type { StoredEvent } from "../core/types.ts";
 import type { Started } from "../server/start.ts";
 import { ApiError, clean, Client, command, EXIT, type Found, out, pipedStdin, promptFiles, usageError } from "./client.ts";
 import { assistantText, deltaLine, Follower, STREAM_SCHEMA, streamLine } from "./events.ts";
-import { runStream } from "./stream.ts";
+import { PLAN_NO_ONE, runStream } from "./stream.ts";
 
 export const RUN_USAGE = `keel run [PROMPT] [options]       (also: keel -p is keel run -p)
   Sends a prompt to a new session in this directory, or to an existing one.
@@ -45,7 +45,8 @@ export const RUN_USAGE = `keel run [PROMPT] [options]       (also: keel -p is ke
       --attach FILE           a file or image to send with the prompt (repeatable)
       --idempotency-key KEY   a retry with the same key starts no second session or turn
       --timeout S             seconds to stay (exit 124; the session keeps running)
-      --on-ask exit|deny|wait what an approval card or a question does (default exit;
+      --on-ask exit|deny|wait what a card does: an approval, a question, a plan or a
+                              secret asked for (default exit;
                               deny when this command started the daemon itself)
       --on-ask stdin          with --input-format stream-json: the script is asked on the
                               stream and answers on standard input (default there: deny)
@@ -126,6 +127,8 @@ export type Watched = {
   // The prompt is still queued and the queue is held: no turn starts by itself.
   held: boolean;
 };
+
+const NO_ONE = "No one can answer here: the run was started with --on-ask deny.";
 
 // Follows a session from a prompt until the work it asked for has ended.
 export async function watch(w: Watch): Promise<Watched> {
@@ -230,7 +233,10 @@ export async function watch(w: Watch): Promise<Watched> {
         r.held = true;
         break;
       }
-      const cards = [...st.approvals.map((a: any) => ({ ...a, card: "approval" })), ...st.questions.map((q: any) => ({ ...q, id: q.call_id, card: "question" }))];
+      const cards = [
+        ...st.approvals.map((a: any) => ({ ...a, card: "approval" })), ...st.questions.map((q: any) => ({ ...q, id: q.call_id, card: "question" })),
+        ...(st.plans ?? []).map((p: any) => ({ ...p, card: "plan" })), ...(st.secrets ?? []).map((s: any) => ({ ...s, card: "secret" })),
+      ];
       if (cards.length && w.onAsk === "exit") {
         r.subtype = "needs_input";
         r.outcome = "action_required";
@@ -243,7 +249,9 @@ export async function watch(w: Watch): Promise<Watched> {
           const key = k.asked ? `${k.id}:${k.asked.id}` : k.id;
           if (answered.has(key)) continue;
           answered.add(key);
-          if (k.card === "approval") await w.c.post(`/api/sessions/${k.session_id}/approvals/${k.id}`, { choice: "deny", reason: "No one can answer here: the run was started with --on-ask deny.", via: "cli" }).catch(() => {});
+          if (k.card === "approval") await w.c.post(`/api/sessions/${k.session_id}/approvals/${k.id}`, { choice: "deny", reason: NO_ONE, via: "cli" }).catch(() => {});
+          else if (k.card === "plan") await w.c.post(`/api/sessions/${k.session_id}/plan/${k.id}`, { approve: false, feedback: PLAN_NO_ONE }).catch(() => {});
+          else if (k.card === "secret") await w.c.post(`/api/sessions/${k.session_id}/secrets/${k.id}`, { deny: true, reason: NO_ONE }).catch(() => {});
           // A question an MCP server asked is declined; the model's own takes an empty answer.
           else await w.c.post(`/api/sessions/${k.session_id}/questions/${k.call_id}`, k.asked ? { decline: true, question: k.asked.id } : { answers: {} }).catch(() => {});
           r.refused++;
@@ -479,8 +487,8 @@ export async function runPrompt(v: any, pos: string[], c0: Client, found: Found,
     await treeUsage(c, w, sessionId, t0);
     const res = resultObject(w, { sessionId, url, ms: Date.now() - t0, onAsk, replayed: sent.replayed, structured: value });
 
-    if (w.refused) console.error(`keel ${name}: refused ${w.refused} approval card${w.refused === 1 ? "" : "s"} or question${w.refused === 1 ? "" : "s"} (--on-ask deny)`);
-    if (w.pending) console.error(`keel ${name}: the session waits for the owner (${w.pending} open); answer with keel approve ${sessionId}`);
+    if (w.refused) console.error(`keel ${name}: refused ${w.refused} request${w.refused === 1 ? "" : "s"} for an answer (--on-ask deny)`);
+    if (w.pending) console.error(`keel ${name}: the session waits for the owner (${w.pending} open); answer with keel approve ${sessionId}, or in the workbench (a plan or a secret only there): ${url}`);
     if (w.held) console.error(`keel ${name}: ${heldNote(sessionId)}`);
     if (w.subtype === "timeout") console.error(`keel ${name}: --timeout ran out${own ? "; the turn was stopped" : "; the session keeps running"}`);
     for (const e of w.errors) if (format === "text" || !print) console.error(`keel ${name}: ${clean(e)}`);

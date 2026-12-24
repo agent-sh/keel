@@ -132,7 +132,7 @@ const CLOSED = "Standard input closed before this request was answered.";
 const CHANGED = "The script allowed this call with another input than the one asked about. Keel runs a call as it was asked or not at all, so it was refused: call the tool again with the input wanted.";
 // A plan is the owner's to approve: approving it lets the session leave plan
 // mode, which is more than the mode the command was started with.
-const PLAN_NO_ONE = "No one can approve a plan in this run (it was started in plan mode with no one to answer). Do not present the plan again: end the turn with the plan as your answer.";
+export const PLAN_NO_ONE = "No one can approve a plan in this run (it was started in plan mode with no one to answer). Do not present the plan again: end the turn with the plan as your answer.";
 const PLAN_SCRIPT = "The script that runs this session read the plan but cannot approve it: leaving plan mode is the owner's to allow. Do not present the plan again: end the turn with the plan as your answer.";
 // How long a daemon that takes no connection is waited for: what `keel
 // restart` gives a daemon to come back after its drain (src/cli/admin.ts).
@@ -554,7 +554,7 @@ export async function runStream(v: any, pos: string[], c0: Client, found: Found,
       const asks = await cards(st);
       if (asks === "exit") {
         result({ subtype: "needs_input", outcome: "action_required", pending: st.approvals.length + st.questions.length + (st.plans?.length ?? 0) + (st.secrets?.length ?? 0) });
-        console.error(`keel ${name}: the session waits for the owner; answer with keel approve ${sessionId}`);
+        console.error(`keel ${name}: the session waits for the owner; answer with keel approve ${sessionId}, or in the workbench (a plan or a secret only there): ${url}`);
         return "end";
       }
       if (asks) {
