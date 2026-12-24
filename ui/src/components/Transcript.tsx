@@ -355,7 +355,15 @@ function EditPrompt({ e, sid, back, onDone }: { e: StoredEvent; sid: string; bac
       .then((p) => live && setNFiles(p.turn === null ? 0 : p.files.length + p.merged.length), () => {});
     return () => { live = false; };
   }, [sid, e.id]);
-  const send = () => ok && actions.edit(sid, e.id, text.trim(), files && !!nFiles).then(done, reportError);
+  // Each send is a version of its own, and stops the turn of the one before it: one at a time, until it is answered.
+  const [sending, setSending] = useState(false);
+  const sent = useRef(false);
+  const send = () => {
+    if (!ok || sent.current) return;
+    sent.current = true;
+    setSending(true);
+    actions.edit(sid, e.id, text.trim(), files && !!nFiles).then(done, (err) => { sent.current = false; setSending(false); reportError(err); });
+  };
   return (
     // (`data-keep`: its block stays drawn while it is open, with what is typed in it.)
     <div ref={root} className="flex justify-end animate-in" data-event-id={e.id} data-keep="">
@@ -392,7 +400,7 @@ function EditPrompt({ e, sid, back, onDone }: { e: StoredEvent; sid: string; bac
             {n > 0 && ` The ${n === 1 ? "attachment goes" : `${n} attachments go`} with it as before.`}
           </span>
           <button type="button" onClick={done} className="h-7 rounded-md px-2.5 text-ui text-muted hover:bg-hover">Cancel</button>
-          <button type="button" data-testid="edit-send" disabled={!ok} data-ink="" onClick={send} className="k-btn text-ui">
+          <button type="button" data-testid="edit-send" disabled={!ok || sending} data-ink="" onClick={send} className="k-btn text-ui">
             Send
           </button>
         </div>
