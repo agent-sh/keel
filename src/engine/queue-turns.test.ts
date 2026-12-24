@@ -67,3 +67,35 @@ test("an edit whose files cannot be put back leaves the owner's Stop and the hel
   expect(r.queued()).toEqual(["queued"]);
   expect(r.seen.requests).toBe(1);
 });
+
+test("input that comes while an edit puts the files back waits for the edit's turn", async () => {
+  const r = rig(async (n) => { await Bun.sleep(30); return text(`r${n}`); });
+  r.engine.send(r.id, "one");
+  await r.quiet();
+  registerHooks({ restoreFiles: async () => { await Bun.sleep(60); return undefined; } });
+  const edit = r.engine.edit(r.id, promptId(r, "one"), "edited", { files: true });
+  await Bun.sleep(10);
+  expect(r.engine.send(r.id, "typed meanwhile")).toMatchObject({ queued: { text: "typed meanwhile" } });
+  expect(r.engine.message(r.id, "from a parent", { kind: "steer", agent_id: "ag_1" })).toMatchObject({ queued: { text: "from a parent" } });
+  expect(() => r.engine.resume(r.id)).toThrow("a turn is running");
+  await edit;
+  await r.quiet();
+  expect(r.told().slice(0, 6)).toEqual(["user:one", "turn_start", "turn_end", "user:edited", "turn_start", "turn_end"]);
+  expect(r.seen.most).toBe(1);
+  // (Both were written on the branch the edit left: they wait for the owner to say where they go.)
+  expect(r.queued()).toEqual(["typed meanwhile", "from a parent"]);
+});
+
+test("of two edits made at once the later one's turn takes the other's place", async () => {
+  const r = rig(async (n, req) => { await new Promise<void>((ok, no) => { setTimeout(ok, 60); req.signal.addEventListener("abort", () => no(new Error("aborted")), { once: true }); }); return text(`r${n}`); });
+  r.engine.send(r.id, "one");
+  await r.quiet();
+  let waits = 20;
+  registerHooks({ restoreFiles: async () => { await Bun.sleep((waits += 20)); return undefined; } });
+  const at = promptId(r, "one");
+  await Promise.all([r.engine.edit(r.id, at, "A", { files: true }), r.engine.edit(r.id, at, "B", { files: true })]);
+  await r.quiet();
+  expect(r.told()).toEqual(["user:one", "turn_start", "turn_end", "user:A", "turn_start", "turn_end", "user:B", "turn_start", "turn_end"]);
+  expect(r.seen.most).toBe(1);
+  expect(r.engine.isRunning(r.id)).toBe(false);
+});

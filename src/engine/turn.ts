@@ -1636,9 +1636,11 @@ export class Engine {
       return this.store.atomic(id, () => (this.claim(id, key) ? this.send(id, text, rest) : { duplicate: true }));
     }
     const mode = opts.mode ?? "send";
+    // (While the owner's message takes the turn's place, input waits as it does for a running turn: replace.)
+    const busy = this.running.has(id) || this.replacing.has(id);
     // A queue request must not start a held session, even if nothing else is queued.
-    if (this.running.has(id) || (mode === "queue" && (this.held.has(id) || this.store.queue(id).length)) || this.inputHeld(id, opts.meta)) {
-      const q = this.store.enqueue(id, text, mode !== "queue" && this.running.has(id), opts.images, opts.meta);
+    if (busy || (mode === "queue" && (this.held.has(id) || this.store.queue(id).length)) || this.inputHeld(id, opts.meta)) {
+      const q = this.store.enqueue(id, text, mode !== "queue" && busy, opts.images, opts.meta);
       this.emitQueue(id);
       if (q.steer && ownersMeta(opts.meta)) queueMicrotask(() => this.steerSlotWait(id));
       if (q.steer && ownersMeta(opts.meta) && movesFor(text)) this.steerWaits(id, q.id);
@@ -1763,6 +1765,7 @@ export class Engine {
         this.owe(id);
         return wait(true);
       }
+      if (this.replacing.has(id)) return wait(true);
       const earlier = this.store.queue(id).filter((q) => q.meta?.kind === meta.kind && !this.offBranch(q));
       if (earlier.length) {
         for (const q of earlier) if (!q.steer) this.store.updateQueueItem(q.id, { steer: true });
@@ -1806,6 +1809,8 @@ export class Engine {
         const session = this.store.session(id);
         for (const h of allHooks()) if (session && !after) after = await h.restoreFiles?.(session, old, { stopShells: !!opts.stopShells });
       }
+      // (Another edit made in that time started its turn: this one, the later act, takes its place.)
+      while (this.running.has(id)) await this.interrupt(id, "edit");
       // An edited steer is a new turn from the same place, not a live steer: it says what it was.
       const ev = this.accept(id, { text, images: old.data.images, ...(old.data.origin === "steer" ? { edited_from: "steer" } : {}) }, old.parent);
       // (Only now: an edit that is refused leaves a stopped session stopped.)
@@ -1827,8 +1832,8 @@ export class Engine {
   }
 
   // While the owner's message takes the running turn's place: nothing else starts a turn in the
-  // session between the old turn's end and the new one's start (next, and what the automation
-  // delivers: startsNext). What was kept back goes if no turn started after all.
+  // session between the old turn's end and the new one's start (next, send, message, and what the
+  // automation delivers: startsNext). What was kept back goes if no turn started after all.
   private async replace<T>(id: string, work: () => Promise<T>): Promise<T> {
     this.replacing.set(id, (this.replacing.get(id) ?? 0) + 1);
     const stops = this.running.has(id);
@@ -1942,7 +1947,7 @@ export class Engine {
 
   // Continue a session whose last turn was stopped, failed or was cut.
   resume(id: string) {
-    if (this.running.has(id)) throw Object.assign(new Error("a turn is running"), { status: 409 });
+    if (this.running.has(id) || this.replacing.has(id)) throw Object.assign(new Error("a turn is running"), { status: 409 });
     this.release(id);
     // A turn that sent nothing has nothing to continue from: its prompt is asked again as it stands.
     // Otherwise said as what happened: a turn that failed was not stopped.
@@ -2040,6 +2045,8 @@ export class Engine {
     if (c.at > Date.now()) return this.armContinue(id, c.at);
     // Stopping: the next daemon continues it.
     if (this.draining) return;
+    // The owner's message is about to be the next turn: looked at again in case it is refused.
+    if (this.replacing.has(id)) return this.armContinue(id, Date.now() + 1000);
     this.store.mergeSettings(id, { continue_at: null });
     this.emitSession(id);
     if (s.archived || this.running.has(id) || this.held.has(id) || this.lineage(id).at(-1)?.id !== c.after) return;
