@@ -588,7 +588,7 @@ export class Gate {
     store.migrate(SCHEMA);
     store.migrate("CREATE TABLE IF NOT EXISTS session_roots (session_id TEXT NOT NULL, workspace TEXT NOT NULL, real TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (session_id, workspace))");
     // (Pinned when the session is made; one made before this was here, at its first sight.)
-    store.onCreated((s) => void this.rootMoved(s));
+    store.onCreated((s) => { this.keepDefaults(s.id); this.rootMoved(s); });
     // A session's grants and settings go with it, however it is deleted (a grant for this session covers its
     // tree only while the session is there to make it one; rules() reads every row). Those a delete before this
     // left go once, when the trigger is made. (perm_rules_gone was its first form, for the grants only.)
@@ -651,8 +651,14 @@ export class Gate {
     const env = process.env.KEEL_PERMISSION_MODE;
     return isMode(v) ? v : isMode(env) ? env : "ask";
   }
+  // A session keeps the defaults it was made under: they are written when it is made, and before a default changes for
+  // the sessions made before that was so (all without a row, when no id is given).
+  private keepDefaults(id: string | null = null) {
+    this.store.db.query("INSERT OR IGNORE INTO perm_sessions (session_id, mode, sandbox) SELECT id, ?1, ?2 FROM sessions WHERE ?3 IS NULL OR id = ?3").run(this.defaultMode(), this.defaultSandbox(), id);
+  }
   setDefaultMode(m: Mode) {
     if (m !== this.defaultMode()) {
+      this.keepDefaults();
       this.invalidateReview();
       this.streak.clear();
     }
@@ -663,7 +669,10 @@ export class Gate {
     return v === "workspace-write" || v === "read-only" ? v : "off";
   }
   setDefaultSandbox(p: SandboxProfile) {
-    if (p !== this.defaultSandbox()) this.invalidateReview();
+    if (p !== this.defaultSandbox()) {
+      this.keepDefaults();
+      this.invalidateReview();
+    }
     this.store.db.query("INSERT INTO perm_settings (key, value) VALUES ('default_sandbox', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(p);
   }
 

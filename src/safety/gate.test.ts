@@ -854,6 +854,23 @@ test("the columns of an agent's tie are added each on its own", () => {
   expect(g.tieOf(s.id)).toEqual({ follows: true, want: "plan" });
 });
 
+// "New sessions start in": a changed default is for the sessions made after it.
+test("a changed default mode or sandbox leaves the sessions there are as they were", () => {
+  const store = new Store(mkdtempSync(join(tmpdir(), "keel-gate-")));
+  const make = () => store.createSession({ workspace: store.stateDir, model: "fixture:m" }).id;
+  const before = make(); // (made before the gate wrote a session's settings with it)
+  const g = new Gate(store, new Bus());
+  g.setDefaultMode("ask");
+  g.setDefaultSandbox("workspace-write");
+  const old = make();
+  g.setDefaultMode("full-auto");
+  g.setDefaultSandbox("off");
+  const at = (id: string) => { const p = g.perm(id); return [p.mode, p.sandbox, p.network]; };
+  expect(at(old)).toEqual(["ask", "workspace-write", true]);
+  expect(at(before)).toEqual(["ask", "off", true]);
+  expect(at(make())).toEqual(["full-auto", "off", true]);
+});
+
 // A session's sandbox /tmp is a folder under its own spill folder, which goes with the session.
 test("each session's sandbox temp folder is under its spill folder", () => {
   const store = new Store(mkdtempSync(join(tmpdir(), "keel-gate-")));
