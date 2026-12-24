@@ -408,13 +408,14 @@ data class Msg(
  * What a session draws: the messages held (`held`, oldest first) and, in their place by time, its cards that no
  * message names. Only a live frame and a read page carry a card's message; one raised while the stream was down
  * comes with the catch-up as a card alone. A closed one is drawn too, so it stays where it was answered, unless
- * it is older than what is held: its message comes with an earlier page.
+ * it is older than what is held: its message comes with an earlier page. A server's question closes with none of
+ * its words (v1.ts closedQuestion), so there is nothing to draw of it.
  */
 fun transcript(held: List<Msg>, cards: Collection<Card>): List<Msg> {
     val msgs = held.filter { it.kind != "deleted" }
     val named = msgs.mapNotNull { it.approvalId }.toSet()
     val from = msgs.firstOrNull()?.ts ?: Double.MAX_VALUE
-    val bare = cards.filter { it.id !in named && (it.pending || it.ts >= from) }
+    val bare = cards.filter { it.id !in named && (it.pending || it.ts >= from && it.shown.isNotBlank()) }
     // (The id is the one the daemon gives a card's message: v1.ts approvalMsg.)
     return if (bare.isEmpty()) msgs else (msgs + bare.map { Msg("apr-${it.id}", it.chatId, "agent", "approval", it.description, it.ts, approvalId = it.id) }).sortedBy { it.ts }
 }

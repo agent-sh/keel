@@ -95,6 +95,14 @@ class FeedTest {
         assertEquals(listOf("m1", "apr-q-1", "m2"), drawn())
     }
 
+    @Test fun aServersQuestionThatClosedWithoutItsWordsIsNotDrawn() {
+        val f = Feed()
+        val closed = JSONObject().put("id", "q-s1").put("chat_id", "c1").put("kind", "question").put("command", "").put("description", "")
+            .put("questions", JSONArray()).put("actions", JSONArray()).put("state", "approved").put("choice", "once").put("ts", 2.0)
+        f.frame(frame("hello").put("seq", 10).put("cursor", 10).put("sync", sync(10, listOf(msg("m1", 1.0), msg("m2", 3.0)), listOf(closed))))
+        assertEquals(listOf("m1", "m2"), transcript(f.msgs.value.getValue("c1"), f.cards.value.values).map { it.id })
+    }
+
     // The daemon restarted since the card was answered, so it reports no closing: its list of what waits is the word.
     @Test fun aHeldCardTheCatchUpDoesNotListIsOver() {
         val f = level()
