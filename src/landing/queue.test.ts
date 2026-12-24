@@ -492,6 +492,28 @@ test("a conflict its agent calls substantive goes to the session that started it
   expect(t.told[0]!.message).toContain("its agent found the conflict substantive: keep MAIN or DELTA on line 5?");
 });
 
+// Two sessions queue in one step; one of them runs its commands in a sandbox with no network.
+test("entries of sessions under different sandbox or network rules never share a pass", async () => {
+  const t = setup({ origin: true, land: { push: "origin" } });
+  const free = t.session("free"), boxed = t.session("boxed");
+  const ran: string[] = [];
+  t.deps.bounds = (id) => (id === boxed ? "boxed" : "");
+  t.deps.mayPush = (id) => (id === boxed ? "no network" : undefined);
+  t.deps.confine = (argv, id, folder) => { ran.push(`${g(folder, "log", "-1", "--format=%s")} ${id === boxed ? "boxed" : "free"}`); return argv; };
+  t.branch("keel/a", 1, "line 1 ALPHA", free);
+  t.branch("keel/b", 6, "line 6 BETA", boxed);
+  t.branch("keel/c", 11, "line 11 GAMMA", free);
+  await t.q.add(t.repo, ["keel/a"], free);
+  await t.q.add(t.repo, ["keel/b"], boxed);
+  await t.q.add(t.repo, ["keel/c"], free);
+  await t.q.idle(t.repo);
+  expect(ran).toEqual(["keel/a free", "keel/c free", "keel/b boxed"]);
+  expect(t.rows().map((r) => r.state)).toEqual(["landed", "landed", "landed"]);
+  // Pushed: what the free session's pass landed. The boxed one's commit is on the base here only.
+  expect(g(t.repo, "log", "--format=%s", "-2", "main")).toBe("keel/b\nkeel/c");
+  expect(g(join(t.dir, "origin.git"), "log", "--format=%s", "-2", "main")).toBe("keel/c\nkeel/a");
+});
+
 test("a pass writes no branch where the owner's git moves stacked branches with a rebase", async () => {
   const conf = join(root, "gitconfig"), was = readFileSync(conf, "utf8");
   writeFileSync(conf, `${was}[rebase]\n\tupdateRefs = true\n`);

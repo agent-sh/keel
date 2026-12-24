@@ -1,6 +1,9 @@
 // The landing queue: branches a session (the owner, a coordinator) queues to
 // land on their repository's base. A pass of a repository takes the entries
-// queued then, in order (rules.ts buildOrder), and builds each in a worktree
+// queued then whose sessions run under the same sandbox and network rules as
+// the first's (the others are the next pass's: no session's code is checked
+// or pushed under another's rules), in order (rules.ts buildOrder), and builds
+// each in a worktree
 // of Keel's own: on the base and the entries ahead of it that passed, by
 // rebase (or a merge commit, when the repository's rules ask for one). The
 // repository's named checks run on that exact tree, answered from the check
@@ -124,6 +127,8 @@ export type QueueDeps = {
   confine: (argv: string[], sessionId: string | null, folder: string) => string[];
   env: (sessionId: string | null) => Record<string, string>;
   mayPush: (sessionId: string | null) => string | undefined;
+  // The sandbox and network rules the session's commands run under, as a key: entries of one key share a pass.
+  bounds?: (sessionId: string | null) => string;
   agents?: AgentDeps;
   landed?: (l: Landing) => Promise<void>;
   // What a push would send to a public place under the owner's name that holds private words or could not be read
@@ -162,6 +167,8 @@ type Sg = (args: string[], env?: Record<string, string>) => Promise<{ code: numb
 
 // (A UUIDv7's random part: the same each run under a fixed world, src/core/fixed-world.ts.)
 const newId = () => `lq-${Bun.randomUUIDv7().replace(/-/g, "").slice(-18)}`;
+// The session an entry's commands and its push are for: who queued it, else (the owner did) who holds the branch.
+const whoOf = (e: Entry) => e.queued_by ?? e.holder;
 const short = (b: string) => b.replace(/^refs\/(heads|remotes\/[^/]+)\//, "");
 const plural = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 // A time limit as it is said: seconds under a minute, else whole minutes up.
@@ -448,13 +455,17 @@ export class LandingQueue {
     if (root) this.d.failed(root.session, { cls: clsOf(why), message: failureText(l, base), ...(root.ref ? { ref: root.ref } : {}) });
   }
 
-  private pass(repo: string): Promise<void> {
-    return during("task", () => this.passOf(repo), "the landing queue's pass");
-  }
-  private async passOf(repo: string) {
+  private async pass(repo: string): Promise<void> {
     this.prune();
-    const entries = this.store.db.query<Entry, [string]>("SELECT * FROM landing_queue WHERE repo = ? AND state = 'queued' ORDER BY pos").all(repo);
-    if (!entries.length) return;
+    const queued = this.store.db.query<Entry, [string]>("SELECT * FROM landing_queue WHERE repo = ? AND state = 'queued' ORDER BY pos").all(repo);
+    if (!queued.length) return;
+    const bounds = (e: Entry) => this.d.bounds?.(whoOf(e)) ?? "";
+    const first = bounds(queued[0]!);
+    const entries = queued.filter((e) => bounds(e) === first);
+    await during("task", () => this.passOf(repo, entries), "the landing queue's pass");
+    if (entries.length < queued.length) this.again.add(repo);
+  }
+  private async passOf(repo: string, entries: Entry[]) {
     const w = locate(repo);
     const base = await this.baseOf(repo);
     const batch = newId().replace(/^lq-/, "lb-");

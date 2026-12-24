@@ -94,8 +94,9 @@ export type TogetherDeps = {
   broken: (message: string) => void;
   // Who a session is for a note: its agent's id and title, when it is an agent's.
   agentOf: (sessionId: string) => { id: string; title: string } | undefined;
+  // `sessions`: the ones whose sandboxes the command is held by, all of them.
   // `shown`: folders outside the folder that the command may read (the base's packages linked into it), read-only.
-  confine: (argv: string[], sessionId: string | null, folder: string, shown?: string[]) => string[];
+  confine: (argv: string[], sessions: string[], folder: string, shown?: string[]) => string[];
   env: (sessionId: string | null) => Record<string, string>;
 };
 
@@ -122,8 +123,9 @@ const killGroup = (pid: number) => { try { process.kill(-pid, "SIGKILL"); } catc
 process.on("exit", () => { for (const g of groups) killGroup(g); });
 
 // `rules`: a print of what the base names for the pairs (the checks' commands and the setup): a broken
-// repository is held until its base or this changes.
-type Job = { id: string; repo: string; base: string; baseTip: string; rules: string; a: Side; b: Side; rel: Related; who: string | null; checks: Check[]; setup?: string; timeoutMs: number };
+// repository is held until its base or this changes. `under`: both sides' sessions (their parents, for agents): the
+// pair's tree holds the code of both.
+type Job = { id: string; repo: string; base: string; baseTip: string; rules: string; a: Side; b: Side; rel: Related; who: string | null; under: string[]; checks: Check[]; setup?: string; timeoutMs: number };
 type Step = { check: Check; command: string };
 // (`text`: the end of the output, where a host's run has no log file here.)
 type Ran = Res & { ms: number; answered?: true; log?: string; text?: string };
@@ -276,9 +278,9 @@ export class Together {
       if (!due(sa, sb, now, quietMs)) { next = Math.min(next, Math.max(sa, sb) + quietMs - now); continue; }
       // The pair's last green run, at other heads: its answer stands when no step since touched where they meet.
       if (await this.carry(repo, a, b, baseTip, print, meetOf(a, b, g, rel.tests), rel)) continue;
-      const holder = owners.get(a.branch) ?? owners.get(b.branch) ?? null;
+      const under = [...new Set([a, b].flatMap((s) => { const h = owners.get(s.branch); return h ? [this.store.session(h)?.parent_id ?? h] : []; }))];
       this.stats.due++;
-      this.line.push({ id, repo, base: short(baseRef), baseTip, rules: print, a, b, rel, who: holder ? this.store.session(holder)?.parent_id ?? holder : null, checks, ...(rules.setup ? { setup: rules.setup } : {}), timeoutMs: rules.timeoutMs });
+      this.line.push({ id, repo, base: short(baseRef), baseTip, rules: print, a, b, rel, who: under[0] ?? null, under, checks, ...(rules.setup ? { setup: rules.setup } : {}), timeoutMs: rules.timeoutMs });
     }
     // A pair waiting for its heads to be still is looked at again when they will have been.
     if (next < Infinity) {
@@ -640,7 +642,7 @@ class LocalRunner implements Runner {
     const common = repoOf(this.dir)?.common ?? top;
     const env = tempEnv(this.d.env(this.j.who));
     // (A link is made only where the session's own sandbox reads what it points at; else the cache's, or an install.)
-    const readable = (p: string) => readsIn((argv) => this.d.confine(argv, this.j.who, this.dir, this.shown), p, this.dir);
+    const readable = (p: string) => readsIn((argv) => this.d.confine(argv, this.j.under, this.dir, this.shown), p, this.dir);
     for (const dir of new Set(this.j.checks.map((c) => c.dir))) {
       if (dir === "*") continue;
       const got = await packagesFor({ scratch: this.dir, checkDir: dir, sources: [top], path: env.PATH ?? process.env.PATH ?? "", common, again: false, readable, how: "pairs" }, async (cwd, command) => {
@@ -689,7 +691,7 @@ class LocalRunner implements Runner {
     try {
       writeSync(fd, `$ ${command}\n`);
       const low = ["nice", "-n", "10", ...(Bun.which("ionice") ? ["ionice", "-c2", "-n7"] : [])];
-      const argv = this.d.confine([...low, "bash", "-c", command], this.j.who, cwd, this.shown);
+      const argv = this.d.confine([...low, "bash", "-c", command], this.j.under, cwd, this.shown);
       // What the landing queue gives its commands (queue.ts sh): the repository, for a setup that links from it.
       const p = Bun.spawn(argv, { cwd, env: { ...tempEnv(this.d.env(this.j.who)), KEEL_LAND_REPO: this.j.repo, KEEL_PAIR: "1", CI: "1" }, stdin: "ignore", stdout: fd, stderr: fd, detached: true });
       pid = p.pid;

@@ -27,7 +27,7 @@ let n = 0;
 // A repository whose one check is `sh check.sh`, and branches that each change one line of shared.txt
 // (a file no other work touches: they are related by it, and merge clean).
 // `from`: a clone of that repository's head instead (its own checks, its own files).
-function setup(o: { confine?: (argv: string[], who: string | null, folder: string, shown?: string[]) => string[]; check?: string; land?: Record<string, unknown>; files?: Record<string, string>; from?: string; checks?: Record<string, unknown>; pairs?: string[] }) {
+function setup(o: { confine?: (argv: string[], sessions: string[], folder: string, shown?: string[]) => string[]; check?: string; land?: Record<string, unknown>; files?: Record<string, string>; from?: string; checks?: Record<string, unknown>; pairs?: string[] }) {
   const dir = join(root, `case-${++n}`);
   const repo = join(dir, "repo");
   if (o.from) {
@@ -212,12 +212,28 @@ test("a repository with no setup gets its base's installed packages in the pair'
   expect(t.broken).toEqual([]);
 });
 
+test("a pair's checks run under the rules of both sides' sessions", async () => {
+  expect(patchSettings({ together: { quiet_s: 0, at_once: 1, host: null } }).ok).toBe(true);
+  const under: string[][] = [];
+  const t = setup({ check: "true\n", confine: (argv, sessions) => { under.push(sessions); return argv; } });
+  t.commit("keel/x", 2); t.commit("keel/y", 30);
+  // Of another session's tree, so held by that session's rules.
+  const other = t.store.createSession({ model: "scripted:stand-in", workspace: t.repo, title: "other" }).id;
+  t.store.db.run("UPDATE sessions SET parent_id = ? WHERE title = 'keel/y'", [other]);
+  await t.pass();
+  await t.tg.idle(t.repo);
+  expect(t.rows().map((r) => r.state)).toEqual(["green"]);
+  const coord = t.store.db.query<{ id: string }, []>("SELECT id FROM sessions WHERE title = 'coord'").get()!.id;
+  expect(under.length).toBeGreaterThan(0);
+  for (const s of under) expect([...s].sort()).toEqual([coord, other].sort());
+});
+
 test("a confined pair is shown the linked packages, and links them only where its sandbox reads them", async () => {
   expect(patchSettings({ together: { quiet_s: 0, at_once: 2, host: null } }).ok).toBe(true);
   const files = { "package.json": '{"dependencies":{"dep":"1"}}', "bun.lock": "lock v1\n" };
   const seen: { probe: boolean; shown: string[] }[] = [];
   let hides = false;
-  const confine = (argv: string[], _w: string | null, _f: string, shown: string[] = []) => {
+  const confine = (argv: string[], _s: string[], _f: string, shown: string[] = []) => {
     const probe = argv.includes("probe");
     seen.push({ probe, shown });
     return probe && hides ? ["false"] : argv;

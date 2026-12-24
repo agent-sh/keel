@@ -51,10 +51,12 @@ export const landingRoutes: RouteModule = (deps: Deps) => {
     deliver(sessionId, first.text, first.meta, { coalesceMs: 300, onSent: first.onSent, refresh: () => now() });
   };
   // A check runs where the session's own commands run: inside its sandbox when it has one.
+  // For several sessions (a pair's two sides): the tightest of their rules.
   // `shown`: folders outside the tree it may read (the base's packages linked into a pair's tree), read-only.
-  const confineFor = (argv: string[], sessionId: string | null, folder: string, shown: string[] = []) => {
-    const p = sessionId ? gate?.perm(sessionId) : undefined;
-    if (!p || p.sandbox === "off") return argv;
+  const confineFor = (argv: string[], sessions: string | null | string[], folder: string, shown: string[] = []) => {
+    const on = [sessions ?? []].flat().map((id) => gate?.perm(id)).filter((p) => p && p.sandbox !== "off");
+    if (!on.length) return argv;
+    const p = { sandbox: on.some((x) => x!.sandbox === "read-only") ? "read-only" as const : "workspace-write" as const, network: on.every((x) => x!.network) };
     const read = readOptsFor(sandboxScope(folder));
     return confine(argv, p, folder, undefined, shown.length ? { ...read, own: [...(read.own ?? []), ...shown] } : read);
   };
@@ -72,6 +74,10 @@ export const landingRoutes: RouteModule = (deps: Deps) => {
     mayPush: (sessionId) => {
       const p = sessionId ? gate?.perm(sessionId) : undefined;
       return p && p.sandbox !== "off" && !p.network ? "the session that queued it has no network in its sandbox" : undefined;
+    },
+    bounds: (sessionId) => {
+      const p = sessionId ? gate?.perm(sessionId) : undefined;
+      return p && p.sandbox !== "off" ? `${p.sandbox} ${p.network}` : "";
     },
     // The push goes to the owner's remote under his name: read for private words as his own `git push` is.
     publicSend: async (repo, command, who) => {
