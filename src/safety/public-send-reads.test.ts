@@ -218,3 +218,20 @@ test("a push that names an address counts only what that repository has, not wha
   await sh(dir, "update-ref", "refs/remotes/pub/main", "main");
   expect(await held("git push https://github.com/acme/open.git main", dir, d, "s")).toBeNull();
 });
+
+test("a commit made on the same line is read with what its add takes: an ignored file by -f, the whole tree by -A from a subfolder", async () => {
+  const dir = await repo("Fix", ".gitignore", "p.env\nout/\n");
+  mkdirSync(join(dir, "sub"));
+  mkdirSync(join(dir, "out"));
+  const line = async (add: string, at = dir) => (await held(`${add} && git commit -m x && git push`, at, deps(), "s"))?.found[0]?.where ?? null;
+  writeFileSync(join(dir, "p.env"), "HOST=buildbox\n");
+  writeFileSync(join(dir, "out/log.txt"), "on buildbox\n");
+  for (const a of ["git add -f p.env", "git add --force -- p.env", "git add -vf p.env"]) expect([a, await line(a)]).toEqual([a, "working tree:p.env"]);
+  expect(await line("git add -f out")).toBe("working tree:out/log.txt");
+  expect(await line("git add -Af", join(dir, "sub"))).toMatch(/^working tree:\.\.\//);
+  // Ignored, and not asked for: not in the commit.
+  expect(await line("git add -A")).toBeNull();
+  writeFileSync(join(dir, "top.txt"), "on buildbox\n");
+  for (const a of ["git add -A", "git add --all", "git add :/", "git add .."]) expect([a, await line(a, join(dir, "sub"))]).toEqual([a, "working tree:../top.txt"]);
+  expect(await line("git add .", join(dir, "sub"))).toBeNull();
+});

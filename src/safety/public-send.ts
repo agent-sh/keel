@@ -66,7 +66,8 @@ const TREE_FILES = 2_000;
 const place = (dir: string | null, f: string): string => { const w = untilde(f, homeDir()); return isAbsolute(w) ? resolve(w) : dir ? resolve(dir, w) : ""; };
 type Maybe = string | null; // null: its text cannot be known from the command line
 type Msg = { where: string; text: Maybe; why?: string };
-type Tree = { dir: string | null; untracked: boolean; loose?: true; over?: Over };
+// `adds`: what each `git add` of the line may take that is not tracked yet, as the words `git ls-files --others` lists it by.
+type Tree = { dir: string | null; adds: string[][]; loose?: true; over?: Over };
 type Same = { messages: Msg[]; trees: Tree[] };
 // What an earlier part of the same command line writes to a file: its text, or null when it cannot be known.
 type Written = Map<string, Maybe>;
@@ -169,6 +170,17 @@ function messagesOf(args: readonly string[], what: string): { texts: Msg[]; file
 
 // What commits and tags a line makes before it pushes: what each will hold is the tree against HEAD.
 const TREE_SUBS = new Set(["add", "commit", "tag", "rm", "mv", "apply", "cherry-pick"]);
+
+// What a `git add` may take that is not tracked yet: the new files of its folder (of the whole tree for -A with no path,
+// and for a path that leads out of the folder), and with -f the ignored ones among the paths it names.
+function addsOf(args: readonly string[]): string[][] {
+  const end = args.indexOf("--"), opts = args.filter((a, i) => a.startsWith("-") && (end < 0 || i < end)), paths = args.filter((a, i) => !a.startsWith("-") || (end >= 0 && i > end));
+  const has = (short: string, long: string) => opts.some((o) => o === long || (/^-[a-zA-Z]+$/.test(o) && o.includes(short)));
+  const all = has("A", "--all") && !paths.length;
+  const out = [["--exclude-standard", "--", ...(all || paths.some((p) => /^(:|\/|~|\.\.)|[$`]/.test(p)) ? [":/"] : [])]];
+  if (has("f", "--force") && (all || paths.length)) out.push(["--", ...(all || paths.some((p) => /[$`]/.test(p)) ? [":/"] : paths.map((p) => untilde(p, homeDir())))]);
+  return out;
+}
 
 // The here-documents of a command line, in the order they open, found in the text itself: the splitter drops a
 // document it cannot read as a script (prose with an apostrophe in it), and its text is what is sent.
@@ -355,7 +367,8 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
       }
       if (TREE_SUBS.has(at)) {
         const has = same.trees.find((t) => t.dir === where);
-        if (has) has.untracked ||= at === "add"; else same.trees.push({ dir: where, untracked: at === "add", ...madeAt(where) });
+        const adds = at === "add" ? addsOf(args) : [];
+        if (has) has.adds.push(...adds); else same.trees.push({ dir: where, adds, ...madeAt(where) });
       }
     } else if (prog === "gh") {
       const send = ghParse(words);
@@ -586,7 +599,7 @@ function baseOf(dir: string, t: Sent): Base {
 
 // What the commit a line makes will hold: the index and the working tree against HEAD (and the files not yet tracked
 // when the line adds).
-async function treeUnits(dir: string, untracked: boolean, budget: Budget, there?: Base): Promise<Read> {
+async function treeUnits(dir: string, adds: string[][], budget: Budget, there?: Base): Promise<Read> {
   const units: Unit[] = [], unread: string[] = [];
   const base = ["diff", "--no-color", "--no-textconv", "--no-ext-diff", "--no-renames", "-U0"];
   let text = "";
@@ -597,11 +610,15 @@ async function treeUnits(dir: string, untracked: boolean, budget: Budget, there?
   if (r.stopped) { budget.cut = true; unread.push("the commit made on this line: its changes past the limit were not read"); }
   budget.left -= text.length;
   diffUnits(text, "working tree", units, there);
-  if (untracked) {
-    const l = await git(dir, ["ls-files", "--others", "--exclude-standard", "-z"], { mode: "plain", read: true, timeout: 10_000 });
-    if (l.code !== 0) { if (!notRepo(l)) unread.push(`the commit made on this line: ${why("listing the new files", l)}`); }
-    else {
-      const files = l.out.split("\0").filter(Boolean);
+  if (adds.length) {
+    const listed = new Set<string>();
+    for (const what of new Map(adds.map((a) => [a.join("\0"), a])).values()) {
+      const l = await git(dir, ["ls-files", "--others", "-z", ...what], { mode: "plain", read: true, timeout: 10_000 });
+      if (l.code === 0) for (const f of l.out.split("\0")) { if (f) listed.add(f); }
+      else if (!notRepo(l)) unread.push(`the commit made on this line: ${why("listing the new files", l)}`);
+    }
+    if (listed.size) {
+      const files = [...listed];
       if (files.length > TREE_FILES) unread.push(`the commit made on this line: ${files.length - TREE_FILES} new files past the first ${TREE_FILES} were not read`);
       const names: string[] = [];
       for (const f of files.slice(0, TREE_FILES)) {
@@ -1007,7 +1024,7 @@ export async function held(command: string, cwd: string, deps: Deps, session: st
       if (!t.dir) { unread.push("a commit made on this line: the folder it runs in is not known"); continue; }
       if (!existsSync(t.dir)) { if (t.loose) unread.push(`a commit made on this line: the folder it runs in (${t.dir}) is not there yet, the same line may make it, and what it holds could not be read`); continue; }
       if (t.loose && !standing(t.dir, t.over)) { unread.push(`a commit made on this line: the same line makes a repository where it runs (${t.dir}), which is not on the disk yet: what it holds could not be read`); continue; }
-      const r = await treeUnits(t.dir, t.untracked, budget, firstBase);
+      const r = await treeUnits(t.dir, t.adds, budget, firstBase);
       units.push(...r.units); unread.push(...r.unread);
     }
   }
