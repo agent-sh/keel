@@ -4,7 +4,10 @@ import { join } from "node:path";
 import { claudeTools } from "./claude.ts";
 import { geminiTools } from "./gemini.ts";
 import { gptTools } from "./gpt.ts";
+import { grokTools } from "./grok.ts";
 import { startJob } from "./jobs.ts";
+import { shellOutput } from "./shell.ts";
+import { capResult, OUTPUT_CAP, savedAt } from "./spill.ts";
 
 test("a missing workdir names the existing directory with the same path ending", async () => {
   const home = mkdtempSync(join(process.env.TMPDIR ?? ".", "workdir-home-"));
@@ -163,5 +166,70 @@ test("a command started while the owner's steer is due goes behind at once", asy
   expect(Date.now() - t0).toBeLessThan(10_000);
   expect(String(r.content)).toStartWith("The owner wrote to you while the command ran, so it was moved to the background");
   for (const j of jobsOf("steer-due")) await stopJob(j, "test over");
+  rmSync(root, { recursive: true, force: true });
+});
+
+const FAMILIES = [
+  { tool: claudeTools.find((t) => t.name === "Bash")!, cap: 10_000 },
+  { tool: geminiTools.find((t) => t.name === "run_shell_command")!, cap: 30_000 },
+  { tool: grokTools.find((t) => t.name === "run_terminal_command")!, cap: 20_000 },
+];
+const LONG = [...Array.from({ length: 3000 }, (_, i) => `ok ${i} a passing test`), "FAIL the one in the middle", ...Array.from({ length: 3000 }, (_, i) => `ok ${3000 + i} a passing test`)].join("\n");
+
+// The model of a failed command searches the log instead of running it again: the result names it, and its lines.
+test("a failed command's cut output names its log, whole on disk", async () => {
+  const root = mkdtempSync(join(process.env.TMPDIR ?? ".", "cut-fail-"));
+  writeFileSync(join(root, "out.txt"), LONG);
+  for (const { tool, cap } of FAMILIES) {
+    const ctx: any = { sessionId: `cut-${tool.name}`, cwd: root, spillDir: join(root, "spill dir"), signal: new AbortController().signal, seen: new Map(), inline: { cap: 10_000, head: 0.25 } };
+    // A long command (a script in a heredoc) counts to the result's size: the engine must not cut it again.
+    const r = await tool.run({ command: `cat out.txt; : '${"x".repeat(9000)}'; exit 1` }, ctx);
+    const text = String(r.content);
+    expect(r.is_error, tool.name).toBe(true);
+    expect(text, tool.name).toMatch(/\n\n\[\.\.\. \d+ chars cut; full output \(6001 lines\) saved to [^\n]+\.log; search it before running the command again \.\.\.\]\n\n/);
+    expect(text.length, tool.name).toBeLessThan(cap + 1000);
+    expect(await capResult(text, OUTPUT_CAP, join(root, "again"), tool.name)).toBe(text);
+    expect(readFileSync(savedAt(text)!, "utf8")).toBe(LONG);
+  }
+  // Output that fits stays as it was.
+  const short = await FAMILIES[0]!.tool.run({ command: "echo no; exit 3" }, { sessionId: "cut-short", cwd: root, spillDir: join(root, "spill"), signal: new AbortController().signal, seen: new Map() } as any);
+  expect(short.content).toBe("Exit code 3\nno");
+  rmSync(root, { recursive: true, force: true });
+});
+
+// Cut by the tool and again by the engine, the file named as the full output held the cut text.
+test("a long success is cut once, and the file it names holds all of it", async () => {
+  const root = mkdtempSync(join(process.env.TMPDIR ?? ".", "cut-ok-"));
+  writeFileSync(join(root, "out.txt"), LONG);
+  for (const { tool, cap } of FAMILIES.slice(1)) {
+    const ctx: any = { sessionId: `ok-${tool.name}`, cwd: root, spillDir: join(root, "spill"), signal: new AbortController().signal, seen: new Map() };
+    const sized = { cap: 10_000, head: 0.25 };
+    const r = await tool.run({ command: "cat out.txt" }, { ...ctx, inline: sized });
+    const held = await capResult(String(r.content), OUTPUT_CAP, ctx.spillDir, tool.name, sized) as string;
+    expect(held.length, tool.name).toBeLessThan(11_000);
+    expect(readFileSync(savedAt(held)!, "utf8"), tool.name).toContain(LONG);
+    // On another machine the engine sizes nothing: the tool cuts, and names its log.
+    const far = String((await tool.run({ command: "cat out.txt" }, ctx)).content);
+    expect(far.length, tool.name).toBeLessThan(cap + 1000);
+    expect(readFileSync(savedAt(far)!, "utf8")).toBe(LONG);
+    expect(far).not.toContain("search it before");
+  }
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("a cut names what it can count, and no log that is not there", async () => {
+  const root = mkdtempSync(join(process.env.TMPDIR ?? ".", "cut-count-"));
+  const ctx: any = { sessionId: "cut-count", cwd: root, spillDir: join(root, "spill"), signal: new AbortController().signal, seen: new Map() };
+  // Past what one read takes, only the log's ends are here: bytes, not the lines of the ends.
+  const big = String((await FAMILIES[0]!.tool.run({ command: "head -c 2000000 /dev/zero | tr '\\0' 'a'; exit 1" }, ctx)).content);
+  expect(big).toContain("[... 1990500 bytes cut; full output (2000000 bytes) saved to ");
+  // The wait for a slot is the harness's line, not one of the log's.
+  const log = join(root, "b1.log"), said = "[Waited 5s for a heavy-command slot (1 ahead when it asked); the command's own time starts after that.]\n";
+  writeFileSync(log, LONG);
+  const run: any = { state: "done", output: said + LONG, lead: said.length, exitCode: 1, job: { log, taken: LONG.length, readOff: LONG.length } };
+  expect(shellOutput(ctx, run, 10_000, true)).toStartWith(`${said}ok 0 `);
+  expect(shellOutput(ctx, run, 10_000, true)).toContain("full output (6001 lines) saved to ");
+  rmSync(log);
+  expect(shellOutput(ctx, run, 10_000, true)).toMatch(/\n\n\[\.\.\. \d+ characters cut \.\.\.\]\n\n/);
   rmSync(root, { recursive: true, force: true });
 });

@@ -9,7 +9,7 @@ import { answerText, ask, ruledText, shownOf, type Question } from "./interact.t
 import { findJob, jobsOf, running, stopJob } from "./jobs.ts";
 import { memoryWords } from "./job-slice.ts";
 import { noMatch } from "./no-match.ts";
-import { headTail, runShell, shellCwd, syntaxBash } from "./shell.ts";
+import { headTail, runShell, shellCwd, shellOutput, syntaxBash } from "./shell.ts";
 import { skillTool } from "./skills.ts";
 import { fail, ok, type Tool } from "./types.ts";
 import { fetched, fetchFor, webSearch } from "./web.ts";
@@ -77,7 +77,7 @@ const Bash: Tool = {
     const note = r.cwdNote ? `\n${r.cwdNote}` : "";
     if (failed) {
       const why = r.job.stopReason ? `Command ${r.job.stopReason}` : r.job.oom ? `${memoryWords(r.job.oom, r.job.oomCap)} Exit code ${r.exitCode ?? "unknown"}.` : r.signal ? `Killed by ${r.signal}` : `Exit code ${r.exitCode}`;
-      return fail(`${why}\n${headTail(out, INLINE_FAIL)}${note}`.trimEnd());
+      return fail(`${why}\n${shellOutput(ctx, r, INLINE_FAIL, true)}${note}`.trimEnd());
     }
     // (Exit 1 of a search or a compare is no match: not a failure, and the status stays in the result.)
     const text = out.length > INLINE_OK ? shellPreview(out, r.job.readOff, r.job.log) : out || "(no output)";

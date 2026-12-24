@@ -4,10 +4,14 @@
 // turn's budget on nothing. On the third identical answer the result carries a
 // note saying so (and which wait tool waits for a change without asking); on
 // the sixth such call it is refused before it runs. Any other call, or a
-// changed result, resets the count. Factory's Droid nudges at three identical
-// calls and stops at six; OpenCode asks the owner on a repeated call.
+// changed result, resets the count. What Keel itself writes anew in each result
+// (a run's id and time, the wait for a slot, the name of the file with the whole
+// output) is no change. Factory's Droid nudges at three identical calls and
+// stops at six; OpenCode asks the owner on a repeated call.
 import { createHash } from "node:crypto";
+import { withoutRunLines } from "../core/tool-line.ts";
 import type { ToolResultBlock } from "../core/types.ts";
+import { SAVED_NAME } from "../tools/spill-note.ts";
 
 export const NUDGE_AT = 3;
 export const REFUSE_AT = 6;
@@ -20,7 +24,9 @@ const runs = new Map<string, Run>();
 
 const digest = (v: unknown) => createHash("sha1").update(typeof v === "string" ? v : JSON.stringify(v) ?? "").digest("hex");
 const keyOf = (name: string, input: unknown) => `${name}\0${digest(input)}`;
-const resultOf = (r: ToolResultBlock) => digest([r.is_error ?? false, r.content]);
+const own = (text: string) => withoutRunLines(text).replace(SAVED_NAME, "$1<file>");
+const resultOf = (r: ToolResultBlock) =>
+  digest([r.is_error ?? false, typeof r.content === "string" ? own(r.content) : r.content.map((b) => (b.type === "text" ? { ...b, text: own(b.text) } : b))]);
 
 // Before a call: refused when it is the same call that returned the same
 // result REFUSE_AT - 1 times in a row.

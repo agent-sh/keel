@@ -12,7 +12,7 @@ import { answerText, ask, ruledText, shownOf, type Question } from "./interact.t
 import { jobsOf, running, waitJob } from "./jobs.ts";
 import { memoryWords } from "./job-slice.ts";
 import { noMatch } from "./no-match.ts";
-import { headTail, runShell, shellCwd, syntaxBash } from "./shell.ts";
+import { headTail, runShell, shellCwd, shellOutput, syntaxBash } from "./shell.ts";
 import { skillTool } from "./skills.ts";
 import { fail, ok, type Tool } from "./types.ts";
 import { fetched, fetchFor, webSearch } from "./web.ts";
@@ -46,22 +46,25 @@ const run_shell_command: Tool = {
   }, ["command"]),
   async run(input, ctx) {
     if (input.command != null && typeof input.command !== "string") return fail("command must be one string.");
+    const command = String(input.command ?? "");
     // A background start with a delay runs in front for that long, then moves behind.
     const delay = input.is_background ? Math.max(0, Number(input.delay_ms) || 0) : 0;
     const r = await runShell(ctx, {
-      command: String(input.command ?? ""), description: input.description, cwd: input.dir_path ? abs(input.dir_path, ctx) : undefined,
+      command, description: input.description, cwd: input.dir_path ? abs(input.dir_path, ctx) : undefined,
       timeoutMs: delay || 300_000, background: !!input.is_background && !delay, onTimeout: "background", handle: "pid",
     });
     if (r.state === "refused") return fail(r.error);
     if (r.state === "running") {
       return ok(`${r.movedBy === "steer" ? "The owner wrote to you while the command ran, so it was moved to the background; it still runs, and you are told when it ends." : r.movedBy ? "The owner moved the command to the background; it still runs, and you are told when it ends." : "Command moved to the background."}\nBackground PIDs: ${r.job.pid}\nOutput file: ${r.job.log}${r.output.trim() ? `\nOutput so far: ${headTail(r.output, 2000)}` : ""}`);
     }
-    const out = headTail(r.output.trimEnd(), 30_000) || "(empty)";
-    const lines = [`Command: ${input.command}`, `Directory: ${r.job.cwd}`, `Output: ${out}`, `Exit Code: ${r.exitCode ?? "(none)"}`];
+    const failed = (r.exitCode !== 0 && !noMatch(command, r.exitCode)) || !!r.signal;
+    // A long command takes from its output's room: past the engine's cap the result would be cut a second time.
+    const room = Math.max(10_000, 30_000 - command.length - r.job.cwd.length);
+    const lines = [`Command: ${command}`, `Directory: ${r.job.cwd}`, `Output: ${shellOutput(ctx, r, room, failed) || "(empty)"}`, `Exit Code: ${r.exitCode ?? "(none)"}`];
     if (r.signal) lines.push(`Signal: ${r.signal}`);
     if (r.job.oom) lines.push(memoryWords(r.job.oom, r.job.oomCap));
     if (r.cwdNote) lines.push(r.cwdNote);
-    return { content: lines.join("\n"), is_error: (r.exitCode !== 0 && !noMatch(String(input.command ?? ""), r.exitCode)) || !!r.signal };
+    return { content: lines.join("\n"), is_error: failed };
   },
 };
 

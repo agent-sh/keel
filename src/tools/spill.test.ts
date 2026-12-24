@@ -3,7 +3,8 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { capResult, OUTPUT_CAP, spill, spillPreview } from "./spill.ts";
+import { capResult, OUTPUT_CAP, savedAt, spill, spillPreview } from "./spill.ts";
+import { cutMarker } from "./spill-note.ts";
 
 afterEach(() => setSystemTime());
 
@@ -109,4 +110,11 @@ test("a result sized for its session is cut to that size, its end kept longer th
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the path in a cut's line is read back whole, in every form of the line", () => {
+  for (const path of ["/s/jobs/b1.log", "/my state/s/jobs/b1.log", "/a [b] c/s/jobs/b1.log"])
+    for (const unit of ["chars", "bytes"] as const)
+      for (const search of [false, true])
+        expect(savedAt(`head\n\n${cutMarker({ omitted: 5, unit, size: 9, path, search })}\n\ntail`)).toBe(path);
 });

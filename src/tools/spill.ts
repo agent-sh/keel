@@ -4,7 +4,7 @@ import { isAbsolute, join, relative } from "node:path";
 import { conceal } from "../core/conceal.ts";
 import { outputExcerpt, terminalExcerpt } from "../core/shell-preview.ts";
 import { toolKind } from "../core/tool-line.ts";
-import { savedAt } from "./spill-note.ts";
+import { cutMarker, lineCount, savedAt } from "./spill-note.ts";
 export { savedAt };
 
 // Token efficiency: a tool output past the cap goes to a file; the model gets
@@ -30,9 +30,7 @@ export function spillPreview({ text, path }: { text: string; path: string }, hea
 }
 
 function formatPreview(text: string, path: string, { beginning, end, omitted }: ReturnType<typeof outputExcerpt>): string {
-  let lines = 1;
-  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines++;
-  return `${beginning}\n\n[... ${omitted} chars cut; full output (${lines} lines) saved to ${path} ...]\n\n${end}`;
+  return `${beginning}\n\n${cutMarker({ omitted, size: lineCount(text), path })}\n\n${end}`;
 }
 
 // Structured tools keep the same full result on disk and can return valid JSON inline.

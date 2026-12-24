@@ -28,7 +28,9 @@ under `~/.cache/keel-work/bun/research/`.
   in the system role (developer on OpenAI Responses) after the user message they end, where the provider documents it, the
   cached prefix unchanged: `TextBlock.system`, `operatorTail` in `src/providers/wires/common.ts`), long tool output spilled to a
   file past an inline part sized by what carrying it costs the session
-  (`src/tools/spill.ts`, `src/tools/carry.ts`), long material (pages, files, logs, a saved output)
+  (`src/tools/spill.ts`, `src/tools/carry.ts`; a failed command's cut result names its log, and a Gemini or Grok success is cut once, by the
+  engine: `shellOutput` in `src/tools/shell.ts`. A path, an id or a time Keel writes anew in each result is left out where
+  `src/engine/repeat.ts` compares results), long material (pages, files, logs, a saved output)
   read in parts by cheaper reader models and compiled into one answer
   (`src/engine/reader.ts`, `src/engine/readers.ts`), a long text file read with a family's read form
   (Claude's Read, Gemini's read_file; a shell returns its command's output) answered by default with the

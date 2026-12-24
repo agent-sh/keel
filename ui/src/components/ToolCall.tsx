@@ -517,7 +517,7 @@ function callFiles(kind: ToolKind, use: ToolUseBlock, cwd?: string, start?: numb
 
 // Where a result was cut to fit: the command's whole output is in its log.
 const TOO_LARGE = /^Output too large \(([\d.]+ ?KB)\)\. Full output saved to: [^\r\n]+\n\nPreview \(first ([\d.]+ ?KB)\):\n([\s\S]*?)\n\.\.\.\n?([\s\S]*)$/;
-const CUT = /\n\n\[\.\.\. (\d+) (?:characters|chars) cut[^\]]*\]\n\n/;
+const CUT = /\n\n\[\.\.\. (\d+) (characters|chars|bytes) cut[^\r\n]*\]\n\n/;
 
 // The output of a command, in the program's own colors (a test run's red and green): a failed
 // command's passing lines are not red. The command stands above it where the call's line does not
@@ -576,7 +576,7 @@ function Terminal({ name, input, command, onLine, out, running, movable: canMove
             {cut ? (
               <pre ref={box} className="max-h-80 overflow-auto px-2.5 py-2 pr-16 whitespace-pre-wrap break-all text-muted">
                 <Ansi text={shown.slice(0, cut.index)} />
-                <span className="k-out-gap" data-testid="output-gap">{Number(cut[1]).toLocaleString("en-US")} characters not shown here</span>
+                <span className="k-out-gap" data-testid="output-gap">{Number(cut[1]).toLocaleString("en-US")} {cut[2] === "bytes" ? "bytes" : "characters"} not shown here</span>
                 <Ansi text={shown.slice(cut.index + cut[0].length)} />
               </pre>
             ) : <pre ref={box} className={cn(showEdges ? "max-h-48 break-words" : "max-h-80 break-all", "overflow-auto px-2.5 py-2 pr-16 whitespace-pre-wrap text-muted")}><Ansi text={shown} /></pre>}

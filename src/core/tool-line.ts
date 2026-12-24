@@ -75,6 +75,13 @@ export function gptShellStatus(text: string): { exit?: number; session?: string 
   return { exit: exit === undefined ? undefined : Number(exit), session: status[2] };
 }
 
+// What Keel writes at the start of a command's result that is another each run: the wait for a slot (waitedLine,
+// src/tools/heavy.ts), first or after the line or lines a family leads with, and the id and the time of a GPT run
+// (execResult, src/tools/gpt.ts).
+const WAITED = /^((?:Command: [\s\S]*?\nOutput: |(?:Exit code|Signal|Killed|Command) [^\r\n]*\n)?)\[Waited [^\r\n]+ for a heavy-command slot [^\r\n]*\]\n/;
+const GPT_RUN = /^Chunk ID: [^\r\n]*\nWall time: [^\r\n]*\n(?=Process )/;
+export const withoutRunLines = (text: string): string => text.replace(WAITED, "$1").replace(GPT_RUN, "");
+
 export function gptShellBody(text: string): string {
   return gptShellStatus(text) ? text.replace(/^[\s\S]*?\r?\n(?:Final output|Output):(?:\r?\n|$)/, "") : text;
 }

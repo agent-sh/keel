@@ -10,6 +10,9 @@ test("a shell failure's reason is the last line it printed, with how it ended; a
   // Nothing printed: how it ended is all there is.
   expect(reasonLine("Exit code 1")).toBe("Exit code 1");
   expect(reasonLine("Killed by SIGKILL\nbuilding...\n[... 5000 characters cut ...]\nlinking app")).toBe("linking app (killed by SIGKILL)");
+  // The line of a cut is no cause, in any form it has had, not even with an error's word in the log's path.
+  for (const mark of ["9000 characters cut", "9000 chars cut; full output (120 lines) saved to /w/error: x:1:2/jobs/b1.log; search it before running the command again", "9000 bytes cut; full output (99999 bytes) saved to /w/FAILED/jobs/b1.log; search it before running the command again"])
+    expect(reasonLine(`Exit code 1\nlinking app\n\n[... ${mark} ...]\n\n`)).toBe("linking app (exit code 1)");
   expect(reasonLine("Command was killed at its 5s timeout\nwaiting for the lock")).toBe("waiting for the lock (command was killed at its 5s timeout)");
   // Gemini's shell: the output sits between the command and the exit code.
   const gemini = "Command: make test\nDirectory: /work\nOutput: compiling\nFAIL parser_test.go:41\nExit Code: 2\nShell cwd was reset to /work";

@@ -5,9 +5,10 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { slotRefusal, startHeld, takeFor, waitedLine } from "./heavy.ts";
-import { backgrounded, moveToBackground, steerDue, stopJob, takeUnread, waitJob, type Handle, type Job } from "./jobs.ts";
+import { backgrounded, moveToBackground, steerDue, stopJob, takeUnread, UNREAD_CAP, waitJob, type Handle, type Job } from "./jobs.ts";
 import { notFound } from "./missing.ts";
 import { TRACE_CAP } from "../checks/named.ts";
+import { cutMarker, lineCount } from "./spill-note.ts";
 import type { ToolContext } from "./types.ts";
 import { SessionMap } from "../core/session-map.ts";
 import { contains } from "../core/paths.ts";
@@ -56,7 +57,7 @@ export function goneCwd(ctx: ToolContext, dir: string): string | undefined {
 }
 
 export type ShellRun =
-  | { state: "done"; output: string; exitCode: number | null; signal?: string | null; cwdNote?: string; job: Job }
+  | { state: "done"; output: string; lead: number; exitCode: number | null; signal?: string | null; cwdNote?: string; job: Job }   // lead: the characters of `output` before the log's own (waitedLine)
   | { state: "running"; job: Job; output: string; movedBy?: "owner" | "steer" }   // movedBy: the owner moved it (or the owner's steer did), no timeout
   | { state: "refused"; error: string };   // nothing started (see goneCwd)
 
@@ -131,7 +132,7 @@ export async function runShell(ctx: ToolContext, o: ShellOpts): Promise<ShellRun
     if (ctx.signal.aborted && job.released) return { state: "running", job, output: said + takeUnread(job) };
     if (ctx.signal.aborted || o.onTimeout === "kill") {
       await stopJob(job, ctx.signal.aborted ? "was interrupted" : `was killed at its ${Math.round(o.timeoutMs / 1000)}s timeout`);
-      return { state: "done", output: said + takeUnread(job), exitCode: job.exitCode ?? null, signal: job.signal, job };
+      return { state: "done", output: said + takeUnread(job), lead: said.length, exitCode: job.exitCode ?? null, signal: job.signal, job };
     }
     backgrounded(job);
     return { state: "running", job, output: said + takeUnread(job), movedBy: job.movedBy };
@@ -150,7 +151,7 @@ export async function runShell(ctx: ToolContext, o: ShellOpts): Promise<ShellRun
   // What the command showed or made is a file the session knows (the overwrite guard of Write).
   // (And the lines it printed of a file the session has only a reader's reading of are lines the session has.)
   if (job.exitCode === 0 && !job.signal) { markSeen(ctx, o.command, cwd, output); shellSaw(ctx, o.command, cwd, output); }
-  return { state: "done", output, exitCode: job.exitCode ?? null, signal: job.signal, cwdNote, job };
+  return { state: "done", output, lead: said.length, exitCode: job.exitCode ?? null, signal: job.signal, cwdNote, job };
 }
 
 export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -160,4 +161,21 @@ export function headTail(text: string, cap: number): string {
   if (text.length <= cap) return text;
   const { beginning, end, omitted } = terminalExcerpt(text, Math.floor(cap * 0.5), Math.floor(cap * 0.45));
   return `${beginning}\n\n[... ${omitted} characters cut ...]\n\n${end}`;
+}
+
+// The output of an ended command for its result: a failure's cut to `cap`, with its log named where the middle
+// was. A success goes whole to the engine where the engine sizes it (`ctx.inline`): cut here first, the file
+// capResult (spill.ts) names as the full output would hold the cut text.
+export function shellOutput(ctx: ToolContext, r: Extract<ShellRun, { state: "done" }>, cap: number, failed: boolean): string {
+  const text = r.output.slice(r.lead).trimEnd();
+  const said = r.output.slice(0, r.lead);
+  if (text.length <= cap || (!failed && ctx.inline)) return (said + text).trimEnd();
+  const { log, taken = 0, readOff } = r.job;
+  if (!existsSync(log)) return said + headTail(text, cap);
+  const { beginning, end, omitted } = terminalExcerpt(text, Math.floor(cap * 0.5), Math.floor(cap * 0.45));
+  // Past UNREAD_CAP the text is only the log's two ends: the bytes are counted, not the lines of what was read.
+  const cut = taken > UNREAD_CAP
+    ? { omitted: taken - Buffer.byteLength(beginning) - Buffer.byteLength(end), unit: "bytes" as const, size: readOff }
+    : { omitted, size: lineCount(text) };
+  return `${said}${beginning}\n\n${cutMarker({ ...cut, path: log, search: failed })}\n\n${end}`;
 }

@@ -36,3 +36,23 @@ test("the same call with the same answer is noted, then refused", async ({ page,
   await shoot(page, "repeat-01-refused");
   expect((await (await request.get("/api/errors")).json()).errors.length).toBe(errorsBefore);
 });
+
+// A GPT shell result starts with an id and a time of its own each run, and a cut one names a log of its own:
+// neither makes the answer another one.
+test("a failing command with the same output is noted, then refused, on a GPT shell and with its log named", async ({ request }) => {
+  const ids = ((await (await request.get("/api/models")).json()).models as any[]).map((m) => m.id);
+  test.skip(!ids.includes("scripted:gpt-stand-in"), "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");
+  for (const [model, call] of [
+    ["scripted:gpt-stand-in", { name: "exec_command", input: { cmd: "echo no such target; exit 2", login: false } }],
+    ["scripted:stand-in", { name: "Bash", input: { command: "seq 1 9000; exit 2", description: "Build" } }],
+  ] as const) {
+    const { session } = await (await request.post("/api/sessions", { data: { model } })).json();
+    await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto" } });
+    await request.post(`/api/sessions/${session.id}/messages`, { data: { text: `script:calls ${JSON.stringify(Array(6).fill(call))}` } });
+    const events = async () => (await (await request.get(`/api/sessions/${session.id}`)).json()).events as any[];
+    await expect.poll(async () => (await events()).filter((e) => e.kind === "turn_end").length, { timeout: 60_000 }).toBe(1);
+    const outs = (await events()).filter((e) => e.kind === "tool_result").flatMap((e) => e.data.results).map((r: any) => String(r.content));
+    expect(outs.map((o) => o.includes("returned the same result 3 times in a row")), model).toEqual([false, false, true, false, false, false]);
+    expect(outs.map((o) => o.startsWith("Not run: this exact")), model).toEqual([false, false, false, false, false, true]);
+  }
+});

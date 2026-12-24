@@ -1723,6 +1723,19 @@ can notify again; the Errors panel remains the record. A notice already written
 to the coordinator's transcript is part of its normal session history and that
 turn follows the usual restart behavior.
 
+## The same call again and again
+
+When one call returns the same result three times in a row within a turn, the
+third result says so and names the wait tool. The sixth such call is refused
+before it runs. Another call or a changed result starts the count again. What
+Keel itself writes anew each time does not count as a change: the run id and
+time of a GPT shell result, the wait for a heavy-command slot, and the name of
+the file that holds a cut output. So the rule covers GPT sessions and long
+outputs too.
+
+A failed command whose output was cut names its log and asks the model to
+search it before running the command again.
+
 ## Failures in a session's own work
 
 A session is told what went wrong in its own scope without asking: its agents,

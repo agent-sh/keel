@@ -168,11 +168,14 @@ test("native shell excerpts keep color codes whole at both cuts", async ({ page,
       await expect(page.getByTestId("turn-end")).toHaveCount(1);
       const { events } = await (await request.get(base)).json();
       const stored = events.find((e: any) => e.kind === "tool_result").data.results[0].content;
-      // A smaller session budget can cut the native excerpt again. Inspect both cuts.
+      // Gemini's and Grok's success goes whole to the engine, which cuts it once: the file has all of it.
       const spill = /chars cut; full output \(\d+ lines\) saved to ([^\n]+?) \.\.\.\]/.exec(stored);
-      const native = spill ? readFileSync(spill[1]!, "utf8") : stored;
-      expect(native, family).toContain(`${checkpoint}\n`);
-      expect(native, family).toContain(`\n${resume}`);
+      const whole = family === "gemini" || family === "grok";
+      if (whole) expect(readFileSync(spill![1]!, "utf8"), family).toContain(log);
+      else {
+        expect(stored, family).toContain(`${checkpoint}\n`);
+        expect(stored, family).toContain(`\n${resume}`);
+      }
       expect(stored.replaceAll("\x1b[0m", ""), family).not.toMatch(/\x1b|^\s*(?:\[?0?m|;141m)(?:\s|$)/m);
       const { jobs } = await (await request.get(`${base}/jobs`)).json();
       expect(readFileSync(jobs.find((j: any) => j.command === command).log, "utf8")).toBe(log);
@@ -194,6 +197,44 @@ test("native shell excerpts keep color codes whole at both cuts", async ({ page,
       await expect(reply).not.toContainText("141m");
     } finally { await request.delete(base); }
   }
+});
+
+test("a failed command's cut result names its log, and a search of it finds the failure", async ({ page, request }, info) => {
+  const workspace = info.outputPath("release-check");
+  mkdirSync(workspace, { recursive: true });
+  const rows = (from: number) => Array.from({ length: 3000 }, (_, i) => `ok ${from + i} station reading accepted`);
+  const log = [...rows(1), "FAIL station 3001 has no reading", ...rows(3002)].join("\n");
+  writeFileSync(join(workspace, "check.log"), log);
+  const { session } = await (await request.post("/api/sessions", { data: { model: MODEL, workspace, title: "Release check" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  try {
+    await request.put(`${base}/permissions`, { data: { mode: "full-auto" } });
+    const results = async () => ((await (await request.get(base)).json()).events as any[]).filter((e) => e.kind === "tool_result").flatMap((e) => e.data.results);
+    const run = async (call: unknown, turns: number) => {
+      await page.getByTestId("composer").fill(`script:calls ${JSON.stringify([call])}`);
+      await page.getByTestId("composer").press("Enter");
+      await expect(page.getByTestId("turn-end")).toHaveCount(turns);
+    };
+    await page.goto(`/s/${session.id}`);
+    await run({ name: "Bash", input: { command: "cat check.log; exit 1", description: "Check the release" } }, 1);
+    const failed = (await results())[0];
+    expect(failed.is_error).toBe(true);
+    expect(failed.content).not.toContain("FAIL station");
+    const path = /chars cut; full output \(6001 lines\) saved to ([^\n]+?); search it before running the command again \.\.\.\]/.exec(failed.content)![1]!;
+    const card = page.locator('[data-testid="tool-call"][data-state="error"]').first();
+    // (A card that stood open as its command ended stays as it was: a reload shows it as a line.)
+    await page.reload();
+    const line = card.locator(".k-line").first();
+    await expect(line).toHaveAttribute("aria-expanded", "false");
+    await line.click();
+    await expect(card.getByTestId("output-gap")).toHaveText(/^[\d,]+ characters not shown here$/);
+    await expect(card.getByTestId("terminal")).not.toContainText("saved to");
+    await shoot(page, "failed-command-log");
+    await card.getByTestId("output-whole").click();
+    await expect(card.getByTestId("whole-output")).toContainText("ok 1 station reading accepted");
+    await run({ name: "Grep", input: { pattern: "^FAIL", path, output_mode: "content" } }, 2);
+    expect((await results())[1].content).toContain("3001:FAIL station 3001 has no reading");
+  } finally { await request.delete(base); }
 });
 
 test("a result past the cap is kept as its head, its tail and a file", async ({ page, request }) => {
