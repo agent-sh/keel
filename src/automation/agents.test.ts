@@ -444,6 +444,38 @@ test("a stop while an agent with nothing below it is handed to a successor ends 
   } finally { eng.reword = reword; }
 });
 
+// Its report is written while the owner's prompt on its page starts another turn, which runs on (or has ended) by then.
+for (const over of [false, true]) test(`a turn started while an agent's report is written has a report of its own${over ? ", when it ended before that too" : ""}`, async () => {
+  const p = store.createSession({ model: "m:x", workspace: dir, title: "two reports" });
+  store.append(p.id, "assistant", { blocks: [] });
+  const a = await agents.spawn(p.id, { prompt: "do it", isolation: "none", background: true });
+  const prompt = () => { store.append(a.session_id, "user", { text: "and the second thing" }); busy.add(a.session_id); agents.onTurnStart(a.session_id); };
+  const done = () => { busy.delete(a.session_id); end(a, "end_turn", "SECOND"); };
+  end(a, "end_turn", "FIRST");
+  prompt();
+  if (over) done();
+  await Bun.sleep(50);
+  if (!over) {
+    expect([agents.get(a.id)!.status, agents.get(a.id)!.tasks]).toEqual(["running", 1]);
+    done();
+  }
+  await Bun.sleep(400);
+  expect([agents.get(a.id)!.status, agents.get(a.id)!.result]).toEqual(["completed", expect.stringContaining("SECOND")]);
+  const told = sends.filter((x) => x.id === p.id).map((x) => x.text).join("\n");
+  expect([told.includes("FIRST"), told.includes("SECOND")]).toEqual([true, true]);
+});
+
+test("an input that comes while an agent's report is written starts its next task, not a turn of the one that ended", async () => {
+  const a = await spawn();
+  end(a, "end_turn", "the only report");
+  const from = sends.length;
+  deliver(a.session_id, "[harness] a notice", { kind: "harness" });
+  expect(sends.slice(from).filter((x) => x.id === a.session_id)).toEqual([]);
+  await settled();
+  expect(sends.slice(from).filter((x) => x.id === a.session_id).map((x) => x.text)).toEqual(["[harness] a notice"]);
+  expect(agents.get(a.id)!.status).toBe("completed");
+});
+
 test("a lost context gets a successor, but not a step budget, an open outage or a wait the provider asked for", async () => {
   const fail = (a: agents.AgentRecord, data: Record<string, unknown>) => {
     store.append(a.session_id, "error", { message: "HTTP 500: Internal Server Error", ...data });

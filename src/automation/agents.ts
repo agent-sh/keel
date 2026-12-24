@@ -899,6 +899,7 @@ export function admit(sessionId: string): boolean {
   if (!kept.has(D().store)) return true;
   const a = byChild(sessionId);
   if (!a) return true;
+  if (settling.has(a.id)) return false; // its report is being written: what comes is its next work (settled)
   if (a.status !== "waiting") {
     if (!isEnded(a) || isSilent(a.id)) return true;
     const parent = D().store.session(a.parent_id);
@@ -2226,6 +2227,8 @@ async function checkUsd(budget: Budget | undefined, model: string, info?: { pric
 export function onTurnEnd(sessionId: string, reason: string, decided = false) {
   // This session's own turn ended: with no hold on it, what its agents owe it goes now.
   releaseOwed(sessionId);
+  const next = nextTurns.get(sessionId);
+  if (next) next.reason = reason;
   const a = byChild(sessionId);
   if (!a || (isEnded(a) && !stopping.has(a.id))) return;
   // Its report is being written (finish): that is its end. A second end now would write its record and hand
@@ -2252,6 +2255,7 @@ export function onTurnEnd(sessionId: string, reason: string, decided = false) {
     // Stopped meanwhile: it ends stopped. No successor: as before, it waits in this context for its agents or its wait.
     void settling.get(a.id)!.then(async () => {
       const stays = await work.catch(() => true);
+      nextTurns.delete(sessionId); // (no report was written: a turn started meanwhile is the task's own)
       if (stopping.has(a.id) && get(a.id)?.session_id === sessionId) return onTurnEnd(sessionId, "interrupted", true);
       if (!stays) return;
       onTurnEnd(sessionId, reason, true);
@@ -2287,7 +2291,7 @@ export function onTurnEnd(sessionId: string, reason: string, decided = false) {
   if (by) stopBelow(a, by);
   else if (reason === "budget") stopBelow(a, "ancestor");
   const status: AgentStatus = by ? "stopped" : reason === "error" ? "failed" : INCOMPLETE.has(reason) ? "incomplete" : "completed";
-  settleEnd(a.id, finish(a, status, { stopped_by: by ?? null, end_reason: reason }));
+  endAgent(a, status, { stopped_by: by ?? null, end_reason: reason });
 }
 
 // Its new and changed tests, run on the base without its change (src/checks/before-run.ts). The run starts when
@@ -2378,6 +2382,24 @@ function settleEnd(id: string, work: Promise<unknown>) {
   const p: Promise<unknown> = work.catch((e) => capture(e, { at: "agent settle", agent: id })).finally(() => { if (settling.get(id) === p) settling.delete(id); });
   settling.set(id, p);
 }
+// A turn that started in an agent's session while its report was being written (the owner wrote on its page): the
+// report is of the task before it, and the turn is a task of its own. Where it began, and how it ended if it has.
+const nextTurns = new Map<string, { seq: number; reason?: string }>();
+function endAgent(a: AgentRecord, status: AgentStatus, how: Parameters<typeof finish>[2]) {
+  settleEnd(a.id, finish(a, status, how));
+  void settling.get(a.id)!.then(() => settled(a.session_id)).catch((e) => capture(e, { at: "agent settled", agent: a.id }));
+}
+// The report is written: that turn's task begins, and what waited for the end (admit) goes.
+function settled(sessionId: string) {
+  const next = nextTurns.get(sessionId);
+  nextTurns.delete(sessionId);
+  const a = next && byChild(sessionId);
+  if (a) {
+    if (isEnded(a)) reopen(a, next.seq);
+    if (next.reason) onTurnEnd(sessionId, next.reason);
+  }
+  flush(sessionId);
+}
 const SCHEMA_TRIES = 2;
 
 // The last round's final message: what a structured report is read from.
@@ -2463,7 +2485,8 @@ async function finish(a: AgentRecord, status: AgentStatus, how: { stopped_by: St
   // worktree is looked at: a process of it could still write there.
   // Its loops end with it: one left on would go on delivering prompts to a finished agent, and running its gate, for days.
   const loopsOff = loopsEnded(a.session_id);
-  const left = [a.machine ? "" : await leftovers.settle({ store: D().store, isRunning: (sid) => D().engine.isRunning(sid) }, { ...a, report: reportId(a) })
+  // (Not when its next turn runs already: what runs and its worktree are that turn's too, and its report says them.)
+  const left = [a.machine || nextTurns.has(a.session_id) ? "" : await leftovers.settle({ store: D().store, isRunning: (sid) => D().engine.isRunning(sid) }, { ...a, report: reportId(a) })
     .catch((e) => { capture(e, { at: "agent leftovers", agent: a.id }); return ""; }), loopsOff].filter(Boolean).join("\n");
   const { run: ran, late } = starting ? await settleBefore(starting, beforeBy) : {};
   const before = ran ? beforeOf(ran) : "";
@@ -2471,7 +2494,7 @@ async function finish(a: AgentRecord, status: AgentStatus, how: { stopped_by: St
   const owes = !!ran && !!before && isOpen(ran);
   const lines = [did, proof, before, row.output_schema && status === "completed" ? "" : left].filter(Boolean).join("\n");
   // Work it left behind is its own to report (an emptied worktree's note is not).
-  const work = a.machine ? (remote ? await remote.finished(a) : "") : a.worktree ? await worktreeNote(a) : "";
+  const work = a.machine ? (remote ? await remote.finished(a) : "") : a.worktree && !nextTurns.has(a.session_id) ? await worktreeNote(a) : "";
   // The report is checked against its parent's history and sent into it: a
   // parent that is not in memory (nobody read it while its agents worked, or
   // the daemon restarted) is brought in first, off the loop.
@@ -2498,7 +2521,7 @@ async function finish(a: AgentRecord, status: AgentStatus, how: { stopped_by: St
   if (!rec) return;
   emit("agent", brief(rec));
   // It finished: the servers its file defines end with it, as in Claude Code.
-  try { agentServers.release?.(a.session_id); } catch (e) { capture(e, { at: "agent servers release", agent: a.id }); }
+  try { if (!nextTurns.has(a.session_id)) agentServers.release?.(a.session_id); } catch (e) { capture(e, { at: "agent servers release", agent: a.id }); }
   const said = status === "completed" ? "reported" : status === "stopped" && how.stopped_by ? `stopped: ${STOP_TEXT[how.stopped_by]}` : status === "incomplete" ? `did not finish: ${END_TEXT[how.end_reason] ?? how.end_reason}` : status;
   activity.record("agent", status, a.parent_id, `Agent "${a.title}" ${said}`, { agent_id: a.id, child_session: a.session_id, stopped_by: how.stopped_by });
   wake(a.id);
@@ -3112,13 +3135,20 @@ export function onTurnStart(sessionId: string) {
     update(a.id, { status: "running" });
     return;
   }
-  if (!isEnded(a)) return;
-  const parent = D().store.session(a.parent_id);
-  if (!parent || parent.archived) return; // no one to report to: it stays the owner's own turn
+  const ending = settling.has(a.id);
+  if (!ending && !isEnded(a)) return;
   const evs = D().store.events(sessionId);
   const prompt = evs.findLast((e) => e.kind === "user");
+  const seq = prompt ? prompt.seq - 1 : (evs.at(-1)?.seq ?? 0);
+  if (!ending) return reopen(a, seq);
+  // The report of the task before it is being written: this one begins once it is (settled).
+  nextTurns.set(sessionId, { seq: nextTurns.get(sessionId)?.seq ?? seq });
+}
+function reopen(a: AgentRecord, seq: number) {
+  const parent = D().store.session(a.parent_id);
+  if (!parent || parent.archived) return; // no one to report to: it stays the owner's own turn
   // (A new task: it has both successors again, and its brief is this prompt.)
-  update(a.id, { status: "running", ended: null, first_seq: prompt ? prompt.seq - 1 : (evs.at(-1)?.seq ?? 0), tasks: a.tasks + 1, handback: false, background: true, stopped_by: null, end_reason: null, task_at: Date.now(), lost: [], landing: null });
+  update(a.id, { status: "running", ended: null, first_seq: seq, tasks: a.tasks + 1, handback: false, background: true, stopped_by: null, end_reason: null, task_at: Date.now(), lost: [], landing: null });
 }
 
 // The one decision on an agent's turn that a daemon restart cut, asked by the
@@ -3138,7 +3168,7 @@ export function onCutTurn(sessionId: string, cut: { stalled: number }): "continu
 export function onCutTurnHeld(sessionId: string, why: string) {
   const a = byChild(sessionId);
   if (!a || isEnded(a)) return;
-  settleEnd(a.id, finish(a, "failed", { stopped_by: null, end_reason: "restart", note: why }));
+  endAgent(a, "failed", { stopped_by: null, end_reason: "restart", note: why });
 }
 
 // After a restart: results still owed are delivered, and an agent recorded as
