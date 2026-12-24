@@ -1295,18 +1295,18 @@ export class Gate {
   }
 
   // A command an external agent asked about and the gate allowed (src/acp/external.ts), which the agent then
-  // runs in a terminal of Keel's: the same text is let through once in this turn, without a second card. It
+  // runs in a terminal of Keel's: the same text in the folder it was judged in is let through once in this turn, without a second card. It
   // still goes through every check that refuses (the mode, the rules, the never-allowed commands) and runs
   // confined. Not in Auto, whose answer is bound to the call it judged.
   private answeredShell = new Map<string, string[]>();
-  answeredOnce(sessionId: string, command: string) {
+  answeredOnce(sessionId: string, command: string, cwd: string) {
     const list = this.answeredShell.get(sessionId) ?? [];
     if (list.length >= 64) list.shift();
-    this.answeredShell.set(sessionId, [...list, command]);
+    this.answeredShell.set(sessionId, [...list, `${realOf(cwd)}\0${command}`]);
   }
-  private takeAnswered(sessionId: string, command: string): boolean {
+  private takeAnswered(sessionId: string, command: string, cwd: string): boolean {
     const list = this.answeredShell.get(sessionId);
-    const i = list?.indexOf(command) ?? -1;
+    const i = list?.indexOf(`${realOf(cwd)}\0${command}`) ?? -1;
     if (i < 0) return false;
     list!.splice(i, 1);
     return true;
@@ -1981,7 +1981,7 @@ export class Gate {
         const back = await this.landBack(session, cls.command, cls.cwd ?? cwdOf(call) ?? call.ctx.cwd);
         if (back) return { deny: back };
       }
-      words = await this.privateWords(session, cls.command, cwdOf(call) ?? call.ctx.cwd);
+      words = await this.privateWords(session, cls.command, cls.cwd ?? cwdOf(call) ?? call.ctx.cwd);
       // (The words the owner allowed to go there earlier in this session are not asked about again: public-allowed.ts.)
       if (words) words = (this.wordsAllowed ??= new PublicAllowed(this.store)).left(session.id, words);
       // A line the owner would be asked about because it spells where it goes or what it sends with a variable goes back
@@ -2018,7 +2018,7 @@ export class Gate {
     }
     if ("allow" in d) return { cls, ...(mode === "auto" ? { authorization: this.autoAuthorization(session, call, target, cls, false, invocation, asJudged).authorization } : {}) };
     if (cls.kind === "control") return { cls };
-    if (mode !== "auto" && cls.kind === "shell" && call.tool.answeredBefore && this.takeAnswered(session.id, cls.command)) return { cls };
+    if (mode !== "auto" && cls.kind === "shell" && call.tool.answeredBefore && this.takeAnswered(session.id, cls.command, cls.cwd ?? session.workspace)) return { cls };
     // A hook's allow (the owner's own hooks file, or a repository's they read
     // and pinned) answers the card this call would open, and nothing more
     // (hookMayAnswer): what is refused above stays refused (Read only, Plan,

@@ -854,6 +854,28 @@ test("the columns of an agent's tie are added each on its own", () => {
   expect(g.tieOf(s.id)).toEqual({ follows: true, want: "plan" });
 });
 
+// An ACP agent asks about a command, then runs it in a terminal of Keel's: the answer is for the folder it was judged in.
+test("a command answered for one folder still asks in another", async () => {
+  const { g, session, call } = scratchGate();
+  g.setSandboxCheck(() => false);
+  g.setPerm("s1", { mode: "ask", sandbox: "off" });
+  mkdirSync(join(session.workspace, "pkg"));
+  symlinkSync(session.workspace, join(session.workspace, "here"));
+  const cards = async (folder: string) => {
+    const stop = new AbortController();
+    const cwd = join(session.workspace, folder);
+    const out = g.check(session, call({ ...bash, answeredBefore: true, cwdOf: () => cwd }, { command: "rm -rf out" }, stop.signal));
+    const opened = await Promise.race([out.then(() => 0), (async () => { while (!g.approvals({ session: "s1", pending: true }).length) await Bun.sleep(2); return 1; })()]);
+    stop.abort();
+    await out.catch(() => {});
+    return opened;
+  };
+  g.answeredOnce("s1", "rm -rf out", session.workspace);
+  expect(await cards("pkg")).toBe(1);
+  expect(await cards("here")).toBe(0); // (the same folder by another name)
+  expect(await cards("")).toBe(1); // once
+});
+
 // "New sessions start in": a changed default is for the sessions made after it.
 test("a changed default mode or sandbox leaves the sessions there are as they were", () => {
   const store = new Store(mkdtempSync(join(tmpdir(), "keel-gate-")));

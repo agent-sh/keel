@@ -13,6 +13,8 @@ test("a permission request without input is judged by the input the agent stream
   const argv = classOf({ kind: "execute", rawInput: { command: ["find", ".", "'", "-delete", "-name", "'"] } }, "/w");
   expect(argv.kind === "shell" && splitCommand(argv.command)![0]!.words).toEqual(["find", ".", "'", "-delete", "-name", "'"]);
   expect(classOf({ kind: "execute", rawInput: { command: ["bash", "-lc", "git status"] } }, "/w")).toEqual({ kind: "shell", command: "git status" });
+  // The folder the request names is the one it is judged in.
+  expect(classOf({ kind: "execute", rawInput: { command: "rm -rf out", cwd: "/w/pkg" } }, "/w")).toEqual({ kind: "shell", command: "rm -rf out", cwd: "/w/pkg" });
 });
 
 test("keel answers once, never with the agent's standing answer", () => {
