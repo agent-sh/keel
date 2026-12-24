@@ -4,8 +4,8 @@
 // who may queue which branch, and what a restart in the middle leaves.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { ownEnv } from "../../test/env.ts";
 import { bindLedger, unbindLedger } from "../checks/ledger.ts";
 import { Store } from "../core/store.ts";
@@ -35,7 +35,7 @@ function setup(o: Setup = {}) {
   writeFileSync(join(repo, "notes.md"), Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join("\n") + "\n");
   writeFileSync(join(repo, "marker.txt"), "main\n");
   writeFileSync(join(repo, "check.sh"), "true\n");
-  for (const [f, t] of Object.entries(o.files ?? {})) writeFileSync(join(repo, f), t);
+  for (const [f, t] of Object.entries(o.files ?? {})) { mkdirSync(dirname(join(repo, f)), { recursive: true }); writeFileSync(join(repo, f), t); }
   writeFileSync(join(repo, ".keel/checks.json"), JSON.stringify({ checks: o.checks ?? { test: "sh check.sh" }, land: { checks: Object.keys(o.checks ?? { test: 1 }), ...o.land } }));
   g(repo, "add", "-A");
   g(repo, "commit", "-qm", "init");
@@ -86,6 +86,36 @@ test("a check that changes the files it checks: the entry leaves, the base stays
   expect(t.main()).toBe(base);
   expect(t.rows()[0]).toMatchObject({ state: "left" });
   expect(t.rows()[0]!.why).toContain("fmt changed the files it checked (notes.md)");
+});
+
+// This repository's own land block: its setup links the owner's packages at the base, and its first check gives each
+// entry the ones its own lockfile names (scripts/packages.ts). The packages are folders, so nothing is fetched.
+test("a branch that adds a dependency is checked with it, the next one without it, and the owner's packages stay", async () => {
+  const top = join(import.meta.dir, "../..");
+  const own = JSON.parse(readFileSync(join(top, ".keel/checks.json"), "utf8"));
+  expect([own.land.checks[0], own.pairs.checks[0]]).toEqual(["packages", "packages"]);
+  const lock = (deps: string[]) => JSON.stringify({ lockfileVersion: 1, workspaces: { "": { name: "r", dependencies: Object.fromEntries(deps.map((d) => [d, `file:./${d}`])) } }, packages: Object.fromEntries(deps.map((d) => [d, [`${d}@file:${d}`, {}]])) });
+  const manifest = (deps: string[]) => JSON.stringify({ name: "r", dependencies: Object.fromEntries(deps.map((d) => [d, `file:./${d}`])) });
+  const folder = (d: string) => ({ [`${d}/package.json`]: JSON.stringify({ name: d, version: "1.0.0", main: "i.js" }), [`${d}/i.js`]: "" });
+  const t = setup({
+    checks: { packages: own.checks.packages, test: "bun use.ts" }, land: { setup: own.land.setup },
+    files: { "scripts/packages.ts": readFileSync(join(top, "scripts/packages.ts"), "utf8"), "package.json": manifest(["depa"]), "bun.lock": lock(["depa"]), ...folder("depa"), "use.ts": 'require("depa");\n', ".gitignore": "node_modules\n" },
+  });
+  mkdirSync(join(t.repo, "node_modules"));
+  const branch = (name: string, files: Record<string, string>) => {
+    g(t.repo, "checkout", "-q", "-b", name, "main");
+    for (const [f, x] of Object.entries(files)) { mkdirSync(dirname(join(t.repo, f)), { recursive: true }); writeFileSync(join(t.repo, f), x); }
+    g(t.repo, "add", "-A"); g(t.repo, "commit", "-qm", name); g(t.repo, "checkout", "-q", "main");
+    t.ov.committed(t.repo, name, t.session(name, t.coord));
+  };
+  // Red for its test, with depb installed; then one that uses depb and does not name it; then one that adds it whole.
+  branch("keel/red", { "package.json": manifest(["depa", "depb"]), "bun.lock": lock(["depa", "depb"]), ...folder("depb"), "use.ts": 'require("depb"); throw new Error("red");\n' });
+  branch("keel/unnamed", { "use.ts": 'require("depb");\n' });
+  branch("keel/adds", { "package.json": manifest(["depa", "depb"]), "bun.lock": lock(["depa", "depb"]), ...folder("depb"), "use.ts": 'require("depa"); require("depb");\n' });
+  await t.land(["keel/red", "keel/unnamed", "keel/adds"]);
+  expect(t.rows().map((r) => [r.branch, r.state])).toEqual([["keel/red", "left"], ["keel/unnamed", "left"], ["keel/adds", "landed"]]);
+  expect(t.rows()[1]!.why).toContain("depb");
+  expect(readdirSync(join(t.repo, "node_modules"))).toEqual([]);
 });
 
 test("a checkout that has the base out with work in it is not moved, and the queue says so", async () => {

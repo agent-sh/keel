@@ -104,13 +104,12 @@ if [ "${1:-}" != "--install" ]; then
   # daemon runs cannot be compared (its commit is not here), the restart waits for the owner, as any other.
   rc=0; git diff --quiet "$running" "$c" -- src/core/build.ts 2> /dev/null || rc=$?
   case $rc in 0) ;; 1) : > "$d/now" ;; *) echo "land-install: the daemon's commit ${running:0:12} is not here to compare; the restart waits for the owner" ;; esac
-  # Built from the commit alone: a checkout of it of its own, with nothing but the installed packages beside it.
+  # Built from the commit alone: a checkout of it of its own, with nothing but the packages its lockfile names beside
+  # it (scripts/packages.ts: the owner's, linked, when they are those; else installed there).
   src="$d/src"
-  modules=${KEEL_LAND_REPO:-$PWD}/node_modules
-  [ -d "$modules" ] || fail "no installed packages at $modules"
   git worktree add -q --detach "$src" "$c"
   trap 'git worktree remove --force "$src" > /dev/null 2>&1 || true' EXIT
-  ln -s "$modules" "$src/node_modules"
+  (cd "$src" && bun scripts/packages.ts --from "${KEEL_LAND_REPO:-$OLDPWD}") || fail "the packages of its bun.lock could not be installed"
   clean() { [ -z "$(git -C "$src" status --porcelain --untracked-files=no)" ] && [ "$(git -C "$src" rev-parse HEAD)" = "$c" ]; }
   clean || fail "the build's checkout is not the landed commit as it is"
   echo "land-install: building ${c:0:12} into $d"

@@ -455,9 +455,12 @@ under `~/.cache/keel-work/bun/research/`.
   pushed, and the outcome says why the step waited; the Trust panel shows it whole. The queue's push is read for
   private words as a session's own `git push` is (`publicSend`, `src/safety/public-send.ts`): a hit or a part it
   could not read skips the push with the words, and the step is told nothing was pushed. This repository lands
-  through its own queue: the land block runs typecheck, both conventions tests, the touched tests
+  through its own queue: the land block gives each entry the packages its own `bun.lock` names
+  (`scripts/packages.ts`: the owner's, linked, when they are those, else an install in the queue's worktree; never
+  one through a link, which would rewrite the owner's), then runs typecheck, both conventions tests, the touched tests
   (`scripts/touched-tests.ts`) and the scripts tests (`bun test ./scripts`),
-  pushes to origin, and `.keel/land-install.sh` builds the landed commit from a checkout of its own and installs
+  pushes to origin, and `.keel/land-install.sh` builds the landed commit from a checkout of its own, with its
+  lockfile's packages, and installs
   over the compiled daemon that landed it what changed (`scripts/install-kind.ts`): nothing when no file the
   binary is compiled from (its import graph, `src/core/api-stamp.ts`), no file of the build and no toolchain file
   changed and the built page is the one served (by digest); the page alone through `keel ui install`, with no

@@ -2,7 +2,7 @@
 // in a worktree, the landing queue's first check, and the after step's build. Offline: the packages are folders, and
 // the ones with a version are written by hand.
 import { afterAll, expect, test } from "bun:test";
-import { cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { holds } from "./packages.ts";
@@ -76,3 +76,39 @@ test("an install that fails leaves the link it found", () => {
 test("smoke.sh tells the daemon it starts that the packages are there", () => {
   expect(readFileSync(join(TOP, "scripts/smoke.sh"), "utf8")).toContain('KEEL_BIN="$bin" KEEL_DEV_INSTALLED=1');
 });
+
+// The after step of a landing, whole, on a scratch repository: the build, git's remote and what the install needs are
+// stand-ins, the daemon a server that names the commit it runs.
+test("the after step builds with the landed lockfile's packages", async () => {
+  const main = checkout("2.0.0", {
+    "scripts/build.ts": `import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+      const out = process.argv[2]!, page = out + ".page";
+      writeFileSync(out, '#!/bin/sh\\necho "keel $(cat "$(dirname "$0")/commit") built with depx ' + require("depx") + '"\\n'); chmodSync(out, 0o755);
+      mkdirSync(page); writeFileSync(page + "/manifest.json", '{"api":"a"}');
+      Bun.spawnSync(["tar", "-czf", out + "-ui.tar.gz", "-C", page, "manifest.json"]);`,
+    "scripts/install-kind.ts": `console.log(JSON.stringify({ kind: "none", why: "nothing to install" }));`,
+    ".gitignore": "node_modules\n",
+  });
+  cpSync(join(TOP, ".keel/land-install.sh"), join(main, ".keel/land-install.sh"));
+  const g = (...a: string[]) => run(main, ["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a]).said.trim();
+  g("init", "-q", "-b", "main"); g("add", "-A"); g("commit", "-qm", "landed");
+  g("remote", "add", "origin", "https://github.com/agent-sh/keel.git");
+  const sha = g("rev-parse", "HEAD");
+  // The owner has not installed since the landing.
+  put(main, { "node_modules/depx/package.json": pkg("depx", "1.0.0"), "node_modules/depx/i.js": 'module.exports = "1.0.0";' });
+  const bin = put(join(root, "bin"), { git: `#!/bin/sh\n[ "$1" != ls-remote ] || { printf '%s\\trefs/heads/main\\n' ${sha}; exit 0; }\nexec ${Bun.which("git")} "$@"\n` });
+  chmodSync(join(bin, "git"), 0o755);
+  const land = join(root, "land"), ran = "b".repeat(40);
+  const daemon = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ pid: 1, build: { revision: ran } }) });
+  try {
+    const p = Bun.spawn(["bash", ".keel/land-install.sh"], {
+      cwd: main, stdout: "pipe", stderr: "pipe",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, KEEL_LANDED: sha, KEEL_LANDED_PUSHED: "origin", KEEL_LANDED_BASE: "main", KEEL_LAND_REPO: main, KEEL_LAND_DIR: land, KEEL_LAND_DAEMON: `http://127.0.0.1:${daemon.port}` },
+    });
+    const [said, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    expect({ code, err }).toEqual({ code: 0, err: expect.not.stringContaining("land-install:") });
+    expect(said).toContain("keel-land-installed: none");
+  } finally { daemon.stop(true); }
+  expect(run(land, [join(land, sha, "keel")]).said).toContain("built with depx 2.0.0");
+  expect(depx(main)).toBe("1.0.0");
+}, 30_000);
