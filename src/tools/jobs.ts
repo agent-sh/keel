@@ -471,7 +471,7 @@ let trimming = false, again = false;
 function trim() {
   if (trimming) { again = true; return; }
   let ended = 0;
-  const over = [...jobs.values()].reverse().filter((j) => !running(j) && ++ended > MAX_ENDED && !jobHasProcesses(j));
+  const over = [...jobs.values()].sort((a, b) => b.started - a.started).filter((j) => !running(j) && ++ended > MAX_ENDED && !jobHasProcesses(j));
   if (!over.length) return;
   const loose = over.filter((j) => j.contain !== "cgroup");
   trimming = true;
@@ -1204,7 +1204,7 @@ function* scanJobs(spillRoot: string, refused?: AdoptionRefusal): Generator<void
   }
   concealLater(unlisted);
   for (const j of cut) finish(j, null, null);
-  for (const j of history.sort((a, b) => b.started - a.started)) jobs.set(j.id, j);
+  for (const j of history.sort((a, b) => a.started - b.started)) jobs.set(j.id, j);
   trim();
   // One read of the process table for all of them, however many records an upgrade left without an end.
   if (terminals.length) { const rows = procTable(true); for (const j of terminals) j.swept = sweep(j, rows); }

@@ -950,10 +950,11 @@ test("a start looks up only the ended commands it keeps, and marks the rest conc
   const root = mkdtempSync(join(RUN, "jobs-many-"));
   const dir = join(root, "spill", "s-many", "jobs");
   mkdirSync(dir, { recursive: true });
-  const total = 260, kept = 200, at = Date.now() - 86_400_000;
+  // (The newest ended ones of this process: what other tests ran is let go before them.)
+  const total = 260, kept = 200, at = Date.now() - total;
   for (let i = 0; i < total; i++) {
     const id = `many-${i}`;
-    writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, num: 5000 + i, sessionId: "s-many", command: `echo ${i}`, cwd: root, started: at + i * 1000, background: false, pid: 987600000 + i, boot: "100", reported: true, ended: at + i * 1000 + 10, exit_code: 0, signal: null, read_off: 0 }));
+    writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, num: 5000 + i, sessionId: "s-many", command: `echo ${i}`, cwd: root, started: at + i, background: false, pid: 987600000 + i, boot: "100", reported: true, ended: at + i + 10, exit_code: 0, signal: null, read_off: 0 }));
   }
   const real = procfs.stat;
   let looked = 0;
@@ -1169,4 +1170,18 @@ test("a record that names another session or another job than its place is refus
   expect(refused.sort()).toEqual([join(dir, "bzz1.json"), join(dir, "bzz2.json")]);
   expect([told, drainNotices("s-other"), drainNotices("s-writer"), jobsOf("s-other"), jobsOf("s-writer")]).toEqual([[], [], [], [], []]);
   expect(listJobs(join(root, "spill"), "s-writer").map((j) => j.id)).toEqual(["bzz1"]);
+});
+
+test("commands that end after a start push out the oldest of the history, not the newest", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-oldest-"));
+  const dir = join(root, "spill", "s-oldest", "jobs");
+  mkdirSync(dir, { recursive: true });
+  const total = 205, at = Date.now() - total;
+  for (let i = 0; i < total; i++) writeFileSync(join(dir, `old-${i}.json`), JSON.stringify({ id: `old-${i}`, num: 9500 + i, sessionId: "s-oldest", command: "true", cwd: root, started: at + i, background: false, pid: 987600000 + i, boot: "100", reported: true, ended: at + i + 1, exit_code: 0, concealed: true }));
+  adoptJobs(join(root, "spill"));
+  expect(findJob("s-oldest", "old-5")).toBeDefined();
+  for (let i = 0; i < 4; i++) await waitJob(startJob({ sessionId: "s-oldest", command: "true", cwd: root, logDir: dir }), 5000);
+  // (What is past the cap goes once the look for its processes has answered.)
+  expect(await until(() => !findJob("s-oldest", "old-5"), 5000)).toBe(true);
+  expect(findJob("s-oldest", `old-${total - 1}`)).toBeDefined();
 });
