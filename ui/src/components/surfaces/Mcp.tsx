@@ -15,6 +15,7 @@ import { api, reportError, failed, useStore } from "../../lib/store.ts";
 import type { Outcome } from "../../../../src/mcp/channel.ts";
 import { ownerStop } from "../../../../src/core/stoppers.ts";
 import { Select } from "../Select.tsx";
+import { Spelled } from "../Spelled.tsx";
 import { ago, clock, cn, when } from "../../lib/utils.ts";
 import { dur } from "../../../../src/admin/timeline-rows.ts";
 import { Connect } from "./McpConnect.tsx";
@@ -88,7 +89,7 @@ function ProjectReader({ p, x, decide }: { p: ProjectState; x: ProjectServer; de
       >
         {/* The whole entry as the file holds it, unexpanded: what an approval holds. */}
         <div className="k-sub k-label mt-3">{p.agent ? "The entry in the agent file" : "The entry in .mcp.json"}</div>
-        <pre className="mt-1 max-h-[24rem] overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap break-all" data-testid="mcp-project-entry-text">{JSON.stringify(x.entry, null, 2)}</pre>
+        <pre className="mt-1 max-h-[24rem] overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap break-all" data-testid="mcp-project-entry-text"><Spelled text={JSON.stringify(x.entry, null, 2) ?? ""} /></pre>
         <div className="mt-3.5 flex flex-wrap items-center gap-2">
           {x.state !== "approved" && <button type="button" className="k-btn" data-ink data-testid="mcp-project-approve" onClick={() => decide("approved")}>Approve</button>}
           {x.state !== "rejected" && <button type="button" className="k-btn" data-quiet data-testid="mcp-project-reject" onClick={() => decide("rejected")}>Reject</button>}
@@ -418,11 +419,11 @@ function ToolChanges({ s, base, act }: { s: McpServerState; base: string; act: A
             <div className="mt-1 grid grid-cols-2 gap-1.5">
               <div className="min-w-0">
                 <div className="k-label">instructions, accepted</div>
-                <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words text-muted" data-testid="mcp-held-was">{held.instructions.was ?? "(none)"}</pre>
+                <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words text-muted" data-testid="mcp-held-was"><Spelled text={held.instructions.was ?? "(none)"} /></pre>
               </div>
               <div className="min-w-0">
                 <div className="k-label">instructions, given now</div>
-                <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words" data-testid="mcp-held-now">{held.instructions.now ?? "(none)"}</pre>
+                <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words" data-testid="mcp-held-now"><Spelled text={held.instructions.now ?? "(none)"} /></pre>
               </div>
             </div>
           </li>
@@ -430,16 +431,16 @@ function ToolChanges({ s, base, act }: { s: McpServerState; base: string; act: A
         {held.skills?.map((k) => (
           <li key={k.uri} data-testid="mcp-held-skill" data-skill={k.name} data-kind={k.kind}>
             <div className="flex flex-wrap items-baseline gap-x-2">
-              <span className="font-mono text-micro text-fg">{k.name}</span>
+              <span className="font-mono text-micro text-fg"><Spelled text={k.name} /></span>
               <span className="text-micro text-faint">{k.kind === "added" ? "new skill" : "its files changed since you allowed it"} · {k.files} {k.files === 1 ? "file" : "files"}, {k.bytes} bytes · {k.uri}</span>
             </div>
-            <p className="mt-0.5 text-muted">{k.description}</p>
+            <p className="mt-0.5 text-muted"><Spelled text={k.description} /></p>
           </li>
         ))}
         {held.changes.map((c: ToolChange) => (
           <li key={c.name} data-testid="mcp-held-tool" data-tool={c.name} data-kind={c.kind}>
             <div className="flex flex-wrap items-baseline gap-x-2">
-              <span className="font-mono text-micro text-fg">{c.name}</span>
+              <span className="font-mono text-micro text-fg"><Spelled text={c.name} /></span>
               <span className="text-micro text-faint">{c.kind === "added" ? "new tool" : `changed: ${c.fields.map((f) => FIELD_WORD[f]).join(", ")}`}</span>
             </div>
             {(c.kind === "added" ? (["description", "input_schema", ...(c.now.outputSchema ? ["output_schema"] : [])] as ToolField[]) : c.fields).map((f) => (
@@ -447,12 +448,12 @@ function ToolChanges({ s, base, act }: { s: McpServerState; base: string; act: A
                 {c.kind === "changed" && (
                   <div className="min-w-0">
                     <div className="k-label">{FIELD_WORD[f]}, accepted</div>
-                    <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words text-muted" data-testid="mcp-held-was">{fieldText(c.was, f)}</pre>
+                    <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words text-muted" data-testid="mcp-held-was"><Spelled text={fieldText(c.was, f)} /></pre>
                   </div>
                 )}
                 <div className="min-w-0">
                   <div className="k-label">{FIELD_WORD[f]}, {c.kind === "changed" ? "listed now" : "as listed"}</div>
-                  <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words" data-testid="mcp-held-now">{fieldText(c.now, f)}</pre>
+                  <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words" data-testid="mcp-held-now"><Spelled text={fieldText(c.now, f)} /></pre>
                 </div>
               </div>
             ))}

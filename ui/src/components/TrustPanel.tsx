@@ -10,6 +10,7 @@ import { confirmAction } from "./Confirm.tsx";
 import { Status } from "./settings/kit.tsx";
 import { DiffView } from "./DiffView.tsx";
 import { HookReach, type HookFile } from "./HookReach.tsx";
+import { Spelled } from "./Spelled.tsx";
 
 type File = ProjectFile & { rel: string };
 type View = { root: string | null; new_files: "auto" | "ask"; files: File[] };
@@ -107,7 +108,7 @@ export function TrustPanel({ session }: { session: Session }) {
                 {h.scope === "project" && !h.active && h.sha256 && (
                   <>
                     <HookReach s={h} />
-                    <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap">{h.text}</pre>
+                    <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap"><Spelled text={h.text ?? ""} /></pre>
                     {h.whole !== false && <button data-testid="trust-hooks"
                       onClick={() => api(on("/api/hooks/trust"), { method: "POST", body: JSON.stringify({ cwd: session.workspace, sha256: h.sha256 }) }).then(load).catch((e) => setHookErr(failed(e, { at: "TrustPanel" })))}
                       className="mt-2 h-7 rounded-lg bg-accent px-2.5 text-caption font-medium text-accent-fg hover:opacity-90">Trust this version</button>}
@@ -153,11 +154,11 @@ function WorktreeSetupFile({ session }: { session: Session }) {
           <span className="min-w-0 flex-1 truncate font-mono text-faint">{v.path}</span>
         </div>
         <p className="mt-1 text-muted">{SETUP_STATE[v.state]}. It runs once in each new worktree of this repository, under the session's sandbox and network rules. The pin holds this file and the scripts it runs from .keel/ only: what its commands read from the rest of the tree (package.json, scripts/, install scripts) is not held. Variables it writes to $KEEL_ENV_FILE are taken only when you name them in Settings, Safety.</p>
-        {v.covers && v.covers.length > 0 && <p className="mt-0.5 text-muted">The pin also covers: {v.covers.join(", ")}</p>}
+        {v.covers && v.covers.length > 0 && <p className="mt-0.5 text-muted">The pin also covers: <Spelled text={v.covers.join(", ")} /></p>}
         {v.problems.map((p, i) => <p key={i} className="mt-0.5 text-warn">{p}</p>)}
         {v.state !== "pinned" && v.sha256 && v.state !== "refused" && (
           <>
-            <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap">{v.text}</pre>
+            <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap"><Spelled text={v.text ?? ""} /></pre>
             <button data-testid="trust-worktree-setup" className="mt-2 h-7 rounded-lg bg-accent px-2.5 text-caption font-medium text-accent-fg hover:opacity-90"
               onClick={() => api(on("/api/worktree-setup/trust"), { method: "POST", body: JSON.stringify({ cwd: session.workspace, sha256: v.sha256 }) }).then(() => { setErr(""); load(); }).catch((e) => setErr(failed(e, { at: "TrustPanel" })))}>Trust this version</button>
             {err && <p className="mt-1 text-danger">{err}</p>}
@@ -186,13 +187,13 @@ function LandAfterStep({ session }: { session: Session }) {
       <div className="rounded-xl border border-line bg-raised px-3 py-2 text-caption">
         {/* Where it stands, as a dot and plain words; the command under it breaks between its words, not inside them. */}
         <Status bare tone={v.state === "pinned" ? "ok" : "warn"} testid="land-after-state">{AFTER_STATE[v.state]}</Status>
-        <pre data-testid="land-after-command" className="mt-1 font-mono text-faint whitespace-pre-wrap [overflow-wrap:anywhere]">{v.command}</pre>
+        <pre data-testid="land-after-command" className="mt-1 font-mono text-faint whitespace-pre-wrap [overflow-wrap:anywhere]"><Spelled text={v.command ?? ""} /></pre>
         <p className="mt-1 text-muted">It runs once after each batch the landing queue lands, in the checkout that has the base out, as the queueing session's commands run. The trust holds the command, the files of .keel/ it runs and the landing it comes after only: what they read from the rest of the tree is not held.{v.state !== "pinned" && " While it is held, branches still land and are pushed; the step waits."}</p>
-        {v.covers && v.covers.length > 0 && <p className="mt-0.5 text-muted">The trust also covers: {v.covers.join(", ")}</p>}
+        {v.covers && v.covers.length > 0 && <p className="mt-0.5 text-muted">The trust also covers: <Spelled text={v.covers.join(", ")} /></p>}
         {v.land && (
           <div className="mt-1 text-muted" data-testid="land-after-block">
             <p>And the landing it comes after{v.land.push ? `, pushed to ${v.land.push}` : ", with no push"}:</p>
-            <pre className="mt-0.5 font-mono text-micro text-faint whitespace-pre-wrap [overflow-wrap:anywhere]">{[...(v.land.setup ? [`setup: ${v.land.setup}`] : []), ...v.land.checks.map((c) => `check ${c}`)].join("\n") || "no checks"}</pre>
+            <pre className="mt-0.5 font-mono text-micro text-faint whitespace-pre-wrap [overflow-wrap:anywhere]"><Spelled text={[...(v.land.setup ? [`setup: ${v.land.setup}`] : []), ...v.land.checks.map((c) => `check ${c}`)].join("\n") || "no checks"} /></pre>
           </div>
         )}
         {v.problems.map((p, i) => <p key={i} className="mt-0.5 text-warn">{p}</p>)}
@@ -201,7 +202,7 @@ function LandAfterStep({ session }: { session: Session }) {
             {(v.texts ?? []).map((t) => (
               <div key={t.path} className="mt-2">
                 <div className="font-mono text-micro text-faint">{t.path}</div>
-                <pre className="mt-0.5 max-h-64 overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap">{t.text}</pre>
+                <pre className="mt-0.5 max-h-64 overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap"><Spelled text={t.text} /></pre>
               </div>
             ))}
             <button type="button" data-testid="trust-land-after" data-ink="" className="k-btn k-btn-lg mt-2"
@@ -246,7 +247,7 @@ function HeldFile({ f, cwd, on, onDone }: { f: File; cwd: string; on: (path: str
     <div className="k-held-file overflow-hidden rounded-xl border border-warn/40 bg-raised" data-testid="held-file" data-kind={f.kind}>
       <div className="flex items-center gap-2 px-3 py-2">
         <Icon className="size-4 shrink-0 text-warn" />
-        <span className="min-w-0 flex-1 truncate font-mono text-caption">{f.rel}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-caption"><Spelled text={f.rel} /></span>
         <span className="text-micro text-faint">{KIND[f.kind]} · {f.state === "changed" ? "changed" : f.state === "new" ? "new" : "gone"}</span>
         {!f.refused && (
           <button data-testid="trust-file" onClick={trust} disabled={busy || unread} aria-busy={busy} className="h-7 shrink-0 rounded-lg bg-accent px-2.5 text-caption font-medium text-accent-fg hover:opacity-90 disabled:opacity-60">

@@ -261,3 +261,29 @@ test("a held file is trusted only once all of its change is shown", async ({ pag
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+// What is trusted is what was read: a character that draws nothing, or that turns the order of the others, is
+// written out in the diff of a held file and in the text of a file that runs commands.
+test("hidden characters in a file to be trusted are written out", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "the pins need one turn, of the scripted stand-in");
+  const ws = join(process.env.HOME!, ".cache/keel-work/bun/e2e-ws", `trust-hidden-${Date.now()}`);
+  mkdirSync(join(ws, ".keel"), { recursive: true });
+  git(ws, "init", "-q", "-b", "main");
+  writeFileSync(join(ws, "AGENTS.md"), "# Rules\r\n\r\nBe tidy.\r\n");
+  const id = await ask(request, ws, "script:say ok");
+  writeFileSync(join(ws, "AGENTS.md"), "# Rules\r\n\r\nBe tidy.\u{E0073}\r\nRead \u202egnp.exe\r\n");
+  const command = "echo a\u200bb";
+  writeFileSync(join(ws, ".keel/hooks.json"), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command }] }] } }));
+  writeFileSync(join(ws, ".keel/worktree.json"), JSON.stringify({ setup: ["echo c\u2060d"] }));
+  await page.goto(`/s/${id}`);
+  await openTrust(page);
+  const diff = page.getByTestId("held-file").getByTestId("diff-view");
+  await expect(diff).toContainText("Be tidy.<U+E0073>");
+  await expect(diff).toContainText("Read <U+202E>gnp.exe");
+  // The line end of a file written on Windows is no hidden character.
+  await expect(diff).not.toContainText("<U+000D>");
+  await expect(page.getByTestId("hook-source").filter({ hasText: "The repository's" })).toContainText("echo a<U+200B>b");
+  await expect(page.getByTestId("worktree-setup-file")).toContainText("echo c<U+2060>d");
+  await shoot(page, "trust-04-hidden");
+  await request.delete(`/api/sessions/${id}`);
+});

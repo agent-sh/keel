@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { api, reportError, failed, workspaces } from "../../lib/store.ts";
 import { WorkspacePicker } from "../WorkspacePicker.tsx";
 import { Seg as Track } from "../Seg.tsx";
+import { Spelled } from "../Spelled.tsx";
 
 export type Mark = "on" | "off" | "need" | "fail" | "work";
 const WATCH: Record<Mark, string | undefined> = { on: undefined, off: "idle", need: "need", fail: "fail", work: "work" };
@@ -202,7 +203,7 @@ function OneFile({ file, name, text, onSave, readOnly, note, testid = "file-edit
           </>
         )}
       </div>
-      {ro ? <pre className="k-editor-pre" data-testid="editor-text">{draft}</pre> : <textarea
+      {ro ? <pre className="k-editor-pre" data-testid="editor-text"><Spelled text={draft} /></pre> : <textarea
         aria-label={name}
         data-testid="editor-text"
         value={draft}
