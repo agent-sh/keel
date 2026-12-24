@@ -2,12 +2,17 @@
 // Keel runs or widens what passes without asking is not among it. The desk needs none.
 import { afterAll, expect, test } from "bun:test";
 import { join } from "node:path";
-import { tempTree } from "../../../test/env.ts";
+import { ownEnv, tempTree } from "../../../test/env.ts";
+import { Bus } from "../../core/bus.ts";
+import { ErrorTracker } from "../../core/errors.ts";
 import { Store } from "../../core/store.ts";
+import { allHooks } from "../../engine/hooks.ts";
+import { unregisterCatalog } from "../../tools/catalog.ts";
 import { Presence } from "../../safety/presence.ts";
 import { loadSettings, settings } from "../../admin/settings.ts";
 import { accountRoutes } from "./accounts.ts";
 import { changeSettings } from "./admin.ts";
+import { driveRoutes } from "./drive.ts";
 import { usePresence } from "./permissions.ts";
 import { trustRoutes } from "./trust.ts";
 import "../../integrations/terminal-open.ts";
@@ -48,4 +53,17 @@ test("adding a namespace of the owner's needs the passkey from a remote device",
   expect(settings().accounts.namespaces).toEqual([]);
   expect((await add(ask("POST", DESK, { namespace: "mine" }))).status).toBe(200);
   expect(settings().accounts.namespaces).toEqual(["mine"]);
+});
+
+test("naming the agent view, a program Keel runs, needs the passkey from a remote device", async () => {
+  ownEnv({ KEEL_CONFIG_DIR: join(root, "config") });
+  const before = new Set(allHooks());
+  const bus = new Bus();
+  const at = (driveRoutes({ store, bus, errors: new ErrorTracker(store, bus) } as any) as any)["/api/fleet/outside/settings"];
+  for (const h of [...allHooks()]) if (!before.has(h)) allHooks().splice(allHooks().indexOf(h), 1);
+  unregisterCatalog("keel");
+  expect((await at.PUT(ask("PUT", AWAY, { agent_view: "/bin/true" }))).status).toBe(428);
+  expect(await at.GET().json()).toEqual({ agent_view: "" });
+  expect((await at.PUT(ask("PUT", DESK, { agent_view: "/bin/true" }))).status).toBe(200);
+  expect(await at.GET().json()).toEqual({ agent_view: "/bin/true" });
 });
