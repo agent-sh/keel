@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
 import type { ErrorTracker } from "../core/errors.ts";
 import { Store } from "../core/store.ts";
-import { allHooks } from "../engine/hooks.ts";
+import { allHooks, registerHooks } from "../engine/hooks.ts";
 import { Engine } from "../engine/turn.ts";
 import { hookRoutes } from "../server/routes/hooks.ts";
 import { RECORD_FORMAT } from "./claude-format.ts";
@@ -1193,6 +1193,30 @@ test("a memory block goes only to the call it was asked for, and never to a prog
   const out: any = { type: "tool_result", tool_use_id: "inner", content: '{"a":1}' };
   await h.afterTool!(a, nested as any, out);
   expect(out.content).toBe('{"a":1}');
+}), 60_000);
+
+// The store marks a fact as given as it answers, and the refused, stopped or thrown call has no result to carry it.
+test("a rule the store gave a call that was refused, stopped or threw is in the session's next request, once", () => inWorld("unended", async (w) => {
+  // Refused by a later hook, end to end.
+  const s = w.session();
+  registerHooks({ beforeTool: async (_s, call) => (call.input?.command === "touch kw2" ? { deny: "not this one" } : undefined) });
+  await w.run(s, "touch kw2");
+  await w.say(s, "go on");
+  expect(w.copies(s, "rule-kw2")).toBe(1);
+  await w.say(s, "and on");
+  expect(w.copies(s, "rule-kw2")).toBe(1);
+  // Its tool threw; its turn ended under it.
+  const h = allHooks().find((x) => x.beforeTool && x.afterTool && x.turnEnd)!;
+  const call = (id: string, command: string) => ({ id, tool: { name: "Bash" }, input: { command }, ctx: {} }) as any;
+  const a = w.session(), row = w.store.session(a)!;
+  await h.beforeTool!(row, call("threw", "touch kw3"));
+  await h.toolFailed!(row, call("threw", "touch kw3"), { type: "tool_result", tool_use_id: "threw", content: "" } as any, new Error("broke"));
+  await h.beforeTool!(row, call("cut", "touch kw4"));
+  await h.turnEnd!(row, "interrupted");
+  await until(() => w.tacit.owed(a) === 4); // each answer: its header line and its rule
+  await w.say(a, "go on");
+  for (const k of ["rule-kw3", "rule-kw4"]) expect(w.copies(a, k)).toBe(1);
+  expect(w.tacit.owed(a)).toBe(0);
 }), 60_000);
 
 test("a kind of tool call the store has nothing for is asked only now and then, unwaited; one fact and it is asked in full again", () => inWorld("quiet", async (w, st, dir) => {

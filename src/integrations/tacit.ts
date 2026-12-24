@@ -1053,6 +1053,13 @@ CREATE TABLE IF NOT EXISTS memory_tool_families (key TEXT PRIMARY KEY, answered 
     return call.done.then((r) => { if (r.text) this.owe(id, hook, r.text.trim().split("\n").filter((l) => l.trim()), true); }).catch(() => {});
   }
 
+  // A tool call that ended with no result to carry its answer.
+  private unended(id: string, key: string) {
+    const entry = this.preTool.get(key);
+    this.preTool.delete(key);
+    if (entry) void this.oweLater(id, "pre-tool", entry.call);
+  }
+
   // An ask nothing waited for: its row is written when it ends (a later one when it gave facts, which
   // join the next request as owed lines; the store_owed row says what they added), with its process time.
   private later(id: string, hook: OwedHook, call: Running): Promise<unknown> {
@@ -1228,9 +1235,10 @@ CREATE TABLE IF NOT EXISTS memory_tool_families (key TEXT PRIMARY KEY, answered 
     this.sweepTranscripts();
     registerHooks({
       // A call that never reached its end (interrupted, refused by a later hook, thrown) leaves
-      // nothing for a later call of another session or turn with the same id to pick up.
-      toolFailed(s, call) { t.preTool.delete(preKey(s.id, call.id)); },
-      turnEnd(s) { for (const k of t.preTool.keys()) if (k.startsWith(`${s.id}\0`)) t.preTool.delete(k); },
+      // nothing for a later call of another session or turn with the same id to pick up. What the
+      // store answered it is owed to its own session.
+      toolFailed(s, call) { t.unended(s.id, preKey(s.id, call.id)); },
+      turnEnd(s) { for (const k of [...t.preTool.keys()]) if (k.startsWith(`${s.id}\0`)) t.unended(s.id, k); },
       async beforeRequest(s, req) {
         // Memory for a prompt joins the turn request that answers it. A summary
         // or side request sent first keeps its own messages: rebuilding them
