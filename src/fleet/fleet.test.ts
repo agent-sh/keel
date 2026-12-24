@@ -1402,6 +1402,25 @@ test("a session moved as place only comes back to the folder it left, and one wi
   }
 });
 
+test("a repository over there whose path holds a space is found by its whole path", async () => {
+  const rig = await moveRig((home, dir) => {
+    const named = join(dir, "My Project");
+    mkdirSync(named);
+    rig0(named, "echo two >> a.txt");
+    return named;
+  });
+  try {
+    const repo = join(rig.root, "My Project");
+    rig.sh(rig.root, `git clone -q '${rig.home}' '${repo}'`);
+    const h = await rig.moved("m1");
+    expect([h.error, h.state]).toEqual([undefined, "done"]);
+    expect(rig.refs(repo, "refs/keel/handoff")).toHaveLength(1);
+    expect(rig.sh(rig.session().workspace, "cat a.txt")).toBe("one\ntwo\n");
+  } finally {
+    rig.close();
+  }
+});
+
 test("a session whose folder was removed over there comes back", async () => {
   const rig = await moveRig((h) => (rig0(h, "mkdir sub; echo s > sub/s.txt; git add -A; git commit -qm more"), join(h, "sub")));
   try {

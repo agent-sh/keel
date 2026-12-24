@@ -579,9 +579,9 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
           let repo = workspace ?? "";
           await step("transfer", async () => {
             if (!repo) {
-              const probe = await this.sh(dest, root, `for d in ${q(join(root, name))} ${q(root)}; do if [ "$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" = "$d" ]; then echo "cand $d $(git -C "$d" rev-list --max-parents=0 --all 2>/dev/null | tr '\\n' ' ')"; fi; done; true`);
+              const probe = await this.sh(dest, root, `for d in ${q(join(root, name))} ${q(root)}; do if [ "$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" = "$d" ]; then printf 'cand\\t%s\\t%s\\n' "$d" "$(git -C "$d" rev-list --max-parents=0 --all 2>/dev/null | tr '\\n' ' ')"; fi; done; true`);
               for (const line of probe.out.split("\n")) {
-                const m = line.match(/^cand (\S+) (.*)$/);
+                const m = line.match(/^cand\t(.*)\t(.*)$/);
                 if (m && m[2]!.split(" ").some((r) => snap.roots.includes(r))) { repo = m[1]!; break; }
                 // One with no commit at the place a new one goes: a move cut after it made it, or an empty one. Either takes the state.
                 if (m && m[1] === join(root, name) && !m[2]!.trim()) { repo = m[1]!; break; }
