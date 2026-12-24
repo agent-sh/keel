@@ -72,3 +72,16 @@ test("the connection test and the metadata reads send no key to another origin",
     expect(reached).toEqual([]);
   } finally { api.stop(true); other.stop(true); }
 });
+
+test("llama.cpp's running window is listed before the one its model was trained for", async () => {
+  for (const [props, context] of [[{ default_generation_settings: { n_ctx: 8192 } }, 8192], [{ default_generation_settings: { n_ctx: 0 } }, 131072], [undefined, 131072]] as const) {
+    const srv = Bun.serve({ port: 0, fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/v1/models") return Response.json({ data: [{ id: "m1", owned_by: "llamacpp", meta: { n_ctx_train: 131072 } }] });
+      return path === "/props" && props ? Response.json(props) : new Response("no", { status: 404 });
+    } });
+    try {
+      expect(await new EndpointProvider({ id: "lab", base_url: `http://127.0.0.1:${srv.port}/v1` }).list()).toMatchObject([{ model: "m1", context }]);
+    } finally { srv.stop(true); }
+  }
+});

@@ -258,7 +258,7 @@ export class EndpointProvider implements Provider {
         return {
           model: id,
           name: m.display_name ?? m.name,
-          context: m.context_length ?? m.context_window ?? m.max_model_len ?? m.max_input_tokens ?? m.meta?.n_ctx_train ?? x.context,
+          context: m.context_length ?? m.context_window ?? m.max_model_len ?? m.max_input_tokens ?? x.context ?? m.meta?.n_ctx_train,
           output: m.top_provider?.max_completion_tokens ?? m.max_tokens ?? undefined,
           family: familyOf(id),
           price,
@@ -327,7 +327,7 @@ export class EndpointProvider implements Provider {
       const caps = p?.chat_template_caps ?? {};
       all({
         server: "llama.cpp",
-        context: p?.default_generation_settings?.n_ctx,
+        context: p?.default_generation_settings?.n_ctx || undefined, // (0 from a router that has loaded no model)
         images: p?.modalities?.vision,
         tools: caps.supports_tools ?? caps.supports_tool_calls,
         reasoning: Array.isArray(caps.reasoning_effort_levels) ? caps.reasoning_effort_levels.length > 0 : undefined,
