@@ -85,7 +85,14 @@ export function chatBody(req: ProviderRequest, ctx: WireCtx, o: ChatOpts = {}, s
       else if (b.type === "document") parts.push({ type: "file", file: { filename: b.name, file_data: dataUrl(b) } });
     }
     if (shots.length) parts.unshift(...shots);
-    if (parts.length) messages.push({ role: "user", content: parts.every((p) => p.type === "text") ? parts.map((p) => p.text).join("\n") : parts });
+    if (!parts.length) continue;
+    // An assistant message of thinking alone was left out above: the user messages around it go as one,
+    // since a strict chat template refuses two in a row. (project() merged every other such pair.)
+    const last = messages.at(-1);
+    if (last.role === "user") parts.unshift(...(typeof last.content === "string" ? [{ type: "text", text: last.content }] : last.content));
+    const msg = { role: "user", content: parts.every((p) => p.type === "text") ? parts.map((p) => p.text).join("\n") : parts };
+    if (last.role === "user") messages[messages.length - 1] = msg;
+    else messages.push(msg);
   }
   const body: Record<string, any> = {
     model: req.model,

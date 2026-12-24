@@ -450,3 +450,18 @@ test("arguments that are not JSON come off every wire as one block, and go back 
   expect(sent({}, { raw, bad: "quote" })).toEqual(sent({}));
   for (const body of sent({ _raw: raw })) expect(body).toContain("_raw");
 });
+
+test("the chat wire sends one user message, not two, around a reply that held only thinking", () => {
+  const user = (...content: any[]): Message => ({ role: "user", content });
+  const text = (t: string) => ({ type: "text", text: t });
+  const thought: Message = { role: "assistant", content: [{ type: "thinking", thinking: "hm", origin: "p:m" }] };
+  const image = { type: "image", media_type: "image/png", data: "AAAA" };
+  const call: Message = { role: "assistant", content: [{ type: "tool_use", id: "c1", name: "Read", input: {} }] };
+  const url = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } };
+  const sent = (messages: Message[], o = {}) => chatWire(o).body({ ...req, messages }, { origin: "p:m", sessionKey: "k", efforts: [] }).messages.slice(1);
+  for (const o of [{}, { replayReasoning: true }]) expect(sent([user(text("do it")), thought, user(text("go on"))], o)).toEqual([{ role: "user", content: "do it\ngo on" }]);
+  expect(sent([user(text("look"), image), thought, user(text("go on"))])).toEqual([{ role: "user", content: [text("look"), url, text("go on")] }]);
+  expect(sent([user(text("do it")), thought, user(text("look"), image)])).toEqual([{ role: "user", content: [text("do it"), text("look"), url] }]);
+  // After a tool result the user message stands alone.
+  expect(sent([user(text("do it")), call, user({ type: "tool_result", tool_use_id: "c1", content: "ok" }), thought, user(text("go on"))]).map((m: any) => m.role)).toEqual(["user", "assistant", "tool", "user"]);
+});
