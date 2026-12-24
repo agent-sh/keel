@@ -827,7 +827,7 @@ under `~/.cache/keel-work/bun/research/`.
   is not held, and a link of `.keel/` or the file out of the repository is refused). The head of a pull request
   from a fork runs no setup until the owner trusts the head (`create` takes `setup: false`, the route calls
   `settleSetup` after the head's trust is decided; `headHeld` and `setupHook.headTrusted` are what the head-trust
-  code fills). Each step runs in a job scope of its own (`sessionScope`, a `keel-setup-` unit; else a process
+  code fills). Work handed to a new worktree moves first and the setup runs after (the same `settleSetup`). Each step runs in a job scope of its own (`sessionScope`, a `keel-setup-` unit; else a process
   group), stopped at the step's end and at the time limit, so a process that started a session of its own goes too. It
   runs under the session's own sandbox and network rules (nothing when its sandbox is read-only), its output is a
   file, a failure is a failure of the session and shows on its worktree chip and its agent's card. The NAME=value
