@@ -678,6 +678,50 @@ test("a tunnel opens where the system does not say who listens (no /proc)", asyn
   }
 });
 
+// A placed agent's worktree on a machine that is a folder on this disk, served by the real hands routes.
+async function agentRig() {
+  const { existsSync } = await import("node:fs");
+  const { Store } = await import("../core/store.ts");
+  const { RemoteAgents } = await import("./agents.ts");
+  const { handsRoutes } = await import("./hands-routes.ts");
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "keel-agent-"));
+  const root = join(dir, "there");
+  mkdirSync(root);
+  repo0(root, "git init -q -b main; echo one > a.txt; git add a.txt; git commit -qm init");
+  const routes = handsRoutes({ spillRoot: join(dir, "spill"), capture: (e) => { throw e; }, instructions: () => "" }) as Record<string, any>;
+  const row = { id: "m1", name: "devbox", workspace_root: root };
+  const fleet: any = { id: "here", name: "here", row: () => row, rows: () => [row], byName: () => row, hands: (_id: string, path: string, init: any) => routes[path].POST(new Request(`http://there${path}`, { method: "POST", body: init.body })) };
+  const store = new Store(join(dir, "state"));
+  const parent = store.createSession({ model: "fixture:m", workspace: dir });
+  const child = store.createSession({ model: "fixture:m", workspace: root });
+  const agents = new RemoteAgents(store, fleet, { capture: (_s: string, e: unknown) => { throw e; } } as any, () => "off");
+  const at = (await agents.place(parent, { machine: "devbox", worktree: true, key: "k1", title: "t" }))!;
+  const record: any = { id: "k1", session_id: child.id, parent_id: parent.id, machine: "m1", worktree: at.worktree };
+  const tip = () => Bun.spawnSync(["git", "-C", root, "log", "-1", "--format=%s", at.branch!]).stdout.toString().trim();
+  return { root, agents, record, wt: at.worktree!, branch: at.branch!, tip, stands: () => existsSync(at.worktree!), close: () => store.db.close() };
+}
+
+test("a finished remote agent's commits stay when its worktree's HEAD left the branch", async () => {
+  const rig = await agentRig();
+  try {
+    repo0(rig.wt, "echo work > w.txt; git add w.txt; git commit -qm agentwork; git checkout -q --detach HEAD~1");
+    const said = await rig.agents.finished(rig.record);
+    expect(said).toContain(`${rig.branch} in the worktree`);
+    expect(said).toContain("1 commit over");
+    expect(said).toContain(`..${rig.branch})`);
+    expect(rig.tip()).toBe("agentwork");
+    expect(rig.stands()).toBe(true);
+  } finally { rig.close(); }
+  const empty = await agentRig();
+  try {
+    expect(await empty.agents.finished(empty.record)).toContain("changed no files");
+    expect(empty.stands()).toBe(false);
+    await empty.agents.revive(empty.record);
+    expect(empty.tip()).toBe("init");
+    expect(empty.stands()).toBe(true);
+  } finally { empty.close(); }
+});
+
 // A repository for a move: one commit holding a.txt, then what a case adds to
 // it, as the owner would type it. `empty0`: one with no commit yet.
 const repo0 = (cwd: string, script: string) => {

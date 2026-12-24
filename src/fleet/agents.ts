@@ -124,8 +124,10 @@ export class RemoteAgents implements RemotePlacer {
     const m = this.fleet.row(a.machine ?? "");
     if (!w || !m) return "";
     try {
-      const there = await this.sh(m, m.workspace_root!, `[ -d ${q(w.worktree)} ] || echo gone`);
+      // (The commits of its branch too, which the worktree's HEAD may have left; a branch that is gone holds none.)
+      const there = await this.sh(m, m.workspace_root!, `[ -d ${q(w.worktree)} ] || { echo gone; exit 0; }\n${GIT} -C ${q(w.repo)} show-ref --verify -q ${q(`refs/heads/${w.branch}`)}; [ $? = 1 ] && echo own=0 || echo "own=$(${GIT} -C ${q(w.repo)} rev-list --count ${q(`${w.base}..refs/heads/${w.branch}`)} --)"`);
       if (there.out.trim().split("\n").at(-1) === "gone") return "";
+      const own = there.out.match(/^own=(\d+)$/m)?.[1];
       // What git's status lists there, and every submodule that holds work
       // of its own, each asked through its own view on that machine (the
       // hands route runs the daemon's helper there; a script could only run
@@ -134,15 +136,15 @@ export class RemoteAgents implements RemotePlacer {
       // number, which removes nothing.
       const res = await this.fleet.hands(m.id, "/api/fleet/hands/work", { method: "POST", body: JSON.stringify({ dir: w.worktree, root: m.workspace_root, base: w.base }), timeout: SCRIPT_MS });
       const got = (res.ok ? await res.json().catch(() => ({})) : {}) as { dirty?: number; ahead?: number; unpushed?: string[]; unknown?: string[]; error?: string };
-      const dirty = got.unknown?.length ? undefined : got.dirty, ahead = got.ahead;
-      const line = got.error ?? (got.unknown?.length ? `a repository inside it could not be read (${got.unknown.slice(0, 3).join(", ")})` : res.ok ? "" : `that machine's Keel cannot say (status ${res.status})`);
+      const dirty = got.unknown?.length ? undefined : got.dirty, ahead = got.ahead === undefined || own === undefined ? undefined : got.ahead || Number(own);
+      const line = got.error ?? (got.unknown?.length ? `a repository inside it could not be read (${got.unknown.slice(0, 3).join(", ")})` : res.ok ? (own === undefined ? there.out.trim() : "") : `that machine's Keel cannot say (status ${res.status})`);
       if (typeof dirty !== "number" || typeof ahead !== "number" || Number.isNaN(dirty) || Number.isNaN(ahead)) return `\n\nWorktree ${w.worktree} on ${m.name} (branch ${w.branch}): git could not read it: ${line.slice(0, 200)}`;
       if (!dirty && !ahead && got.unpushed?.length) return `\n\nWorktree ${w.worktree} on ${m.name} (branch ${w.branch}) was kept: ${got.unpushed.slice(0, 3).join(", ")} holds commits of its own that none of its remotes has.`;
       if (!dirty && !ahead) {
         await this.removeWork(w, false);
         return `\n\n(The agent changed no files; its worktree on ${m.name} was removed.)`;
       }
-      return `\n\nIts work is on ${m.name}, branch ${w.branch} in the worktree ${w.worktree}: ${ahead} commit${ahead === 1 ? "" : "s"} over ${w.base}, ${dirty} uncommitted file${dirty === 1 ? "" : "s"}. Look at it there with keel__run_on (git -C ${w.worktree} log --stat ${w.base}..HEAD).`;
+      return `\n\nIts work is on ${m.name}, branch ${w.branch} in the worktree ${w.worktree}: ${ahead} commit${ahead === 1 ? "" : "s"} over ${w.base}, ${dirty} uncommitted file${dirty === 1 ? "" : "s"}. Look at it there with keel__run_on (git -C ${w.worktree} log --stat ${w.base}..${got.ahead ? "HEAD" : w.branch}).`;
     } catch (e) {
       if (!(e instanceof LinkError)) this.errors.capture("server", e, { at: "remote agent finished", machine: m.id });
       return `\n\nIts worktree ${w.worktree} on ${m.name} could not be checked: ${(e as Error).message}`;
