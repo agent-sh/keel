@@ -1,7 +1,7 @@
 import { expect, test } from "./isolate.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { HAIKU, ask, scrollsSideways, shoot } from "./shots.ts";
+import { HAIKU, answerBeats, ask, scrollsSideways, shoot } from "./shots.ts";
 
 // Feature: Settings > Resources shows the daemon and the processes it started,
 // a command a session's tool runs in the background is booked to that session,
@@ -123,6 +123,7 @@ test("the resources panel waits for a slow answer and rests while hidden", async
     Object.defineProperty(document, "hidden", { configurable: true, get: () => s === "hidden" });
     document.dispatchEvent(new Event("visibilitychange"));
   }, state);
+  await answerBeats(page);
   await page.clock.install();
   await page.goto("/settings/resources");
   const panel = page.getByTestId("resources-panel");
