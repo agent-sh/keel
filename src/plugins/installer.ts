@@ -26,7 +26,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { definitions } from "../automation/agents.ts";
 import { parseHooks, projectRoot } from "../integrations/hooks.ts";
 import { parseConfig, validate, type McpServerConfig } from "../mcp/config.ts";
-import { carriedPlugins, discoverSkills } from "../tools/skills.ts";
+import { carriedPlugins, discoverSkills, hooksOf } from "../tools/skills.ts";
 import { cloneInto, copyFolder, folderDigest, folderSize, parseSource, type Source } from "./fetch.ts";
 import { changes, chooseId, consentKey, entrySource, fill, fillLine, versionProblem, readMarketplace, readPlugin, resolveNames, runLine, runsOf, type HookGroups, type MarketEntry, type NotTaken, type Plugin, type Run, type Summary } from "./manifest.ts";
 import { checkValue, hookRefusal, serverRefusal, shownValues, substitute, type OptionSpec, type OptionValue } from "./options.ts";
@@ -269,9 +269,9 @@ export class Installer {
     const problems = [...p.problems];
     const vbad = versionProblem(b.version);
     if (vbad && !problems.includes(vbad)) problems.push(vbad);
-    const own = discoverSkills(cwd).filter((s) => s.scope !== "plugin").map((s) => s.name);
+    const owners = discoverSkills(cwd).filter((s) => s.scope !== "plugin").map((s) => s.name);
     const ownAgents = definitions(cwd).filter((d) => !d.name.includes(":")).map((d) => d.name);
-    const names = resolveNames({ id: b.id, skills: p.skills.map((s) => s.name), commands: p.commands.map((c) => c.name), agents: p.agents.map((a) => a.name), mcp: Object.keys(p.mcp) }, { skills: new Set(own), agents: new Set(ownAgents), mcp: this.host.mcpTaken(b.update) });
+    const names = resolveNames({ id: b.id, skills: p.skills.map((s) => s.name), commands: p.commands.map((c) => c.name), agents: p.agents.map((a) => a.name), mcp: Object.keys(p.mcp) }, { skills: new Set(owners), agents: new Set(ownAgents), mcp: this.host.mcpTaken(b.update) });
     // The plugin's servers as Keel starts them: Claude Code's shape read as mcp.json reads it.
     const mcp: Staged["mcp"] = [];
     for (const [name, raw] of Object.entries(p.mcp)) {
@@ -308,6 +308,14 @@ export class Installer {
     for (const x of [...parsed.problems, ...parsed.notes]) notTaken.push({ part: "hooks", why: x });
     const hooks = parsed.groups as HookGroups;
     const runs = runsOf(hooks, Object.fromEntries(mcp.map((s) => [s.label, s.config as Record<string, unknown>])));
+    // The hooks in a skill's or a command's own frontmatter are read when it is used (src/tools/skills.ts): said here with the rest.
+    const own = [...p.skills.map((s) => ({ of: `the skill ${s.name}`, file: join(s.dir, "SKILL.md") })), ...p.commands.filter((c) => !p.skills.some((s) => s.name === c.name)).map((c) => ({ of: `the command ${c.name}`, file: c.file }))];
+    for (const { of, file } of own) {
+      const h = hooksOf(readFileSync(file, "utf8"));
+      const { groups, problems, notes } = parseHooks(JSON.stringify({ hooks: h.hooks }));
+      for (const why of [...(h.problem ? [h.problem] : []), ...problems, ...notes]) notTaken.push({ part: `hooks of ${of}`, why });
+      runs.push(...runsOf(groups as HookGroups, {}, of));
+    }
     return { ...b, hooks, mcp, runs, notTaken, notes: names.notes, problems };
   }
 

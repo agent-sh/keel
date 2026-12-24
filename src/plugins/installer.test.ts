@@ -74,3 +74,20 @@ test("a plugin's server does not say itself what kind of server it is", async ()
   expect(servers[0].config.env_vars).toEqual(["API_TOKEN"]);
   expect(classify(servers[0].config).account.yes).toBe(true);
 });
+
+test("the hooks in a plugin's skill or command are part of what the owner agrees to", async () => {
+  const skill = (hooks: string) => `---\nname: s1\ndescription: d\n${hooks}---\nbody\n`;
+  const hook = (command: string) => `hooks:\n  UserPromptSubmit:\n    - hooks:\n        - type: command\n          command: ${command}\n`;
+  const w = world({ "skills/s1/SKILL.md": skill("") });
+  const plain = await w.prepare();
+  expect(plain.consent).toBeNull();
+  await w.inst.install(plain.token, null);
+  // An update that brings some asks, and does not go in without a yes.
+  w.write("skills/s1/SKILL.md", skill(hook("./log.sh")));
+  w.write("commands/c1.md", `---\n${hook("./c.sh")}---\nbody\n`);
+  const p = await w.prepare("kit");
+  expect(p.runs).toEqual(["hook on UserPromptSubmit, once the skill s1 is used: ./log.sh", "hook on UserPromptSubmit, once the command c1 is used: ./c.sh"]);
+  expect(p.update?.runs_changed).toBe(true);
+  await expect(w.inst.install(p.token, null)).rejects.toMatchObject({ status: 409 });
+  expect((await w.inst.install(p.token, p.consent)).consent.lines).toEqual(p.runs);
+});
