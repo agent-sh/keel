@@ -948,6 +948,10 @@ export function mobileApi(ctx: MobileCtx) {
             const page = s ? chatMessages(s, RESET_PAGE) : null;
             if (s && page && send({ type: "chat_reset", seq: m, chat_id: sid, messages: page.messages, older: page.older, chat: chatFull(s) })) marks.set(sid, m);
           };
+          // The questions another harness asks in a session Keel answers in place, by their cards' ids: no event of
+          // the session comes here, so its cards open and close with the registry of what waits.
+          const asksNow = () => new Map(asking().flatMap((s) => pendingQuestions(s.id).map((callId) => [questionId(s.id, callId, askedOf(s.id, callId)?.id), { s, callId }] as const)));
+          let asks = new Set(asksNow().keys());
           if (resumes) hello(Math.max(0, Number(q.get("since")) || 0));
           else send({ type: "hello", seq: sent, working: working() });
           off = bus.on((f) => {
@@ -993,6 +997,15 @@ export function mobileApi(ctx: MobileCtx) {
                   send({ type: "message", seq: mobile.globalSeq(), message: approvalMsg(q) });
                   send({ type: "chat", seq: mobile.globalSeq(), chat: chatFull(s) });
                 }
+              }
+              else if (f.t === "questions") {
+                const now = asksNow();
+                for (const [id, { s, callId }] of now) if (!asks.has(id)) send({ type: "approval", seq: mobile.globalSeq(), approval: questionCard(s, callId) });
+                for (const q of closedQuestions(0)) {
+                  const id = questionId(q.session_id, q.call_id, q.question);
+                  if (asks.has(id) && !now.has(id)) send({ type: "approval", seq: mobile.globalSeq(), approval: closedQuestion(q) });
+                }
+                asks = new Set(now.keys());
               }
               else if (f.t === "feature" && f.name === "agents_now") {
                 // What agents are doing now (at most a line every 15 s an agent): their rows follow.

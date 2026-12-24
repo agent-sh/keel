@@ -14,7 +14,7 @@ import { setDeps } from "../../automation/core.ts";
 import * as agents from "../../automation/agents.ts";
 import * as alerts from "../../automation/alerts.ts";
 import { setAttachmentsRoot } from "../../engine/attachments.ts";
-import { ask, answer, askFor } from "../../tools/interact.ts";
+import { allPendingQuestions, ask, answer, askFor } from "../../tools/interact.ts";
 import wire from "./contract/wire.json";
 import { answersText, approvalMessage, canonicalMessage, sha256Hex } from "./sig.ts";
 import { MobileStore } from "./store.ts";
@@ -1970,6 +1970,30 @@ test("the phone gets nothing of an outside session: no row, no message, no frame
   }
   expect(JSON.stringify(answers[3])).toContain(mine.id);
   expect((await call("GET", `/v1/chats/${out.id}/messages`)).status).toBe(404);
+});
+
+test("a question another harness asks in a session answered in place opens and closes its card on an open stream", async () => {
+  const out = session("Asked CANARY-ASK");
+  store.updateSession(out.id, { outside: { harness: "codex", source_id: "src-ask", state: "working", since: Date.now(), files: 0, failures: 0 } });
+  const asks = (id: string) => askFor({ callId: "codex-c1", sessionId: out.id, signal: new AbortController().signal, questionChanged: () => bus.emit({ t: "questions", pending: allPendingQuestions() }) } as any,
+    { id, from: "Codex", message: "Codex asks", questions: [{ id: "color", question: "Which color?", options: [{ label: "Blue" }, { label: "Green" }] }] });
+  const id = (ask: string) => `q-${out.id}.codex-c1-${ask}`;
+  // One waits already as the stream opens: the catch-up has it, and no frame says it again.
+  const before = asks("ask-0");
+  const st = await openStream(mobile.globalSeq());
+  answer(out.id, "codex-c1", { color: { picked: ["Green"] } }, false, "ask-0");
+  await before;
+  const got = asks("ask-1");
+  await st.read((f) => f.some((x) => x.type === "approval" && x.approval.id === id("ask-1")));
+  answer(out.id, "codex-c1", { color: { picked: ["Blue"] } }, false, "ask-1");
+  expect(await got).toEqual({ color: { picked: ["Blue"] } });
+  await st.read((f) => f.some((x) => x.type === "approval" && x.approval.id === id("ask-1") && x.approval.state !== "pending"));
+  await st.close();
+  expect(st.frames[0].sync.approvals.filter((a: any) => a.chat_id === out.id).map((a: any) => [a.id, a.state])).toEqual([[id("ask-0"), "pending"]]);
+  // Its cards and nothing else of the session.
+  expect(st.frames.slice(1).map((f) => [f.type, f.approval?.id, f.approval?.state])).toEqual([["approval", id("ask-0"), "approved"], ["approval", id("ask-1"), "pending"], ["approval", id("ask-1"), "approved"]]);
+  expect(st.frames[2].approval.questions[0]).toMatchObject({ question: "Which color?", options: ["Blue", "Green"] });
+  expect(JSON.stringify(st.frames)).not.toContain("CANARY-ASK");
 });
 
 // A reply that streams is kept as the turn's draft for a phone that connects in the middle of it: of a session the
