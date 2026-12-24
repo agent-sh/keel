@@ -3,8 +3,8 @@
 // reaches one case of.
 import { expect, test } from "bun:test";
 import { checkEndpoint, endpointToml, type EndpointConfig } from "./config.ts";
-import { explain, wireOfPackage } from "./connect.ts";
-import { wireBase } from "./endpoint.ts";
+import { explain, testEndpoint, wireOfPackage } from "./connect.ts";
+import { EndpointProvider, wireBase } from "./endpoint.ts";
 
 const listing = { url: "http://127.0.0.1:8000/models", wire: "chat_completions" as const, step: "listing" as const };
 
@@ -50,4 +50,25 @@ test("bases and wires", () => {
   expect(wireOfPackage("@ai-sdk/openai-compatible")).toBe("chat_completions");
   expect(wireOfPackage("@ai-sdk/anthropic")).toBe("anthropic_messages");
   expect(wireOfPackage("@ai-sdk/amazon-bedrock")).toBeNull();
+});
+
+// As a model request does: only a redirect within the API's own origin carries the key.
+test("the connection test and the metadata reads send no key to another origin", async () => {
+  const reached: string[] = [];
+  const other = Bun.serve({ port: 0, fetch(req) { reached.push(new URL(req.url).pathname); return Response.json({ data: [{ id: "m1" }] }); } });
+  let listing = false;
+  const api = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (listing && path === "/v1/models") return Response.json({ data: [{ id: "m1", owned_by: "llamacpp", meta: { n_ctx_train: 4096 } }] });
+    return Response.redirect(`http://localhost:${other.port}${path}`, 302);
+  } });
+  const cfg: EndpointConfig = { id: "lab", base_url: `http://127.0.0.1:${api.port}/v1`, auth: "x-api-key" };
+  try {
+    const r = await testEndpoint(cfg, { pastedKey: "fixture-key" });
+    expect(r.ok).toBe(false);
+    expect(r.steps.at(-1)).toMatchObject({ id: "listing", problem: expect.stringContaining(`redirects to http://localhost:${other.port} (HTTP 302)`) });
+    listing = true;
+    expect(await new EndpointProvider(cfg, "fixture-key").list()).toMatchObject([{ model: "m1", context: 4096 }]);
+    expect(reached).toEqual([]);
+  } finally { api.stop(true); other.stop(true); }
 });

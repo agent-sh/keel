@@ -134,7 +134,7 @@ export function statusKind(status: number, low: string, envelope: boolean, html 
 // Only method-preserving redirects within the API origin (or an HTTP upgrade
 // on the same hostname) can carry the request and its credentials.
 const redirected = (r: Response) => r.status >= 300 && r.status < 400 && !!r.headers.get("location");
-async function apiFetch(url: string, request: RequestInit, sign?: (url: string) => Record<string, string> | undefined) {
+export async function apiFetch(url: string, request: RequestInit, sign?: (url: string) => Record<string, string> | undefined) {
   for (let hops = 0; ; hops++) {
     const headers = { ...request.headers, ...sign?.(url) };
     // After a sleep the pooled connections of a host may be dead: a request to it opens one of its own until they are out (wake.ts).

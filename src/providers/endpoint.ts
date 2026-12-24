@@ -7,7 +7,7 @@ import type { AuthStyle, EndpointConfig } from "./config.ts";
 import { configured, fingerprint, forget, key, look, recheck, shown, sourceIdentity, unread, type KeySource } from "./creds.ts";
 import { ctxFor, httpEvents, runEvents } from "./drive.ts";
 import { familyOf, notChat } from "./family.ts";
-import { allPages, getJson, NoKey, ProviderError, requestDeadline } from "./http.ts";
+import { allPages, apiFetch, getJson, NoKey, ProviderError, requestDeadline } from "./http.ts";
 import { fromOpenRouterKey, type WindowReading } from "./limits.ts";
 import { several, viaChat, viaGemini, viaImages } from "./images.ts";
 import type { Billing, Delta, ImageRequest, ImageRow, ListedModel, MadeImage, Price, Provider, ProviderRequest, ProviderResult, ProviderStatus, SpeechAccess, Wire } from "./types.ts";
@@ -313,7 +313,7 @@ export class EndpointProvider implements Provider {
     const out = new Map<string, Meta>();
     const a = await this.auth();
     const get = (path: string, init?: RequestInit) =>
-      fetch(`${this.root}${path}`, { ...init, headers: { accept: "application/json", "content-type": "application/json", ...a.headers }, signal: requestDeadline(5_000, signal) })
+      apiFetch(`${this.root}${path}`, { ...init, headers: { accept: "application/json", "content-type": "application/json", ...a.headers }, signal: requestDeadline(5_000, signal) })
         .then((r) => (r.ok ? r.json() : null)).catch(() => { signal?.throwIfAborted(); return null; }) as Promise<any>;
     const all = (m: Meta) => { for (const r of rows) out.set(String(r.id), { ...m }); };
     if (owner === "vllm") all({ server: "vLLM" }); // vLLM's flags for tools and reasoning are not visible: the probe tells
