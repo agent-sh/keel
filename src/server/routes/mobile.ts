@@ -1,7 +1,7 @@
 // The phone: pairing and the device list for the workbench (/api/mobile), the
 // Hermes Mobile API the phone app calls (/v1), and phone push as an alert channel.
 import { renderSVG } from "uqr";
-import { atDesk, liveWait, get as alertOf, opensErrors, registerChannel, settings as alertSettings, type Alert } from "../../automation/alerts.ts";
+import { atDesk, liveWait, get as alertOf, opensErrors, registerChannel, settings as alertSettings, waits, type Alert } from "../../automation/alerts.ts";
 import { costLine, costs } from "../../core/wait-rank.ts";
 import { digestOf, needsOf, PushBudget, WINDOW_MS, type Held } from "../../integrations/mobile/budget.ts";
 import { holdThenSend, screenUnlocked } from "../../integrations/mobile/hold.ts";
@@ -12,7 +12,7 @@ import { mobileApi, pairLink } from "../../integrations/mobile/v1.ts";
 import { typedShown } from "../../integrations/mobile/typed-code.ts";
 import type { Deps, RouteModule } from "../app.ts";
 import { addAllowedHosts } from "../admission.ts";
-import { allPendingQuestions, pendingQuestions } from "../../tools/interact.ts";
+import { allPendingQuestions } from "../../tools/interact.ts";
 import { openAnswer, openPush, openRefusal } from "../../integrations/mobile/open.ts";
 import { liveData, LiveTicker, readLive, type LiveStatus } from "../../integrations/mobile/live.ts";
 import { agentCounts } from "../../automation/state.ts";
@@ -185,19 +185,9 @@ export const mobileRoutes: RouteModule = (deps: Deps) => {
     paired: () => mobile.devices().some((d) => !d.revoked),
     async deliver(a, opts) {
       const read = () => !!store.db.query<{ read: number }, [string]>("SELECT read FROM alerts WHERE id = ?").get(a.id)?.read;
-      const stillOpen = () => {
-        if (read()) return false;
-        // Another daemon's session: its daemon says when the request is answered, and the alert is read then.
-        if (a.data?.far) return true;
-        if (a.kind === "approval") return gate?.approval(a.data?.approval_id)?.state === "pending";
-        // The question is the asking session's (a child's, when a subagent asks),
-        // while the alert sits on the parent where it is answered.
-        if (a.kind === "question") {
-          const asker = a.data?.open_session ?? a.session_id;
-          return !!asker && pendingQuestions(asker).includes(a.data?.call_id);
-        }
-        return true;
-      };
+      // What waits on the owner is still open as the inbox reads it: an approval, a question, a plan, a secret.
+      const needsAnswer = a.kind === "approval" || a.kind === "question";
+      const stillOpen = () => !read() && (!needsAnswer || waits(a));
       // A reminder is sent while the owner is away by the digest's rule, which the reminder's own look settled:
       // no wait of its own, no look at the desk. It still goes through the hour's budget.
       if (opts?.reminder) {
@@ -205,7 +195,7 @@ export const mobileRoutes: RouteModule = (deps: Deps) => {
         return;
       }
       await holdThenSend({
-        needsAnswer: a.kind === "approval" || a.kind === "question",
+        needsAnswer,
         stillOpen,
         atDesk: async () => atDesk() || (await screenUnlocked()),
         sleep: (ms) => Bun.sleep(ms),
