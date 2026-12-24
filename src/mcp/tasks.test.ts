@@ -96,3 +96,87 @@ test("a task that asked for input is waited on past one request's timeout, up to
     rmSync(dir, { recursive: true, force: true });
   }
 }, 20_000);
+
+// A modern HTTP server: `job` runs as a task that is done once `looks` polls saw it working, `ask` asks the owner
+// first. `bad(method, n)`: what the nth request of a method is answered with in place of its answer.
+function taskServer(o: { looks: number; bad?: (method: string, n: number, id: unknown) => Response | undefined; asks?: boolean }) {
+  const n: Record<string, number> = {};
+  const updates: unknown[] = [];
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    if (req.method !== "POST") return new Response(null, { status: 405 });
+    const m = (await req.json()) as any;
+    const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id: m.id, result });
+    n[m.method] = (n[m.method] ?? 0) + 1;
+    const bad = o.bad?.(m.method, n[m.method]!, m.id);
+    if (bad) return bad;
+    const task = { taskId: "t1", status: "working", pollIntervalMs: 250 };
+    const question = { q: { method: "elicitation/create", params: { message: "?" } } };
+    const done = { content: [{ type: "text", text: "done" }] };
+    switch (m.method) {
+      case "server/discover": return reply({ supportedVersions: ["2026-07-28"], capabilities: { tools: {} } });
+      case "tools/list": return reply({ tools: [{ name: "job", inputSchema: { type: "object" } }] });
+      case "tools/call":
+        if (m.params.name === "ask") return reply(m.params.inputResponses ? done : { resultType: "input_required", inputRequests: question });
+        return reply({ ...task, resultType: "task" });
+      case "tasks/get":
+        if (o.asks && !updates.length) return reply({ ...task, status: "input_required", inputRequests: question });
+        return reply(n["tasks/get"]! > o.looks ? { ...task, status: "completed", result: done } : task);
+      case "tasks/update": updates.push(m.params.inputResponses); return reply({});
+      case "tasks/cancel": return reply({});
+    }
+    return Response.json({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "no" } });
+  } });
+  return { url: `http://127.0.0.1:${s.port}/mcp`, n, updates, stop: () => s.stop(true) };
+}
+const DONE: any = { content: [{ type: "text", text: "done" }] };
+const gateway = () => new Response("bad gateway", { status: 502 });
+
+test("a poll of a task lost on the way is made again, and the task goes on; the server's own error ends it", async () => {
+  let asked = 0;
+  const input = { session: "s1", ask: async () => (asked++, { action: "accept", content: {} }) };
+  const run = async (o: Parameters<typeof taskServer>[0]) => {
+    const s = taskServer(o);
+    const c = await McpClient.connect({ kind: "http", url: s.url, headers: {} }, 5_000);
+    const r = await c.callTool("job", {}, undefined, 5_000, undefined, undefined, input, 30_000).catch((e: Error) => e);
+    await Bun.sleep(100);
+    c.close();
+    s.stop();
+    return { r, s };
+  };
+  const [lost, answer, refused] = await Promise.all([
+    run({ looks: 3, bad: (m, n) => (m === "tasks/get" && n === 2 ? gateway() : undefined) }),
+    run({ looks: 1, asks: true, bad: (m, n) => (m === "tasks/update" && n === 1 ? gateway() : undefined) }),
+    run({ looks: 3, bad: (m, n, id) => (m === "tasks/get" && n === 2 ? Response.json({ jsonrpc: "2.0", id, error: { code: -32603, message: "the job timed out" } }) : undefined) }),
+  ]);
+  expect(lost.r).toEqual(DONE);
+  expect(lost.s.n["tasks/cancel"]).toBeUndefined();
+  // The owner's answer is sent again, not asked for again.
+  expect(answer.r).toEqual(DONE);
+  expect([asked, answer.s.n["tasks/update"], answer.s.updates.length, answer.s.n["tasks/cancel"]]).toEqual([1, 2, 1, undefined]);
+  expect((refused.r as Error).message).toBe("the job timed out");
+  expect([refused.s.n["tasks/get"], refused.s.n["tasks/cancel"]]).toEqual([2, 1]);
+}, 20_000);
+
+test("a legacy task's result lost on the way is asked for again", async () => {
+  let results = 0, cancels = 0;
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    if (req.method !== "POST") return new Response(null, { status: 405 });
+    const m = (await req.json()) as any;
+    const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id: m.id, result });
+    if (m.method === "initialize") return reply({ protocolVersion: "2025-11-25", capabilities: { tools: {}, tasks: { cancel: {}, requests: { tools: { call: {} } } } } });
+    // It asks for input, so its result is waited on at once; that request is lost, and so is the one after the end.
+    if (m.method === "tools/call") return reply({ task: { taskId: "t1", status: "input_required" } });
+    if (m.method === "tasks/get") return reply({ taskId: "t1", status: "completed" });
+    if (m.method === "tasks/result") return ++results < 3 ? gateway() : reply(DONE);
+    if (m.method === "tasks/cancel") cancels++;
+    return new Response(null, { status: 202 });
+  } });
+  const c = await McpClient.connect({ kind: "http", url: `http://127.0.0.1:${s.port}/mcp`, headers: {} }, 5_000, "legacy");
+  try {
+    expect(await c.callTool("job", {}, undefined, 5_000, undefined, undefined, undefined, 30_000, "required")).toEqual(DONE);
+    expect([results, cancels]).toEqual([3, 0]);
+  } finally {
+    c.close();
+    s.stop(true);
+  }
+}, 20_000);

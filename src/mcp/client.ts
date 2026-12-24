@@ -14,6 +14,7 @@ import { SKILLS_EXTENSION } from "./skills.ts";
 import { vault } from "../safety/secrets.ts";
 import { maskProxy } from "./env.ts";
 import { LINE_MAX, responseId } from "../acp/rpc.ts";
+import { networkFailure } from "./retry.ts";
 
 export const MODERN_VERSION = "2026-07-28";
 export const LEGACY_VERSION = "2025-11-25";
@@ -162,10 +163,10 @@ function moved(res: Response, url: string): Error | undefined {
   return new Error(`${new URL(url).origin} answered with a redirect${to}, which is not followed: a server's headers go only to the address given. Give the address it redirects to, if that is the server's own.`);
 }
 
-const pause = (ms: number, signal: AbortSignal) => new Promise<void>((res) => {
-  const end = () => { clearTimeout(t); signal.removeEventListener("abort", end); res(); };
+const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((res) => {
+  const end = () => { clearTimeout(t); signal?.removeEventListener("abort", end); res(); };
   const t = setTimeout(end, Math.min(ms, 2 ** 31 - 1)); // a longer one would fire at once
-  signal.addEventListener("abort", end, { once: true });
+  signal?.addEventListener("abort", end, { once: true });
 });
 
 // `input`: the call takes the server's own requests. `hold` stops the request's timer while the owner is asked,
@@ -1103,6 +1104,9 @@ export class McpClient {
   // and which answers when the task ends (as the reference SDK does). A
   // modern one lists them in the task (`inputRequests`), and the answers go
   // back with tasks/update, each request once.
+  // A request that failed on the road to the server (a gateway down, a reset,
+  // a timeout) says nothing of the task: it is made again, after waits that
+  // double to 30 s, up to the ceiling (an answer goes again under its key). The server's own error ends the wait.
   private async awaitTask(seed: any, method: string, opt: NonNullable<Parameters<McpClient["rpc"]>[2]>, ceilingMs?: number): Promise<any> {
     const id = seed?.taskId;
     if (typeof id !== "string" || !id) throw new Error(`${method}: the server answered with a task that has no id`);
@@ -1113,6 +1117,15 @@ export class McpClient {
     try { opt.input?.task?.(id); } catch { /* the call's note of its task is not the task */ }
     let wake = () => {};
     this.tasks.set(id, () => wake());
+    const lost = (e: unknown) => !this.closed && !(e instanceof RpcError) && networkFailure(e);
+    const ask = async (what: string, more = {}) => {
+      for (let wait = TASK_POLL_MS; ; wait = Math.min(30_000, wait * 2)) {
+        try { return await this.rpc(what, { taskId: id, ...more }, each); } catch (e) {
+          if (!lost(e) || Date.now() - start + wait >= ceiling) throw e;
+        }
+        await pause(wait, opt.signal);
+      }
+    };
     const answered = new Set<string>();
     let t = seed, ended = false;
     let looked = Date.now();
@@ -1124,17 +1137,20 @@ export class McpClient {
         if (left <= 0) throw new Error(past);
         if (t?.status === "input_required" && !modern) {
           // (It answers when the task ends: it has the task's time, not one request's.)
-          const r = await this.rpc("tasks/result", { taskId: id }, { ...each, input: opt.input, timeoutMs: Math.min(left, 2 ** 31 - 1), timeoutText: past });
-          ended = true;
-          return r;
+          // (Lost on the road, the task is looked at again below, which says whether it still asks.)
+          try {
+            const r = await this.rpc("tasks/result", { taskId: id }, { ...each, input: opt.input, timeoutMs: Math.min(left, 2 ** 31 - 1), timeoutText: past });
+            ended = true;
+            return r;
+          } catch (e) { if (!lost(e)) throw e; }
         }
-        if (t?.status === "input_required") {
+        if (t?.status === "input_required" && modern) {
           const asked = Object.entries((t.inputRequests ?? {}) as Record<string, InputRequest>).filter(([k]) => !answered.has(k));
           if (asked.length && !opt.input) throw new Error(`the task asked for input (${asked.map(([, q]) => q?.method).join(", ")}), which only a tool call can gather`);
           if (asked.length) {
             const inputResponses: Record<string, unknown> = {};
             for (const [k, q] of asked) { inputResponses[k] = await opt.input!.ask({ method: String(q?.method), params: q?.params }); answered.add(k); }
-            await this.rpc("tasks/update", { taskId: id, inputResponses }, each);
+            await ask("tasks/update", { inputResponses });
           }
         }
         const every = Number(t?.pollInterval ?? t?.pollIntervalMs);
@@ -1151,10 +1167,10 @@ export class McpClient {
         wake = () => {};
         if (opt.signal?.aborted) throw new Error("cancelled");
         looked = Date.now();
-        t = await this.rpc("tasks/get", { taskId: id }, each);
+        t = await ask("tasks/get");
       }
       ended = true;
-      if (!modern) return await this.rpc("tasks/result", { taskId: id }, each);
+      if (!modern) return await ask("tasks/result");
       if (t.status === "completed") return t.result;
       if (t.status === "failed") throw new RpcError(typeof t.error?.code === "number" ? t.error.code : -32603, String(t.error?.message ?? t.statusMessage ?? "the task failed"), t.error?.data);
       throw new Error(`the server cancelled the task${t.statusMessage ? `: ${String(t.statusMessage)}` : ""}`);
