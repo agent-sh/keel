@@ -666,3 +666,10 @@ test("a push that rewrites or deletes on the remote is high risk however its sho
   }
   for (const c of ["git push -u origin feature", "git push -qn origin feature", "git push -ofeed origin feature"]) expect([c, how(c)]).toEqual([c, "low"]);
 });
+
+test("the command behind a wrapper is read past the values its options take", () => {
+  for (const by of ["xargs --max-procs 4", "xargs --max-args 1 --delimiter '\\n'", "xargs -0n 1", "xargs -rP 4", "xargs --max-lines=1"]) expect([by, how(`find ~/x | ${by} rm -rf`)]).toEqual([by, "high:destroys"]);
+  for (const by of ["/usr/bin/time -f %e", "/usr/bin/time -o t.log", "/usr/bin/time -vo t.log", "/usr/bin/time --output t.log --format %e", "taskset 1", "taskset -c 0", "taskset -ac 0,1", "taskset --cpu-list 0", "stdbuf --output L", "stdbuf -oL",
+    "ionice --class 3", "ionice -tc 3", "ionice -c 2 --classdata 7", "watch -d", "watch -dn 5", "chrt -d -T 1000 0", "strace -fo t.log", "flock -xw 5 /tmp/l", "timeout -vk 5 10", "unshare -mw /", "npx -p rimraf"]) expect([by, how(`${by} rm -rf ~/x`)]).toEqual([by, "high:destroys"]);
+  for (const c of ["ls | xargs --max-procs 4 wc -l", "/usr/bin/time -o t.log bun test", "taskset 1 make", "taskset -p 700", "taskset -pc 0,3 700"]) expect([c, how(c).startsWith("high")]).toEqual([c, false]);
+});

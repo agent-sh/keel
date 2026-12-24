@@ -216,15 +216,18 @@ export const name = (w: string | undefined) => (w === undefined ? "" : w.slice(w
 // later. `deep`: more wrappers than are read. `wrapped`: another program starts it.
 export type Run = { words: string[]; at: number; set: string[]; fed?: "xargs" | "find"; find?: string[]; timed?: true; deep?: true; wrapped?: true };
 
-// Each wrapper's options that take a value in the next word.
+// Each wrapper's options that take a value in the next word, alone or last in a cluster (xargs -0n 1). One whose value
+// is optional takes it attached only (xargs --max-lines=1, watch -d), so the next word is not its value.
 const VALUED: Record<string, RegExp> = Object.assign(Object.create(null), {
-  env: /^(-u|--unset|-C|--chdir)$/, nice: /^(-n|--adjustment)$/, ionice: /^-[cnp]$/, timeout: /^(-s|--signal|-k|--kill-after)$/,
-  stdbuf: /^-[ioe]$/, exec: /^-a$/, sudo: /^-[ugCDhprTR]$/, doas: /^-[uC]$/, chrt: /^-p$/, taskset: /^-c$/, watch: /^(-n|--interval|-d|--differences)$/,
-  xargs: /^-[nLPsEdaI]$/, parallel: /^(-j|--jobs|-a|--arg-file|-S|--sshlogin|--colsep|-d|--delimiter|-I|-N|--max-args|--results|--joblog|--tmpdir|--timeout)$/,
-  strace: /^-[oepsaEuPIbXSU]$/, ltrace: /^-[oepsanulAF]$/, flock: /^(-w|--timeout|-E|--conflict-exit-code)$/,
+  env: /^(-[i0v]*[uC]|--unset|--chdir)$/, nice: /^(-n|--adjustment)$/, ionice: /^(-t*[cnpPu]|--class|--classdata|--pid|--pgid|--uid)$/, timeout: /^(-[fpv]*[sk]|--signal|--kill-after)$/,
+  stdbuf: /^(-[ioe]|--input|--output|--error)$/, time: /^(-[apqv]*[of]|--output|--format)$/, exec: /^-a$/, sudo: /^(-[ABbEeHiKklNnPSsVv]*[ugCDhprtTRU]|--(user|group|close-from|chdir|host|prompt|role|type|chroot|command-timeout|other-user))$/, doas: /^-[Lns]*[uCa]$/, chrt: /^(-p|-[TPD]|--sched-(runtime|period|deadline))$/, watch: /^(-[a-zA-Z]*n|--interval)$/,
+  xargs: /^(-[0oprtx]*[nLPsEdaIJRS]|--(max-procs|max-args|max-chars|delimiter|arg-file|process-slot-var))$/, parallel: /^(-j|--jobs|-a|--arg-file|-S|--sshlogin|--colsep|-d|--delimiter|-I|-N|--max-args|--results|--joblog|--tmpdir|--timeout)$/,
+  strace: /^(-[cCdDfFiknNqrtTvwxyYzZ]*[oOepsaEuPIbXSU]|--(output|trace|attach|user|env|columns|string-limit|trace-path|summary-sort-by|summary-columns|detach-on|interruptible))$/,
+  ltrace: /^-[bcCfiLrStT]*[oepsanulAF]$/, flock: /^(-[sxenuoFv]*[wE]|--timeout|--wait|--conflict-exit-code)$/, chroot: /^--(userspec|groups)$/,
+  unshare: /^(-[a-zA-Z]*[RwSG]|--(root|wd|setuid|setgid|map-user|map-group|map-users|map-groups|propagation|setgroups|monotonic|boottime))$/, proot: /^(-[rbmqwvki]|--(rootfs|bind|mount|qemu|cwd|pwd|kernel-release|change-id))$/,
   "systemd-run": /^(-u|--unit|-p|--property|--description|--slice|-M|--machine|-H|--host|--working-directory|--uid|--gid|--nice|-E|--setenv|--on-active|--on-boot|--on-startup|--on-unit-active|--on-unit-inactive|--on-calendar|--timer-property)$/,
   uv: /^(--with|--with-editable|--with-requirements|--python|-p|--project|--directory|--env-file|--extra|--group|--index|--package|--isolated-from)$/,
-  npm: /^(--prefix|-w|--workspace|-c|--call|--package|-p)$/, sshpass: /^-[pfdP]$/, direnv: /^$/, dotenv: /^(-e|-f|--file)$/, runuser: /^(-u|-g|-G|--user|--group)$/, screen: /^(-S|-L|-c|-e|-s|-T|-t|-p)$/,
+  npx: /^(-p|--package|-w|--workspace|--prefix)$/, bunx: /^(-p|--package)$/, npm: /^(--prefix|-w|--workspace|-c|--call|--package|-p)$/, sshpass: /^-[pfdP]$/, direnv: /^$/, dotenv: /^(-e|-f|--file)$/, runuser: /^(-u|-g|-G|--user|--group)$/, screen: /^(-S|-L|-c|-e|-s|-T|-t|-p)$/,
 });
 export const WRAPPERS = new Set(["env", "nohup", "setsid", "nice", "ionice", "timeout", "stdbuf", "command", "builtin", "exec", "sudo", "doas", "time", "chrt", "taskset", "watch", "xargs", "parallel", "npx", "bunx",
   "busybox", "toybox", "coproc", "strace", "ltrace", "unshare", "fakeroot", "flock", "chronic", "systemd-run", "dotenv", "valgrind", "firejail", "proot", "runuser", "chroot", "faketime", "screen", "sshpass"]);
@@ -287,9 +290,9 @@ export function unwrap(words: string[]): Run {
       if (prog === "systemd-run" && /^--on-/.test(a)) timed = true;
       if (valued?.test(a)) i++;
     }
-    // timeout's first operand is how long, flock's the lock, direnv's and chroot's the folder, faketime's the time;
+    // timeout's first operand is how long, taskset's the processors, flock's the lock, direnv's and chroot's the folder, faketime's the time;
     // command -v only asks what a name is.
-    if (prog === "timeout" || prog === "flock" || prog === "chroot" || prog === "faketime" || (prog === "chrt" && !words.slice(at + 1, i).some((a) => /^-[a-zA-Z]*p/.test(a))) || (prog === "direnv" && starts)) i++;
+    if (prog === "timeout" || prog === "taskset" || prog === "flock" || prog === "chroot" || prog === "faketime" || (prog === "chrt" && !words.slice(at + 1, i).some((a) => /^-[a-zA-Z]*p/.test(a))) || (prog === "direnv" && starts)) i++;
     if (prog === "command" && /^-[pvV]*[vV]/.test(words[at + 1] ?? "")) break;
     if (prog === "xargs" || prog === "parallel") fed = "xargs";
     if (i >= words.length) break;
