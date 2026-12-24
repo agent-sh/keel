@@ -180,3 +180,15 @@ test("a result after the last prompt stays, and a turn that holds thinking clear
   expect(p.ids.length).toBeGreaterThan(0);
   expect(p.thinking).toBe(start.at(-1)!.seq);
 });
+
+test("instructions the model works under stay: a loaded skill, and a result a subfolder's instruction file came with", () => {
+  seq = 0;
+  const skill = `Base directory for this skill: /s/review\n\n${big(5000)}`;
+  const l: StoredEvent[] = [ev("user", { text: "go" }),
+    ...step("skill", "Skill", { skill: "review" }, skill),
+    ...step("nested", "Read", { file_path: "/w/pkg/a.ts" }, `${big(5000)}\n\n<nested-instructions path="/w/pkg/AGENTS.md">\nrules\n</nested-instructions>`),
+    ...step("cat", "Bash", { command: "cat notes" }, skill), ...step("plain", "Read", { file_path: "/w/b.ts" }, big(13_000))];
+  for (let i = 0; i < KEEP_NEWEST; i++) l.push(...step(`n${i}`, "Read", { file_path: `/n${i}` }, "tiny"));
+  l.push(ev("user", { text: "later" }));
+  expect(pickCleared(l, 0, { thinking: false, asks })?.ids).toEqual(["cat", "plain"]);
+});

@@ -88,8 +88,9 @@ under `~/.cache/keel-work/bun/research/`.
   that runs it (`cold_clear`, a trial's arm) sends old tool results as a line each (what the call was, its size,
   the file with its full text) and leaves out the thinking of earlier turns where the wire takes the oldest run
   out (`src/engine/cold-clear.ts`). The decision is a stored note of the session, so every later request projects
-  the same bytes; a warm cache is never touched, and the newest results, errors, the owner's answers, results with
-  anything but text and files a later call of another tool named stay whole.
+  the same bytes; a warm cache is never touched, and the newest results, errors, the owner's answers, loaded
+  instructions (a skill's body, a result a subfolder's file came with), results with anything but text and files a later
+  call of another tool named stay whole.
 - A session the owner talks to compacts at the window's line, and by price as an agent does when he turns it on
   from its menu (`owner_compact_by_price`, `src/engine/owner-compact.ts`): the summary is written when a turn ends
   and takes the history's place only at a turn's first step (not a run that continues a turn a restart cut) or a
