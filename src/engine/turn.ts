@@ -2027,7 +2027,7 @@ export class Engine {
 
   // A turn that failed because the provider asked for a long wait continues
   // by itself when the wait is over, without the owner remembering: at `at`,
-  // if the failure `after` is still the last thing in the session (nothing was
+  // if nothing came after the failure `after` in the session but notes (nothing was
   // sent since) and the owner did not call it off. Kept with the session, so a
   // restart meanwhile loses nothing (rearmContinues).
   private continues = new Map<string, ReturnType<typeof setTimeout>>();
@@ -2053,7 +2053,7 @@ export class Engine {
     if (this.replacing.has(id)) return this.armContinue(id, Date.now() + 1000);
     this.store.mergeSettings(id, { continue_at: null });
     this.emitSession(id);
-    if (s.archived || this.running.has(id) || this.held.has(id) || this.lineage(id).at(-1)?.id !== c.after) return;
+    if (s.archived || this.running.has(id) || this.held.has(id) || this.lineage(id).findLast((e) => e.kind !== "note")?.id !== c.after) return;
     this.accept(id, { text: "[harness] The wait the provider asked for is over. Continue where the previous turn left off.", origin: "harness", continued: (c.round ?? 0) + 1 });
     this.start(id);
     this.emitQueue(id);

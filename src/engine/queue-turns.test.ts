@@ -114,3 +114,19 @@ test("a peer's message a hook keeps back does not keep the owner's queued prompt
   expect(r.told()).toContain("user:later");
   expect(r.queued()).toEqual(["peer"]);
 });
+
+test.each([["a note", "note", 2], ["a prompt", "user", 1]] as const)("%s stored while a provider's wait runs: the session continues by itself only if nothing was sent", async (_, kind, requests) => {
+  const r = rig(async (n) => {
+    if (n === 1) throw Object.assign(new Error("rate limited"), { name: "ProviderError", status: 429, kind: "rate_limit", retryAfterMs: 301_000 });
+    return text(`r${n}`);
+  });
+  r.engine.send(r.id, "one");
+  await r.quiet();
+  const c = r.store.session(r.id)!.settings.continue_at!;
+  expect(c).toBeTruthy();
+  r.store.append(r.id, kind, kind === "note" ? { kind: "model", text: "The model changed." } : { text: "two" });
+  r.store.mergeSettings(r.id, { continue_at: { ...c, at: Date.now() - 1 } });
+  (r.engine as any).continueDue(r.id);
+  await r.quiet();
+  expect(r.seen.requests).toBe(requests);
+});
