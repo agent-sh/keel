@@ -1078,8 +1078,8 @@ export class McpClient {
   // basic/utilities/tasks; the io.modelcontextprotocol/tasks extension for a
   // modern server). Keel looks at it with tasks/get at the interval the
   // server suggests (pollInterval, or the extension's pollIntervalMs), and
-  // at once when the server says it changed. Each request has the call's
-  // timeout; the whole wait has the call's ceiling, as a call that reports
+  // at once when the server says it changed. Each request but a waiting
+  // tasks/result has the call's timeout; the whole wait has the call's ceiling, as a call that reports
   // progress does, and ends at the owner's stop. A task Keel stops waiting
   // on before it ended is cancelled (tasks/cancel), as far as the server
   // takes that. Two looks are TASK_POLL_FLOOR_MS apart at least. A task that
@@ -1107,9 +1107,11 @@ export class McpClient {
       for (;;) {
         if (TASK_DONE.has(t?.status)) break;
         const left = ceiling - (Date.now() - start);
-        if (left <= 0) throw new Error(`${method} ran past its longest time, ${Math.round(ceiling / 1000)}s, as a task its server worked on (the server's tool_max_secs sets it)`);
+        const past = `${method} ran past its longest time, ${Math.round(ceiling / 1000)}s, as a task its server worked on (the server's tool_max_secs sets it)`;
+        if (left <= 0) throw new Error(past);
         if (t?.status === "input_required" && !modern) {
-          const r = await this.rpc("tasks/result", { taskId: id }, { ...each, input: opt.input, ceilingMs: left });
+          // (It answers when the task ends: it has the task's time, not one request's.)
+          const r = await this.rpc("tasks/result", { taskId: id }, { ...each, input: opt.input, timeoutMs: Math.min(left, 2 ** 31 - 1), timeoutText: past });
           ended = true;
           return r;
         }

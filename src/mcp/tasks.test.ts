@@ -53,3 +53,46 @@ test("a task is looked at no more often than the floor, whatever its server asks
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// A legacy task that asks for input answers tasks/result when it ends: the wait is the task's, not one request's.
+const ASKS = `
+const { appendFileSync } = require("node:fs");
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let waiting;
+require("node:readline").createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  if (m.method) appendFileSync(process.env.SRV_LOG, m.method + "\\n");
+  const reply = (result) => send({ jsonrpc: "2.0", id: m.id, result });
+  if (m.id === "q") return void setTimeout(() => send({ jsonrpc: "2.0", id: waiting, result: { content: [{ type: "text", text: "done" }] } }), Number(process.env.WORK_MS));
+  switch (m.method) {
+    case "initialize": return reply({ protocolVersion: "2025-11-25", capabilities: { tools: {}, tasks: { cancel: {}, requests: { tools: { call: {} } } } } });
+    case "tools/call": return reply({ task: { taskId: "t1", status: "input_required" } });
+    case "tasks/result": waiting = m.id; return send({ jsonrpc: "2.0", id: "q", method: "elicitation/create", params: { message: "?", requestedSchema: { type: "object", properties: {} } } });
+    case "tasks/cancel": return reply({ taskId: "t1", status: "cancelled" });
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+
+test("a task that asked for input is waited on past one request's timeout, up to the call's ceiling", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keel-mcp-tasks-"));
+  try {
+    writeFileSync(join(dir, "srv.js"), ASKS);
+    const run = async (ceilingMs: number, workMs: number) => {
+      const log = join(dir, `${ceilingMs}.log`);
+      writeFileSync(log, "");
+      const c = await McpClient.connect({ kind: "stdio", command: "bun", args: [join(dir, "srv.js")], env: { PATH: process.env.PATH!, SRV_LOG: log, WORK_MS: String(workMs) } }, 10_000, "legacy");
+      const input = { session: "s1", ask: async () => ({ action: "accept", content: {} }) };
+      const r = await c.callTool("job", {}, undefined, 500, undefined, undefined, input, ceilingMs, "required").catch((e: Error) => e);
+      await Bun.sleep(100);
+      c.close();
+      return { r, cancelled: readFileSync(log, "utf8").includes("tasks/cancel") };
+    };
+    expect(await run(30_000, 1200)).toEqual({ r: { content: [{ type: "text", text: "done" }] }, cancelled: false });
+    const over = await run(1000, 10_000);
+    expect((over.r as Error).message).toContain("ran past its longest time, 1s, as a task");
+    expect(over.cancelled).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);
