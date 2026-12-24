@@ -1376,6 +1376,32 @@ test("a move says what does not travel, carries what is only marked to be added,
 // The session's folder inside the repository was removed over there by its own
 // work: the session comes back all the same, read from the folder above it
 // that still stands, and goes on at the top of the repository here.
+test("a session moved as place only comes back to the folder it left, and one with no known folder here is refused", async () => {
+  const rig = await moveRig();
+  try {
+    rig.sh(rig.home, "mkdir sub; echo s > sub/s.txt");
+    const sub = join(rig.home, "sub");
+    rig.store.updateSession(rig.session().id, { workspace: sub });
+    expect((await rig.moved("m1", { carry: "none" })).state).toBe("done");
+    expect(rig.session()).toMatchObject({ machine: "m1", workspace: rig.root });
+    expect((await rig.moved("local", { carry: "none" })).to.cwd).toBe(sub);
+    expect(rig.session().workspace).toBe(sub);
+    // Out as place only, back with the git state of a repository over there: into the folder here, never that one's path.
+    repo0(rig.root, `git clone -q '${rig.home}' .`);
+    await rig.moved("m1", { carry: "none" });
+    const back = await rig.moved("local");
+    expect([back.error, back.state, rig.session().workspace]).toEqual([undefined, "done", sub]);
+    // A session that never was here.
+    await rig.moved("m1", { carry: "none" });
+    rig.store.db.query("DELETE FROM fleet_moves").run();
+    for (const carry of ["none", "git"]) expect(() => rig.moves.start(rig.session(), { machine_id: "local", carry })).toThrow("name one with workspace");
+    expect((await rig.moved("local", { carry: "none", workspace: rig.home })).state).toBe("done");
+    expect(rig.session().workspace).toBe(rig.home);
+  } finally {
+    rig.close();
+  }
+});
+
 test("a session whose folder was removed over there comes back", async () => {
   const rig = await moveRig((h) => (rig0(h, "mkdir sub; echo s > sub/s.txt; git add -A; git commit -qm more"), join(h, "sub")));
   try {
