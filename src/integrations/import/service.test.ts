@@ -327,6 +327,29 @@ test("an OpenCode compaction that kept its newest messages: the model reads the 
   db.close();
 });
 
+// Grok's file starts at what it kept, and Goose compacts a session in its first turn: nothing stands before the kept part.
+test("a compaction that kept everything before it: the model reads the kept prompt, the summary and what followed", async () => {
+  const { store, imports, o, found } = fixture();
+  const { toMessages } = await import("../../engine/turn.ts");
+  const { Builder } = await import("./types.ts");
+  const b = new Builder();
+  b.user("Make plum jam.", T0);
+  b.compacted("Summary: the plums are washed.", T0 + 1000, { tail: 1 });
+  b.assistant([{ type: "text", text: "Now the sugar." }], T0 + 2000);
+  const f = found();
+  imports.read = async () => ({ found: f, events: b.events, counts: b.counts, notes: [] });
+  const made = await imports.import(f, o);
+  const sent = JSON.stringify(toMessages(store.lineage(made.session.id)));
+  for (const t of ["Make plum jam.", "Summary: the plums are washed.", "Now the sugar."]) expect(sent).toContain(t);
+  // A later compaction that kept from the prompt's reply on finds its place past the first summary.
+  b.user("And then?", T0 + 3000);
+  b.compacted("Summary: sugar added.", T0 + 4000, { tail: 2 });
+  expect((await imports.import(f, { ...o, mode: "update" })).action).toBe("updated");
+  const after = JSON.stringify(toMessages(store.lineage(made.session.id)));
+  for (const t of ["Summary: sugar added.", "Now the sugar.", "And then?"]) expect(after).toContain(t);
+  expect(after).not.toContain("Make plum jam.");
+});
+
 test("a search inside the transcripts reads the files of the index off the loop and names the rows it found by rowid", async () => {
   const { store, imports, path, found } = fixture();
   const f = found();

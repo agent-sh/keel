@@ -694,24 +694,33 @@ export class Imports {
     const now = Date.now();
     events.forEach((e, j) => {
       if (Number.isFinite(e.ts) && e.ts > 0) last = Math.min(e.ts, now);
-      const stored = filesStored(storedData(e, (n) => (j - n >= 0 ? ids[j - n] : (prior ??= this.copied(sessionId, before))[before.length + j - n])));
+      const place = before.length + j;
+      // The source kept everything before its summary, back to the first event: the summary stands for nothing here,
+      // so it is a note the model reads after them all (a checkpoint would hide them).
+      if (e.kind === "compaction" && place > 0 && e.data.tail >= place) {
+        ids.push(this.store.append(sessionId, "note", { text: e.data.summary, model: true, imported: true }, undefined, last).id);
+        return;
+      }
+      const stored = filesStored(storedData(e, (n) => (j - n >= 0 ? ids[j - n] : (prior ??= this.copied(sessionId, before, ids.length))[place - n])));
       const data = typedPrompt(e) && owner.has(String(e.data.text)) ? { ...stored, typed: true } : stored;
       ids.push(this.store.append(sessionId, e.kind, data, undefined, last).id);
     });
   }
 
   // The stored ids of the events an earlier import copied, by their place in
-  // `before`: the copy's branch read back from its head, matched by kind; the
+  // `before`: the copy's branch read back from its head (less the `added` events this copy wrote), matched by kind; the
   // import's own receipt in between is passed over. Where they part (something
   // else was written), the earlier ones stay unknown and a compaction that
   // reaches them keeps only its summary.
-  private copied(sessionId: string, before: Read["events"]): (string | undefined)[] {
+  private copied(sessionId: string, before: Read["events"], added: number): (string | undefined)[] {
     const out: (string | undefined)[] = new Array(before.length);
     const line = this.store.lineage(sessionId);
     let k = before.length - 1;
-    for (let i = line.length - 1; i >= 0 && k >= 0; i--) {
+    for (let i = line.length - 1 - added; i >= 0 && k >= 0; i--) {
       const e = line[i]!, want = before[k]!;
-      if (e.kind === want.kind && (e.kind !== "note" || e.data?.text === want.data?.text)) out[k--] = e.id;
+      // (A summary stored as a note: see copy.)
+      const as = want.kind === "compaction" && e.kind === "note" ? { kind: "note", text: want.data?.summary } : { kind: want.kind, text: want.data?.text };
+      if (e.kind === as.kind && (e.kind !== "note" || e.data?.text === as.text)) out[k--] = e.id;
       else if (e.kind !== "note" || !e.data?.imported) break;
     }
     return out;
