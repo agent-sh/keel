@@ -135,7 +135,7 @@ export async function readGoose(f: Found): Promise<Read> {
   const sessionModel = json(d.query<any, [string]>("SELECT model_config_json FROM sessions WHERE id = ?").get(f.id)?.model_config_json)?.model_name;
   const calls = new Set<string>();
   let open: string[] = [];
-  const flush = (ts: number) => { for (const id of open) b.result({ tool_use_id: id, content: NO_RESULT, is_error: true }, ts); open = []; };
+  const flush = (ts: number) => { for (const id of open) b.result({ tool_use_id: id, content: NO_RESULT, is_error: true, open: true }, ts); open = []; };
   const unread = new Set<string>();
   let damaged = 0, hidden = 0, errors = 0, reissue = false, compactions = 0, lastId: string | null = null;
 

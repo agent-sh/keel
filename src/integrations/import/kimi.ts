@@ -163,7 +163,7 @@ type Item =
   | { k: "user"; text: string; images: any[]; ts: number; anchor: boolean }
   | { k: "note"; text: string; ts: number; model: boolean }
   | { k: "assistant"; ts: number; parts: any[]; calls: { id: string; name: string; input: any }[]; thoughts: number; model?: string; interrupted?: boolean; uuid: string }
-  | { k: "tool"; id: string; content: any; error: boolean; ts: number }
+  | { k: "tool"; id: string; content: any; error: boolean; ts: number; open?: true }
   | { k: "compaction"; summary: string; ts: number; trigger?: string; kept: (Item & { k: "user" })[] };
 
 const vacuous = (p: any) => (p.type === "text" ? typeof p.text !== "string" || !p.text.trim() : p.type === "think" ? p.encrypted === undefined && p.hidden !== true && !String(p.think ?? "").trim() : false);
@@ -194,7 +194,7 @@ export async function readKimi(f: Found): Promise<Read> {
   const flush = () => { if (pending.size || !deferred.length) return; for (const d of deferred) push(d.item); deferred = []; };
   const interrupted = (ts: number) => {
     if (!pending.size) return;
-    for (const [id] of pending) if (!items.some((x) => x.k === "tool" && x.id === id)) items.push({ k: "tool", id, content: INTERRUPTED, error: true, ts });
+    for (const [id] of pending) if (!items.some((x) => x.k === "tool" && x.id === id)) items.push({ k: "tool", id, content: INTERRUPTED, error: true, ts, open: true });
     pending.clear();
     flush();
   };
@@ -314,7 +314,7 @@ export async function readKimi(f: Found): Promise<Read> {
     if (it.k === "user") b.user(it.text, it.ts, it.images);
     else if (it.k === "note") b.note(it.text, it.ts, it.model);
     else if (it.k === "compaction") b.compacted(it.summary, it.ts, { trigger: it.trigger, owner_messages: it.kept.map((u) => u.text), owner_media: it.kept.map((u) => u.images) });
-    else if (it.k === "tool") b.result({ tool_use_id: it.id, content: it.content, is_error: it.error }, it.ts);
+    else if (it.k === "tool") b.result({ tool_use_id: it.id, content: it.content, is_error: it.error, open: it.open }, it.ts);
     else {
       const bl: any[] = [];
       for (const p of it.parts) {

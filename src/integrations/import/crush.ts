@@ -138,7 +138,7 @@ export async function readCrush(f: Found): Promise<Read> {
   const rows = d.query<any, [string]>("SELECT id, role, parts, model, model_name, created_at, is_summary_message FROM messages WHERE session_id = ? ORDER BY created_at, rowid").all(f.id);
   const calls = new Set<string>();
   let open: string[] = [];
-  const flush = (ts: number) => { for (const id of open) b.result({ tool_use_id: id, content: NO_RESULT, is_error: true }, ts); open = []; };
+  const flush = (ts: number) => { for (const id of open) b.result({ tool_use_id: id, content: NO_RESULT, is_error: true, open: true }, ts); open = []; };
   const unread = new Set<string>();
   const models = new Set<string>();
   let damaged = 0, skipped = 0, context = 0, errors = 0, summaries = 0;

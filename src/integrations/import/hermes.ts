@@ -110,7 +110,7 @@ export async function readHermes(f: Found, path = hermesDb()): Promise<Read> {
   const waiting = new Set<string>();
   let lastTs = f.updated_ms;
   const close = (ts: number) => {
-    for (const id of waiting) b.result({ tool_use_id: id, content: "No result was recorded for this call.", is_error: true }, ts);
+    for (const id of waiting) b.result({ tool_use_id: id, content: "No result was recorded for this call.", is_error: true, open: true }, ts);
     waiting.clear();
   };
   for (const r of rows) {

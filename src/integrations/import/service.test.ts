@@ -386,6 +386,63 @@ test("a session of a database that went on is offered for an update while its ro
   } finally { done(); }
 });
 
+// What a copy holds of the talk: each stored event as its kind and what it carries.
+const talk = (store: any, id: string) => store.lineage(id).flatMap((e: any) =>
+  e.kind === "assistant" ? [`assistant ${e.data.blocks.map((b: any) => b.text ?? b.id).join("+")}`]
+    : e.kind === "tool_result" ? [`result ${e.data.results.map((r: any) => `${r.tool_use_id}=${r.content}`).join("+")}`]
+      : e.kind === "user" ? [`user ${e.data.text}`] : []);
+
+test("a source copied in the middle of a reply is updated with the rest of that reply", async () => {
+  const { store, imports, id, path, found, o } = fixture();
+  let i = 0;
+  const rec = (type: string, message: any) => JSON.stringify({ ...JSON.parse(line(id, i, "user", "x")), type, uuid: `r-${i}`, parentUuid: i ? `r-${i - 1}` : null, timestamp: new Date(T0 + i++ * 1000).toISOString(), message }) + "\n";
+  const said = (block: any, stop: string | null = null) => rec("assistant", { id: "m1", role: "assistant", model: "claude-test", content: [block], stop_reason: stop });
+  const done = (tool: string, content: string) => rec("user", { role: "user", content: [{ type: "tool_result", tool_use_id: tool, content }] });
+  const use = (tool: string) => ({ type: "tool_use", id: tool, name: "Bash", input: { command: "ls" } });
+  writeFileSync(path, rec("user", { role: "user", content: "List the plums" }) + said({ type: "text", text: "I will look." }));
+  const made = await imports.import(found(), o);
+  const update = async () => { const r = await imports.import(found(), { ...o, mode: "update" }); return [r.action, r.imported_events]; };
+  appendFileSync(path, said(use("c1"), "tool_use"));
+  expect(await update()).toEqual(["updated", 1]);
+  expect(await update()).toEqual(["opened", 0]);
+  appendFileSync(path, said(use("c2"), "tool_use") + done("c1", "three"));
+  expect(await update()).toEqual(["updated", 2]);
+  appendFileSync(path, done("c2", "four") + rec("assistant", { id: "m2", role: "assistant", model: "claude-test", content: [{ type: "text", text: "Seven." }], stop_reason: "end_turn" }));
+  expect(await update()).toEqual(["updated", 2]);
+  expect(talk(store, made.session.id)).toEqual(["user List the plums", "assistant I will look.", "assistant c1", "assistant c2", "result c1=three", "result c2=four", "assistant Seven."]);
+  // A reply that says something else now is another one: nothing is spliced.
+  writeFileSync(path, readFileSync(path, "utf8").replace("Seven.", "Eight."));
+  await expect(imports.import(found(), { ...o, mode: "update" })).rejects.toThrow("the original changed");
+});
+
+test("a source copied while a call ran is updated with the call's result, and a compaction after it keeps its place", async () => {
+  const { store, imports, o, say, found, done } = await gooseFixture();
+  const { toMessages } = await import("../../engine/turn.ts");
+  const ask = (id: string) => ({ type: "toolRequest", id, toolCall: { status: "success", value: { name: "shell", arguments: {} } } });
+  const answer = (id: string, text: string) => ({ type: "toolResponse", id, toolResult: { status: "success", value: { content: [{ type: "text", text }] } } });
+  try {
+    say("user", [{ type: "text", text: "Count the jars." }]);
+    say("assistant", [ask("c1"), ask("c2")]);
+    say("user", [answer("c1", "nine jars")]);
+    const made = await imports.import(found(), o);
+    // The model is told of the open call as of any call with no result.
+    expect(JSON.stringify(toMessages(store.lineage(made.session.id)))).toContain('"tool_use_id":"c2"');
+    say("user", [answer("c2", "two lids")]);
+    say("assistant", [{ type: "text", text: "Nine and two." }]);
+    const r = await imports.import(found(), { ...o, mode: "update" });
+    expect([r.action, r.imported_events]).toEqual(["updated", 2]);
+    expect(talk(store, made.session.id)).toEqual(["user Count the jars.", "assistant c1+c2", "result c1=nine jars", "result c2=two lids", "assistant Nine and two."]);
+    const sent = JSON.stringify(toMessages(store.lineage(made.session.id)));
+    for (const t of ["nine jars", "two lids"]) expect(sent).toContain(t);
+    // A summary whose kept part starts before the round that came in two finds its place all the same.
+    const { read } = imports;
+    imports.read = async (f) => { const x = await read.call(imports, f); x.events.push({ kind: "compaction", data: { mode: "summary", summary: "Jars counted.", imported: true, tail: 3 }, ts: T0 }); return x; };
+    await imports.import(found(), { ...o, mode: "update" });
+    const line = store.lineage(made.session.id);
+    expect(line.find((e) => e.id === line.at(-1)!.data.covered)!.data.text).toBe("Count the jars.");
+  } finally { done(); }
+});
+
 test("a search inside the transcripts reads the files of the index off the loop and names the rows it found by rowid", async () => {
   const { store, imports, path, found } = fixture();
   const f = found();

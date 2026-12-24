@@ -322,7 +322,7 @@ async function readStore(f: Found): Promise<Read> {
     const at = () => clock + n++;
     // Calls no result answered (a session cut short): named, never given a result.
     const waiting: string[] = [];
-    const answerAll = () => { for (const id of waiting.splice(0)) b.result({ tool_use_id: id, content: unavailable(NO_RESULT), is_error: true }, at()); };
+    const answerAll = () => { for (const id of waiting.splice(0)) b.result({ tool_use_id: id, content: unavailable(NO_RESULT), is_error: true, open: true }, at()); };
     let damaged = 0, missing = 0, droppedContext = false;
 
     const take = (id: string) => {

@@ -32,7 +32,9 @@ export type Found = {
 // records are: never a tool result, a notice, a hand-back or a hook's text). It is not part of the event's data:
 // a copy keeps it only when it was read from the owner's own store on this machine (Imports.copy), and the
 // provenance gate then counts its words as the owner's (src/safety/imported.ts).
-export type ImportedEvent = { kind: EventKind; data: any; ts: number; typed?: true };
+// `open`: the calls of a round whose source holds no result, each given one that says so (not in the data either):
+// at the end of a source that still runs, the real one may come (Imports.import).
+export type ImportedEvent = { kind: EventKind; data: any; ts: number; typed?: true; open?: string[] };
 
 // Fleet import links encode the source machine as `<machine>:<absolute path>`.
 export const sourceMachine = (path: string) => /^(m[0-9a-f]{8}):\//.exec(path)?.[1];
@@ -118,12 +120,14 @@ export class Builder {
     // (A reply already stored as it was stays so.)
     if (e?.kind === "assistant" && !this.sealed.has(this.base + at)) e.data.stop = "interrupted";
   }
-  result(r: { tool_use_id: string; content: any; is_error?: boolean }, ts: number) {
-    const prev = this.last("tool_result");
+  // `open`: the source holds no result for the call, and this one says so (see ImportedEvent).
+  result(r: { tool_use_id: string; content: any; is_error?: boolean; open?: boolean }, ts: number) {
+    let e = this.last("tool_result");
     const block = { type: "tool_result", tool_use_id: r.tool_use_id, content: r.content, is_error: r.is_error || undefined };
     if (Array.isArray(r.content)) this.counts.media += r.content.filter((c: any) => c?.type === "image").length;
-    if (prev) prev.data.results.push(block);
-    else this.events.push({ kind: "tool_result", data: { results: [block] }, ts });
+    if (e) e.data.results.push(block);
+    else this.events.push((e = { kind: "tool_result", data: { results: [block] }, ts }));
+    if (r.open) (e.open ??= []).push(r.tool_use_id);
   }
   // The source compacted its context here: what came before stays in the
   // history, and the model reads from this summary on (a Keel checkpoint,
@@ -141,6 +145,32 @@ export class Builder {
 // What an event holds that a later record of the same source can add to (see Builder.sealed).
 export const itemsOf = (e: ImportedEvent): number | undefined =>
   e.kind === "assistant" ? e.data.blocks.length : e.kind === "tool_result" ? e.data.results.length : undefined;
+
+// A source still running may end in a reply not whole yet. Its open calls get no result in a copy (the model is told
+// of a call without one, src/engine/turn.ts), so that the real one can follow.
+export function settledPart(events: ImportedEvent[]): ImportedEvent[] {
+  const e = events.at(-1);
+  if (!e?.open?.length) return events;
+  const results = e.data.results.filter((r: any) => !e.open!.includes(r.tool_use_id));
+  return [...events.slice(0, -1), ...(results.length ? [{ kind: e.kind, data: { ...e.data, results }, ts: e.ts }] : [])];
+}
+
+// What the last event of a copy held (a reply's blocks and stop, a round's results), kept with its link, and that
+// event as the source has it now, in two: what the copy holds, and what came to it since.
+export const lastHeld = (e: ImportedEvent | undefined): string | null =>
+  e?.kind === "assistant" ? JSON.stringify({ blocks: e.data.blocks.length, stop: e.data.stop })
+    : e?.kind === "tool_result" ? JSON.stringify({ results: e.data.results.map((r: any) => r.tool_use_id) }) : null;
+export function splitHeld(e: ImportedEvent, last: string | null): [ImportedEvent, ImportedEvent?] {
+  const held = last ? JSON.parse(last) : {};
+  const part = (key: string, was: any[], since: any[], stop = {}): [ImportedEvent, ImportedEvent?] =>
+    [{ ...e, data: { ...e.data, [key]: was, ...stop } }, since.length ? { ...e, data: { ...e.data, [key]: since } } : undefined];
+  if (e.kind === "assistant" && held.blocks) return part("blocks", e.data.blocks.slice(0, held.blocks), e.data.blocks.slice(held.blocks), { stop: held.stop });
+  if (e.kind === "tool_result" && held.results) {
+    const has = (r: any) => held.results.includes(r.tool_use_id);
+    return part("results", e.data.results.filter(has), e.data.results.filter((r: any) => !has(r)));
+  }
+  return [e];
+}
 
 // A read event as it is stored. A compaction that kept the source's newest
 // events verbatim says how many (`tail`); stored, it names the event before
