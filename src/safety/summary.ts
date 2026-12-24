@@ -15,6 +15,12 @@ const WHOLE = ["shell", "edit", "drive", "send"];
 export const shownInPart = (a: { cut?: boolean; kind: string; summary: string }): boolean =>
   !!a.cut || (!WHOLE.includes(a.kind) && a.summary.length === SUMMARY_LIMIT);
 
+// An edit's input that holds more than one form of edit: a replacement, a whole file or cell, a patch.
+// A tool reads its own form and leaves the others, so a card that showed one could show the one that is
+// not written: such an input is shown as it was sent.
+export const mixedEdit = (i: Record<string, unknown>): boolean =>
+  [i.old_string ?? i.new_string, i.content, i.new_source, i.patch, i.input].filter((v) => v !== undefined && v !== null).length > 1;
+
 // The part of a chained command that asked: its text as the parser read it, and which of the parts
 // with that text it is (`nth`, from the first). The card marks it in the command's text.
 export type AskedPart = { text: string; nth: number };

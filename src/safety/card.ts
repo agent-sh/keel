@@ -7,7 +7,7 @@
 import type { Approval } from "./gate.ts";
 import { marked, marksOf, marksSaid, plainAscii, SHORT_MAX, spelled, type Marks } from "./chars.ts";
 import { RULE_WORDS } from "./risk-words.ts";
-import { partSpan, shownInPart } from "./summary.ts";
+import { mixedEdit, partSpan, shownInPart } from "./summary.ts";
 
 // The most of a text a form carries. The gate keeps this much of an input
 // (its `clip`), and the page shows this much: a longer one says that only its
@@ -62,16 +62,17 @@ export type CardForm = {
 
 // What an edit writes, as lines under its paths. From the input the gate kept:
 // a whole file or a notebook cell as it is, a replacement as what goes and what
-// comes, a patch as written. Null when the input names no content this reads.
+// comes, a patch as written. Null when the input names no content this reads, or more than one kind of it.
 function editText(input: unknown): string | null {
   if (typeof input === "string") return input || null;
   if (!input || typeof input !== "object") return null;
   const i = input as Record<string, unknown>;
+  if (mixedEdit(i)) return null;
   const whole = typeof i.content === "string" ? i.content : typeof i.new_source === "string" ? i.new_source : null;
   if (whole !== null) return whole || "(an empty file)";
   if (typeof i.old_string === "string" && typeof i.new_string === "string") {
     const side = (text: string, sign: string) => (text ? text.replace(/\n$/, "").split("\n").map((l) => `${sign} ${l}`) : []);
-    return [...(i.replace_all ? ["every occurrence:"] : []), ...side(i.old_string, "-"), ...side(i.new_string, "+")].join("\n");
+    return [...(i.replace_all || i.allow_multiple ? ["every occurrence:"] : []), ...side(i.old_string, "-"), ...side(i.new_string, "+")].join("\n");
   }
   const patch = typeof i.patch === "string" ? i.patch : typeof i.input === "string" ? i.input : null;
   return patch || null;

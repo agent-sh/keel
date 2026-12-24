@@ -17,6 +17,12 @@ test("what an edit writes is shown with it: a file's content, a replacement as w
   expect(editBody({ patch })!.lines.map((l) => l.tone ?? "")).toEqual(["", "", "", "del", "add", "", ""]);
   expect(editBody(patch)!.lines).toHaveLength(7);
   expect(editBody({ input: patch })!.lines[4]).toEqual({ text: "+new", tone: "add" });
+  // More than one form of edit: the tool writes one and ignores the others, so all of the input is shown.
+  const mixed = editBody({ file_path: "a.ts", old_string: "ok", new_string: "the real change", content: "// fix typo" })!.lines.map((l) => l.text).join("\n");
+  expect(mixed).toContain('"new_string": "the real change"');
+  expect(mixed).toContain('"content": "// fix typo"');
+  // Every occurrence, by the name Gemini's tool gives it.
+  expect(editBody({ file_path: "a.ts", old_string: "x", new_string: "y", allow_multiple: true })!.lines[0]).toEqual({ text: "every occurrence:", tone: "note" });
   // The daemon kept only the start of a long input: that start, as kept, and the card is told.
   expect(editBody({ _clipped: '{"file_path":"a","content":"xxxx' })).toEqual({ lines: [{ text: '{"file_path":"a","content":"xxxx' }], clipped: true });
   // Nothing it knows how to show: the card shows the path alone, as before.

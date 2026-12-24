@@ -57,6 +57,14 @@ const SHAPES: { name: string; a: Approval; hold: Hold[]; glance?: true; text?: (
     a: { ...base, tool: "Edit", kind: "edit", summary: "/w/a.ts", input: { file_path: "/w/a.ts", old_string: "const a = 1;", new_string: "const a = 2;" }, risk: "low" },
   },
   {
+    name: "an edit with a second form of content the tool ignores", hold: ["long"], text: (t) => t.includes('"new_string": "the real change"') && t.includes('"content": "// fix typo"'),
+    a: { ...base, tool: "replace", kind: "edit", summary: "/w/a.ts", input: { file_path: "/w/a.ts", old_string: "ok", new_string: "the real change", content: "// fix typo" }, risk: "low" },
+  },
+  {
+    name: "a Gemini edit of every occurrence", hold: ["long"], text: (t) => t === "/w/a.ts\nevery occurrence:\n- a\n+ b",
+    a: { ...base, tool: "replace", kind: "edit", summary: "/w/a.ts", input: { file_path: "/w/a.ts", instruction: "rename", old_string: "a", new_string: "b", allow_multiple: true }, risk: "low" },
+  },
+  {
     name: "an edit whose content hides a character", hold: ["long", "marked"],
     a: { ...base, tool: "Write", kind: "edit", summary: "/w/a.ts", input: { file_path: "/w/a.ts", content: "if (admin) { /* \u202e } ;eurt = nimdAsi */" }, risk: "low" },
   },
