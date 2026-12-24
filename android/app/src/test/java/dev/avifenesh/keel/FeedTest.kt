@@ -105,6 +105,16 @@ class FeedTest {
         assertEquals(listOf("m1", "m2"), ids(f))
     }
 
+    // What a Deny from a notification takes down: nothing while the request still waits.
+    @Test fun anAnswerThatDidNotArriveLeavesTheCardWaiting() {
+        assertTrue(cardOver(null))
+        assertTrue(cardOver(ApiError(409, "this approval is already allowed (once) from the page, 3 s ago")))
+        assertTrue(cardOver(ApiError(404, "unknown approval")))
+        assertFalse(cardOver(java.net.ConnectException("Failed to connect")))
+        assertFalse(cardOver(ApiError(401, "bad signature")))
+        assertFalse(cardOver(ApiError(503, "signature store is busy; try again")))
+    }
+
     @Test fun aLateCatchUpRecoversWhatWasMissedUnderANewerLiveMessage() {
         val f = level()
         f.closed()

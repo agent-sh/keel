@@ -50,6 +50,19 @@ class NotifyTest {
         assertEquals(Notify.UPDATES, nm.activeNotifications.single().notification.channelId)
     }
 
+    @Test fun aDenyThatDidNotArriveLeavesTheNotificationToTapAgain() {
+        Prefs.init(ctx)
+        val d = Daemon { if (it.path.endsWith("/ap-1")) it.drop() else it.json(200, "{}") }
+        try {
+            Prefs.base = d.base; Prefs.token = "t-1"; Keys.ensure()
+            for (aid in listOf("ap-1", "ap-2")) Notify.post(ctx, "approval", "s-1", "Docs needs your approval", "echo hi", aid, true)
+            for (aid in listOf("ap-1", "ap-2")) ctx.sendBroadcast(android.content.Intent(ctx, NotifyReceiver::class.java).setAction(NotifyReceiver.DENY).putExtra("aid", aid))
+            Daemon.until("the answered card's notification to go") { nm.activeNotifications.size == 1 && d.got.size == 2 }
+            Thread.sleep(300)
+            assertEquals("ap-1".hashCode(), nm.activeNotifications.single().id)
+        } finally { d.close(); Prefs.clear(); Keys.reset() }
+    }
+
     @Test fun theHelpersNotificationCarriesItsNameAndFace() {
         val face = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF2E7D32.toInt()) }
         post(push("t" to "finished", "c" to "s-helper", "title" to "Fix the build finished", "body" to "The tests pass.", "ek" to "finished", "who" to "Pip", "face" to "1k9x2"), face)

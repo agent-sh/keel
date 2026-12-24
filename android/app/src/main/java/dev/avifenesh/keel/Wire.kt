@@ -920,6 +920,12 @@ fun reach(e: Throwable): String = when (e) {
     else -> if (e.message?.contains("Failed to connect", ignoreCase = true) == true || e.message?.contains("Unable to resolve host") == true) OUT_OF_REACH else e.message ?: e.javaClass.simpleName
 }
 
+/**
+ * Whether a card is over after an answer to it: the daemon took the answer, or said the card closed before (409) or is
+ * not known (404). Anything else, no answer included, leaves it waiting, and its notification with it.
+ */
+fun cardOver(failed: Throwable?): Boolean = failed == null || (failed as? ApiError)?.code in setOf(404, 409)
+
 /** Whether a refusal says the daemon knows this phone no more. (A 401 "bad signature" does not: the two clocks are apart.) */
 fun revoked(code: Int?, error: String?): Boolean = code == 401 && error == "unauthorized"
 

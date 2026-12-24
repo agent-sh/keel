@@ -172,7 +172,7 @@ class NotifyReceiver : BroadcastReceiver() {
         Hub.scope.launch {
             val r = runCatching { Hub.resolve(aid, Wire.answerBody("deny", null, via = "notification"), emptyMap()) }
             withContext(Dispatchers.Main) {
-                Notify.cancelCard(c, aid)
+                if (cardOver(r.exceptionOrNull())) Notify.cancelCard(c, aid)
                 Toast.makeText(c, if (r.isSuccess) "Denied" else "Not sent: ${r.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
             }
             done.finish()
