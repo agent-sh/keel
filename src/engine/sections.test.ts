@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Carried, linesOf, sectionsOf } from "./sections.ts";
+import { Carried, linesOf, norm, sectionsOf } from "./sections.ts";
 import { blockDiff } from "./prompt-note.ts";
 
 const long = (tag: string) => Array.from({ length: 6 }, (_, i) => `- ${tag} ${i}: a rule long enough to be worth a line of its own.`).join("\n");
@@ -95,4 +95,12 @@ test("a heading with its first line glued under it is a heading of its own", () 
   const body = "## Testing\n" + X + "\n- and one more line of the same rule block here.";
   expect(later("# Shared\n\n" + body, "# Shared\n\n" + body)).toBe(`(Left out here: a section under "## Testing" the same as in /root/AGENTS.md, above.)`);
   expect(sectionsOf("## Codex only\n- a\n\n- b").map((s) => [s.key, s.heading, s.under])).toEqual([["## Codex only", true, ""], ["- a", false, "## Codex only"], ["- b", false, "## Codex only"]]);
+});
+
+test("line ends are trimmed in linear time, however long a run of spaces a file holds", () => {
+  expect(norm("  a \t \r\nb  c\t\n \t\n\n d  ")).toBe("a\nb  c\n\n\n d");
+  const t = `hello${" ".repeat(100_000)}y`;
+  const t0 = performance.now();
+  expect(norm(t)).toBe(t);
+  expect(performance.now() - t0).toBeLessThan(1_000);
 });
