@@ -345,6 +345,26 @@ test("another model's reply is a floor, not the count; an interrupted reply with
   expect(contextTokens(silent, "lab:moved")).toMatchObject({ used: 2, measured: 0, estimated: 2 });
 });
 
+test("a reply with no usage does not empty the count: an earlier count, or the bytes, stand", () => {
+  const none = { input: 0, cache_read: 0, cache_write: 0, output: 0 };
+  const reply = (blocks: any[], usage: any = none, model = "lab:m") => ev("assistant", { blocks, model, stop: "end_turn", usage });
+  const text = (t: string) => ({ type: "text", text: t });
+  const prompt = ev("user", { text: "x".repeat(40_000) });
+  const thinking = { type: "thinking", thinking: "hmmm", origin: "lab:m" };
+  // Nothing counted yet: the context is its bytes, as before the reply.
+  const before = contextTokens([prompt], "lab:m", 500);
+  for (const blocks of [[], [text(" ")]]) expect(contextTokens([prompt, reply(blocks)], "lab:m", 500).used).toBe(before.used);
+  expect(contextTokens([prompt, reply([thinking])], "lab:m")).toMatchObject({ measured: 0, used: Math.round(40_004 / BYTES_PER_TOKEN) });
+  // Counted before: that count and the bytes since, whatever the later reply holds.
+  const counted = [prompt, reply([text("ok")], { ...none, input: 60_000 })];
+  for (const blocks of [[], [thinking], [text("done")]]) expect(contextTokens([...counted, reply(blocks)], "lab:m")).toMatchObject({ measured: 60_000, used: 60_000 + (blocks.length ? 2 : 0) });
+  // The model the session came from: its count is still the floor.
+  expect(contextTokens([...counted, reply([])], "lab:next").used).toBe(60_000);
+  expect(contextTokens([...counted, reply([], none, "lab:next")], "lab:next").used).toBe(60_000);
+  // A provider that never reports usage: its last answer stands as zero, also past an empty reply.
+  expect(contextTokens([prompt, reply([text("ok")]), reply([]), ev("user", { text: "more" })], "lab:m").used).toBe(2);
+});
+
 // A history far too long for a handful of parts: the plan is held to the
 // most parts, by shortening outputs and call inputs further and then leaving
 // the oldest steps of the work out, each run named in its place. The owner's

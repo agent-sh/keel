@@ -952,9 +952,12 @@ const NOT_THIS_CONTEXT = 8;
 // Tokens the next request will carry: what the provider counted on the last
 // response of this context, plus the bytes appended since at the model's
 // bytes a token. A context with no counted reply (after a clear or import) is
-// estimated whole. A reply the owner interrupted is stored with no usage: it
-// measured nothing and is passed over (any other reply is taken as measured,
-// also one whose provider reports no usage: the search stops at it).
+// estimated whole. A reply with no usage measured nothing: an interrupted one is
+// passed over, and so is any other when an earlier reply of its model did count
+// or when it holds no words and no call (an empty reply is no sign that the
+// context is small). A provider that never reports usage (an outside agent's)
+// is not counted from the bytes of the whole history at every call: its newest
+// reply with an answer stands as zero.
 // With `model` given, the count is that model's: its own newest reply plus
 // the bytes since, or its bytes alone when it has not replied here. A newer
 // reply of another model (the session was moved) is not this model's count,
@@ -1030,15 +1033,22 @@ function measureContext(lineage: readonly StoredEvent[], per: number, model?: st
   const clear = clearingOf(lineage, cp.keepFrom);
   const size = projectedBytes(clear, per);
   const boundary = Math.max(cp.at, clear?.at ?? -1);
-  let ownAt = -1, otherAt = -1;
+  let ownAt = -1, otherAt = -1, silentAt = -1;
   // Only replies since the last change to the prefix measured this context.
   if (findUsage) for (let i = lineage.length - 1; i > boundary; i--) {
     const e = lineage[i]!;
     if (e.kind !== "assistant" || !e.data.usage || e.data.stop === "interrupted" || e.data.stop === "refusal") continue;
-    if (model && e.data.model && e.data.model !== model) { if (otherAt < 0) otherAt = i; continue; }
+    const u: Usage = e.data.usage, mine = !model || !e.data.model || e.data.model === model;
+    if (!(u.input + u.cache_read + u.cache_write + u.output)) {
+      if (mine && silentAt < 0 && e.data.blocks?.some((b: AssistantBlock) => b.type === "tool_use" || (b.type === "text" && b.text.trim()))) silentAt = i;
+      continue;
+    }
+    if (!mine) { if (otherAt < 0) otherAt = i; continue; }
     ownAt = i;
     break;
   }
+  // No reply of this model counted: its newest answer stands, and another model's count before that one does not.
+  if (ownAt < 0 && silentAt >= 0) { ownAt = silentAt; if (otherAt < silentAt) otherAt = -1; }
   let bytes = 0;
   let own: CountedReply | undefined, other: CountedReply | undefined;
   for (let i = cp.at < 0 ? 0 : Math.min(cp.keepFrom, cp.at); i < lineage.length; i++) {
