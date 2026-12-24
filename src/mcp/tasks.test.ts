@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpClient } from "./client.ts";
 import { McpManager } from "./manager.ts";
+import { RETRY } from "./retry.ts";
 
 const FLOOR_MS = 250; // TASK_POLL_FLOOR_MS in client.ts
 
@@ -100,10 +101,10 @@ test("a task that asked for input is waited on past one request's timeout, up to
 
 // A modern HTTP server: `job` runs as a task that is done once `looks` polls saw it working, `ask` asks the owner
 // first. `bad(method, n)`: what the nth request of a method is answered with in place of its answer.
-function taskServer(o: { looks: number; bad?: (method: string, n: number, id: unknown) => Response | undefined; asks?: boolean }) {
+function taskServer(o: { looks: number; bad?: (method: string, n: number, id: unknown) => Response | undefined; asks?: boolean; port?: number }) {
   const n: Record<string, number> = {};
   const updates: unknown[] = [];
-  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+  const s = Bun.serve({ port: o.port ?? 0, hostname: "127.0.0.1", async fetch(req) {
     if (req.method !== "POST") return new Response(null, { status: 405 });
     const m = (await req.json()) as any;
     const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id: m.id, result });
@@ -127,7 +128,7 @@ function taskServer(o: { looks: number; bad?: (method: string, n: number, id: un
     }
     return Response.json({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "no" } });
   } });
-  return { url: `http://127.0.0.1:${s.port}/mcp`, n, updates, stop: () => s.stop(true) };
+  return { url: `http://127.0.0.1:${s.port}/mcp`, port: s.port!, n, updates, stop: () => s.stop(true) };
 }
 const DONE: any = { content: [{ type: "text", text: "done" }] };
 const gateway = () => new Response("bad gateway", { status: 502 });
@@ -205,6 +206,35 @@ test("a call between two requests finishes on the old client when its server's c
     expect(old.isClosed).toBe(true);
     expect(s.n["tasks/cancel"]).toBeUndefined();
   } finally {
+    m.dispose();
+    s.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("a task followed again after a restart waits for a server that is not reachable yet, as long as its wait lasts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keel-mcp-tasks-"));
+  let s = taskServer({ looks: 1 });
+  s.stop();
+  const m = new McpManager({ capture() {} } as any, join(dir, "state"), "/", join(dir, "mcp.json"));
+  const was = { ...RETRY };
+  Object.assign(RETRY, { first: 50, cap: 100 });
+  try {
+    m.add("x", { url: s.url });
+    const follow = (maxMs: number, signal = new AbortController().signal) =>
+      m.resumeTask("x", "t1", { sessionId: "s1", cwd: dir, spillDir: dir, tool: "job", signal, maxMs }).then((r) => JSON.stringify(r), (e: Error) => `failed: ${e.message}`);
+    const began = Date.now();
+    expect(await follow(400)).toStartWith("failed: ");
+    expect(Date.now() - began).toBeGreaterThan(200);
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 100);
+    expect(await follow(60_000, stop.signal)).toStartWith("failed: ");
+    const result = follow(60_000);
+    await Bun.sleep(300);
+    s = taskServer({ looks: 1, port: s.port });
+    expect(await result).toContain("done");
+  } finally {
+    Object.assign(RETRY, was);
     m.dispose();
     s.stop();
     rmSync(dir, { recursive: true, force: true });

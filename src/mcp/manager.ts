@@ -15,7 +15,7 @@ import { registerCatalog, sessionOff, unregisterCatalog, type CatalogTool } from
 import type { CallClass } from "../safety/policy.ts";
 import type { ToolContext, ToolOutput } from "../tools/types.ts";
 import { networkFailure, RETRY, retryDelay } from "./retry.ts";
-import { AuthRequired, McpAuthorizationError, McpClient, RpcError, SessionExpired, TOOL_CEILING_MS, type InputHandler, type InputRequest, type McpCallResult, type McpTool, type Transport } from "./client.ts";
+import { AuthRequired, McpAuthorizationError, McpClient, pause, RpcError, SessionExpired, TOOL_CEILING_MS, type InputHandler, type InputRequest, type McpCallResult, type McpTool, type Transport } from "./client.ts";
 import { formOf, linkOf, linksRequired, plain, URL_REQUIRED, type ElicitResult, type Link } from "./elicit.ts";
 import { cardText, samplingOf, stopReason, type SampleRequest } from "./sampling.ts";
 import { withoutHidden } from "../core/hidden-chars.ts";
@@ -1484,10 +1484,20 @@ export class McpManager {
     const e = this.entries.get(name);
     if (!e || e.session || e.bundled || !e.config.url) throw new Error(`the server ${name} is not one of the owner's remote servers now, so its task cannot be followed`);
     const shown = e.label ?? name;
-    const client = await this.ensure(name);
+    // A server that is not reachable yet (the machine just started, its network is not up) is asked again while the wait lasts.
+    const until = Date.now() + o.maxMs;
+    let client: McpClient;
+    for (let attempt = 1; ; attempt++) {
+      try { client = await this.ensure(name); break; } catch (err) {
+        const wait = retryDelay(attempt);
+        if (o.signal.aborted || !networkFailure(err) || Date.now() + wait >= until) throw err;
+        await pause(wait, o.signal);
+        if (o.signal.aborted) throw err;
+      }
+    }
     // No card is open for a call that went on in the background: what the task asks is answered as no choice.
     const input = { session: o.sessionId, ask: async (q: InputRequest): Promise<unknown> => { if (q.method === "elicitation/create") return { action: "cancel" }; throw new RpcError(-32601, `keel does not answer ${q.method} for a call that went on in the background`); } };
-    const r = await client.resumeTask(taskId, { signal: o.signal, ceilingMs: o.maxMs, timeoutMs: (e.config.tool_timeout_secs ?? 600) * 1000, input });
+    const r = await client.resumeTask(taskId, { signal: o.signal, ceilingMs: until - Date.now(), timeoutMs: (e.config.tool_timeout_secs ?? 600) * 1000, input });
     return toOutput(r, { sessionId: o.sessionId, cwd: o.cwd, spillDir: o.spillDir, signal: o.signal, seen: new Map() }, `${shown}__${o.tool}`);
   }
 

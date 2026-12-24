@@ -163,7 +163,7 @@ function moved(res: Response, url: string): Error | undefined {
   return new Error(`${new URL(url).origin} answered with a redirect${to}, which is not followed: a server's headers go only to the address given. Give the address it redirects to, if that is the server's own.`);
 }
 
-const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((res) => {
+export const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((res) => {
   const end = () => { clearTimeout(t); signal?.removeEventListener("abort", end); res(); };
   const t = setTimeout(end, Math.min(ms, 2 ** 31 - 1)); // a longer one would fire at once
   signal?.addEventListener("abort", end, { once: true });
