@@ -29,6 +29,14 @@ test("the pushes of a line: the folder each runs in, its refspecs, and whether i
   for (const [command, want] of rows) expect([command, pushesOf(command, "/w", "/home/u")]).toEqual([command, want]);
 });
 
+test("a push in a script the line hands a shell it starts is read as the plain push, in the folder it runs in", () => {
+  const push = (dir: string) => [{ dir, remote: "origin", specs: ["feat:main"], all: false }];
+  for (const command of ["sh -c 'git push origin feat:main'", "eval 'git push origin feat:main'", "bash <<'EOF'\ngit push origin feat:main\nEOF", "bash -c \"sh -c 'git push origin feat:main'\"", "echo 'git push origin feat:main' | sh"])
+    expect([command, pushesOf(command, "/w", "/home/u")]).toEqual([command, push("/w")]);
+  expect(pushesOf("cd /r && sh -c 'cd wt && git push origin feat:main'", "/w", "/home/u")).toEqual(push("/r/wt"));
+  for (const command of ["cat <<'EOF'\ngit push origin feat:main\nEOF", "echo 'git push origin feat:main'", "sh -c 'git push -n origin feat:main'"]) expect([command, pushesOf(command, "/w", "/home/u")]).toEqual([command, []]);
+});
+
 test("the remote a push names, and a dry run that is no push", () => {
   const rows: [string, ReturnType<typeof pushesOf>][] = [
     ["git push fork feat:main", [{ dir: "/w", remote: "fork", specs: ["feat:main"], all: false }]],
@@ -166,6 +174,15 @@ test("gate: an unattended push from a folder spelled with a variable is not refu
   const { session, decide } = rig(false);
   const r = await decide(session(dir), `D=${dir}; cd "$D" && git push -q origin ${feat}:main`);
   expect(r.text).not.toContain("No message of the owner's");
+});
+
+test("gate: a hand landing inside a script the line hands a shell is held as the plain one is, and refused in a turn nobody started", async () => {
+  const { dir } = await repo(true);
+  for (const line of ["sh -c 'git push origin feat:main'", "eval 'git push origin feat:main'", "bash <<'EOF'\ngit push origin feat:main\nEOF"]) {
+    const owned = rig(), alone = rig(false);
+    expect([line, (await owned.decide(owned.session(dir), line)).text]).toEqual([line, expect.stringContaining('keel__landing_queue with action "queue" and branches ["feat"]')]);
+    expect([line, (await alone.decide(alone.session(dir), line)).text]).toEqual([line, expect.stringContaining("No message of the owner's")]);
+  }
 });
 
 test("gate: a repository with no land block is pushed as before", async () => {
