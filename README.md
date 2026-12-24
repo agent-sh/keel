@@ -325,9 +325,12 @@ login shells and actions that require secret substitution. Explicit sandbox
 escalation and other owner-only actions still ask. What the judge is sent of
 a high-risk action is its first 4,000 characters, so a longer one (a command,
 a list of files, a tool's input) is refused instead of run partly unread;
-Reviewer mode sends such an action to you. **Full auto** checks nothing: every
-call runs without review, high-risk ones too, and no judge is asked; the
-activity list names each call the rules flagged as "ran unreviewed". A
+Reviewer mode sends such an action to you. **Full auto** reviews nothing: calls
+run as they come, high-risk ones too, and no judge is asked; the
+activity list names each call the rules flagged as "ran unreviewed". A few
+things still stop for you there: a send to a place that outside content named
+first (below), private words bound for a public place, a write beyond your
+accounts, and a command Keel cannot read. A
 sandbox, if the session has one, still confines its commands, and its file
 tools the same way: they read what its commands can read and write where
 its commands can write. That is containment you turned on, not a check of
@@ -344,6 +347,43 @@ imports those as Auto, Auto edits and Full auto, respectively.
 sandboxing separately from approvals and can review eligible approvals
 automatically. [OpenCode](https://opencode.ai/docs/permissions/) uses
 `allow`, `ask` and `deny` rules scoped by action and resource.
+
+## Sends to a place outside content named
+
+A web page, an issue or an MCP server's answer can tell the model where to
+send something. Keel keeps where each host, email address, git remote and
+branch name first appeared in a session. A push, an upload, a mail or a fetch
+that carries data, to a place that outside content named before you, the
+project or the model did, opens your card in every mode, Full auto too; an
+agent is refused. The card says where the place first appeared. This is
+decided by rules, with no model asked.
+
+The place is also read from a variable the command sets, a function's
+argument, and a shell, Python, JavaScript, Ruby, Perl or PHP script the
+command runs. Another name under a domain that outside content named first
+counts as that domain. A host your repository's files named when the session
+began is the project's; one committed since is not.
+
+Plain reads of links go on, so a page can still learn something from which of
+its links the session opens. After 24 pages opened by links that pages and
+searches gave, the next asks you, and your next message starts the count
+again. That bounds what leaves this way, about six bits a page where 64 links
+are offered. It does not stop it.
+
+What this does not catch:
+
+- a host the model or a program puts together from pieces, or one read from
+  the environment or a data file when the command runs;
+- a script on another machine, over 256 KB, in `node_modules` or a virtual
+  environment, a module a script imports, or what `make` or a
+  `package.json` script runs;
+- a host named in the files of a repository cloned during the session, which
+  counts as the project's;
+- the choices below the limit of 24, a limit each agent has for itself. Reads
+  on a site you or the model named first are not counted.
+
+It reads what a call says, and is no sandbox: to keep a session off the
+network, turn the sandbox's network off.
 
 ## What makes a command high risk
 
@@ -650,7 +690,7 @@ through a hard link or through `..`:
   sandbox's lists, settings) is yours alone to change. A session you ask to
   write a skill or add a hook there gets your card in Ask, Auto edits and
   Auto: one call at a time, with no standing rule offered and no judge.
-  Full auto checks nothing, so there the edit runs like any other, named
+  Full auto does not review edits, so there the edit runs like any other, named
   in the activity list as "ran unreviewed"; with a sandbox on, the folder
   is outside what the session can write.
 - A file of that configuration you keep somewhere else by a variable
@@ -1172,7 +1212,7 @@ else. Exactly:
 | A command with no sandbox to confine it | Still asks |
 | A tool (an MCP tool too) or a message into another session | Still asks: only your own rule allows it |
 | Anything in Auto or Reviewer | The judge or the reviewer still decides, and the Auto size limit holds |
-| Anything in Full auto | Unchanged: everything runs, nothing is checked |
+| Anything in Full auto | Unchanged: it runs without review, and the few sends that stop for you there still do |
 | A high-risk action, a tool that confirms every call, an escalation out of the sandbox | Still asks |
 | A command that never runs without you | Still refused or asked |
 | Anything in Read only or Plan | Still refused |

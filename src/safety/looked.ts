@@ -142,7 +142,7 @@ async function targetsOf(kind: "patch" | "archive", file: string): Promise<strin
   }
 }
 
-async function textOf(file: string): Promise<string | null> {
+export async function textOf(file: string): Promise<string | null> {
   try {
     const f = Bun.file(file);
     return (await f.exists()) && f.size <= 262_144 ? await within(500, f.text(), null as string | null) : null;

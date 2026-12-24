@@ -4,20 +4,24 @@
 import type { Store } from "../core/store.ts";
 import type { Session } from "../core/types.ts";
 import { git } from "../core/git.ts";
+import { groupOf } from "./addresses.ts";
 import { importOf } from "./imported.ts";
 import {
-  ProvenanceBook, extractTargets, hostOfRemote, held, inputTargets, wholeTargets, withOwn,
+  FOLLOWED_MAX, ProvenanceBook, extractTargets, hostOfRemote, hostTarget, held, inputTargets, linksFollowed, wholeTargets, withOwn,
   type Hit, type Origin, type Reach, type Sightings, type SourceOf, type Target,
 } from "./provenance.ts";
 
 const MAX_BOOKS = 1024;
 // The most sightings a plan carries to a fresh session; past it the fresh session's book is unbounded.
 const MAX_CARRIED = 5000;
+const SHORT_SCRIPT = 16_384;
 
 export class Provenance {
   private books = new Map<string, ProvenanceBook>();
   // The targets the owner answered a card for, by session: theirs from then on (a restart asks again).
   private cleared = new Map<string, Set<string>>();
+  // The pages a session opened by following links since the owner's last message (`since`: its seq), while the daemon runs.
+  private followed = new Map<string, { since: number; n: number }>();
   // The agents of the sessions read, by agent id: the session each one is.
   private kids = new Map<string, string>();
 
@@ -76,7 +80,7 @@ export class Provenance {
 
   clear(ids: string[], hits: Hit[]) {
     const set = this.cleared.get(ids[0]!) ?? new Set<string>();
-    for (const h of hits) set.add(h.target.key);
+    for (const h of hits) if (h.followed) this.followed.delete(ids[0]!); else set.add(h.target.key);
     this.cleared.set(ids[0]!, set);
     if (this.cleared.size > MAX_BOOKS) this.cleared.delete(this.cleared.keys().next().value!);
   }
@@ -102,11 +106,24 @@ export class Provenance {
     return best;
   }
 
+  // Which scripts are worth reading as commands (a long one costs a stretch of the loop): one that names a host of a domain
+  // outside content named, and a short shell script, which may run another. null: nothing from outside was read.
+  async scripts(session: Session): Promise<((text: string, shell: boolean) => boolean) | null> {
+    const { books } = await this.chain(session);
+    if (!books.some((b) => b.hasOutside())) return null;
+    if (this.unread(books)) return () => true;
+    const domain = (t: Target) => t.kind === "host" ? groupOf(`https://${t.shown}`) : t.kind === "remote" ? groupOf(`https://${hostOfRemote(t.key)}`) : null;
+    const named = new Set(books.flatMap((b) => b.outsideKeys().filter(([k]) => k.startsWith("host:")).map(([k]) => groupOf(`https://${k.slice(5)}`))));
+    return (text, shell) => (shell && text.length <= SHORT_SCRIPT) || extractTargets(text).some((t) => { const d = domain(t); return !!d && named.has(d); });
+  }
+
   // What of `reaches` is held. `dir`: where the call runs (for the repository's own remotes and branches).
   async hits(session: Session, reaches: Reach[], dir: string | null, now = Date.now()): Promise<{ hits: Hit[]; ids: string[] }> {
     const { ids, books } = await this.chain(session);
     if (!reaches.length || !books.some((b) => b.hasOutside())) return { hits: [], ids };
-    const repo = dir && !session.machine ? new Repo(dir) : null;
+    // (The repository is asked as it was when the tree of sessions began: an agent's parent may have committed since.)
+    const began = Math.min(...ids.map((id) => this.store.session(id)?.created ?? session.created));
+    const repo = dir && !session.machine ? new Repo(dir, began, books.some((b) => b.redated)) : null;
     const own = books[0]!;
     const asked = (workspace: (t: Target) => boolean) => held(
       reaches,
@@ -115,13 +132,18 @@ export class Provenance {
       workspace,
       (key, pathq, exact) => books.some((b) => b.covers(key, pathq, exact)),
       () => this.unread(books),
-      (host) => { for (const b of books) { const x = b.sibling(host); if (x) return x; } return undefined; },
+      (host, brought) => {
+        if (brought && books.some((b) => b.owns(host))) return undefined;
+        for (const b of books) { const x = b.sibling(host, brought); if (x) return x; }
+        return undefined;
+      },
     );
     // What is held before the repository is asked; it is asked (off the loop) only for those.
     const maybe = asked(() => false);
-    if (!maybe.length || !repo) return { hits: withOwn(maybe, books), ids };
+    if (!maybe.length) return { hits: await this.follow(ids[0]!, reaches, books, repo), ids };
+    if (!repo) return { hits: withOwn(maybe, books), ids };
     const mine = new Map<string, boolean>();
-    for (const h of maybe) mine.set(h.target.key, await repo.holds(h.target, own));
+    for (const h of maybe) mine.set(h.target.key, await repo.holds(h.target, own) || (!!h.domain && await repo.holdsDomain(h.domain, own)));
     // A push names its remote, and what a page named may be only the remote's host: the repository is asked about the remote too.
     for (const r of reaches) if (r.target.kind === "remote" && !mine.has(r.target.key)) mine.set(r.target.key, await repo.holds(r.target, own));
     // A branch no sighting names (only: a book that could not keep what it read) is not what a page named when the push
@@ -132,7 +154,26 @@ export class Provenance {
       if (ownRemote || (own.made.has(h.target.key) && (await repo.hasBranch(h.target.shown)))) mine.set(h.target.key, true);
     }
     void now;
-    return { hits: withOwn(asked((t) => mine.get(t.key) ?? false), books), ids };
+    const hits = withOwn(asked((t) => mine.get(t.key) ?? false), books);
+    return { hits: hits.length ? hits : await this.follow(ids[0]!, reaches, books, repo), ids };
+  }
+
+  // The pages this call opens by following links, counted; past the limit (provenance.ts, FOLLOWED_MAX) they are held.
+  // A host the repository names is not counted against the limit.
+  private async follow(id: string, reaches: Reach[], books: ProvenanceBook[], repo: Repo | null): Promise<Hit[]> {
+    const links = linksFollowed(reaches, (key) => this.lookup(books, key), (key, pathq) => books.some((b) => b.bySearch(key, pathq)));
+    if (!links.length) return [];
+    const own = books[0]!;
+    const was = this.followed.get(id);
+    const now = was && was.since >= own.asked ? was : { since: own.asked, n: 0 };
+    if (now.n + links.length > FOLLOWED_MAX) {
+      const out: Hit[] = [];
+      for (const { reach, origin } of links) if (!(await repo?.holds(reach.target, own))) out.push({ target: reach.target, how: reach.how, origin, followed: now.n || links.length });
+      return out;
+    }
+    if (!was && this.followed.size >= MAX_BOOKS) this.followed.delete(this.followed.keys().next().value!);
+    this.followed.set(id, { since: now.since, n: now.n + links.length });
+    return [];
   }
 
   // The targets a text or an input names that outside content named first, for the judge: not only sends.
@@ -157,7 +198,23 @@ export class Provenance {
 class Repo {
   private remotes?: Map<string, string[]>; // host -> remote keys
   private branches?: Set<string>;
-  constructor(private dir: string) {}
+  private base?: Promise<string | null>;
+  // `began`: when the session did. `redated`: it set the dates of its commits itself, so no date tells which are older.
+  constructor(private dir: string, private began: number, private redated: boolean) {}
+  // The last commit of HEAD that is no younger than the session.
+  private before(): Promise<string | null> {
+    return (this.base ??= this.redated ? Promise.resolve(null) : this.git("rev-list", "-1", `--before=${Math.floor(this.began / 1000)}`, "HEAD").then((x) => x?.trim() || null));
+  }
+  private async names(text: string): Promise<boolean> {
+    const at = await this.before();
+    return !!at && (await this.git("grep", "-q", "-I", "-F", "-e", text, at, "--")) !== null;
+  }
+  // Whether the project works with a domain: a remote on one of its hosts, or a file that names one.
+  async holdsDomain(domain: string, book: ProvenanceBook): Promise<boolean> {
+    const on = [...(await this.readRemotes()).keys()].filter((h) => h === domain || h.endsWith(`.${domain}`));
+    for (const h of on) if (await this.holds(hostTarget(h), book)) return true;
+    return this.names(domain);
+  }
   private async git(...args: string[]) {
     const r = await git(this.dir, args, { read: true, timeout: 3_000 }).catch(() => null);
     return r && r.code === 0 ? r.out : null;
@@ -186,7 +243,7 @@ class Repo {
       return (await this.branchSet()).has(t.shown);
     }
     if (t.kind === "host" && (await this.readRemotes()).has(t.shown) && !said(t.shown)) return true;
-    // A file the repository tracks names it (as of the last commit: what the session wrote since is not "before").
-    return (await this.git("grep", "-q", "-I", "-F", "-e", t.shown, "HEAD", "--")) !== null;
+    // A file the repository tracked when the session began names it: what was committed since is not "before".
+    return this.names(t.shown);
   }
 }
