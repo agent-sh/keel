@@ -1165,6 +1165,32 @@ describe("a session a script holds open", () => {
       fr!.stop(true);
     }
 
+    // The connection is gone right after the first prompt was taken: the session's state is asked for again, and the command goes on.
+    const p1 = freePort();
+    let cut = 0, fr1: ReturnType<typeof Bun.serve>;
+    const serve1 = () => (fr1 = Bun.serve({ port: p1, hostname: "127.0.0.1", idleTimeout: 60, fetch: async (req) => {
+      const u = new URL(req.url);
+      if (u.pathname === "/ws") return new Response("no socket here", { status: 404 });
+      if (u.pathname.startsWith("/api/cli/state/") && !cut++) {
+        setTimeout(serve1, 1000);
+        void fr1.stop(true);
+        await Bun.sleep(1000);
+      }
+      const r = await fetch(dm.url + u.pathname + u.search, { method: req.method, headers: { "content-type": "application/json" }, body: req.method === "GET" ? undefined : await req.arrayBuffer() });
+      return new Response(await r.arrayBuffer(), { status: r.status, headers: { "content-type": "application/json" } });
+    } }));
+    serve1();
+    const g = held(["run", "--input-format", "stream-json", "--timeout", "30", "--url", `http://127.0.0.1:${p1}`], state);
+    try {
+      g.write(said("cut after it was taken", "g"));
+      const end = await g.end();
+      expect([end.code, g.got.filter((l) => l.type === "system" || isResult(l)).map((l) => l.subtype)]).toEqual([0, ["daemon_away", "daemon_back", "init", "turn_start", "turn_end", "success"]]);
+      expect(g.got.find(isResult).user_message_uuids).toEqual(["g"]);
+    } finally {
+      g.kill();
+      fr1!.stop(true);
+    }
+
     // A daemon that answers and takes no refusal of a request: the command does not try for ever.
     const deaf = front(dm.url, (method, path) => (method === "POST" && path.includes("/approvals/") ? Response.json({ error: "nothing is taken here" }, { status: 500 }) : undefined));
     const t0 = Date.now();

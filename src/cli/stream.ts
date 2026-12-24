@@ -337,6 +337,10 @@ export async function runStream(v: any, pos: string[], c0: Client, found: Found,
     void f?.connect();
   };
 
+  // What the first prompt's session still needs: its state read for the `init` line, then its events followed.
+  // Until it went through, each step tries it again (the daemon may be away right after it took the prompt).
+  let begin: (() => Promise<void>) | undefined;
+
   // Sends a prompt. False: the daemon is draining and took nothing; the prompt waits.
   const send = async (p: Prompt): Promise<boolean> => {
     const first = !sessionId;
@@ -375,14 +379,19 @@ export async function runStream(v: any, pos: string[], c0: Client, found: Found,
     if (!first) return true;
     sessionId = r.session_id as string;
     url = (own ? c0 : c).url(sessionId);
-    const st = await c.get<any>(`/api/cli/state/${sessionId}`);
-    const perm = await c.get<any>(`/api/sessions/${sessionId}/permissions`).catch(() => null);
-    say({
-      type: "system", subtype: "init", schema_version: STREAM_SCHEMA, session_id: sessionId, cwd: st.session.workspace, model: st.session.model, provider: String(st.session.model).split(":")[0],
-      permission_mode: perm?.perm?.mode ?? null, on_ask: onAsk, capabilities: ["interrupt", "can_use_tool", "ask_question", "approve_plan", "give_secret", "control_cancel_request", "daemon_away"], keel_version: "bun", url,
-    });
-    f = new Follower(c, sessionId, r.after_seq, onEvent, onDelta);
-    void f.connect();
+    const id = sessionId;
+    begin = async () => {
+      const st = await c.get<any>(`/api/cli/state/${id}`);
+      const perm = await c.get<any>(`/api/sessions/${id}/permissions`).catch(() => null);
+      cameBack();
+      begin = undefined;
+      say({
+        type: "system", subtype: "init", schema_version: STREAM_SCHEMA, session_id: id, cwd: st.session.workspace, model: st.session.model, provider: String(st.session.model).split(":")[0],
+        permission_mode: perm?.perm?.mode ?? null, on_ask: onAsk, capabilities: ["interrupt", "can_use_tool", "ask_question", "approve_plan", "give_secret", "control_cancel_request", "daemon_away"], keel_version: "bun", url,
+      });
+      f = new Follower(c, id, r.after_seq, onEvent, onDelta);
+      void f.connect();
+    };
     return true;
   };
 
@@ -512,6 +521,7 @@ export async function runStream(v: any, pos: string[], c0: Client, found: Found,
   // One look at the session and one step: "more" (go on at once), "wait",
   // "end", or "fail" (its result is written; the command ends with an error).
   const step = async (): Promise<"more" | "wait" | "end" | "fail"> => {
+    await begin?.();
     await drain();
     if (inputError) throw inputError;
     // No one is left to answer: what is open, and what opens from here on, is refused.
