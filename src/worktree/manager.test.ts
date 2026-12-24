@@ -266,6 +266,36 @@ test("a handoff to the main checkout is refused while a detached HEAD holds comm
   expect(existsSync(join(t.repo, "work"))).toBe(true);
 });
 
+test("a move to a worktree leaves alone what changes in the main checkout meanwhile, and its setup runs after it", async () => {
+  const t = scratch("to-worktree");
+  mkdirSync(join(t.repo, ".keel"));
+  writeFileSync(join(t.repo, ".keel", "worktree.json"), JSON.stringify({ setup: ["echo ran > marker"] }));
+  t.commit(t.repo, "c");
+  expect(t.wts.setupPins.pin(t.repo, t.wts.setupPins.show(t.repo).sha256!)).toBeNull();
+  writeFileSync(join(t.repo, "a"), "a edited\n");
+  writeFileSync(join(t.repo, "b"), "b edited\n");
+  writeFileSync(join(t.repo, "new*"), "new\n");
+  rmSync(join(t.repo, "c"));
+  const create = t.wts.create.bind(t.wts);
+  t.wts.create = async (...a) => { const r = await create(...a); writeFileSync(join(t.repo, "late"), "late\n"); writeFileSync(join(t.repo, "b"), "b edited late\n"); return r; };
+  const s = t.store.createSession({ workspace: t.repo, model: "m", title: "move" });
+  const confine = setupHook.confine;
+  setupHook.confine = () => ({});
+  try {
+    const r = await t.wts.toWorktree(s);
+    expect(r.late).toEqual(["b", "late"]);
+    expect(t.g(t.repo, "status", "--porcelain").split("\n").map((l) => l.trim())).toEqual(["M b", "?? late"]);
+    expect(readFileSync(join(t.repo, "b"), "utf8")).toBe("b edited late\n");
+    expect(["a", "b", "new*"].map((f) => readFileSync(join(r.wt.path, f), "utf8"))).toEqual(["a edited\n", "b edited\n", "new\n"]);
+    expect([existsSync(join(r.wt.path, "c")), existsSync(join(t.repo, "c"))]).toEqual([false, true]);
+    // Nothing slow stands between the saved state and the cleared checkout.
+    expect(existsSync(join(r.wt.path, "marker"))).toBe(false);
+    t.wts.adopt(s.id, r.wt);
+    expect((await t.wts.settleSetup(s.id))?.setup).toMatchObject({ state: "ok" });
+    expect(existsSync(join(r.wt.path, "marker"))).toBe(true);
+  } finally { setupHook.confine = confine; }
+});
+
 test("the .worktreeinclude copy writes nothing through links the checkout holds, nor over its files", async () => {
   const t = scratch("carry");
   const out = join(t.root, "out");
