@@ -343,7 +343,8 @@ const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && Buf
 // Packages installed in a source folder (the session's own, the repository's main checkout) from the same
 // lockfile as the base's are linked: the lockfile compared is the one next to the folder the packages really are
 // (a source's own packages may be a link to another checkout's). In the sandbox only a source the session's own
-// sandbox reads (`readable`). Else the cache's entry of the lockfile is linked (src/checks/package-cache.ts),
+// sandbox reads (`readable`). Else the cache's entry of the lockfile is linked (src/checks/package-cache.ts;
+// not while it reaches into another run's checkout),
 // else the base's own install runs in the scratch checkout, in the run's sandbox and at its priority, within
 // INSTALL_MS, and what it made becomes the entry. An install that failed is the answer for its lockfile for a
 // while (cache.FAILED_MS), unless `again` (the owner's Run again). Never an install through a link: it would
@@ -376,7 +377,9 @@ export async function packagesFor(o: PkgIn, install: (cwd: string, command: stri
   const hit = key ? cache.lookup(key) : undefined;
   const fkey = key ? cache.failedKey(key, o.how) : undefined;
   const fail = fkey ? cache.lookup(fkey) : undefined;
-  if (key && hit?.state === "ok") {
+  // An entry whose links reach another run's checkout until that run ends: this run installs for itself.
+  const taken = !!key && hit?.state === "ok" && cache.taken(key, hit);
+  if (key && hit?.state === "ok" && !taken) {
     cache.hold(key);
     try { cache.linkInto(key, hit, lockDir); return { declared, modules, shown: [hit.dir], held: key }; }
     catch (e) { return { declared, modules, why: (e as Error).message, held: key }; }
@@ -402,6 +405,8 @@ export async function packagesFor(o: PkgIn, install: (cwd: string, command: stri
   if (outside.length) return { declared, modules, note: `with the base's packages installed for this run only (its install writes out of node_modules: ${outside.slice(0, 2).join(", ")}${outside.length > 2 ? ` and ${outside.length - 2} more` : ""}, so they are not kept)` };
   // What it made is kept for the next run of this lockfile, and linked back here.
   const listed = await git(lockDir, ["ls-files", "-o", "--directory", "-z"], { read: true, timeout: 60_000 }).catch(() => undefined);
+  // (Another run made the entry, or makes it now: it stays that run's, and what this one installed stays in its checkout.)
+  if (cache.held(key) || cache.lookup(key)?.state === "ok") return { declared, modules, ...(taken ? { note: "with the base's packages installed for this run only (another run uses the kept ones)" } : {}) };
   cache.hold(key);
   // (Kept or not, the packages are in the checkout for this run: linked back, or where the install made them.)
   try {

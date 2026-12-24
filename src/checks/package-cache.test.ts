@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { BUDGET_BYTES, evictOf, foldersOf, MAX_AGE_MS, relinkOf } from "./package-cache.ts";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tempTree } from "../../test/env.ts";
+import { Store } from "../core/store.ts";
+import { packagesFor } from "./before-run.ts";
+import { bindCache, BUDGET_BYTES, evict, evictOf, foldersOf, MAX_AGE_MS, release, relinkOf } from "./package-cache.ts";
 
 const GB = 1024 ** 3;
 const day = 24 * 3600_000;
@@ -41,4 +46,67 @@ test("a link of the packages that leaves them points through the entry's root; o
   expect(relinkOf("/s/w/node_modules/y", "/s/w/node_modules/.store/y", p)).toBe("/c/k/tree/node_modules/.store/y");
   expect(relinkOf("/s/w/node_modules/a", "/s/w/packages/a", p)).toBe("/c/k/root/packages/a");
   expect(relinkOf("/s/w/node_modules/z", "/home/u/.store/z", p)).toBeUndefined();
+});
+
+// Checks beside two agents need the packages of one lockfile at once. `workspace`: the install links a package of the checkout.
+async function twoRuns(workspace: boolean) {
+  const root = tempTree("package-cache-");
+  const store = new Store(join(root, "state"));
+  await bindCache(store);
+  let installs = 0;
+  const run = async (name: string) => {
+    const scratch = join(root, name);
+    mkdirSync(join(scratch, "packages/a"), { recursive: true });
+    Bun.spawnSync(["git", "init", "-q"], { cwd: scratch });
+    writeFileSync(join(scratch, "package.json"), JSON.stringify({ dependencies: { x: "1" } }));
+    writeFileSync(join(scratch, "bun.lock"), "lock");
+    writeFileSync(join(scratch, "packages/a/index.js"), name);
+    const got = await packagesFor({ scratch, checkDir: ".", sources: [], path: process.env.PATH!, common: root, again: false, how: "test" }, async (cwd) => {
+      installs++;
+      mkdirSync(join(cwd, "node_modules/x"), { recursive: true });
+      writeFileSync(join(cwd, "node_modules/x/index.js"), "x");
+      if (workspace) symlinkSync("../packages/a", join(cwd, "node_modules/a"));
+      return { exit: 0 };
+    });
+    return { got, read: (p: string) => readFileSync(join(scratch, "node_modules", p, "index.js"), "utf8") };
+  };
+  return { run, installs: () => installs, end: () => store.db.close(),
+    newer: () => store.db.run("INSERT INTO package_cache (key, repo, lock, state, dirs, bytes, made, used) VALUES ('newer', '', '', 'ok', '[]', 0, 0, ?)", [Date.now() + 1000]) };
+}
+const FAR = () => Date.now() + 2 * MAX_AGE_MS;
+
+test("two runs of one lockfile at once: each reads its own workspace packages", async () => {
+  const t = await twoRuns(true);
+  try {
+    const one = await t.run("one");
+    const two = await t.run("two");
+    expect([one.read("a"), two.read("a")]).toEqual(["one", "two"]);
+    expect([one.read("x"), two.read("x")]).toEqual(["x", "x"]);
+    expect(two.got.note).toContain("another run uses the kept ones");
+    // The first one ended: the next run has the kept packages, pointed at its own checkout.
+    release(one.got.held!);
+    const three = await t.run("three");
+    expect(three.read("a")).toBe("three");
+    expect(t.installs()).toBe(2);
+    release(three.got.held!);
+  } finally { t.end(); }
+});
+
+test("two runs share kept packages with no link into a checkout, and they stay until both ended", async () => {
+  const t = await twoRuns(false);
+  try {
+    const one = await t.run("one");
+    const two = await t.run("two");
+    expect(t.installs()).toBe(1);
+    const entry = two.got.shown![0]!;
+    release(one.got.held!);
+    // (The entry used last never goes: this one is used after it.)
+    t.newer();
+    await evict(FAR());
+    expect(existsSync(entry)).toBe(true);
+    expect(two.read("x")).toBe("x");
+    release(two.got.held!);
+    await evict(FAR());
+    expect(existsSync(entry)).toBe(false);
+  } finally { t.end(); }
 });
