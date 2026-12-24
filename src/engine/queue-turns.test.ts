@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tempTree } from "../../test/env.ts";
 import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
-import { allHooks } from "./hooks.ts";
+import { allHooks, registerHooks } from "./hooks.ts";
 import { Engine } from "./turn.ts";
 
 const dir = tempTree("queue-turns-");
@@ -46,4 +46,24 @@ test("a question in a declined reply is not asked at the next turn", async () =>
   await r.quiet();
   expect(r.seen.requests).toBe(2);
   expect(r.store.events(r.id).filter((e) => e.kind === "tool_result")).toEqual([]);
+});
+
+const promptId = (r: ReturnType<typeof rig>, t: string) => r.store.events(r.id).find((e) => e.kind === "user" && e.data.text === t)!.id;
+
+test("an edit whose files cannot be put back leaves the owner's Stop and the held queue as they were", async () => {
+  let stopped = false;
+  const r = rig(async (n, req) => {
+    if (n === 1) { r.engine.send(r.id, "queued", { mode: "queue" }); stopped = true; await new Promise((_, no) => req.signal.addEventListener("abort", () => no(new Error("aborted")), { once: true })); }
+    return text(`r${n}`);
+  });
+  r.engine.send(r.id, "one");
+  await r.until(() => stopped);
+  await r.engine.interrupt(r.id, "owner");
+  registerHooks({ restoreFiles: async () => { throw Object.assign(new Error("changed no files"), { status: 400 }); } });
+  expect(r.engine.isHeld(r.id)).toBe(true);
+  await expect(r.engine.edit(r.id, promptId(r, "one"), "edited", { files: true })).rejects.toThrow("changed no files");
+  await r.quiet();
+  expect(r.engine.isHeld(r.id)).toBe(true);
+  expect(r.queued()).toEqual(["queued"]);
+  expect(r.seen.requests).toBe(1);
 });

@@ -1801,7 +1801,6 @@ export class Engine {
     // The running turn ends for the owner's new version of the prompt: their act, and not a Stop.
     return this.replace(id, async () => {
       await this.interrupt(id, "edit");
-      this.release(id);
       let after: (() => void) | undefined;
       if (opts.files) {
         const session = this.store.session(id);
@@ -1809,6 +1808,8 @@ export class Engine {
       }
       // An edited steer is a new turn from the same place, not a live steer: it says what it was.
       const ev = this.accept(id, { text, images: old.data.images, ...(old.data.origin === "steer" ? { edited_from: "steer" } : {}) }, old.parent);
+      // (Only now: an edit that is refused leaves a stopped session stopped.)
+      this.release(id);
       after?.();
       // A new version of the first prompt is a new task: the title is its words
       // until the next reply makes one again. A title the owner gave stays.
