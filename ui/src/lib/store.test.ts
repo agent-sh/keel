@@ -656,3 +656,12 @@ test("a session opened again while its stream is still heard reads no snapshot; 
   await lost;
   back();
 });
+
+test("a picture kept in the draft of another machine's session is read from that machine", async () => {
+  const { fromServer } = await import("./drafts.ts");
+  const at = "/api/fleet/machines/m1/api/sessions/abc/draft/files/img1";
+  const read = fromServer("m1--abc", { id: "img1", name: "a.png", mime: "image/png", bytes: 2 } as Parameters<typeof fromServer>[1]);
+  await settle();
+  expect(await answer(at, {})).toBe(true);
+  expect(await read).toMatchObject({ type: "image", id: "img1", url: at });
+});

@@ -14,6 +14,7 @@ import type { SavedFile } from "../../../src/tools/blob.ts";
 import { diffLines, splitLines } from "../../../src/tools/diff.ts";
 import type { PatchLine } from "../../../src/safety/patch.ts";
 import { actions, api, failed, reportError, useStore } from "../lib/store.ts";
+import { apiPath } from "../lib/fleet-ids.ts";
 import { bounded } from "../lib/scrollback.ts";
 import { scrollToError } from "../lib/error-scroll.ts";
 import { CALL_STOPPED, NOT_RUN, callState, changeOf, commandText, failureLine, familyOf, instructionEditsOf, moreLines, NEEDS_APPROVAL, noSuchTool, ranOf, refusalOf, shortPaths, smallChange } from "../lib/work.ts";
@@ -451,7 +452,7 @@ export function ResultAttachments({ result, sessionId }: { result?: ToolResultBl
           const dot = f.name.lastIndexOf(".");
           const stem = dot > 0 ? f.name.slice(0, dot) : f.name;
           const extension = f.name.slice(stem.length);
-          return <a key={f.path} href={`/api/sessions/${sessionId}/saved/${encodeURIComponent(f.path.split("/").pop()!)}`} download={f.name} data-testid="result-file" title={`${f.path}, ${f.media_type}`}
+          return <a key={f.path} href={apiPath(`/api/sessions/${sessionId}/saved/${encodeURIComponent(f.path.split("/").pop()!)}`)} download={f.name} data-testid="result-file" title={`${f.path}, ${f.media_type}`}
             aria-label={`Download ${f.name} (${fmtSize(f.size)})`} className="flex h-10 min-w-0 max-w-64 items-center gap-2 rounded-lg border border-line bg-raised px-3 text-ui shadow-1 hover:border-line-strong">
             <FileText className="size-4 shrink-0 text-muted" />
             <span className="flex min-w-0"><span className="truncate">{stem}</span><span className="shrink-0">{extension}</span></span>
