@@ -2084,6 +2084,42 @@ test("an agent takes no looser mode than its parent has when it is made, whateve
   expect(child("read-only")).toBe("read-only");
 });
 
+test("a background spawn cut while its agent is made starts nothing: the turn stopped, or the parent agent was", async () => {
+  // The spawn waits at the last step before its record, as it does while a worktree is made.
+  const slow = async (from: string, cut: (ctl: AbortController) => void) => {
+    const at = Promise.withResolvers<void>(), go = Promise.withResolvers<void>();
+    const forSpawn = spyOn(writeAsks, "forSpawn").mockImplementationOnce(async () => { at.resolve(); await go.promise; return { json: null, left: [] } as any; });
+    try {
+      const ctl = new AbortController();
+      const spawned = agents.spawn(from, { prompt: "never sent", isolation: "none", background: true }, ctl.signal);
+      await at.promise;
+      cut(ctl);
+      go.resolve();
+      const a = await spawned;
+      await settled();
+      expect(sends.some((x) => x.id === a.session_id)).toBe(false);
+      expect(store.db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM agent_owed WHERE agent_id = ?").get(a.id)!.n).toBe(0);
+      return agents.get(a.id)!;
+    } finally { forSpawn.mockRestore(); }
+  };
+  expect(await slow(parent.id, (ctl) => ctl.abort())).toMatchObject({ status: "stopped", stopped_by: "parent_turn", handback: false });
+  const mid = await spawn({ title: "Mid" });
+  busy.add(mid.session_id);
+  expect(await slow(mid.session_id, () => void agents.stop(mid.id, "owner"))).toMatchObject({ status: "stopped", stopped_by: "owner" });
+  expect(agents.get(mid.id)!.status).toBe("stopped");
+  // A restart that parks the turn is no stop: the agent is made and goes on.
+  parking.add(parent.id);
+  const parked = new AbortController();
+  const made = agents.spawn(parent.id, { prompt: "goes on", isolation: "none", background: true }, parked.signal);
+  const held = spyOn(writeAsks, "forSpawn").mockImplementationOnce(async () => { parked.abort(); return { json: null, left: [] } as any; });
+  const kept = await made;
+  held.mockRestore();
+  parking.delete(parent.id);
+  expect(kept.status).toBe("running");
+  end(kept, "end_turn");
+  await settled();
+});
+
 // RSH-S54: an agent takes its parent's effort and speed when its spawn names none, and a spawn may name either.
 // What the child's model does not list is left off and said; a speed it does not list is refused with the ones it does.
 test("an agent inherits its parent's effort and speed, a spawn may set either, and what a model lacks is said", async () => {

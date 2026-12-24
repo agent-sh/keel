@@ -1295,6 +1295,14 @@ async function startSpawn(parent: Session, input: SpawnInput, def: AgentDef, rel
   release(); // the persisted running row now occupies the slot
   // The repositories it may change, as they are before its first step: what it makes there is told at its end.
   if (!placed) await leftovers.before(store, id, [child.workspace, parent.workspace]).catch((e) => capture(e, { at: "agent leftovers before", agent: id }));
+  const cut = await cutBy(parentId, signal);
+  if (cut) {
+    update(id, { background: false }); // this call holds the result: no report is owed to the stopped parent
+    const ended = waitFor(id);
+    stop(id, cut);
+    await ended;
+    return get(id)!;
+  }
   if (queued !== undefined) {
     activity.record("agent", "queued", parentId, `Agent "${title}" (${def.name} on ${model}) waits for a slot: every agent slot of this session works${leftLine(id)}`, { agent_id: id, child_session: child.id });
     lineUp(get(id)!);
@@ -1302,6 +1310,17 @@ async function startSpawn(parent: Session, input: SpawnInput, def: AgentDef, rel
   }
   activity.record("agent", "started", parentId, `Started agent "${title}" (${def.name} on ${model}${onTier ? `, tier ${tiered!.tier}` : ""}${placed ? `, its tools on ${placed.name}` : ""})${leftLine(id)}`, { agent_id: id, child_session: child.id });
   return begin(id, input, model, signal);
+}
+
+// Who stopped the parent while its agent was being made: that stop found no record of the agent to go down to.
+async function cutBy(parentId: string, signal?: AbortSignal): Promise<StopBy | undefined> {
+  const at = byChild(parentId);
+  if (at && !losing.has(parentId)) await settling.get(at.id); // its end is being written: the record says how it ended after
+  const p = at && byChild(parentId);
+  const by = p && (stopping.get(p.id) ?? (p.status === "stopped" ? p.stopped_by ?? "unknown" : undefined));
+  if (by) return by === "owner" ? "owner" : "ancestor";
+  if (D().store.session(parentId)?.archived !== false) return "parent_archived";
+  return signal?.aborted && !D().engine.isParking?.(parentId) ? "parent_turn" : undefined;
 }
 
 // What a reviewer is told of the work board (src/board/rules.ts pickReview): its words are never read as a verdict.
