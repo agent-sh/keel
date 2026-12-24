@@ -250,6 +250,23 @@ export function untrailed(p: string): string {
 // An option cluster (-fd) that holds the letter. (One pattern for it, -[a-z]*f[a-z]*, reads a long word that
 // ends in something else once for each of its letters.)
 export const cluster = (a: string, letter: string) => a[0] === "-" && a[1] !== "-" && a.includes(letter) && /^-[a-zA-Z]+$/.test(a);
+// The options of rsync and scp that take the next word as their value, alone or last in a cluster (rsync -avze ssh).
+export const COPY_TAKES: Record<"rsync" | "scp", RegExp> = {
+  rsync: /^(-[^-efTBM@]*[efTBM@]|--(rsh|rsync-path|exclude|include|filter|exclude-from|include-from|files-from|log-file|log-file-format|out-format|password-file|early-input|temp-dir|partial-dir|backup-dir|suffix|chown|chmod|usermap|groupmap|copy-as|bwlimit|port|address|sockopts|timeout|contimeout|compare-dest|copy-dest|link-dest|max-delete|max-size|min-size|max-alloc|block-size|compress-level|compress-choice|zc|zl|skip-compress|checksum-choice|cc|checksum-seed|modify-window|iconv|info|debug|stderr|outbuf|remote-option|stop-after|time-limit|stop-at|write-batch|only-write-batch|read-batch|protocol))$/,
+  scp: /^-[^-cDFiJloPSX]*[cDFiJloPSX]$/,
+};
+// Where the paths an rsync or scp is given stand among its arguments, the last of them where it copies to: options may
+// follow them, so its last word can be an option's value.
+export function copyPaths(prog: "rsync" | "scp", args: string[]): number[] {
+  const out: number[] = [];
+  for (let k = 0, rest = false; k < args.length; k++) {
+    const a = args[k]!;
+    if (rest || !a.startsWith("-") || a === "-") out.push(k);
+    else if (a === "--") rest = true;
+    else if (COPY_TAKES[prog].test(a)) k++;
+  }
+  return out;
+}
 const NONE: string[] = [];
 export function unwrap(words: string[]): Run {
   // Most commands: a program that starts no other, with nothing set in front of it.

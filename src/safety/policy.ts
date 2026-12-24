@@ -14,7 +14,7 @@ import type { AskedPart } from "./summary.ts";
 import { outputsOf } from "./outputs.ts";
 import { resolvedLine } from "./resolved-line.ts";
 import { gitStoreOf, sharedMessage, sharedRefusal, type Shared } from "./shared-branches.ts";
-import { LEAVES, PARTS_MAX, WORDS_MAX, asksReal, dirsOf, elseOf, evalGiven, name as baseName, namesCdpath, scriptsOf, shellGiven, startsReal, untrailed, unwrap, valuesOf, PRINTS, type Run, type Values } from "./risk-words.ts";
+import { LEAVES, PARTS_MAX, WORDS_MAX, asksReal, copyPaths, dirsOf, elseOf, evalGiven, name as baseName, namesCdpath, scriptsOf, shellGiven, startsReal, untrailed, unwrap, valuesOf, PRINTS, type Run, type Values } from "./risk-words.ts";
 import { TOO_DEEP, UNPARSED, unstartedAct, unstartedWhy } from "./unstarted.ts";
 import { follow } from "./line-makes.ts";
 import { isReadOnly, matchRule, packageRule, readForm, redirectTargets, resolveVariables, runsAnyPackage, shimmedRead, splitCommand, suggestRule, type Simple } from "./shell.ts";
@@ -381,7 +381,7 @@ function spelled(w: string, cwd: string, home: string): string | null {
 // to write. Not every write a command can make (an interpreter, a program of
 // the session's own): the forms that need no trick, so that a grant, the
 // reviewer or the judge does not answer for a start file in passing.
-const LAST_ARG = new Set(["cp", "install", "ln", "rsync", "scp"]);
+const LAST_ARG = new Set(["cp", "install", "ln"]);
 const EACH_ARG = new Set(["tee", "mv", "rm", "truncate", "shred", "sponge", "yq", "patch"]);
 // The programs looked for anywhere among the words, as they always were, and the ones read only where the program stands.
 const WRITERS = /^(?:.*\/)?(?:cp|install|ln|rsync|scp|tee|mv|rm|truncate|shred|sed|dd)$/;
@@ -396,7 +396,8 @@ export function writesOf(p: Simple, run?: Run): string[] {
   if (i < 0) { run ??= unwrap(p.words); if (WRITERS_FIRST.test((run.words[0] ?? "").replace(/^.*\//, ""))) i = run.at; }
   if (i < 0) return out;
   const name = p.words[i]!.replace(/^.*\//, ""), rest = p.words.slice(i + 1), args = rest.filter((a) => !a.startsWith("-"));
-  if (LAST_ARG.has(name)) out.push(...args.slice(-1));
+  if (name === "rsync" || name === "scp") out.push(...copyPaths(name, rest).slice(-1).map((k) => rest[k]!));
+  else if (LAST_ARG.has(name)) out.push(...args.slice(-1));
   else if (name === "yq" || name === "perl") { if (rest.some((a) => /^-[a-zA-Z0-9]*i/.test(a) || a === "--inplace")) out.push(...args.slice(name === "perl" && !rest.some((a) => /^-[a-zA-Z0-9]*e/.test(a)) ? 0 : 1)); }
   else if (EACH_ARG.has(name)) out.push(...args);
   // What a change of modes or ownership names, past the mode or the owner.
@@ -423,7 +424,7 @@ export function writesOf(p: Simple, run?: Run): string[] {
 function writesInto(run: string[]): string[] {
   const name = (run[0] ?? "").replace(/^.*\//, "");
   if (!/^(cp|install|mv|rsync|scp|ln|tar|bsdtar|unzip)$/.test(name)) return [];
-  const rest = run.slice(1), args = rest.filter((a) => !a.startsWith("-"));
+  const rest = run.slice(1), args = name === "rsync" || name === "scp" ? copyPaths(name, rest).map((k) => rest[k]!) : rest.filter((a) => !a.startsWith("-"));
   if (name === "tar" || name === "bsdtar") { const k = rest.findIndex((a) => a === "-C" || a === "--directory"); return k >= 0 && rest[k + 1] ? [rest[k + 1]!] : rest.filter((a) => a.startsWith("--directory=")).map((a) => a.slice(12)); }
   if (name === "unzip") { const k = rest.indexOf("-d"); return k >= 0 && rest[k + 1] ? [rest[k + 1]!] : []; }
   // (`-t DIR`, `--target-directory=DIR`: the folder the option names, in a cluster of short options too. The last

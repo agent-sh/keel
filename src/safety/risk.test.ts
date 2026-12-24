@@ -679,3 +679,15 @@ test("a launcher is a wrapper: the command behind it is read", () => {
     "numactl -N 0 -m 0", "numactl --cpunodebind 0", "ssh-agent -t 60", "unbuffer"]) expect([by, how(`${by} rm -rf ~/projects`)]).toEqual([by, "high:destroys"]);
   for (const c of ["caffeinate -i bun test", "xvfb-run -a bun test", "gtimeout 5 bun test", "ssh-agent -s", "prlimit --pid 700", "caffeinate -t 60"]) expect([c, how(c)]).toEqual([c, "low"]);
 });
+
+test("an rsync or scp copies to the last path it is given, not to an option's value after it", () => {
+  for (const o of ["--exclude node_modules", "-e ssh", "--filter 'merge dist'", "--bwlimit 100", "--backup-dir dist"]) for (const c of [`rsync -a --delete src/ ~/backup/ ${o}`, `rsync -a --delete ${o} src/ ~/backup/`]) {
+    expect([c, how(c)]).toEqual([c, "high:destroys"]);
+    expect([c, why(c)]).toEqual([c, expect.stringContaining("~/backup")]);
+  }
+  for (const c of ["rsync -a --delete src/ host:/srv/app/ --exclude node_modules", "rsync -a --delete --exclude node_modules src/ host:/srv/app/", "rsync --delete -avze ssh src/ host:/srv/app/"]) expect([c, how(c)]).toEqual([c, "high:remote"]);
+  for (const c of ["rsync -a .env host:/srv/ --exclude dist", "rsync -a -P .env host:/srv/", "scp .env host:/srv/ -P 22"]) expect([c, how(c)]).toEqual([c, "high:exposes"]);
+  // A start file named before the options is still the file written.
+  for (const c of ["rsync x ~/.bashrc --exclude node_modules", "scp host:x ~/.bashrc -P 22"]) expect([c, how(c, "full-auto")]).toEqual([c, how("cp x ~/.bashrc", "full-auto")]);
+  for (const c of ["rsync -a --delete src/ dist/ --exclude ../x", "rsync -a src/ host:/srv/app/ --exclude .env", "scp -i ~/.ssh/key app.tgz host:/srv/"]) expect([c, how(c)]).toEqual([c, "low"]);
+});

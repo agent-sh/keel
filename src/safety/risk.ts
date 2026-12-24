@@ -39,7 +39,7 @@ export { RULE_WORDS } from "./risk-words.ts";
 import { protectedBranch } from "./autonomy.ts";
 import { ENVIRONMENT, LOCAL_HOST, REACHES, REMOTE_SPEC, deployNamed, elsewhere, envIn, exposes, remote, secretFile, sender, sqlClient, type Part } from "./risk-reach.ts";
 import { awkReads, harmless, runsProgram, sedReads } from "./closed-code.ts";
-import { ASSIGN, DEPTH, GLOB, INTERPRETERS, LEAVES, LOST, SCRIPT_MAX, SHELLS, WORDS_MAX, confined, firmOf, cluster, dirsOf, evalGiven, lineHanded, untrailed, literal, madeName, name, printsHeld, redirected, rootOf, scriptsOf, shellGiven, substituted, target, under, unwrap, valuesOf, written, type Risk, type RiskRule, type Run, type Values, type Where } from "./risk-words.ts";
+import { ASSIGN, DEPTH, GLOB, INTERPRETERS, LEAVES, LOST, SCRIPT_MAX, SHELLS, WORDS_MAX, confined, firmOf, cluster, copyPaths, dirsOf, evalGiven, lineHanded, untrailed, literal, madeName, name, printsHeld, redirected, rootOf, scriptsOf, shellGiven, substituted, target, under, unwrap, valuesOf, written, type Risk, type RiskRule, type Run, type Values, type Where } from "./risk-words.ts";
 import { outputsOf } from "./outputs.ts";
 import { docOf, docsRun, highRisk, isReadOnly, lineRisk, splitCommand, type Made, type Simple } from "./shell.ts";
 
@@ -141,10 +141,11 @@ function deletes(x: Part, c: Ctx, prev: Run | null): Risk[] {
     return out;
   }
   if (p === "rsync" && args.some((a) => /^--del(ete)?/.test(a) || a === "--remove-source-files")) {
-    const dest = x.plain.at(-1);
-    if (!dest) return out;
+    const last = copyPaths(p, args).at(-1);
+    if (last === undefined) return out;
+    const dest = args[last]!;
     if (REMOTE_SPEC.test(dest)) return [{ rule: "remote", why: `deletes on another machine (${dest.slice(0, dest.indexOf(":"))}) what the source does not hold` }];
-    const t = target(dest, x.made(args.lastIndexOf(dest)), dir, w, vals, x.i);
+    const t = target(dest, x.made(last), dir, w, vals, x.i);
     if ("unread" in t) add(`deletes in a folder the command does not spell out (${t.unread}) what the source does not hold`);
     else if ("place" in t && t.place !== "scratch" && t.place !== "inside") { if (!confined(t, w) || args.some((o) => /^-[a-zA-Z]*K/.test(o) || o === "--keep-dirlinks")) add(`deletes in ${t.shown}, outside the session's folder, what the source does not hold`); }
     else if ("place" in t && t.place === "inside") {

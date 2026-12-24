@@ -3,7 +3,7 @@
 // `exposes`, a file that holds credentials handed to something that sends
 // it. With them, what a database client drops or empties.
 import { CRED_PATH } from "./autonomy.ts";
-import { INTERPRETERS, SHELLS, literal, name, shellGiven, target, untrailed, written, type Risk, type Run, type Values, type Where } from "./risk-words.ts";
+import { INTERPRETERS, SHELLS, copyPaths, literal, name, shellGiven, target, untrailed, written, type Risk, type Run, type Values, type Where } from "./risk-words.ts";
 import type { Made, Simple } from "./shell.ts";
 
 // One part of the line, as the classes read it. `made(k)`: what is known of argument k when an expansion makes it.
@@ -275,8 +275,7 @@ export function secretFile(word: string): boolean {
     || /^(~|\$HOME|\$\{HOME\})$/.test(p) || CRED_PATH.test(word);
 }
 const SENDS = /^(curl|wget|nc|ncat|netcat|socat|scp|sftp|ftp|tftp|rsync|http|https|xh|rclone|mail|mailx|mutt|sendmail|telnet|ssh|autossh|websocat|croc|wormhole|gsutil|aws|az|gh|openssl|pastebinit|dig|nslookup|host|drill|ping)$/;
-// The options of rsync whose value is not a file it sends, and whether it is told to leave environment files out.
-const RSYNC_VALUED = /^(-i|-F|-o|-J|-S|-P|-c|-l|-e|--rsh|--exclude|--include|--filter|-f|--exclude-from|--include-from|--files-from|--rsync-path|--log-file|--password-file|--temp-dir|-T|--partial-dir|--backup-dir|--chown|--chmod|--bwlimit|--port|--timeout|--compare-dest|--copy-dest|--link-dest)$/;
+// Whether rsync is told to leave environment files out.
 const leavesOutEnv = (args: string[]) => args.some((a, k) => {
   const v = /^--(exclude|filter)=/.test(a) ? a.slice(a.indexOf("=") + 1) : /^(--exclude|--filter|-f)$/.test(args[k - 1] ?? "") ? a : null;
   return v !== null && (/^(- )?\/?\.env\*?$/.test(v) || /^:- ?\.gitignore$/.test(v) || /^(- )?\.\*$/.test(v));
@@ -297,9 +296,9 @@ function sent(x: Part): string[] | null {
   if (!SENDS.test(p)) return null;
   if (p === "scp" || p === "rsync") {
     // A copy to another machine sends its sources; one from there sends nothing.
-    const last = plain.at(-1) ?? "";
-    // (The key it logs in with, its settings file and its port are not what it sends.)
-    return REMOTE_SPEC.test(last) || last.startsWith("rsync://") ? args.filter((a, k) => a !== last && !a.startsWith("-") && !REMOTE_SPEC.test(a) && !RSYNC_VALUED.test(args[k - 1] ?? "")) : null;
+    // (What an option takes, as the key it logs in with, its settings file and its port, is not what it sends.)
+    const paths = copyPaths(p, args).map((k) => args[k]!), last = paths.at(-1) ?? "";
+    return REMOTE_SPEC.test(last) || last.startsWith("rsync://") ? paths.slice(0, -1).filter((a) => !REMOTE_SPEC.test(a)) : null;
   }
   if (p === "ssh" || p === "autossh") return []; // what follows its host runs there; its input is what it sends
   // A lookup sends the name it asks for: what a substitution writes into it goes to the name's servers.

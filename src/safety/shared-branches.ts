@@ -32,7 +32,7 @@ import { SHELL_GIT_SETTINGS } from "../core/git.ts";
 import { guardEnv, PAD } from "./ref-guard.ts";
 import { outputsOf } from "./outputs.ts";
 import { laid } from "./risk.ts";
-import { evalGiven, name, redirected, scriptsOf, shellGiven, SHELLS, type Run } from "./risk-words.ts";
+import { COPY_TAKES, evalGiven, name, redirected, scriptsOf, shellGiven, SHELLS, type Run } from "./risk-words.ts";
 import { isReadOnly, splitCommand, type Simple } from "./shell.ts";
 
 // One stash entry: its place in the list (stash@{n}), the branch it was made on (null: its subject names none), whether
@@ -513,7 +513,7 @@ const WRITES: Record<string, "all" | "last" | "inplace"> = {
 const VALUED: Record<string, RegExp> = {
   sed: /^(-e|--expression|-f|--file|-l|--line-length)$/, perl: /^(-e|-E)$/,
   cp: /^(-t|--target-directory|-S|--suffix)$/, mv: /^(-t|--target-directory|-S|--suffix)$/, ln: /^(-t|--target-directory|-S|--suffix)$/,
-  install: /^(-t|--target-directory|-S|--suffix|-o|--owner|-g|--group|-m|--mode)$/, rsync: /^(-e|--rsh|-f|--filter|--exclude|--include|-T|--temp-dir)$/,
+  install: /^(-t|--target-directory|-S|--suffix|-o|--owner|-g|--group|-m|--mode)$/, rsync: COPY_TAKES.rsync,
   truncate: /^(-s|--size|-r|--reference)$/, touch: /^(-t|-d|--date|-r|--reference)$/, shred: /^(-n|--iterations|-s|--size)$/,
   chmod: /^--reference$/, chown: /^--reference$/,
 };
