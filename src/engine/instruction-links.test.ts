@@ -68,3 +68,13 @@ test("the owner's own user file may be a link into his repository of dotfiles", 
   symlinkSync(join(home, "claude.md"), join(user, "CLAUDE.md"));
   expect(instructionsMade(plain).text).toContain("OWNER-RULES");
 });
+
+// In a process of its own with a time limit: a read that does not end would hold this one.
+test("an import of a pipe, a device or a file far past what a prompt carries keeps its line", () => {
+  const pipe = join(plain, "pipe");
+  Bun.spawnSync(["mkfifo", pipe]);
+  writeFileSync(join(plain, "large.md"), "x".repeat(1_000_001));
+  const text = "# hi\n@pipe\n@large.md\n@/dev/null";
+  const run = Bun.spawnSync([process.execPath, "-e", `import { expandImports } from ${JSON.stringify(join(import.meta.dir, "turn.ts"))}; process.stdout.write(expandImports(${JSON.stringify(text)}, ${JSON.stringify(join(plain, "AGENTS.md"))}))`], { env: process.env, timeout: 20_000 });
+  expect(run.stdout.toString()).toBe(text);
+}, 30_000);

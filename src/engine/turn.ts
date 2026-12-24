@@ -3,7 +3,7 @@ import { during, duringSync } from "../admin/activity.ts";
 import { outward } from "../safety/egress.ts";
 import { timed } from "../admin/stall.ts";
 import { pace, yieldLoop } from "./pace.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { rootOf, unloadable } from "../safety/trust.ts";
 import { crossing, crossingIn, routeOf, RouteRefused, sayCrossing } from "../safety/content-routes.ts";
@@ -356,6 +356,9 @@ export function instructionPaths(cwd: string, marks?: Marks, o: { covered?: bool
 // the line as text: what they would import is not under their trust pin.
 // `seen` holds the real paths already in the prompt: a file two others import
 // comes in once, and the later line stays as the reference it is.
+// A line that names no regular file, or one of more than IMPORT_MAX bytes (well past what a prompt carries
+// of one file, instructionLimit), stays too.
+const IMPORT_MAX = 1_000_000;
 export function expandImports(text: string, from: string, depth = 0, seen = new Set([real(from)]), marks?: Marks): string {
   return expandMapped(text, from, depth, seen, marks).text;
 }
@@ -382,7 +385,8 @@ export function expandMapped(text: string, from: string, depth = 0, seen = new S
     if (ref && !seen.has(real(p)) && !rootOf(dirname(p)) && !unloadable(p)) {
       noteMark(marks, p);
       let t: string | undefined;
-      try { t = readFileSync(p, "utf8"); } catch {}
+      // (A pipe or a device could be read without end, and the loop with it.)
+      try { const st = statSync(p); if (st.isFile() && st.size <= IMPORT_MAX) t = readFileSync(p, "utf8"); } catch {}
       if (t !== undefined) {
         seen.add(real(p));
         const r = expandMapped(t, p, depth + 1, seen, marks);
