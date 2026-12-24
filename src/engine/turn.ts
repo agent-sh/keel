@@ -157,7 +157,8 @@ export function unanswered(line: readonly StoredEvent[]): ToolUseBlock[] {
   for (let i = from; i < line.length; i++) {
     const e = line[i]!;
     if (e.kind === "tool_result") for (const r of e.data.results) done.add(r.tool_use_id);
-    else if (e.kind === "assistant") for (const b of e.data.blocks) if (b.type === "tool_use") calls.push(b);
+    // (A declined reply is discarded, its calls with it: toMessages.)
+    else if (e.kind === "assistant" && e.data.stop !== "refusal") for (const b of e.data.blocks) if (b.type === "tool_use") calls.push(b);
   }
   return calls.filter((b) => !done.has(b.id));
 }

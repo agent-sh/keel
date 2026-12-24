@@ -1,0 +1,49 @@
+// What starts a turn in a session, and what must not: a declined reply's calls, an edit of an earlier prompt, the
+// queue's next row, a provider's wait that is over. On the real engine and database, a stand-in as the model.
+import { afterEach, expect, test } from "bun:test";
+import { join } from "node:path";
+import { tempTree } from "../../test/env.ts";
+import { Bus } from "../core/bus.ts";
+import { Store } from "../core/store.ts";
+import { allHooks } from "./hooks.ts";
+import { Engine } from "./turn.ts";
+
+const dir = tempTree("queue-turns-");
+const hooksBefore = allHooks().length;
+afterEach(() => { allHooks().length = hooksBefore; });
+
+const INFO = { id: "st:one", provider: "st", model: "one", name: "One", family: "other", context: 200_000, output: 1_000, efforts: [], billing: "per_token", tools: false };
+const text = (t: string) => ({ blocks: [{ type: "text", text: t }] as any[], stop: "end_turn" });
+let rigs = 0;
+// `reply`: what the stand-in answers its nth request (from 1) with.
+function rig(reply: (n: number, req: any) => Promise<{ blocks: any[]; stop: string }> = async (n) => text(`r${n}`)) {
+  const at = join(dir, String(++rigs));
+  const store = new Store(at);
+  const seen = { requests: 0, live: 0, most: 0 };
+  const stream = async (req: any) => {
+    seen.most = Math.max(seen.most, ++seen.live);
+    try { return { model: "one", usage: { input: 1, cache_read: 0, cache_write: 0, output: 1 }, ...(await reply(++seen.requests, req)) }; } finally { seen.live--; }
+  };
+  const provider = { id: "st", wire: "anthropic_messages", available: () => true, list: async () => [], stream };
+  const providers = { resolve: async () => ({ provider, info: INFO }), models: async () => [INFO], current: () => [INFO] };
+  const errors = { capture: (_s: string, e: any) => ({ id: "err", message: String(e?.message ?? e) }) };
+  const engine = new Engine(store, new Bus(), providers as any, errors as any, join(at, "spill"));
+  (engine as any).systemOf = async () => ({ text: "A stand-in system prompt.", split: 0 });
+  const id = store.createSession({ title: "Fixture", model: INFO.id, workspace: at }).id;
+  // The prompts and the turns' starts and ends of the whole session, in the order they were stored.
+  const told = () => store.events(id).flatMap((e) => (e.kind === "user" ? [`user:${e.data.text}`] : e.kind === "turn_start" || e.kind === "turn_end" ? [e.kind] : []));
+  const queued = () => store.queue(id).map((q) => q.text);
+  const until = async (f: () => boolean) => { for (let n = 0; n < 400 && !f(); n++) await Bun.sleep(5); return f(); };
+  const quiet = async () => { await until(() => !engine.isRunning(id)); await Bun.sleep(20); await engine.idle(id); };
+  return { store, engine, id, seen, told, queued, until, quiet };
+}
+
+test("a question in a declined reply is not asked at the next turn", async () => {
+  const r = rig(async (n) => (n === 1 ? { blocks: [{ type: "tool_use", id: "q1", name: "AskUserQuestion", input: { questions: [] } }], stop: "refusal" } : text("done")));
+  r.engine.send(r.id, "one");
+  await r.quiet();
+  r.engine.send(r.id, "two");
+  await r.quiet();
+  expect(r.seen.requests).toBe(2);
+  expect(r.store.events(r.id).filter((e) => e.kind === "tool_result")).toEqual([]);
+});
