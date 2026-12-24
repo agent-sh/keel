@@ -1,9 +1,9 @@
 // Two outputs spilled in the same millisecond under the same label each keep
 // their own file (pure logic no e2e can time).
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { capResult, OUTPUT_CAP, savedAt, spill, spillPreview } from "./spill.ts";
+import { capResult, noteRemoved, OUTPUT_CAP, removedNote, savedAt, spill, spillPreview } from "./spill.ts";
 import { cutMarker } from "./spill-note.ts";
 
 afterEach(() => setSystemTime());
@@ -117,4 +117,18 @@ test("the path in a cut's line is read back whole, in every form of the line", (
     for (const unit of ["chars", "bytes"] as const)
       for (const search of [false, true])
         expect(savedAt(`head\n\n${cutMarker({ omitted: 5, unit, size: 9, path, search })}\n\ntail`)).toBe(path);
+});
+
+test("the note of removed outputs is never read or written through what a command put under its name", () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "spill-note-"));
+  const kept = join(dir, "kept.json"), note = join(dir, ".retention.json");
+  writeFileSync(kept, JSON.stringify({ removed_ms: 1, kept_days: 1, files: 1, bytes: 1, names: ["a.txt"] }));
+  const before = readFileSync(kept, "utf8");
+  symlinkSync(kept, note);
+  expect(removedNote(join(dir, "a.txt"), dir)).toBeUndefined();
+  noteRemoved(dir, ["b.txt"], 5, 30);
+  expect(readFileSync(kept, "utf8")).toBe(before);
+  expect(lstatSync(note).isFile()).toBe(true);
+  expect(removedNote(join(dir, "b.txt"), dir)).toContain("was removed by the storage retention");
+  rmSync(dir, { recursive: true, force: true });
 });
