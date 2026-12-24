@@ -134,7 +134,6 @@ class Feed {
         if (broken != null) return false
         // "ahead" or "behind": the cursor cannot be caught up from. The answer is the whole state.
         val reload = o.str("reload").isNotBlank()
-        val first = cursor == 0L || reload
         val list = o.optJSONArray("chats")?.let { a -> objs(a).map(Chat::of).associateBy { it.id } }
         if (list != null) {
             // A whole list: a session held here and not in it is gone, and so are its words begun here.
@@ -156,7 +155,8 @@ class Feed {
         val all = o.optJSONArray("messages")?.let { objs(it).map(Msg::of) }.orEmpty()
         for ((chat, olderId) in resets) branch(chat, all.filter { it.chatId == chat }, olderId)
         mergeMsgs(all.filter { it.chatId !in resets })
-        o.optJSONArray("approvals")?.let { mergeCards(objs(it).map(Card::of), replacePending = first) }
+        // Every answer lists all the cards that wait, so one held as waiting and not listed is over.
+        o.optJSONArray("approvals")?.let { mergeCards(objs(it).map(Card::of), replacePending = true) }
         o.optJSONArray("working")?.let { setWorking(it) }
         o.optJSONArray("drafts")?.let { a -> drafts.value = objs(a).associate { it.str("chat_id") to it.str("text") }.filterValues { it.isNotEmpty() } }
         cursor = o.optLong("seq", cursor)
@@ -288,14 +288,15 @@ class Feed {
      * A card that was answered stays answered: an older frame that still calls it pending changes nothing.
      * One that closed without an answer ("expired": its turn ended under it, or a daemon that stopped said
      * so) opens again when the daemon puts it back on its card.
+     * `replacePending`: `list` has every card that waits. One held as waiting and not in it closed where the
+     * daemon no longer remembers it (a restart since): it goes, and so does its place in the chat.
      */
     @Synchronized fun mergeCards(list: List<Card>, replacePending: Boolean = false) {
         val before = cards.value
+        val gone = if (replacePending) before.values.filter { it.pending }.map { it.id }.toSet() - list.map { it.id }.toSet() else emptySet()
         val fresh = list.filter { !(it.pending && before[it.id]?.let { b -> !b.pending && b.state != "expired" } == true) }
-        cards.update { all ->
-            val base = if (replacePending) all.filterValues { !it.pending } else all
-            base + fresh.associateBy { it.id }
-        }
+        cards.update { it - gone + fresh.associateBy { c -> c.id } }
+        if (gone.isNotEmpty()) msgs.update { all -> all.mapValues { (_, ms) -> ms.filter { it.approvalId !in gone } } }
         fresh.filter { it.pending && before[it.id]?.pending != true }.forEach { c -> onCard?.invoke(c) }
     }
 

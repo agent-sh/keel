@@ -95,6 +95,16 @@ class FeedTest {
         assertEquals(listOf("m1", "apr-q-1", "m2"), drawn())
     }
 
+    // The daemon restarted since the card was answered, so it reports no closing: its list of what waits is the word.
+    @Test fun aHeldCardTheCatchUpDoesNotListIsOver() {
+        val f = level()
+        f.frame(message(11, msg("apr-q-1", 1.5, kind = "approval").put("meta", JSONObject().put("approval_id", "q-1").put("state", "pending"))))
+        f.closed()
+        f.frame(frame("hello").put("seq", 12).put("cursor", 12).put("sync", sync(12, listOf(msg("m2", 2.0)))))
+        assertTrue(f.cards.value.isEmpty())
+        assertEquals(listOf("m1", "m2"), ids(f))
+    }
+
     @Test fun aLateCatchUpRecoversWhatWasMissedUnderANewerLiveMessage() {
         val f = level()
         f.closed()
