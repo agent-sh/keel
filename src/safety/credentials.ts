@@ -298,11 +298,12 @@ export function storesUnder(folder: string, home: string): string[] {
 // or run that looks random (letters and digits mixed). A file that is one word
 // is that word. A plain setting (`region = us-east-1`, `NODE_ENV=production`)
 // is left as it is: a value kept is replaced everywhere the session sees it.
+// (Read on the loop, from a file anyone may have written: each step takes time in proportion to the text.)
 export function credentialValues(text: string): string[] {
   const out = new Set<string>();
   const add = (v: string | undefined, sure = false) => {
     if (!v) return;
-    const t = v.trim().replace(/^["'`]+|["'`,;]+$/g, "");
+    const t = v.trim().replace(/^["'`]+|(?<!["'`,;])["'`,;]+$/g, "");
     if (t.length < 6 || t.length > 16_384 || /^\$\{?\w+\}?$|^<[^>]*>$|^\{\{.*\}\}$|^\*+$/.test(t) || /^(?:true|false|null|none|yes|no)$/i.test(t)) return;
     if (sure || random(t)) out.add(t);
   };
@@ -310,18 +311,25 @@ export function credentialValues(text: string): string[] {
   const whole = body.trim();
   // (A token file: one word that is not a setting.)
   if (whole && !/[\s=:]/.test(whole) && whole.length <= 16_384) add(whole, true);
-  for (const m of body.matchAll(/-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----/g)) {
-    add(m[0], true);
+  const begin = /-----BEGIN[ A-Z0-9_-]{0,100}?PRIVATE KEY(?: BLOCK)?-----/g, end = /-----END[ A-Z0-9_-]{0,100}?PRIVATE KEY(?: BLOCK)?-----/g;
+  for (let b: RegExpExecArray | null; (b = begin.exec(body)); begin.lastIndex = end.lastIndex) {
+    end.lastIndex = begin.lastIndex;
+    if (!end.exec(body)) break;
+    const block = body.slice(b.index, end.lastIndex);
+    add(block, true);
     // (Each line of the block too: a read that numbers its lines splits it.)
-    for (const line of m[0].split("\n")) if (!line.startsWith("-----")) add(line, true);
+    for (const line of block.split("\n")) if (!line.startsWith("-----")) add(line, true);
   }
   for (const line of body.split("\n")) {
-    const l = line.replace(/\r$/, "");
-    if (/^\s*[#;]/.test(l)) continue;
+    const l = line.trim();
+    if (!l || /^[#;]/.test(l)) continue;
     // `NAME=value`, `name = value`, `export NAME="value"`, `//host/:_authToken=value` (at the first `=`), else
     // `name: value`, `"name": "value",` (at the first `:` that does not open a URL).
-    const kv = /^\s*(?:export\s+)?["']?([^"'=#\s][^"'=]*?)["']?\s*=\s*(.*?)\s*$/.exec(l) ?? /^\s*-?\s*["']?([^"':#\s][^"':]*?)["']?\s*:(?!\/\/)\s*(.*?)\s*,?\s*$/.exec(l);
-    if (kv && kv[2] && !kv[2].startsWith("{") && !kv[2].startsWith("[")) add(kv[2], secretName(kv[1]!.split(/[:/]/).pop() ?? ""));
+    const eq = l.indexOf("="), colon = l.indexOf(":");
+    const set = eq > 0 ? /^(?:export\s+)?["']?([^"'\s#][^"']*)["']?$/.exec(l.slice(0, eq).trimEnd()) : null;
+    const key = set ?? (colon > 0 && !l.startsWith("//", colon + 1) ? /^(?:-\s*)?["']?([^"'\s#][^"']*)["']?$/.exec(l.slice(0, colon).trimEnd()) : null);
+    const value = set ? l.slice(eq + 1).trim() : l.slice(colon + 1, l.endsWith(",") ? -1 : undefined).trim();
+    if (key && value && !/^[{[]/.test(value)) add(value, secretName(key[1]!.split(/[:/]/).pop() ?? ""));
     // netrc and its kin: `machine host login user password value`.
     for (const m of l.matchAll(/\b(?:password|passwd|secret|token)\s+(\S+)/gi)) add(m[1], true);
     // A URL's password: `https://user:value@host`.
@@ -332,7 +340,7 @@ export function credentialValues(text: string): string[] {
   return [...out];
 }
 // Letters and digits mixed, and not one word repeated or a dotted name.
-const random = (v: string) => /[A-Za-z]/.test(v) && /\d/.test(v) && entropy(v) >= 3 && !/^[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)+$/.test(v) && !/^v?\d+(?:\.\d+)+(?:[-+.][\w.]+)?$/.test(v);
+const random = (v: string) => /[A-Za-z]/.test(v) && /\d/.test(v) && entropy(v) >= 3 && !/^[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)+$/.test(v) && !/^v?\d+\.\d+(?:\.[\w.]+|(?:\.\d+)*[-+][\w.]+)?$/.test(v);
 
 // A read of a folder that holds the home's stores, said once.
 export const storesSaid = (stores: string[], home: string) => stores.slice(0, 3).map((s) => tilde(s, home)).join(", ") + (stores.length > 3 ? ` and ${stores.length - 3} more` : "");
