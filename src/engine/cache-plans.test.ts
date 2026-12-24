@@ -24,7 +24,7 @@ const TOKENS = 100_000;
 const price = { input: 1, output: 0, cache_read: 0.5, cache_write: 1.25 };
 const st: PlanStep = { provider: { id: "standin", family: "other", caching: { life: LIFE, refresh: "read" }, available: () => true, list: async () => [], stream: async () => { throw new Error("not here"); } }, info: { id: MODEL, provider: "standin", model: "m", name: "m", family: "other", context: 200_000, output: 1000, efforts: [], billing: "per_token", price } };
 
-type World = { shape?: WaitShape; held: boolean; calls: number[] };
+type World = { shape?: WaitShape; held: boolean; calls: number[]; fails?: object };
 function daemon(w: World) {
   return new CachePlans({
     store, errors: { capture: () => ({}) } as any,
@@ -33,6 +33,7 @@ function daemon(w: World) {
     waitShape: () => w.shape, replan: () => {},
     call: async () => {
       w.calls.push(Date.now());
+      if (w.fails) throw Object.assign(new Error("no"), w.fails);
       return { blocks: [], usage: { input: 0, cache_read: TOKENS, cache_write: 0, output: 0, cost: 0.05 }, stop: "max_tokens", model: "m" };
     },
     prepare: () => {},
@@ -191,4 +192,29 @@ test("a step held for the machine keeps its cache warm while its turn waits", as
   const none = plans.held(store.createSession({ model: MODEL, workspace: dir, title: "new" }).id, st, [], { kind: "load" }, TOKENS, before);
   none();
   plans.stopAll();
+});
+
+// Only a provider's refusal of the request itself is kept for the route. A sign-in that expired, an account out of
+// credit or a request that was never sent leaves the next wait its warm reads. (Last: its rows are the store's.)
+test("a warm request that failed for a passing reason stops no later one; a refused one does", async () => {
+  const refused = () => store.db.query("SELECT route, status FROM cache_warm_refused").all();
+  for (const [fails, choice] of [[{ status: 401, kind: "auth" }, "warm"], [{ status: 400, kind: "quota" }, "warm"], [{ status: 408 }, "warm"],
+    [{ status: 409, kind: "context", unsent: true }, "warm"], [{ status: 400, kind: "invalid" }, "lapse"]] as const) {
+    const id = store.createSession({ model: MODEL, workspace: dir, title: "refused" }).id;
+    const w: World = { shape: { kind: "file", since: Date.now() }, held: false, calls: [], fails };
+    const plans = daemon(w);
+    expect(park(plans, id, w.shape!, Date.now())?.choice).toBe("warm");
+    await Bun.sleep(1_400);
+    expect(w.calls).toHaveLength(1);
+    expect(plans.of(id)?.choice).toBe("lapse");
+    plans.stopAll();
+    const next = daemon(w);
+    expect(park(next, id, { kind: "file", since: Date.now() }, Date.now())?.choice).toBe(choice);
+    next.stopAll();
+  }
+  expect(refused()).toEqual([{ route: MODEL, status: 400 }]);
+  // A row of the build that kept any failure is dropped once.
+  store.db.run("ALTER TABLE cache_warm_refused DROP COLUMN status");
+  daemon({ held: false, calls: [] }).stopAll();
+  expect(refused()).toEqual([]);
 });
