@@ -6,6 +6,7 @@ import { chunks } from "../core/proc.ts";
 import { EventStreamDecoder } from "./aws.ts";
 import { directBrokerOrigin, refusedOrigins } from "./broker-address.ts";
 import { BILLING_WORDS } from "./account.ts";
+import { NO_ACCESS, read429 } from "./throttle.ts";
 import { gatewayDown, neverSent } from "./unreachable.ts";
 import { JsonArrayDecoder, SseDecoder, type SseEvent } from "./sse.ts";
 import { keptHeaders, redactHeaders, requestId, safeUrl, wire } from "./wiretap.ts";
@@ -73,16 +74,28 @@ function retryAfter(h: Headers): number | undefined {
 export function classify(label: string, status: number, headers: Headers, body: string): ProviderError {
   let msg = body;
   let envelope = false;
+  let aws = headers.get("x-amzn-errortype") ?? "";
   try {
     const j = JSON.parse(body);
     envelope = !!j && typeof j === "object" && !Array.isArray(j) && ("error" in j || "message" in j || "__type" in j);
+    if (typeof j?.__type === "string") aws ||= j.__type;
     const e = Array.isArray(j) ? j[0]?.error : j?.error ?? j;
     msg = typeof e === "string" ? e : e?.message ?? j?.message ?? j?.detail ?? body;
     if (typeof msg !== "string") msg = JSON.stringify(msg);
   } catch {}
-  const text = `${label}: HTTP ${status}: ${clip(scrub(msg.trim() || "no body"))}`;
+  const said = clip(scrub(msg.trim() || "no body"));
+  const text = `${label}: HTTP ${status}: ${said}`;
   const low = body.toLowerCase();
   const wait = retryAfter(headers);
+  // A 429, or AWS's throttle under another 4xx, before the words of an overflow: a throttle counts tokens too.
+  // Only an overflow's own code says otherwise.
+  if ((status === 429 || (status >= 400 && status < 500 && /throttl|toomanyrequests/i.test(aws))) && !/\bcontext_length_exceeded\b|\bmodel_context_window_exceeded\b/.test(low)) {
+    const { kind, waitMs } = read429(body, aws, wait);
+    // A rate in the words of a quota, or under another status, says first what it is, so its stored text reads
+    // back as one (src/admin/classes.ts).
+    const rate = kind === "rate" && (status !== 429 || /quota|credit|balance/i.test(msg));
+    return new ProviderError(kind, rate ? `${label}: HTTP ${status}: rate limit: ${said}` : text, status, waitMs);
+  }
   if (/context.{0,20}(length|window)|too many tokens|prompt is too long|maximum context|input.{0,20}too long|input token count|exceeds? the maximum number of tokens|exceed.{0,20}token limit|exceed.{0,30}context/.test(low))
     return new ProviderError("context", text, status);
   // A credential that could not be read in time (a keyring or a credential
@@ -96,11 +109,9 @@ export function classify(label: string, status: number, headers: Headers, body: 
   if (status === 401 || status === 403) return new ProviderError("auth", text, status);
   // A 402 is the account's when the provider sent it; a web page sent as one is a proxy's, said as it is.
   if (status === 402 && startsHtml(body)) return new ProviderError("invalid", text, status);
-  if (status === 402 || /insufficient_quota|quota|billing|credit|balance|usage limit|plan limit/.test(low) && status === 429)
-    return new ProviderError("quota", text, status, wait);
-  // A model the plan does not include, sent as a 429 by some plans: waiting does not help.
-  if (/(does not|doesn't) (yet )?include access|not (available|included) (on|in|with) your (current )?(subscription|plan)/.test(low)) return new ProviderError("invalid", text, status);
-  if (status === 429) return new ProviderError("rate", text, status, wait);
+  if (status === 402) return new ProviderError("quota", text, status, wait);
+  // A model the plan does not include: waiting does not help.
+  if (NO_ACCESS.test(low)) return new ProviderError("invalid", text, status);
   // The broker named an upstream DNS or connection failure, not just a 5xx.
   if (gatewayDown(status, body)) return new ProviderError("unreachable", text, status, wait);
   // A 503 is the model at capacity when the provider says so: its own JSON error (Bedrock's

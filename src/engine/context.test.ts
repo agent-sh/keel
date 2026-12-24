@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
 import type { Message } from "../core/types.ts";
-import { ProviderError } from "../providers/http.ts";
+import { classify, ProviderError } from "../providers/http.ts";
 import { bytesPerToken, partPrompt, setRatio } from "./compact.ts";
 import { allHooks, registerHooks } from "./hooks.ts";
 import { Engine, instructionFilter, toMessages } from "./turn.ts";
@@ -56,8 +56,8 @@ function rig(reply?: (req: any, sent: Sent[]) => any) {
     },
   };
   const info = (id: string) => MODELS.find((m) => m.id === id)!;
-  const providers = { resolve: async (id: string) => ({ provider, info: info(id) }), models: async () => MODELS, current: () => MODELS };
-  const errors = { capture: (_s: string, e: any) => { failures.push(e); return { id: "err", message: String(e?.message ?? e) }; } };
+  const providers = { resolve: async (id: string) => ({ provider, info: info(id) }), models: async () => MODELS, current: () => MODELS, routeOf: (id: string) => id, admission: { held: () => undefined } };
+  const errors = { capture: (_s: string, e: any) => { failures.push(e); return { id: "err", message: String(e?.message ?? e) }; }, recovered: () => {} };
   const engine = new Engine(store, new Bus(), providers as any, errors as any, join(dir, "spill"));
   const session = (model: string) => store.createSession({ title: "Fixture", model, workspace: dir }).id;
   // The turn has ended, and so has the summary a long context gets prepared after it.
@@ -498,6 +498,28 @@ test("a restart sets no idle timer for a session another harness runs", async ()
   expect(out).toEqual([]);
   expect(read).toHaveBeenCalledTimes(0);
   read.mockRestore();
+});
+
+// Bedrock's throttle counts tokens in the words of an overflow: the request is sent again as it was,
+// and neither the history nor what the model's bytes were learned to weigh is touched.
+test("a throttle that says too many tokens is waited out, not compacted", async () => {
+  let refused = false;
+  const r = rig((req) => {
+    if (refused || req.purpose !== "turn") return;
+    refused = true;
+    throw classify("Bedrock", 429, new Headers({ "x-amzn-errortype": "ThrottlingException" }), JSON.stringify({ message: "Too many tokens, please wait before trying again." }));
+  });
+  const id = r.session(BIG.id);
+  r.store.append(id, "user", { text: "read it" });
+  r.store.append(id, "assistant", { blocks: [{ type: "text", text: words(160_000) }], model: BIG.id, stop: "end_turn", usage: { input: 10, cache_read: 100, cache_write: 0, output: 64_000 } });
+  r.engine.send(id, "go on");
+  await r.idle(id);
+  const turns = r.sent.filter((s) => s.purpose === "turn");
+  expect(turns).toHaveLength(2);
+  expect(turns[1]!.messages).toEqual(turns[0]!.messages);
+  expect(r.store.events(id).some((e) => e.kind === "compaction")).toBe(false);
+  expect(bytesPerToken(BIG.id)).toBeGreaterThan(2);
+  expect(r.store.events(id).at(-1)?.data.reason).toBe("end_turn");
 });
 
 // Every reply moves a model's learned bytes a token a little. The store keeps

@@ -361,3 +361,13 @@ test("a policy response.failed on the Responses wire is a refusal with its categ
   const q = responsesWire("codex").parser(req, ctx, () => {});
   expect(() => q.event({ data: JSON.stringify({ type: "response.failed", response: { error: { code: "server_error", message: "boom" } } }) } as any)).toThrow("server_error: boom");
 });
+
+// A 429 inside a Gemini stream is read as one before it: a day's quota is spent, a minute's limit passes after the wait it states.
+test("an in-stream Gemini 429 is a spent quota or a rate, with its wait", () => {
+  const fail = (quotaId: string) => {
+    const error = { code: 429, status: "RESOURCE_EXHAUSTED", message: "You exceeded your current quota. Please retry in 22.9s.", details: [{ violations: [{ quotaId }] }] };
+    try { geminiWire().parser(req, ctx, () => {}).event({ data: JSON.stringify({ error }) } as any); } catch (e: any) { return [e.kind, e.retryAfterMs]; }
+  };
+  expect(fail("GenerateRequestsPerDayPerProjectPerModel")).toEqual(["quota", undefined]);
+  expect(fail("GenerateRequestsPerMinutePerProjectPerModel")).toEqual(["rate", 22_900]);
+});

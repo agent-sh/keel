@@ -2,7 +2,7 @@
 // (with an optional response envelope around each event).
 import type { AssistantBlock } from "../../core/types.ts";
 import { emptyUsage } from "../../core/types.ts";
-import { ProviderError } from "../http.ts";
+import { classify, ProviderError } from "../http.ts";
 import { project, toolNames, type WireRules } from "../project.ts";
 import type { ProviderRequest } from "../types.ts";
 import { geminiTools } from "./function-tools.ts";
@@ -111,7 +111,9 @@ export function geminiWire(o: GeminiOpts = {}, systemPrefix?: string): WireCodec
           }
           if (ev.error) {
             const status = ev.error.code;
-            throw new ProviderError(status === 429 ? "rate" : status >= 500 ? "server" : "invalid", `gemini: ${ev.error.status ?? status}: ${ev.error.message}`, status);
+            // (A daily quota or a per-minute limit, and its wait, as in an HTTP answer.)
+            if (status === 429) throw classify("gemini", 429, new Headers(), JSON.stringify({ error: ev.error }));
+            throw new ProviderError(status >= 500 ? "server" : "invalid", `gemini: ${ev.error.status ?? status}: ${ev.error.message}`, status);
           }
           const um = ev.usageMetadata;
           if (um) {

@@ -125,9 +125,11 @@ under `~/.cache/keel-work/bun/research/`.
   (`src/providers/admission.ts`, in the registry's wrap): limits are counted per
   model, so a 429 holds that model's line, and the whole account only when the
   headers name a limit of the plan (a subscription that refused, a ChatGPT plan
-  window used up). A request is held only on the account's own word: a 429 (its
-  retry-after, else a refused plan's reset, else the earliest reset of a window
-  its headers say is spent, else one retry's backoff). An answer whose headers
+  window used up). A request is held only on the account's own word: a 429 (the
+  wait it states, in a header or its body, else a refused plan's reset, else the
+  earliest reset of a window its headers say is spent, else one retry's backoff).
+  `src/providers/throttle.ts` alone tells a 429 that is a rate from a spent quota,
+  and no 429 is a full context unless it carries an overflow's own code. An answer whose headers
   say a model's requests or tokens window has nothing left holds nothing for a
   time (a bucket refills continuously; its reset is when it is full): that
   model's next request goes alone. A plan's percentage and a spent quota hold
