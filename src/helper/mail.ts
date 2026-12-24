@@ -41,6 +41,22 @@ export function rfc822(m: Outgoing): string {
   return `${h.join("\r\n")}\r\n\r\n${Buffer.from(m.body, "utf8").toString("base64").replace(/.{76}/g, "$&\r\n")}`;
 }
 
+// The words of an HTML body, in time that grows with its length only: a
+// stranger writes it, and a pattern whose end never comes is searched for
+// again from every start. So each pattern reads up to the last end it has.
+function htmlWords(html: string): string {
+  const upTo = (s: string, end: string, re: RegExp, by: string) => {
+    const last = s.lastIndexOf(end);
+    if (last < 0) return s;
+    const at = last + end.length;
+    return s.slice(0, at).replace(re, by) + s.slice(at);
+  };
+  let s = html.replace(/<\/(script|style)>/gi, (t) => t.toLowerCase());
+  s = upTo(s, "</script>", /<script[\s\S]*?<\/script>/gi, "");
+  s = upTo(s, "</style>", /<style[\s\S]*?<\/style>/gi, "");
+  return upTo(s, ">", /<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/[ \t]+/g, " ");
+}
+
 function bodyOf(part: any): string {
   const plain: string[] = [];
   const html: string[] = [];
@@ -51,7 +67,7 @@ function bodyOf(part: any): string {
     for (const c of p.parts ?? []) walk(c);
   };
   walk(part);
-  const text = plain.length ? plain.join("\n") : html.join("\n").replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/[ \t]+/g, " ");
+  const text = plain.length ? plain.join("\n") : htmlWords(html.join("\n"));
   const t = text.replace(/\n{3,}/g, "\n\n").trim();
   return t.length > BODY_CHARS ? `${t.slice(0, BODY_CHARS)}\n[... ${t.length - BODY_CHARS} more characters]` : t;
 }
@@ -59,7 +75,8 @@ function bodyOf(part: any): string {
 const toMsg = (m: any, withBody: boolean): MailMsg => {
   const hs = Object.fromEntries((m.payload?.headers ?? []).map((h: any) => [String(h.name).toLowerCase(), String(h.value)]));
   return {
-    id: m.id, thread_id: m.threadId, from: hs.from ?? "", to: hs.to, subject: hs.subject ?? "(no subject)", date: hs.date ?? "",
+    // (The sender is matched by patterns where it is shown: no real one is this long.)
+    id: m.id, thread_id: m.threadId, from: (hs.from ?? "").slice(0, 2000), to: hs.to, subject: hs.subject ?? "(no subject)", date: hs.date ?? "",
     snippet: m.snippet ?? "", labels: m.labelIds ?? [], message_id: hs["message-id"], ...(withBody ? { body: bodyOf(m.payload) } : {}),
   };
 };
