@@ -216,7 +216,14 @@ export class McpClient {
   get isClosed() { return this.closed; }
   // The server ended this client's session: it takes no new request, and a new session needs a new client.
   expired = false;
-  get inflight() { return this.pending.size; }
+  get inflight() { return this.pending.size + this.underway; }
+  // Calls under way as their caller sees them: one may have no request open (between two looks at its task, or while the
+  // owner answers what the server asked).
+  private underway = 0;
+  private async whole<T>(f: () => Promise<T>): Promise<T> {
+    this.underway++;
+    try { return await f(); } finally { this.underway--; this.settled(); }
+  }
 
   private nextId = 1;
   private pending = new Map<number | string, Pending>();
@@ -1034,8 +1041,8 @@ export class McpClient {
   complete(ref: { type: "ref/prompt"; name: string } | { type: "ref/resource"; uri: string }, argument: { name: string; value: string }, context?: Record<string, string>, signal?: AbortSignal) {
     return this.rpc("completion/complete", { ref, argument, ...(context && Object.keys(context).length ? { context: { arguments: context } } : {}) }, { signal });
   }
-  readResource(uri: string, signal?: AbortSignal) { return this.rounds("resources/read", { uri }, { signal }); }
-  getPrompt(name: string, args: Record<string, string> = {}, signal?: AbortSignal) { return this.rounds("prompts/get", { name, arguments: args }, { signal }); }
+  readResource(uri: string, signal?: AbortSignal) { return this.whole(() => this.rounds("resources/read", { uri }, { signal })); }
+  getPrompt(name: string, args: Record<string, string> = {}, signal?: AbortSignal) { return this.whole(() => this.rounds("prompts/get", { name, arguments: args }, { signal })); }
   // `ceilingMs`: the call's longest time however it reports progress (TOOL_CEILING_MS by default).
   // `taskSupport`: the tool's `execution.taskSupport` as it was listed.
   callTool(name: string, args: unknown, signal?: AbortSignal, timeoutMs?: number, meta?: Record<string, unknown>, authorize?: () => string | undefined, input?: CallInput, ceilingMs = TOOL_CEILING_MS, taskSupport?: unknown): Promise<McpCallResult> {
@@ -1045,7 +1052,7 @@ export class McpClient {
     // and a plain call takes one request where a task takes three or more.
     // The server picks the task's lifetime (no `ttl`).
     const asTask = this.era === "legacy" && taskSupport === "required" && !!this.capabilities.tasks?.requests?.tools?.call;
-    return this.rounds("tools/call", { name, arguments: args ?? {}, ...(asTask ? { task: {} } : {}), ...(meta ? { _meta: meta } : {}) }, { signal, timeoutMs, authorize, input, progress: () => {}, ceilingMs }, asTask);
+    return this.whole(() => this.rounds("tools/call", { name, arguments: args ?? {}, ...(asTask ? { task: {} } : {}), ...(meta ? { _meta: meta } : {}) }, { signal, timeoutMs, authorize, input, progress: () => {}, ceilingMs }, asTask));
   }
 
   // A modern server asks for input by answering the request with
@@ -1188,17 +1195,17 @@ export class McpClient {
   // `input`: what answers the task's questions (a call that went on in the background has none: it asks for input,
   // and the call fails saying so).
   resumeTask(taskId: string, o: { signal?: AbortSignal; timeoutMs?: number; ceilingMs?: number; input?: CallInput } = {}): Promise<any> {
-    return this.awaitTask({ taskId, status: "working" }, "tools/call", { signal: o.signal, timeoutMs: o.timeoutMs, input: o.input, ceilingMs: o.ceilingMs }, o.ceilingMs);
+    return this.whole(() => this.awaitTask({ taskId, status: "working" }, "tools/call", { signal: o.signal, timeoutMs: o.timeoutMs, input: o.input, ceilingMs: o.ceilingMs }, o.ceilingMs));
   }
 
   // Close once nothing waits on this client (a reload replaced it).
   retire() {
-    if (!this.pending.size) return this.close();
+    if (!this.inflight) return this.close();
     this.retiring = true;
   }
   private retiring = false;
   private settled() {
-    if (this.retiring && !this.pending.size) queueMicrotask(() => this.close());
+    if (this.retiring && !this.inflight) queueMicrotask(() => this.close());
   }
 
   close() {

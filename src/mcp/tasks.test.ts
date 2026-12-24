@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpClient } from "./client.ts";
+import { McpManager } from "./manager.ts";
 
 const FLOOR_MS = 250; // TASK_POLL_FLOOR_MS in client.ts
 
@@ -178,5 +179,34 @@ test("a legacy task's result lost on the way is asked for again", async () => {
   } finally {
     c.close();
     s.stop(true);
+  }
+}, 20_000);
+
+test("a call between two requests finishes on the old client when its server's config changes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keel-mcp-tasks-"));
+  const s = taskServer({ looks: 4 });
+  const m = new McpManager({ capture() {} } as any, join(dir, "state"), "/", join(dir, "mcp.json"));
+  try {
+    m.add("x", { url: s.url });
+    const old = await m.ensure("x");
+    let answer!: (v: unknown) => void;
+    const question = new Promise((res) => (answer = res));
+    const task = old.callTool("job", {}, undefined, 5_000).catch((e: Error) => e);
+    const asks = old.callTool("ask", {}, undefined, 5_000, undefined, undefined, { session: "s1", ask: () => question }).catch((e: Error) => e);
+    while (!s.n["tasks/get"]) await Bun.sleep(10);
+    await Bun.sleep(50); // between two looks, and with the question open
+    m.add("x", { url: s.url, tool_timeout_secs: 9 });
+    expect(old.isClosed).toBe(false);
+    expect(await task).toEqual(DONE);
+    expect(old.isClosed).toBe(false);
+    answer({ action: "accept", content: {} });
+    expect(await asks).toEqual(DONE);
+    await Bun.sleep(10);
+    expect(old.isClosed).toBe(true);
+    expect(s.n["tasks/cancel"]).toBeUndefined();
+  } finally {
+    m.dispose();
+    s.stop();
+    rmSync(dir, { recursive: true, force: true });
   }
 }, 20_000);
