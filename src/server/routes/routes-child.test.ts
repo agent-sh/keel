@@ -15,10 +15,11 @@ const answers = async (name: string) => {
   return JSON.parse((await new Response(p.stdout).text()).trim().split("\n").at(-1)!);
 };
 
-test.skipIf(process.platform !== "linux")("a refused change of the permission settings changes none", async () => {
+test.skipIf(process.platform !== "linux")("a refused change of the permission settings changes none, and a remote device needs the passkey to loosen a session's sandbox or network", async () => {
   expect(await answers("permissions")).toEqual([
     { status: 400, same: true }, { status: "refused", same: true },
     200, { mode: "auto", sandbox: "read-only", policy: null },
+    428, 400, 428, 428, { sandbox: "read-only", network: false }, 200,
   ]);
 }, 30_000);
 

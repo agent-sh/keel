@@ -22,7 +22,7 @@ import { catalogReady } from "../../tools/catalog.ts";
 import { RUN_CODE } from "../../tools/codemode.ts";
 import { EVENTS_MAX } from "../../safety/marks.ts";
 import { readsOf } from "../reads.ts";
-import { Gate, type SandboxProfile } from "../../safety/gate.ts";
+import { confinesLess, Gate, type SandboxProfile } from "../../safety/gate.ts";
 import { asksLess, isMode, MODE_GROUPS, MODES } from "../../safety/policy.ts";
 import { makeJudge } from "../../safety/judge.ts";
 import { PRECISION_SQL, precisionOf, type VerdictCount } from "../../safety/precision.ts";
@@ -208,14 +208,15 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
         if (b.mode !== undefined && !isMode(b.mode)) return bad(`unknown mode: ${b.mode}`);
         if (b.sandbox !== undefined && !PROFILES.includes(b.sandbox)) return bad(`unknown sandbox profile: ${b.sandbox}`);
         if (b.sandbox && b.sandbox !== "off" && !sandboxStatus().available) return bad(`the sandbox is unavailable: ${sandboxStatus().reason}`, 409);
+        if (b.network !== undefined && typeof b.network !== "boolean") return bad("network is true or false");
         const cur = g.perm(s.id);
-        const looser = (b.mode !== undefined && asksLess(b.mode, cur.mode)) || (b.sandbox === "off" && cur.sandbox !== "off") || (b.network === true && !cur.network);
+        const looser = (b.mode !== undefined && asksLess(b.mode, cur.mode)) || (b.sandbox !== undefined && confinesLess(b.sandbox, cur.sandbox)) || (b.network && !cur.network);
         const guard = looser ? needs(req, `perm:${s.id}`) : null;
         if (guard) return guard;
         const patch: any = {};
         if (b.mode !== undefined) patch.mode = b.mode;
         if (b.sandbox !== undefined) patch.sandbox = b.sandbox;
-        if (b.network !== undefined) patch.network = !!b.network;
+        if (b.network !== undefined) patch.network = b.network;
         const perm = g.setPerm(s.id, patch);
         return json({ perm, rev: deps.bus.rev() });
       },

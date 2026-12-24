@@ -24,6 +24,15 @@ if (name === "permissions") {
     said.push({ status, same: JSON.stringify(kept()) === JSON.stringify(before) });
   }
   said.push((await ask(routes["/api/permissions/settings"], "PUT", { default_mode: "auto", default_sandbox: "read-only" })).status, kept());
+  // From a remote device, with a passkey enrolled.
+  store.db.query("INSERT INTO passkeys (id, rp_id, origin, public_key, counter, created) VALUES ('k', 'keel.example.com', 'https://keel.example.com', '', 0, 1)").run();
+  g.setPerm(id, { mode: "ask", sandbox: "read-only", network: false });
+  for (const patch of [{ network: true }, { network: 1 }, { sandbox: "off" }, { sandbox: "workspace-write" }]) said.push((await ask(routes["/api/sessions/:id/permissions"], "PUT", patch, { id }, "keel.example.com")).status);
+  const { sandbox, network } = g.perm(id);
+  said.push({ sandbox, network });
+  // A tighter one needs none.
+  g.setPerm(id, { sandbox: "off", network: true });
+  said.push((await ask(routes["/api/sessions/:id/permissions"], "PUT", { sandbox: "workspace-write", network: false }, { id }, "keel.example.com")).status);
 }
 
 if (name === "sign-in") {
