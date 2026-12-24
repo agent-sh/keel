@@ -1288,7 +1288,7 @@ export class Engine {
     if (!r) return { life: 0, at: 0 };
     const line = this.lineage(id);
     const sent = this.sentAts.get(id);
-    const at = sent && sent.model === r.info.id ? sent.at : Math.max(lastWarm(line, r.info.id), this.cachePlans.warmedAt(id, r.info.id));
+    const at = sent && sent.model === r.info.id ? sent.at : Math.max(lastWarm(line, r.info.id), this.cachePlans.warmedAt(id, r.info.id, line));
     return { life: cacheOf({ provider: r.provider, info: r.info }, line).life, at };
   }
   // When each session's last turn request that read or wrote a cache was sent, on which model.
@@ -2731,7 +2731,8 @@ export class Engine {
     if (!fb || fb === st.info.id || st.info.id !== session.model) return undefined;
     if (this.fallbackCrosses(id, fb)) return undefined;
     const now = Date.now();
-    const cachedAt = Math.max(lastWarm(this.lineage(id), st.info.id), this.cachePlans.warmedAt(id, st.info.id));
+    const line = this.lineage(id);
+    const cachedAt = Math.max(lastWarm(line, st.info.id), this.cachePlans.warmedAt(id, st.info.id, line));
     const why = movesToFallback({ ...f, cacheMs: req.cacheMs, cachedAt, now });
     if (!why) return undefined;
     // A fallback whose route its last answer shut (out of credit, signed out) would refuse the turn at
@@ -4402,7 +4403,7 @@ export class Engine {
   private preparedMs(id: string, events: readonly StoredEvent[], st: Step): number {
     const row = this.store.db.query<{ covered: string; data: string }, [string]>("SELECT covered, data FROM prepared_summaries WHERE session_id = ?").get(id);
     const prepared = row && events.some((e) => e.id === row.covered) ? preparedWarm(JSON.parse(row.data), st.info.id) : 0;
-    return Math.max(prepared, this.cachePlans.warmedAt(id, st.info.id));
+    return Math.max(prepared, this.cachePlans.warmedAt(id, st.info.id, events));
   }
 
   // The cache of this context has surely expired: no request of this model
