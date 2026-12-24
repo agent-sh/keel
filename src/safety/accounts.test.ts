@@ -329,6 +329,22 @@ test("asking to leave the sandbox keeps the write beyond his accounts the owner'
   expect(how(decide({ kind: "shell", command: "make", cwd: "/w/own", escalate: true }, { ...facts("full-auto"), sandboxed: true }))).toBe("ask-high");
 });
 
+test("a program named by a variable leaves what is the owner's alone his, with both reasons", () => {
+  const ask = (command: string, mode: Mode) => (run(command, "/w/own", mode) as { ask: { account?: string; mine?: string; ownerOnly?: true; why: string } }).ask;
+  const pairs = [
+    ["G=git; $G push https://github.com/them/lib.git main", "git push https://github.com/them/lib.git main"],
+    ["G=gh; $G issue create -R them/lib -t a -b b", "gh issue create -R them/lib -t a -b b"],
+    ["T=tee; echo x | $T .git/hooks/pre-commit", "echo x | tee .git/hooks/pre-commit"],
+  ] as const;
+  for (const mode of ["ask", "auto", "full-auto"] as const) for (const [named, typed] of pairs) {
+    const a = ask(named, mode), b = ask(typed, mode);
+    expect([mode, named, a.account, a.mine, a.ownerOnly]).toEqual([mode, named, b.account, b.mine, b.ownerOnly]);
+    if (b.ownerOnly) expect(a.why.endsWith(`; and ${b.why}`)).toBe(true);
+  }
+  expect(ask(pairs[0][0], "full-auto").account).toBe("github.com/them/lib");
+  expect(ask(pairs[2][0], "auto").ownerOnly).toBe(true);
+});
+
 test("what the rules cannot place asks: a folder they cannot follow, an answer that is late, a name with an expansion", () => {
   const f = facts("ask");
   expect(how(decide({ kind: "shell", command: "cd $X && git push", cwd: "/w/own" }, f))).toBe("account");

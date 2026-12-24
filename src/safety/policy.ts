@@ -1077,10 +1077,15 @@ function decideShell(command: string, f: Facts, cwd = f.workspace, interpreter?:
   const may = `${u.reads ? "reads" : "writes"} a path it does not spell out (${u.word}), which may be ${u.path}`;
   return noticed({ ask: { risk: "high", why: `the command ${may}: write the path into the command`, rule: u.rule, suggest: [] } }, may);
 }
+// How far an ask is the owner's alone: in every mode (a write beyond his accounts), in the asking modes, not at all.
+const owned = (a: Ask) => (a.account !== undefined ? 2 : a.ownerOnly ? 1 : 0);
 function decideBoth(command: string, written: string, f: Facts, cwd: string, interpreter?: string): Decision {
   const beside = !!f.shared;
   const a = decideLine(command, f, cwd, interpreter, beside), b = decideLine(written, f, cwd, interpreter);
-  return beside ? (SEVERITY(a) >= 2 && SEVERITY(a) > SEVERITY(b) ? a : b) : SEVERITY(a) >= SEVERITY(b) ? a : b;
+  if (beside) return SEVERITY(a) >= 2 && SEVERITY(a) > SEVERITY(b) ? a : b;
+  // (Two asks alike: the one that is more the owner's stands, with the other's reason, and marks the part of the line he sees.)
+  if ("ask" in a && "ask" in b && SEVERITY(a) === SEVERITY(b) && owned(b.ask) > owned(a.ask)) return { ask: { ...b.ask, why: [a.ask.why, b.ask.why].filter(Boolean).join("; and "), part: a.ask.part } };
+  return SEVERITY(a) >= SEVERITY(b) ? a : b;
 }
 
 // ---- a protected path spelled with a name the line sets ----
