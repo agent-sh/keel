@@ -1,6 +1,6 @@
 // Pure pieces of the fleet an e2e cannot reach: the ssh configuration's hosts,
 // the fence on what a peer's tool call names, and the link proof.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,8 @@ setDefaultTimeout(20_000);
 process.env.KEEL_CONFIG_DIR ??= join(mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "keel-fleet-test-")), "config");
 const { execArgv, outsideRoot } = await import("./hands.ts");
 const { remoteExec } = await import("./remote.ts");
-const { linkFetch, proof } = await import("./link.ts");
+const link = await import("./link.ts");
+const { linkFetch, proof } = link;
 const { sshHosts } = await import("./sshconfig.ts");
 
 test("ssh hosts: concrete aliases in file order, includes followed, patterns skipped", () => {
@@ -607,6 +608,32 @@ test("an answer cut after its status is a lost link, never an empty success", as
     await expect(linkJson(peer, "/x")).rejects.toThrow("cut before its end");
   } finally {
     srv.stop(true);
+  }
+});
+
+test("a tunnel opens where the system does not say who listens (no /proc)", async () => {
+  const { Store } = await import("../core/store.ts");
+  const { Bus } = await import("../core/bus.ts");
+  const { Fleet } = await import("./fleet.ts");
+  const uids = spyOn(link, "listenerUids").mockReturnValue(null);
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "keel-tunnel-"));
+  const ssh = join(dir, "ssh");
+  // Stands in for `ssh -N -L 127.0.0.1:<port>:...`: it takes the port after a moment.
+  writeFileSync(ssh, `#!/bin/sh\nwhile [ "$1" != -L ]; do shift; done\np=\${2#*:}\nsleep 0.3\nexec ${JSON.stringify(process.execPath)} -e "Bun.serve({ hostname: '127.0.0.1', port: \${p%%:*}, fetch: () => new Response('far') })"\n`, { mode: 0o755 });
+  const was = process.env.KEEL_SSH;
+  process.env.KEEL_SSH = ssh;
+  const store = new Store(join(dir, "state"));
+  const f = new Fleet(store, new Bus(), { capture: (_s: string, e: unknown) => { throw e; } } as any);
+  try {
+    const m = f.add({ name: "far box", source: "ssh", ssh_host: "farbox", daemon_port: 4000 });
+    const t = await (f as any).tunnel(m);
+    expect(await (await fetch(`http://127.0.0.1:${t.port}`)).text()).toBe("far");
+    expect(t.proc.exitCode).toBe(null);
+  } finally {
+    f.stop();
+    uids.mockRestore();
+    if (was === undefined) delete process.env.KEEL_SSH; else process.env.KEEL_SSH = was;
+    store.db.close();
   }
 });
 

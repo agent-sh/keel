@@ -127,6 +127,14 @@ export function listenerUids(port: number): number[] | null {
   return found ? out : null;
 }
 
+// Whether something takes a connection on a loopback TCP port.
+export async function answers(port: number): Promise<boolean> {
+  try {
+    (await Bun.connect({ hostname: "127.0.0.1", port, socket: { data() {} } })).end();
+    return true;
+  } catch { return false; }
+}
+
 // A daemon URL is taken only on a loopback address over http: the far daemon
 // trusts loopback callers of its own user, and nothing leaves the machine.
 export function loopbackUrl(u: string): URL | null {

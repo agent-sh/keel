@@ -9,7 +9,7 @@ import type { Frame, Session } from "../core/types.ts";
 import type { SessionState } from "../core/watch.ts";
 import { type Facts, type MachineRow, meta, migrate } from "./db.ts";
 import { freeCores, localFacts, VERSION } from "./facts.ts";
-import { answerJson, CONNECT_MS, freePort, LinkError, linkFetch, linkJson, listenerUids, loopbackUrl, newKey, whyUnreached, type Peer } from "./link.ts";
+import { answerJson, answers, CONNECT_MS, freePort, LinkError, linkFetch, linkJson, listenerUids, loopbackUrl, newKey, whyUnreached, type Peer } from "./link.ts";
 import { place, type Place, type Rule, type Want } from "./placement.ts";
 import { groupOf, hostGroups, plainAlias, SSH_BASE, SSH_ONE_SHOT, sshProgram, type HostGroup } from "./sshconfig.ts";
 import { loginCommand, parseProbe, PROBE_SCRIPT, SshLink } from "./sshlink.ts";
@@ -359,6 +359,8 @@ export class Fleet {
         if (uids.some((u) => u !== process.getuid!())) { proc.kill(); throw new LinkError(`another user listens on 127.0.0.1:${port}`); }
         return { proc, port };
       }
+      // No /proc here: ssh takes the port or ends (ExitOnForwardFailure), so one that answers while it runs is its own.
+      if (uids === null && (await answers(port)) && proc.exitCode === null) return { proc, port };
       await Bun.sleep(150);
     }
     proc.kill();
