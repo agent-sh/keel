@@ -920,6 +920,9 @@ fun reach(e: Throwable): String = when (e) {
     else -> if (e.message?.contains("Failed to connect", ignoreCase = true) == true || e.message?.contains("Unable to resolve host") == true) OUT_OF_REACH else e.message ?: e.javaClass.simpleName
 }
 
+/** Whether a refusal says the daemon knows this phone no more. (A 401 "bad signature" does not: the two clocks are apart.) */
+fun revoked(code: Int?, error: String?): Boolean = code == 401 && error == "unauthorized"
+
 /** How an unpairing ended: whether the daemon revoked this phone, and what the owner is told. */
 data class Unpaired(val revoked: Boolean, val note: String)
 
@@ -934,7 +937,7 @@ data class Unpaired(val revoked: Boolean, val note: String)
  */
 fun unpaired(answer: JSONObject?, code: Int?, error: String?, server: String): Unpaired {
     val name = server.ifBlank { "The daemon" }
-    return if (answer?.optBoolean("ok") == true || (code == 401 && error == "unauthorized")) Unpaired(true, "Unpaired. $name no longer accepts this phone.")
+    return if (answer?.optBoolean("ok") == true || revoked(code, error)) Unpaired(true, "Unpaired. $name no longer accepts this phone.")
     else Unpaired(false, "This phone's keys are deleted, but $name did not confirm that it revoked this phone, so it may still list it. On the computer, open Settings, then Phone, and revoke it there.")
 }
 

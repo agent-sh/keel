@@ -102,7 +102,7 @@ object Hub {
             try {
                 stream { wait = 500L }
             } catch (e: CancellationException) { throw e } catch (e: ApiError) {
-                if (e.code == 401) { conn.value = Conn.REVOKED; note.value = "This phone is no longer paired with the daemon."; return }
+                if (revoked(e.code, errorOf(e.body))) { conn.value = Conn.REVOKED; note.value = "This phone is no longer paired with the daemon."; return }
                 note.value = e.message ?: "The daemon refused the request"
             } catch (e: Exception) {
                 note.value = broke ?: reach(e)
@@ -132,12 +132,15 @@ object Hub {
             }
             override fun onClosed(eventSource: EventSource) { if (k.isActive) k.resume(Unit) }
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                val e = if (response != null && !response.isSuccessful) ApiError(response.code, "The event stream was refused (HTTP ${response.code})") else t ?: Exception("The event stream closed")
+                val e = if (response != null && !response.isSuccessful) refused(response.code, runCatching { response.body.string() }.getOrDefault("")) else t ?: Exception("The event stream closed")
                 if (k.isActive) k.resumeWithException(e)
             }
         })
         k.invokeOnCancellation { src.cancel() }
     }
+
+    private fun refused(code: Int, body: String) = ApiError(code,
+        if (errorOf(body) == "bad signature") "The daemon refused this phone's signature. Check that the clocks of the phone and the computer are right." else "The event stream was refused (HTTP $code)", body)
 
     // A daemon that sends no catch-up with its stream: fetch it. The feed holds
     // the live frames until it is in, then applies them on top. A catch-up that

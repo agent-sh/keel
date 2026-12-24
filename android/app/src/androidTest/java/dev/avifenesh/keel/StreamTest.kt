@@ -63,4 +63,21 @@ class StreamTest {
         assertTrue("$failed", failed is java.io.IOException)
         assertEquals(1, d.asked("/v1/approvals/ap-1").size)
     }
+
+    // The clocks were apart for a moment, and the daemon knew the phone all the time.
+    @Test fun aRefusedSignatureIsTriedAgainAndAnUnknownPhoneIsNot() {
+        val refusals = ArrayDeque(listOf("bad signature"))
+        val d = daemon {
+            if (!it.path.startsWith("/v1/events")) it.json(200, "{}")
+            else refusals.removeFirstOrNull()?.let { why -> it.json(401, """{"error":"$why"}""") } ?: it.stream(hello(9, "s-1"))
+        }
+        pairedWith(d)
+        Hub.start()
+        until("the stream after a refused signature") { Hub.conn.value == Conn.LIVE }
+        assertEquals(2, d.asked("/v1/events").size)
+        Hub.stop()
+        refusals += "unauthorized"
+        Hub.start()
+        until("the end of the pairing") { Hub.conn.value == Conn.REVOKED }
+    }
 }
