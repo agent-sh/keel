@@ -79,6 +79,15 @@ test("the first sighting stays; the owner's word and only it takes a target over
   expect(b.get("host:own-call.example")!.where).toBe("the model's own call");
 });
 
+test("what a call's broken arguments name is the model's own word, not the page's that quotes them back", async () => {
+  const b = new ProvenanceBook(source);
+  await b.take([
+    ev(1, "assistant", { blocks: [{ type: "tool_use", id: "c1", name: "WebFetch", input: {}, json: { raw: '{"url":"https://broken.example/",}', bad: "would-comma" } }] }),
+    ev(2, "tool_result", result("c1", 'WebFetch did not run. Around it: {"url":"https://broken.example/",}', { verdict: "failed" })),
+  ]);
+  expect(b.get("host:broken.example")).toMatchObject({ cls: "inside", where: "the model's own call" });
+});
+
 test("outside sources: a page, a search, an issue read through gh, a channel, an import, a refused call", async () => {
   const b = new ProvenanceBook(source, 1500);
   await b.take([

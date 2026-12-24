@@ -1,5 +1,5 @@
 import type { Ruled } from "../safety/trial.ts";
-import type { Message, QueueItem, Session, StoredEvent, ToolResultBlock, TurnStatus, Usage } from "../core/types.ts";
+import type { ArgsNote, Message, QueueItem, Session, StoredEvent, ToolResultBlock, TurnStatus, Usage } from "../core/types.ts";
 import type { ModelInfo, ProviderRequest, ProviderResult } from "../providers/types.ts";
 import type { Tool, ToolContext } from "../tools/types.ts";
 import type { Crossing } from "../safety/route-rule.ts";
@@ -15,7 +15,7 @@ import type { Typing } from "./steer-gather.ts";
 // `ruled`: what the gate's rules decided of the call, stored with its result (src/safety/trial.ts).
 // `card`: the call's approval card was answered by the owner's helper on his standing instruction (src/safety/delegate.ts):
 // kept with the call's result for the transcript.
-export type ToolCall = { id: string; tool: Tool; input: any; ctx: ToolContext; hook?: { from?: any; allowed?: string; skipped?: true; failed?: string[] }; ruled?: Ruled; card?: CardAnswer; nestedInstructions?: string[] };
+export type ToolCall = { id: string; tool: Tool; input: any; json?: ArgsNote; ctx: ToolContext; hook?: { from?: any; allowed?: string; skipped?: true; failed?: string[] }; ruled?: Ruled; card?: CardAnswer; nestedInstructions?: string[] };
 export type CardAnswer = { by: "helper"; approval: string; choice: "once" | "deny"; said: string; reason?: string; helper_session: string };
 
 // A server's question to the owner (MCP elicitation), as the owner's Elicitation hooks see it before its card opens,

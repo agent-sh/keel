@@ -16,7 +16,10 @@ export type RedactedThinkingBlock = { type: "redacted_thinking"; data: string; b
 // `path`: the file a tool read the image from, for the note about a scaled
 // image; never stored (src/engine/image-fit.ts).
 export type ImageBlock = { type: "image"; media_type: string; data: string; path?: string };
-export type ToolUseBlock = { type: "tool_use"; id: string; name: string; input: unknown; signature?: string; origin?: string };
+// Arguments that were not JSON (src/core/call-args.ts): the text the model wrote and the kind of its fault. The call's
+// `input` is empty, the call does not run, and the text is the owner's to read: no wire sends it back.
+export type ArgsNote = { raw: string; bad: string };
+export type ToolUseBlock = { type: "tool_use"; id: string; name: string; input: unknown; json?: ArgsNote; signature?: string; origin?: string };
 // A deferred tool a tool search loaded: on the Anthropic wire the provider puts
 // the tool's definition in place of the block (the cached prefix is unchanged);
 // every other wire reads it as a line of text.

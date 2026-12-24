@@ -62,11 +62,6 @@ export const parseJson = (s: string): any => {
   }
 };
 
-export const parseArgs = (s: string): unknown => {
-  if (!s.trim()) return {};
-  return parseJson(s) ?? { _raw: s };
-};
-
 // The effort to send: the session's when the model lists it, else none.
 export const effortFor = (req: ProviderRequest, ctx: WireCtx) =>
   req.effort && ctx.efforts.includes(req.effort) ? req.effort : undefined;

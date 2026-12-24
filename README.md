@@ -1144,7 +1144,9 @@ scripts a pinned file covers are read only for an event the file names.
 
 ### What a PreToolUse hook can do to a call
 
-A `PreToolUse` hook runs before the permission gate. It answers with
+A `PreToolUse` hook runs before the permission gate. (A call whose arguments
+were not valid JSON never reaches one: the model is told the fault and where it
+is, nothing runs, and the call's card shows the text it sent.) It answers with
 `hookSpecificOutput.permissionDecision` and, to change the call,
 `hookSpecificOutput.updatedInput`.
 

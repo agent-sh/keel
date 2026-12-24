@@ -1,5 +1,6 @@
 // Anthropic Messages wire: the body (shared by the Anthropic and Bedrock drivers and the plugin
 // route) and the reader of its SSE events.
+import { callInput } from "../../core/call-args.ts";
 import type { AssistantBlock, ImageBlock, Message } from "../../core/types.ts";
 import { emptyUsage } from "../../core/types.ts";
 import { ProviderError } from "../http.ts";
@@ -7,7 +8,7 @@ import { project, type WireRules } from "../project.ts";
 import { bindReply, carry, unbind, type Binder } from "./binding.ts";
 import type { ProviderRequest, ProviderResult } from "../types.ts";
 import { anthropicTool } from "./function-tools.ts";
-import { operatorTail, parseArgs, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
+import { operatorTail, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
 
 // The error types of a stream's error event that pass by waiting (the API's errors page).
 const STREAM_ERROR_KIND: Record<string, "overloaded" | "rate" | "server"> = { overloaded_error: "overloaded", rate_limit_error: "rate", api_error: "server" };
@@ -272,7 +273,7 @@ export const anthropicWire: WireCodec = {
           if (b.type === "text") out.push({ type: "text", text: b.text ?? "" });
           else if (b.type === "thinking") out.push({ type: "thinking", thinking: b.thinking ?? "", signature: b.signature, origin: ctx.origin });
           else if (b.type === "redacted_thinking") out.push({ type: "redacted_thinking", data: b.data });
-          else if (b.type === "tool_use") out.push({ type: "tool_use", id: b.id, name: b.name, input: parseArgs(json.get(i) ?? "") });
+          else if (b.type === "tool_use") out.push({ type: "tool_use", id: b.id, name: b.name, ...callInput(json.get(i) ?? "") });
         });
         // Each thinking block keeps the fingerprint of what came before it, in the form it is sent back.
         const b = binders.get(req);

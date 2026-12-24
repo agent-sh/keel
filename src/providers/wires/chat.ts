@@ -1,6 +1,7 @@
 // OpenAI-compatible /chat/completions: OpenRouter, Z.ai, Fireworks, NVIDIA,
 // Kimi, Alibaba, Meta and any server that speaks it. Per-endpoint options
 // shape the body; nothing here is about a model.
+import { callInput } from "../../core/call-args.ts";
 import type { AssistantBlock } from "../../core/types.ts";
 import { emptyUsage } from "../../core/types.ts";
 import { project, resultText, type WireRules } from "../project.ts";
@@ -8,7 +9,7 @@ import type { ProviderRequest } from "../types.ts";
 import type { ProviderError } from "../http.ts";
 import { streamFailure } from "../stream-failure.ts";
 import { chatTool } from "./function-tools.ts";
-import { effortFor, parseArgs, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
+import { effortFor, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
 
 export type ChatOpts = {
   // How the effort travels: `reasoning_effort` (OpenAI style) or OpenRouter's
@@ -169,7 +170,7 @@ export function chatWire(o: ChatOpts = {}, systemPrefix?: string): WireCodec {
           if (thinking) blocks.push({ type: "thinking", thinking, origin: ctx.origin });
           if (text) blocks.push({ type: "text", text });
           calls.forEach((c, k) => {
-            if (c?.name) blocks.push({ type: "tool_use", id: c.id || `call_${Date.now().toString(36)}_${k}`, name: c.name, input: parseArgs(c.args) });
+            if (c?.name) blocks.push({ type: "tool_use", id: c.id || `call_${Date.now().toString(36)}_${k}`, name: c.name, ...callInput(c.args) });
           });
           if (blocks.some((b) => b.type === "tool_use") && stop === "end_turn") stop = "tool_use";
           return { blocks, usage, stop, model: req.model, served };

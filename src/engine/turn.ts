@@ -47,7 +47,7 @@ import { runningData } from "./running.ts";
 import { StepOrder } from "./step-order.ts";
 import { closestNote, pauseNote, resolvedNote, resolveToolName } from "../tools/resolve.ts";
 import { answers, callPaths, stoppedWaiting, unansweredText } from "../tools/fs-bound.ts";
-import { inputProblem, normalised } from "../tools/validate.ts";
+import { inputProblem, jsonProblem, normalised } from "../tools/validate.ts";
 import { deferredTool, isDeferError, keepReferenced, loadsNatively, missingTool, nativeName, referenced, refuseDefer, unknownToolHint, withCatalog } from "../tools/defer.ts";
 import { catalogReady } from "../tools/catalog.ts";
 import type { ToolGroup } from "./context-parts.ts";
@@ -4038,6 +4038,18 @@ export class Engine {
       });
       return nestedCall(tools, { type: "tool_use", id, name, input }, { signal, programResult });
     };
+    // A call answered for what its input is, before it ran: a failed one like any other, with its span and its row in
+    // the tools table.
+    const invalid = (call: ToolCall, why: string): ToolResultBlock => {
+      const bad: ToolResultBlock = { type: "tool_result", tool_use_id: u.id, content: why, is_error: true };
+      this.pins.called(session.id, call.tool.name);
+      this.measure(session.id, (h) => h.toolRan?.(session, call, bad, { ms: 0, outcome: "error" }));
+      this.verdicts.set(bad, "failed");
+      return bad;
+    };
+    // Arguments that were not JSON name no call: no hook is asked to judge or to fill in one the model did not write.
+    // (Redacted before the excerpt is cut: half a secret is no longer known as one.)
+    if (u.json) return invalid({ id: u.id, tool, input: {}, json: u.json, ctx: { ...ctx, callId: u.id } }, jsonProblem(tool.name, this.store.redact(session.id, "tool_result", u.json.raw)));
     // Resolve the file once, through the session's own Grok reader. The MCP
     // gate then binds the original call id to the exact arguments it reviewed.
     if (u.name === "use_tool") {
@@ -4156,16 +4168,9 @@ export class Engine {
       }
       // A call whose input is not the tool's (a field missing, one it does not have, a value of the wrong kind) is
       // answered with what is wrong and the fields the tool has, before any gate sees it, any path is asked about and it runs. It
-      // is judged after the owner's hooks: one that fills a field in has made the call right. The call is a
-      // failed one like any other: it has its span and its row in the tools table.
-      const invalid = inputProblem(tool, call.input);
-      if (invalid) {
-        const bad: ToolResultBlock = { type: "tool_result", tool_use_id: u.id, content: invalid, is_error: true };
-        this.pins.called(session.id, call.tool.name);
-        this.measure(session.id, (h) => h.toolRan?.(session, call, bad, { ms: 0, outcome: "error" }));
-        this.verdicts.set(bad, "failed");
-        return told(bad);
-      }
+      // is judged after the owner's hooks: one that fills a field in has made the call right.
+      const problem = inputProblem(tool, call.input);
+      if (problem) return told(invalid(call, problem));
       // (A hook may have named other paths.)
       { const no = await answering(call.input); if (no) return no; }
       const authorizations: ToolAuthorization[] = [];

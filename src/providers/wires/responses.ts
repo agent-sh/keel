@@ -16,12 +16,13 @@
 // role, but servers differ on it today (some refuse it, some drop the message
 // without a word: openresponses/openresponses issue 75, open on 2026-11-23),
 // so a server not known to take it is not sent one.
+import { callInput } from "../../core/call-args.ts";
 import type { AssistantBlock } from "../../core/types.ts";
 import { emptyUsage } from "../../core/types.ts";
 import { streamFailure } from "../stream-failure.ts";
 import { project, type WireRules } from "../project.ts";
 import type { ProviderRequest, ProviderResult } from "../types.ts";
-import { effortFor, operatorTail, parseArgs, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
+import { effortFor, operatorTail, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
 
 // openai: OpenAI's API. codex: the ChatGPT backend. xai: xAI's API. compat: a
 // configured server that speaks the protocol (OpenAI's request shape, the
@@ -349,12 +350,12 @@ export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, 
             } else if (it.type === "custom_tool_call") {
               blocks.push({ type: "tool_use", id: it.call_id ?? it.id, name: it.name, input: { input: String(it.input ?? "") }, origin: ctx.origin });
             } else if (it.type === "function_call") {
-              blocks.push({ type: "tool_use", id: it.call_id ?? it.id, name: localName(dialect, calledName(it)), input: parseArgs(it.arguments ?? ""), origin: ctx.origin });
+              blocks.push({ type: "tool_use", id: it.call_id ?? it.id, name: localName(dialect, calledName(it)), ...callInput(it.arguments ?? ""), origin: ctx.origin });
             } else if (it.type === "tool_search_call" && it.execution === "client") {
               // A search the model asked Keel to run: the family's search tool.
               const s = searchOf(req);
-              const args = typeof it.arguments === "string" ? parseArgs(it.arguments) : it.arguments ?? {};
-              if (s) blocks.push({ type: "tool_use", id: it.call_id ?? it.id, name: s.name, input: args, origin: ctx.origin });
+              const args = typeof it.arguments === "string" ? callInput(it.arguments) : { input: it.arguments ?? {} };
+              if (s) blocks.push({ type: "tool_use", id: it.call_id ?? it.id, name: s.name, ...args, origin: ctx.origin });
             }
           }
           if (stop === "end_turn" && blocks.some((b) => b.type === "tool_use")) stop = "tool_use";

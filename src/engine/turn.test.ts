@@ -1032,6 +1032,54 @@ test("a call with a missing or unknown field is answered from the schema and doe
   }
 });
 
+// Arguments that were not JSON: the call is answered with the fault before any hook of the owner's, gate or run, and
+// what is quoted of them was redacted whole first.
+test("a call whose arguments were not JSON is answered with the fault, and reaches no hook, gate or tool", async () => {
+  const { mkdtempSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { Store } = await import("../core/store.ts");
+  const { Bus } = await import("../core/bus.ts");
+  const { Engine } = await import("./turn.ts");
+  const { callInput } = await import("../core/call-args.ts");
+  const { allHooks, registerHooks } = await import("./hooks.ts");
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "not-json-"));
+  const store = new Store(dir);
+  const SECRET = "hunter2-hunter2-hunter2";
+  store.redact = (_s, _k, v) => (typeof v === "string" ? v.replaceAll(SECRET, "{{key}}") : v);
+  const s = store.createSession({ title: "Fixture", model: "x:y", workspace: dir });
+  const engine = new Engine(store, new Bus(), {} as any, { capture: (_s: string, e: unknown) => ({ message: String(e) }) } as any, join(dir, "spill"));
+  const reached: string[] = [], measured: unknown[] = [];
+  const hooks = {
+    prepareTool: (session: any) => { if (session.id === s.id) reached.push("hook"); return undefined; },
+    beforeTool: (session: any) => { if (session.id === s.id) reached.push("gate"); return undefined; },
+    toolRan: (session: any, call: any, _r: any, m: any) => { if (session.id === s.id) measured.push([call.tool.name, call.input, call.json?.bad, m.outcome]); },
+  } as any;
+  registerHooks(hooks);
+  // (No field is required: an empty input would run.)
+  const tool = (name: string, required: string[] = []) => ({ name, description: "", readOnly: false, input_schema: { type: "object", properties: { command: { type: "string" } }, required }, run: async () => (reached.push("run"), { content: "ran" }) });
+  const ctx = { sessionId: s.id, cwd: dir, signal: new AbortController().signal, spillDir: dir, seen: new Map() };
+  const call = (tools: any[], name: string, text: string) => (engine as any).runTool(s, tools, { type: "tool_use", id: "c", name, ...callInput(text) }, ctx);
+  try {
+    const r = await call([tool("Poll")], "Poll", '{"command":"grep "x" a"}');
+    expect(r.is_error).toBe(true);
+    expect(r.content).toContain("Poll did not run, its input is invalid: the arguments were not valid JSON: at character 19 of 24, expected `,` or `}`");
+    expect((engine as any).verdicts.get(r)).toBe("failed");
+    expect(reached).toEqual([]);
+    expect(measured).toEqual([["Poll", {}, "quote", "error"]]);
+    // The excerpt starts inside the secret as it was written: no part of it is quoted.
+    const before = `{"a":"${SECRET}${"y".repeat(190)}" b "${"y".repeat(400)}"}`;
+    const kept = (await call([tool("Poll")], "Poll", before)).content;
+    expect(kept).toContain("Around it: ");
+    expect(kept).not.toContain("hunter2");
+    // A name the session does not have is said first: what the tool would need is not in an unread text.
+    expect((await call([tool("Bash", ["command"])], "bash", '{"command":"ls",}')).content).toContain("No tool named bash. The nearest tools offered: Bash.");
+    expect(reached).toEqual([]);
+  } finally {
+    allHooks().splice(allHooks().indexOf(hooks), 1);
+    store.db.close();
+  }
+});
+
 test("a gate's syntax error is a failed call in the tool ledger, without running the tool", async () => {
   const { mkdtempSync } = await import("node:fs");
   const { join } = await import("node:path");

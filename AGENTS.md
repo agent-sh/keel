@@ -742,6 +742,11 @@ under `~/.cache/keel-work/bun/research/`.
   removal: what else is new in its repositories since it started is only listed, with what is in it, in
   its report and on Settings > Leftovers (and `keel leftovers`). There the owner removes an item, or all
   that lose nothing at once; each act names the item as it was listed and is refused when it changed since.
+- Tool arguments that are not JSON are refused and never repaired (`src/core/call-args.ts`): a missing quote or
+  bracket is never guessed. The block keeps an empty input, which is what every wire sends back, and the text beside
+  it (`json`), which none does. `runTool` answers before any hook or gate with the fault, its place and the text
+  around it (`jsonProblem` in `src/tools/validate.ts`), and `telemetry_tools.args_json` counts the kinds of fault. A
+  `{ _raw }` input stored by an older build is replayed as it is.
 - A target that outside content named first is held. A host, an email address, a git remote or a branch name is
   kept per session with where it first appeared (`src/safety/provenance.ts`, read from the stored events;
   `src/safety/provenance-books.ts` for the sessions above, the agents below and the repository). Outside content is

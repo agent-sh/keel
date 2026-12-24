@@ -21,6 +21,7 @@
 // object with properties at its root, a root anyOf, oneOf, allOf, $ref or
 // patternProperties) is not checked, and neither is a property whose own
 // schema is a union or a reference.
+import { jsonFault, shownControls } from "../core/call-args.ts";
 import { similar } from "./missing.ts";
 
 type Schema = Record<string, any>;
@@ -181,6 +182,26 @@ export function inputProblem(tool: Checked, input: unknown): string | undefined 
   const fields = known.slice(0, 14).map((k) => (plan.required.includes(k) ? `${k} (required)` : k)).join(", ") + (known.length > 14 ? ", ..." : "");
   const example = missing.length && tool.inputExample ? ` For example: ${JSON.stringify(tool.inputExample)}.` : "";
   return `${tool.name} did not run, its input is invalid: ${problems.join("; ")}. Its fields: ${fields || "none"}.${example} Send the call again with the right fields.`;
+}
+
+// What the model reads of a call whose arguments were not JSON: the fault, its place and the text around it.
+// `raw` is the text as it may be shown (redacted): the place and the length are of that text, and a redaction
+// that took the fault away leaves only that the arguments were not JSON.
+const EXCERPT = 400;
+export function jsonProblem(name: string, raw: string): string {
+  const said = `${name} did not run, its input is invalid: the arguments were not valid JSON`;
+  const again = "Send the call again with its arguments as one JSON object.";
+  const fault = jsonFault(raw);
+  if (!fault) return `${said}. ${again}`;
+  const cut = fault.kind === "cut";
+  // Of a text that was cut, its end says where to look.
+  const mid = cut ? raw.length : fault.at, all = raw.length <= EXCERPT;
+  let from = all ? 0 : Math.max(0, mid - EXCERPT / 2), to = all ? raw.length : Math.min(raw.length, mid + EXCERPT / 2);
+  // (A pair of surrogates is kept or left out whole.)
+  if (/^[\udc00-\udfff]/.test(raw.slice(from)) && from) from++;
+  if (/[\ud800-\udbff]$/.test(raw.slice(from, to)) && to < raw.length) to--;
+  const excerpt = `${from ? "..." : ""}${shownControls(raw.slice(from, to))}${to < raw.length ? "..." : ""}`;
+  return `${said}: at character ${Math.min(fault.at + 1, raw.length)} of ${raw.length}, ${fault.why}${cut ? ", so the arguments were cut off or a quote in them is wrong" : ""}.\n${cut ? "It ends" : "Around it"}: ${excerpt}\n${again}${cut ? " If it is long, do it in smaller parts." : ""}`;
 }
 
 // The input with each name the tool reads in a field's place moved to the field, when the field is not

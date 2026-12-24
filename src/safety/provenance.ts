@@ -1018,8 +1018,9 @@ export class ProvenanceBook {
           else if (b?.type === "tool_use" && typeof b.id === "string") {
             this.calls.set(b.id, { name: String(b.name), input: b.input });
             const cmd = typeof b.input?.command === "string" ? b.input.command : typeof b.input?.cmd === "string" ? b.input.cmd : "";
-            // What the model's own call names is first seen as its own, before the call is judged.
-            await this.noteAll(cmd || JSON.stringify(b.input ?? {}).slice(0, 20_000), "inside", MODEL_CALL, e, b.id);
+            // What the model's own call names is first seen as its own, before the call is judged. (Arguments that were
+            // not JSON are quoted in the call's result: they are the model's words, not the page's.)
+            await this.noteAll(cmd || String(b.json?.raw ?? JSON.stringify(b.input ?? {})).slice(0, 20_000), "inside", MODEL_CALL, e, b.id);
             if (cmd) this.madeBy(cmd);
           }
         }

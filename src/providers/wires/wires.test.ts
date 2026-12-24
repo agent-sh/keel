@@ -416,3 +416,37 @@ test("every other end of a chat stream is an answer, as before", async () => {
   })).stop;
   expect(await Promise.all(["stop", "length", "content_filter", "sensitive", "tool_calls", "eos"].map(stop))).toEqual(["end_turn", "max_tokens", "refusal", "refusal", "end_turn", "end_turn"]);
 });
+
+test("arguments that are not JSON come off every wire as one block, and go back as an empty input", () => {
+  const read = (wire: WireCodec, events: any[]) => {
+    const p = wire.parser(req, ctx, () => {});
+    for (const e of events) p.event({ event: e.type, data: JSON.stringify(e) } as any);
+    return p.result().blocks.find((b) => b.type === "tool_use") as any;
+  };
+  const wires = (args: string) => [
+    read(anthropicWire, [
+      { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "c1", name: "Bash", input: {} } },
+      { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: args } },
+      { type: "content_block_stop", index: 0 },
+    ]),
+    read(chatWire({}), [{ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "Bash", arguments: args } }] }, finish_reason: "tool_calls" }] }]),
+    read(responsesWire("openai"), [{ type: "response.output_item.done", output_index: 0, item: { type: "function_call", call_id: "c1", name: "Bash", arguments: args } }]),
+  ];
+  const raw = '{"command":"grep "x" a"}';
+  for (const b of wires(raw)) expect(b).toMatchObject({ id: "c1", name: "Bash", input: {}, json: { raw, bad: "quote" } });
+  for (const b of wires('{"command":"ls"}')) { expect(b.input).toEqual({ command: "ls" }); expect(b.json).toBeUndefined(); }
+  for (const b of wires("null")) { expect(b.input).toEqual({}); expect(b.json).toBeUndefined(); }
+
+  // The text beside the call reaches no provider; an input an older build stored is sent as it was.
+  const sent = (input: any, json?: any) => {
+    const messages: Message[] = [
+      { role: "user", content: [{ type: "text", text: "go" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "c1", name: "Bash", input, ...(json ? { json } : {}) }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: "refused", is_error: true }] },
+    ];
+    const r = { ...req, messages };
+    return [anthropicWire.body(r, ctx), chatWire({}).body(r, ctx), responsesBody(r, ctx, "openai"), geminiBody(r, ctx)].map((b) => JSON.stringify(b));
+  };
+  expect(sent({}, { raw, bad: "quote" })).toEqual(sent({}));
+  for (const body of sent({ _raw: raw })) expect(body).toContain("_raw");
+});
