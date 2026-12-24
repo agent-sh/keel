@@ -23,6 +23,7 @@ import { ghOwnLogin } from "./account-learn.ts";
 import { askVisibility, held as publicHeld, heldRefusal, heldWhy, learner, type Deps as PublicDeps, type Held } from "./public-send.ts";
 import { PublicAllowed, remembered } from "./public-allowed.ts";
 import { looking, type Looked } from "./looked.ts";
+import { loopbackHost } from "./egress-count.ts";
 import { confine } from "./sandbox.ts";
 import { detect, placeholdersIn, vault } from "./secrets.ts";
 import { realPrograms } from "./shims.ts";
@@ -116,6 +117,8 @@ const cwdOf = (call: ToolCall) => call.tool.cwdOf?.(call.ctx, call.input);
 // The tools that reach the web by themselves, outside any sandbox: a web
 // fetch takes a method and a body, so it can send as well as read. A session
 // whose network is off gets none of them (the readers only for local files).
+// A wait on an address and a monitor of a socket are the daemon's own requests too: only this machine's loopback is left
+// them (a server the session started, which the wait itself checks).
 // A dispatcher is judged by the tool and arguments it forwards.
 const WEB_TOOLS = new Set(["webfetch", "websearch", "web_fetch", "web_search", "google_web_search"]);
 export function webRefusal(name: string, input: any): string | null {
@@ -123,7 +126,12 @@ export function webRefusal(name: string, input: any): string | null {
   const inner = call?.name ?? name;
   const bare = inner.replace(/^mcp__/, "").split("__").pop()!.toLowerCase();
   if (WEB_TOOLS.has(bare)) return `Refused: this session has no network, and ${inner} reaches the web. Work from the files you have.`;
-  const urls = (call?.args ?? input)?.urls;
+  const args = call?.args ?? input;
+  const wait = args?.spec && typeof args.spec === "object" ? args.spec : args;
+  const probed = bare === "waitfor" || bare === "wait_for" ? ((wait?.kind ?? "http") === "http" ? wait?.url : undefined) : bare === "monitor" ? args?.ws?.url : undefined;
+  if (typeof probed === "string" && URL.canParse(probed) && !loopbackHost(new URL(probed).hostname))
+    return `Refused: this session has no network, and ${inner} would reach ${new URL(probed).host}. It can watch only a server of this session on this machine.`;
+  const urls = args?.urls;
   if (inner === "AskReaders" && Array.isArray(urls) && urls.length) return "Refused: this session has no network, and AskReaders fetches the urls it is given. Ask about local files (paths) only.";
   return null;
 }

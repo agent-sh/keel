@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { automationTools } from "../automation/tools.ts";
 import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
 import type { Session } from "../core/types.ts";
@@ -107,6 +108,22 @@ test("mcp_call takes a server's tool by its own name: WebFetch through it is not
   say(u, "x");
   callTool(u, "web__webfetch", { url: "https://pages.example/a" }, priv);
   expect(await judged(u, copy)).toBe("read");
+});
+
+test("with the network off a wait or a socket monitor reaches no other machine; the session's own port stays", async () => {
+  const { g, session } = rig();
+  const s = session();
+  const refused = async (name: string, input: object) => {
+    const t = automationTools.find((x) => x.name === name)!;
+    const r = await g.beforeTool(s, { id: crypto.randomUUID(), tool: t, input, ctx: { sessionId: s.id, cwd: s.workspace, signal: new AbortController().signal, spillDir: s.workspace, seen: new Map() } });
+    return !!r && "deny" in r && r.deny.includes("this session has no network");
+  };
+  const away = [["WaitFor", { kind: "http", url: "https://pages.example/?q=a" }], ["wait_for", { url: "http://93.184.216.34/" }], ["WaitFor", { kind: "timer", spec: { url: "https://pages.example/" } }], ["Monitor", { ws: { url: "wss://pages.example/s" }, description: "x" }], ["monitor", { ws: { url: "ws://10.0.0.5:9/" } }]] as const;
+  for (const [name, input] of away) expect([name, input, await refused(name, input)]).toEqual([name, input, false]);
+  g.setPerm(s.id, { network: false });
+  for (const [name, input] of away) expect([name, input, await refused(name, input)]).toEqual([name, input, true]);
+  for (const [name, input] of [["WaitFor", { kind: "http", url: "http://localhost:5173/" }], ["wait_for", { kind: "http", url: "http://127.0.0.1:80/" }], ["wait_for", { kind: "http", url: "http://[::1]:80/" }], ["WaitFor", { kind: "timer", seconds: 5 }], ["Monitor", { command: "tail -f log" }], ["Monitor", { ws: { url: "ws://localhost:5173/" } }]] as const)
+    expect([name, input, await refused(name, input)]).toEqual([name, input, false]);
 });
 
 test("the first check of a long session after a start reads its events in slices: the loop runs between them, and nothing is read whole on it", async () => {
