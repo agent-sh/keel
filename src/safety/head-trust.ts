@@ -6,7 +6,9 @@
 // - the instruction files come from the base: the merge base's tree (the head's own are read as files, like
 //   any other text in the tree, and are never added to the prompt);
 // - the head's skills, hook file and check names do not load or run;
-// - the owner trusts the head from the session's chip, and then it behaves as any repository's tree.
+// - the owner trusts the head from the session's chip, and then it behaves as any repository's tree;
+// - a worktree made from a held one (an agent's, a forked session's) holds the same files, so it is held with it,
+//   and the owner's trust of the head frees them all.
 //
 // A checkout Keel makes to review a pull request (src/prreview/watch.ts) is held whoever wrote it.
 //
@@ -34,6 +36,7 @@ export type HeadRow = {
   head_commit: string;
   base_files: string;      // JSON: the base's instruction files, by path from the root
   decided: number;
+  made_from: string | null; // for a worktree made from a held one: the worktree the head was recorded for
 };
 export type Held = { root: string; session_id: string; number: number; why: string; base(path: string): string | null };
 
@@ -148,17 +151,30 @@ export class HeadTrust {
 
   constructor(private store: Store, private run: Run = runTool) {
     store.migrate(SCHEMA);
+    if (!store.columnExists("head_trust", "made_from")) store.migrate("ALTER TABLE head_trust ADD COLUMN made_from TEXT");
     for (const r of store.db.query<HeadRow, []>("SELECT * FROM head_trust").all()) this.rows.set(r.path, r);
     headHold.of = (p) => this.held(p);
   }
 
   // The tree's root when `path` is in one whose head is held.
   held(path: string): Held | undefined {
-    for (const r of this.rows.values()) {
-      if ((r.state !== "held" && r.state !== "review") || !(path === r.path || path.startsWith(r.path + "/"))) continue;
-      return { root: r.path, session_id: r.session_id, number: r.number, why: r.why, base: (p) => this.baseText(r, p) };
-    }
+    const r = this.heldRow(path);
+    return r && { root: r.path, session_id: r.session_id, number: r.number, why: r.why, base: (p) => this.baseText(r, p) };
+  }
+  private heldRow(path: string): HeadRow | undefined {
+    for (const r of this.rows.values()) if ((r.state === "held" || r.state === "review") && (path === r.path || path.startsWith(r.path + "/"))) return r;
     return undefined;
+  }
+
+  // A worktree was made at `to` from what the folder `from` has: held as that is, before anything of it is read. Its
+  // own session may not be there yet: `madeFor` stands for it until it takes the worktree (adopted).
+  carry(from: string, to: string, madeFor: string) {
+    const r = this.heldRow(from);
+    if (r) this.put({ ...r, path: to, session_id: madeFor, made_from: r.made_from ?? r.path });
+  }
+  adopted(path: string, sessionId: string) {
+    const r = this.rows.get(path);
+    if (r && r.session_id !== sessionId) this.put({ ...r, session_id: sessionId });
   }
 
   private baseText(r: HeadRow, path: string): string | null {
@@ -211,39 +227,42 @@ export class HeadTrust {
       base = await this.mergeBase(o.top, o.commit, who.baseRef);
       if (base) files = await this.baseFiles(o.top, base.commit);
     }
-    return this.keep({
+    return this.put({
       path: o.path, session_id: o.sessionId, number: o.number, host: o.host, author: who.author ?? null, fork: who.fork === undefined ? null : who.fork ? 1 : 0,
-      state: v.trusted ? "trusted" : "held", why: v.why, base_ref: base?.ref ?? null, merge_base: base?.commit ?? null, head_commit: o.commit, base_files: JSON.stringify(files), decided: Date.now(),
+      state: v.trusted ? "trusted" : "held", why: v.why, base_ref: base?.ref ?? null, merge_base: base?.commit ?? null, head_commit: o.commit, base_files: JSON.stringify(files), decided: Date.now(), made_from: null,
     });
   }
 
   // Hold a head whoever wrote it: a checkout Keel made to review it (src/prreview/watch.ts), where the head's files are
   // what is read, never what the reviewer is told. `git`: how the repository at `top` is read.
   async hold(o: { sessionId: string; path: string; top: string; number: number; author: string; commit: string; base: { ref: string; commit: string }; git: GitOpts }): Promise<HeadRow> {
-    return this.keep({
+    return this.put({
       path: o.path, session_id: o.sessionId, number: o.number, host: "github", author: o.author || null, fork: null, state: "review", why: "the head is under review, so its reviewer is given the base's files",
-      base_ref: o.base.ref, merge_base: o.base.commit, head_commit: o.commit, base_files: JSON.stringify(await this.baseFiles(o.top, o.base.commit, o.git)), decided: Date.now(),
+      base_ref: o.base.ref, merge_base: o.base.commit, head_commit: o.commit, base_files: JSON.stringify(await this.baseFiles(o.top, o.base.commit, o.git)), decided: Date.now(), made_from: null,
     });
   }
-
-  private keep(row: HeadRow): HeadRow {
-    this.store.db.query(`INSERT INTO head_trust (path, session_id, number, host, author, fork, state, why, base_ref, merge_base, head_commit, base_files, decided)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET session_id = excluded.session_id, number = excluded.number, host = excluded.host, author = excluded.author, fork = excluded.fork,
-      state = excluded.state, why = excluded.why, base_ref = excluded.base_ref, merge_base = excluded.merge_base, head_commit = excluded.head_commit, base_files = excluded.base_files, decided = excluded.decided`)
-      .run(row.path, row.session_id, row.number, row.host, row.author, row.fork, row.state, row.why, row.base_ref, row.merge_base, row.head_commit, row.base_files, row.decided);
+  private put(row: HeadRow): HeadRow {
+    this.store.db.query(`INSERT INTO head_trust (path, session_id, number, host, author, fork, state, why, base_ref, merge_base, head_commit, base_files, decided, made_from)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET session_id = excluded.session_id, number = excluded.number, host = excluded.host, author = excluded.author, fork = excluded.fork,
+      state = excluded.state, why = excluded.why, base_ref = excluded.base_ref, merge_base = excluded.merge_base, head_commit = excluded.head_commit, base_files = excluded.base_files, decided = excluded.decided, made_from = excluded.made_from`)
+      .run(row.path, row.session_id, row.number, row.host, row.author, row.fork, row.state, row.why, row.base_ref, row.merge_base, row.head_commit, row.base_files, row.decided, row.made_from);
     this.rows.set(row.path, row);
     this.files.delete(row.path);
     return row;
   }
 
-  // The owner trusts the session's head: its files load as any repository's tree does.
-  trust(sessionId: string): HeadRow | undefined {
+  // The owner trusts the session's head: its files load as any repository's tree does, in every worktree that was held
+  // for it. The rows it freed.
+  trust(sessionId: string): HeadRow[] {
     const r = this.forSession(sessionId);
-    if (!r || r.state !== "held") return r;
-    const next: HeadRow = { ...r, state: "owner", decided: Date.now() };
-    this.store.db.query("UPDATE head_trust SET state = 'owner', decided = ? WHERE path = ?").run(next.decided, r.path);
-    this.rows.set(r.path, next);
-    return next;
+    if (r?.state !== "held") return [];
+    const of = (x: HeadRow) => x.made_from ?? x.path;
+    const freed = [...this.rows.values()].filter((x) => x.state === "held" && of(x) === of(r)).map((x): HeadRow => ({ ...x, state: "owner", decided: Date.now() }));
+    for (const x of freed) {
+      this.store.db.query("UPDATE head_trust SET state = 'owner', decided = ? WHERE path = ?").run(x.decided, x.path);
+      this.rows.set(x.path, x);
+    }
+    return freed;
   }
 
   // What the page shows: nothing for a checkout made for a review, whose head is not the owner's to trust.

@@ -236,6 +236,7 @@ export class Worktrees {
     const path = join(this.root, `${basename(repo.root)}-${short}`);
     mkdirSync(this.root, { recursive: true });
     await git(repo.root, ["worktree", "add", "-q", "-b", branch, path, baseCommit], { fetch: gitReach(madeFor) });
+    headHeld.carry?.(workspace, path, madeFor); // before its setup, or anything, reads a file of it
     // Ignored files the repository asks to carry (.worktreeinclude, as Claude Code reads it): .env and the like.
     // The checkout and the branch exist now and no caller has recorded them: a step that throws removes both, so
     // nothing is left that no row names.
@@ -353,6 +354,7 @@ export class Worktrees {
       mkdirSync(this.root, { recursive: true });
       await git(repo.root, ["worktree", "add", "-q", path, branch], { fetch: gitReach(madeFor) });
     }
+    headHeld.carry?.(workspace, path, madeFor);
     const now = Date.now();
     return {
       wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now },
@@ -363,6 +365,7 @@ export class Worktrees {
   adopt(sessionId: string, wt: Omit<Worktree, "session_id">) {
     this.put({ ...wt, session_id: sessionId });
     if (wt.not_copied?.length) try { setupHook.notCopied?.(sessionId, wt.not_copied); } catch {}
+    headHeld.adopted?.(wt.path, sessionId);
     // A setup that did not run well is told on the session (what the owner and its model need to know first).
     if (wt.setup && wt.setup.state !== "ok" && !wt.setup.pending) try { setupHook.told?.(sessionId, wt.setup, wt.branch); } catch {}
   }

@@ -7,7 +7,7 @@
 // whichever comes first; Read, Write and Edit are in its tools. Turning
 // Claude Code's auto memory off (the `autoMemoryEnabled` setting, or
 // CLAUDE_CODE_DISABLE_AUTO_MEMORY) turns this off too, as there.
-import { closeSync, readFileSync, readSync } from "node:fs";
+import { closeSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { importHome } from "../mcp/sources.ts";
 import { contains, realOf } from "../core/paths.ts";

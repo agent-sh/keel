@@ -14,7 +14,8 @@ import { allHooks } from "../../engine/hooks.ts";
 import { instructionFiles, instructionFilter } from "../../engine/turn.ts";
 import { Hooks, pinKey, projectRoot } from "../../integrations/hooks.ts";
 import { namedFor, repoOf } from "../../checks/ledger.ts";
-import { headHold } from "../../safety/head-trust.ts";
+import { headHold, HeadTrust } from "../../safety/head-trust.ts";
+import { Worktrees } from "../../worktree/manager.ts";
 import { headHeld, SetupPins, setupHook } from "../../worktree/setup.ts";
 import { skillFilter } from "../../tools/skills.ts";
 import { trustRoutes } from "./trust.ts";
@@ -27,7 +28,7 @@ const root = tempTree("keel-head-");
 afterAll(() => {
   // (The routes register turn hooks, process-wide: taken off with the filters they set.)
   for (const h of [...allHooks()]) if (!hooksBefore.has(h)) allHooks().splice(allHooks().indexOf(h), 1);
-  instructionFilter.file = undefined; headHold.of = undefined; headHeld.of = undefined; setupHook.headTrusted = undefined; setupHook.confine = undefined; for (const k of Object.keys(skillFilter)) delete (skillFilter as any)[k];
+  instructionFilter.file = undefined; headHold.of = undefined; headHeld.of = headHeld.carry = headHeld.adopted = undefined; setupHook.headTrusted = undefined; setupHook.confine = undefined; for (const k of Object.keys(skillFilter)) delete (skillFilter as any)[k];
 });
 
 const run = (cwd: string, ...a: string[]) => {
@@ -226,4 +227,46 @@ test("a fork's head runs no worktree setup while it is held, and runs it once wh
   await t.trust(s.id); // trusted already: nothing again
   await Bun.sleep(500);
   expect(readFileSync(marker, "utf8")).toBe("ran\n");
+});
+
+test("a worktree made from a held head is held with it, before its setup, and freed with it", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  const t = scenario({}, { ".keel/worktree.json": JSON.stringify({ setup: ["echo ran >> setup-ran.txt"] }) });
+  const s = await t.start();
+  // As an agent of the session gets its own (isolate in src/automation/agents.ts), and an agent of that one.
+  const wts = new Worktrees(t.store, join(t.repo, "..", "agent-worktrees"));
+  const below = async (key: string, from: { id: string; workspace: string }) => {
+    const { wt, cwd } = await wts.create(key, from.workspace, "part", undefined, from.id);
+    expect(headHold.of?.(cwd)).toMatchObject({ root: wt.path, number: 7 });
+    expect(wt.setup?.state).toBe("held");
+    const c = t.store.createSession({ model: "m", workspace: cwd, title: "part" });
+    wts.adopt(c.id, wt);
+    return c;
+  };
+  const a = await below("agent-aaaaaa", s), b = await below("agent-bbbbbb", a);
+  for (const c of [a, b]) {
+    const l = loaded(c.workspace, t.store);
+    expect(l.prompt).toContain("BASE-RULE");
+    expect(l.prompt).not.toContain("HEAD-RULE");
+    expect([l.hookEvents, l.checks]).toEqual([[], []]);
+    expect(l.skill).toContain("pull request from a fork");
+    expect((await t.head(c.id)).held).toBe(true);
+  }
+  // A branch of the held work taken over later is held too.
+  const kept = await wts.attach("agent-cccccc", s.workspace, (run(s.workspace, "branch", "spare"), "spare"), s.id);
+  expect(headHold.of?.(kept.cwd)).toBeTruthy();
+  // It is kept with the store.
+  const routes = headHold.of;
+  new HeadTrust(t.store);
+  expect(headHold.of?.(b.workspace)).toBeTruthy();
+  headHold.of = routes;
+
+  expect((await t.trust(s.id)).status).toBe(200);
+  for (const c of [a, b]) {
+    expect((await t.head(c.id)).held).toBe(false);
+    expect(loaded(c.workspace, t.store).prompt).toContain("HEAD-RULE");
+  }
+  // A worktree of a head that is trusted is any other.
+  const later = await wts.create("agent-dddddd", s.workspace, "later", undefined, s.id);
+  expect(headHold.of?.(later.cwd)).toBeUndefined();
 });
