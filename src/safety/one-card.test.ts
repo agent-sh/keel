@@ -79,3 +79,14 @@ test("in Full auto a push beyond his accounts that asks to leave the sandbox ope
   expect(r.seen[0]).toContain("asks to run outside the sandbox");
   expect(r.seen[0]).toContain("not one of your namespaces");
 });
+
+test("a card for private words says too why the rules hold the line for high risk", async () => {
+  for (const mode of ["ask", "auto", "full-auto"] as const) {
+    for (const [command, why] of [["git push --force origin main", "rewrites or deletes history on a remote"], ["git push origin main && rm -rf ~/projects", "deletes"]] as const) {
+      const r = await cards(await repo("Deploy from buildbox", "git@github.com:acme/open.git"), command, { mode });
+      expect([mode, command, r.seen.length]).toEqual([mode, command, 1]);
+      expect(r.seen[0]).toContain("buildbox");
+      expect(r.seen[0]).toMatch(new RegExp(`Also: .*${why}`));
+    }
+  }
+});

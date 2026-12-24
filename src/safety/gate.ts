@@ -2002,7 +2002,7 @@ export class Gate {
     if (provHeld.hits.length || words) {
       const now = Date.now();
       if (provHeld.hits.length && session.parent_id) return { deny: provRefusal(provHeld.hits, now) };
-      const rest = [provHeld.hits.length ? provReason(provHeld.hits, now) : undefined, "ask" in d && (provHeld.hits.length || d.ask.ownerOnly) ? d.ask.why : undefined].filter(Boolean).join("; and ");
+      const rest = [provHeld.hits.length ? provReason(provHeld.hits, now) : undefined, "ask" in d && (provHeld.hits.length || d.ask.risk === "high") ? d.ask.why : undefined].filter(Boolean).join("; and ");
       // (The card says what of his answer is kept: public-allowed.ts.)
       const kept = words ? remembered(words) : "";
       const why = words ? `${heldWhy(words)}${kept ? `\n${kept}` : ""}${rest ? `\nAlso: ${rest}` : ""}` : rest;
