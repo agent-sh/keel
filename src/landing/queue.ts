@@ -189,7 +189,7 @@ export class LandingQueue {
   private viewers = new Map<string, Set<string>>();
   // How often each entry was built again because the base moved under it.
   private moves = new Map<string, number>();
-  // Entries that conflicted with an entry ahead of them only, and wait for it to land (once each).
+  // Entries that conflicted with an entry ahead of them only, and wait for it to land (once each, and again when the base moved under that one).
   private deferred = new Set<string>();
   // Entries whose agent's end is being read.
   private deciding = new Set<string>();
@@ -624,6 +624,8 @@ export class LandingQueue {
       this.moves.set(e.id, k);
       this.set(e.id, { state: "queued", step: null, built: null, why: `${base} moved during the check; built again` });
     }
+    // What waits for them to land has not had its turn yet: it waits again (BASE_MOVES bounds how often).
+    for (const r of this.store.db.query<{ id: string }, [string]>("SELECT id FROM landing_queue WHERE repo = ? AND state = 'queued'").all(repo)) this.deferred.delete(r.id);
     this.again.add(repo);
   }
 

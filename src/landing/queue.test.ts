@@ -636,3 +636,16 @@ test("how the push went is told after a stop during the after step, and a push a
   expect(told).toContain("The after-land step did not finish");
   expect(await restart("origin")).toContain("Whether it was pushed to origin is not known: the daemon stopped after the move");
 });
+
+test("a branch that waits for the one ahead waits again when the base moved under that one, then gets its rebase task", async () => {
+  // The first run of the check moves main.
+  const t = setup({ files: { "check.sh": "[ -e \"$KEEL_LAND_REPO/../moved\" ] && exit 0; touch \"$KEEL_LAND_REPO/../moved\"; cd \"$KEEL_LAND_REPO\" && echo x > moved.txt && git add moved.txt && git commit -qm moved\n" } });
+  const a = withAgents(t);
+  t.branch("keel/a", 5, "line 5 ALPHA", t.session("a", t.coord));
+  t.branch("keel/b", 5, "line 5 BETA", t.session("b", t.coord));
+  await t.land(["keel/a", "keel/b"]);
+  expect(t.rows().map((r) => [r.branch, r.state])).toEqual([["keel/a", "landed"], ["keel/b", "resolving"]]);
+  expect(a.sent).toHaveLength(1);
+  expect(a.sent[0]!.text).toContain("your branch keel/b conflicts with main");
+  expect(t.told).toEqual([]);
+});
