@@ -6,7 +6,7 @@ import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
 import type { MachineRow } from "./db.ts";
 import { Fleet } from "./fleet.ts";
-import { handsBundle, parseProbe } from "./sshlink.ts";
+import { handsBundle, parseProbe, SshLink } from "./sshlink.ts";
 
 const dir = tempTree("sshlink-");
 ownEnv({ KEEL_SSH: "/bin/false", KEEL_REMOTE_DIR: "hands cache", XDG_RUNTIME_DIR: dir });
@@ -89,5 +89,28 @@ test("Hands install logs at info and prunes only unused bundles", async () => {
     info.mockRestore();
     error.mockRestore();
     store.db.close();
+  }
+});
+
+test("a master connection that a signal ended is opened again, though its control socket is still there", async () => {
+  const at = tempTree("sshmaster-");
+  const ssh = join(at, "ssh"), starts = join(at, "starts");
+  // Stands in for `ssh -N -M -S <control socket> ...`.
+  writeFileSync(ssh, `#!/bin/sh\necho $$ >> '${starts}'\ntouch "$4"\nexec sleep 60\n`, { mode: 0o755 });
+  process.env.KEEL_SSH = ssh;
+  const link = new SshLink("m1", async () => ["box"], join(at, "ctl"));
+  const pids = () => readFileSync(starts, "utf8").trim().split("\n").map(Number);
+  try {
+    await link.master();
+    await link.master();
+    expect(pids()).toHaveLength(1);
+    const { proc } = link as unknown as { proc: Bun.Subprocess };
+    proc.kill("SIGKILL");
+    await proc.exited;
+    expect(await link.master()).toBe("box");
+    expect(pids()).toHaveLength(2);
+  } finally {
+    link.close();
+    process.env.KEEL_SSH = "/bin/false";
   }
 });

@@ -14,7 +14,7 @@
 //   spill/                          the sessions' jobs and long outputs
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { readText, outputOf } from "../core/proc.ts";
+import { alive, readText, outputOf } from "../core/proc.ts";
 import type { Facts } from "./db.ts";
 import { LinkError } from "./link.ts";
 import { sshProgram } from "./sshconfig.ts";
@@ -103,7 +103,7 @@ export class SshLink {
 
   // The master connection, on the first route that answers.
   async master(): Promise<string> {
-    if (this.proc && this.proc.exitCode === null && this.route && existsSync(this.ctl())) return this.route;
+    if (this.proc && alive(this.proc) && this.route && existsSync(this.ctl())) return this.route;
     this.close();
     mkdirSync(this.sockDir, { recursive: true, mode: 0o700 });
     const errs: string[] = [];
@@ -115,15 +115,16 @@ export class SshLink {
       masters.add(proc);
       proc.exited.then(() => { masters.delete(proc); if (this.proc === proc) { this.ready = undefined; this.forwarded = undefined; } });
       const deadline = Date.now() + CONNECT_MS;
-      while (Date.now() < deadline && proc.exitCode === null && !existsSync(this.ctl())) await Bun.sleep(100);
-      if (proc.exitCode === null && existsSync(this.ctl())) {
+      while (Date.now() < deadline && alive(proc) && !existsSync(this.ctl())) await Bun.sleep(100);
+      if (alive(proc) && existsSync(this.ctl())) {
         this.proc = proc;
         this.route = alias;
         return alias;
       }
+      const late = alive(proc);
       proc.kill();
       const err = (await readText(proc.stderr)).trim().split("\n").filter(Boolean).pop();
-      errs.push(`${alias}: ${err || (proc.exitCode === null ? "no answer within 10 s" : `ssh exited ${proc.exitCode}`)}`);
+      errs.push(`${alias}: ${err || (late ? "no answer within 10 s" : `ssh exited ${proc.signalCode ?? proc.exitCode}`)}`);
     }
     throw new LinkError(errs.join("; ") || "no ssh route");
   }
@@ -131,7 +132,7 @@ export class SshLink {
   close() {
     this.ready = undefined;
     this.forwarded = undefined;
-    if (this.proc && this.proc.exitCode === null) this.proc.kill();
+    if (this.proc && alive(this.proc)) this.proc.kill();
     this.proc = undefined;
   }
 

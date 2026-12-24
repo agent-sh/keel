@@ -678,6 +678,40 @@ test("a tunnel opens where the system does not say who listens (no /proc)", asyn
   }
 });
 
+// A machine behind a stand-in for `ssh -N -L 127.0.0.1:<port>:...`, which serves the port and writes down its pid.
+async function tunnelRig() {
+  const { readFileSync } = await import("node:fs");
+  const { Store } = await import("../core/store.ts");
+  const { Bus } = await import("../core/bus.ts");
+  const { Fleet } = await import("./fleet.ts");
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "keel-tunnel-"));
+  const ssh = join(dir, "ssh"), pids = join(dir, "pids");
+  writeFileSync(ssh, `#!/bin/sh\nwhile [ "$1" != -L ]; do shift; done\np=\${2#*:}\necho $$ >> '${pids}'\nexec ${JSON.stringify(process.execPath)} -e "Bun.serve({ hostname: '127.0.0.1', port: \${p%%:*}, fetch: () => new Response('far') })"\n`, { mode: 0o755 });
+  const was = process.env.KEEL_SSH;
+  process.env.KEEL_SSH = ssh;
+  const store = new Store(join(dir, "state"));
+  const f = new Fleet(store, new Bus(), { capture: (_s: string, e: unknown) => { throw e; } } as any);
+  const m = f.add({ name: "far box", source: "ssh", ssh_host: "farbox", daemon_port: 4000 });
+  return {
+    f, tunnel: (): Promise<{ proc: Bun.Subprocess; port: number }> => (f as any).tunnel(m),
+    pids: () => readFileSync(pids, "utf8").trim().split("\n").map(Number),
+    close() { f.stop(); if (was === undefined) delete process.env.KEEL_SSH; else process.env.KEEL_SSH = was; store.db.close(); },
+  };
+}
+
+test("a tunnel that a signal ended is opened again", async () => {
+  const rig = await tunnelRig();
+  try {
+    const first = await rig.tunnel();
+    expect(await rig.tunnel()).toBe(first);
+    first.proc.kill("SIGKILL");
+    await first.proc.exited;
+    const next = await rig.tunnel();
+    expect(rig.pids()).toHaveLength(2);
+    expect(await (await fetch(`http://127.0.0.1:${next.port}`)).text()).toBe("far");
+  } finally { rig.close(); }
+});
+
 // A placed agent's worktree on a machine that is a folder on this disk, served by the real hands routes.
 async function agentRig() {
   const { existsSync } = await import("node:fs");

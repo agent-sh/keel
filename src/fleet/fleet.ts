@@ -14,7 +14,7 @@ import { place, type Place, type Rule, type Want } from "./placement.ts";
 import { groupOf, hostGroups, plainAlias, SSH_BASE, SSH_ONE_SHOT, sshProgram, type HostGroup } from "./sshconfig.ts";
 import { loginCommand, parseProbe, PROBE_SCRIPT, SshLink } from "./sshlink.ts";
 import { join } from "node:path";
-import { chunks, readText, outputOf } from "../core/proc.ts";
+import { alive, chunks, readText, outputOf } from "../core/proc.ts";
 
 export type DaemonLink = { state: "linked" | "offline" | "connecting" | "none"; reason?: string; daemon_id?: string; server_name?: string; version?: string; retry_at_ms?: number };
 
@@ -328,7 +328,7 @@ export class Fleet {
     const have = this.tunnels.get(m.id);
     if (have) {
       const t = await have.catch(() => null);
-      if (t && t.proc.exitCode === null) return t;
+      if (t && alive(t.proc)) return t;
       this.tunnels.delete(m.id);
     }
     const p = this.openTunnel(m);
@@ -350,9 +350,9 @@ export class Fleet {
     proc.exited.then(() => openTunnels.delete(proc));
     const deadline = Date.now() + CONNECT_MS + 5000;
     while (Date.now() < deadline) {
-      if (proc.exitCode !== null) {
+      if (!alive(proc)) {
         const err = (await readText(proc.stderr)).trim().split("\n").pop();
-        throw new LinkError(`ssh -L to ${m.ssh_host} ended: ${err || `exit ${proc.exitCode}`}`);
+        throw new LinkError(`ssh -L to ${m.ssh_host} ended: ${err || proc.signalCode || `exit ${proc.exitCode}`}`);
       }
       const uids = listenerUids(port);
       if (uids?.length) {
@@ -360,7 +360,7 @@ export class Fleet {
         return { proc, port };
       }
       // No /proc here: ssh takes the port or ends (ExitOnForwardFailure), so one that answers while it runs is its own.
-      if (uids === null && (await answers(port)) && proc.exitCode === null) return { proc, port };
+      if (uids === null && (await answers(port)) && alive(proc)) return { proc, port };
       await Bun.sleep(150);
     }
     proc.kill();

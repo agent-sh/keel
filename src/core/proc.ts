@@ -7,6 +7,9 @@
 // hot reload). A read that stops early cancels the stream instead, which
 // closes it (a child then sees EPIPE rather than blocking on a full pipe).
 
+// Whether a child still runs. One a signal ended has no exit code, only a signal.
+export const alive = (p: Pick<Bun.Subprocess, "exitCode" | "signalCode">) => p.exitCode === null && p.signalCode === null;
+
 type Pipe = ReadableStream<Uint8Array> | number | null | undefined;
 
 // Each chunk as it comes, until the stream ends; leaving the loop early
