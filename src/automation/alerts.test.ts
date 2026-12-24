@@ -52,6 +52,18 @@ test("two agents' questions are two decisions; a redelivery replaces its own row
   expect(left.map((x) => x.data.child_title)).toEqual(["Docs"]);
 });
 
+test("a question, a plan and two secrets asked for in one session are four alerts; one raised again replaces its own", () => {
+  const { session } = scratch();
+  const a = session("A");
+  const secret = (id: string) => alerts.raise("question", a, `Secret ${id}`, "", { secret_id: id, open_session: a });
+  alerts.raise("question", a, "Question", "Which?", { call_id: "q1", open_session: a });
+  secret("s1");
+  secret("s2");
+  alerts.raise("question", a, "Plan", "", { plan_id: "p1", open_session: a });
+  secret("s1");
+  expect(alerts.list({ unread: true }).map((x) => x.title).sort()).toEqual(["Plan", "Question", "Secret s1", "Secret s2"]);
+});
+
 // A question put back after a restart is not raised again; the same call id in another session is another question.
 test("an alert raised for a call is known by its session", () => {
   const { session } = scratch();

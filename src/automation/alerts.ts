@@ -135,6 +135,7 @@ CREATE TABLE IF NOT EXISTS alert_far (machine TEXT PRIMARY KEY, ts INTEGER NOT N
 CREATE INDEX IF NOT EXISTS alerts_approval_id ON alerts(json_extract(data, '$.approval_id')) WHERE kind = 'approval';
 CREATE INDEX IF NOT EXISTS alerts_call_id ON alerts(json_extract(data, '$.call_id')) WHERE kind = 'question';
 CREATE INDEX IF NOT EXISTS alerts_plan_id ON alerts(json_extract(data, '$.plan_id')) WHERE kind = 'question';
+CREATE INDEX IF NOT EXISTS alerts_secret_id ON alerts(json_extract(data, '$.secret_id')) WHERE kind = 'question';
 -- A server's change of tools is told once, however many entries of the same server list it (raise).
 CREATE INDEX IF NOT EXISTS alerts_mcp_change ON alerts(json_extract(data, '$.mcp_change')) WHERE kind = 'mcp';
 CREATE TABLE IF NOT EXISTS alert_far_reads (machine TEXT NOT NULL, alert TEXT NOT NULL, PRIMARY KEY (machine, alert));`);
@@ -454,10 +455,11 @@ export function resumeDelivery(channel: string, since: number) {
   }
 }
 
-const DECISION: Partial<Record<AlertKind, string>> = { approval: "approval_id", question: "call_id" };
+// The card an alert tells of: what waits under it is one decision (a plan or a secret is asked for as a question, with an id of its own).
+const DECISION: Partial<Record<AlertKind, string[]>> = { approval: ["approval_id"], question: ["call_id", "plan_id", "secret_id"] };
 // A decision's key as the text of its JSON path: written in the statement (a bound path cannot use the
-// card's index: alerts_approval_id, alerts_call_id), one fixed text a key.
-const KEY_PATH: Record<string, string> = { approval_id: "'$.approval_id'", call_id: "'$.call_id'", plan_id: "'$.plan_id'" };
+// card's index: alerts_approval_id, alerts_call_id, alerts_plan_id, alerts_secret_id), one fixed text a key.
+const KEY_PATH: Record<string, string> = { approval_id: "'$.approval_id'", call_id: "'$.call_id'", plan_id: "'$.plan_id'", secret_id: "'$.secret_id'" };
 // The session a question's alert was asked in (an agent's own, under its parent's inbox row).
 const ASKED_IN = "COALESCE(json_extract(data, '$.open_session'), session_id, far_session)";
 
@@ -666,8 +668,9 @@ function file(x: Filing): Alert | undefined {
     if (st.completion === "never") return undefined;
     if (st.completion === "background" && watching(sid, x.from)) return undefined;
   }
-  const key = DECISION[kind];
-  const decision = key ? (data as Record<string, unknown> | undefined)?.[key] : undefined;
+  const ids = data as Record<string, unknown> | undefined;
+  const key = DECISION[kind]?.find((k) => ids?.[k]);
+  const decision = key && ids![key];
   // A decision raised again (a daemon restart puts its card back, a redelivery) is the same wait: its row
   // keeps the time it was first asked, so its age is one everywhere and does not start again at a restart.
   // Of the same origin only: an id another daemon names is that daemon's, and never stands for,
