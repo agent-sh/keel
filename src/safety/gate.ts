@@ -2488,8 +2488,10 @@ export class Gate {
         else this.finish(a, { state: "cancelled", reason: this.parking.has(session.id) ? "the daemon restarted before it was answered, and the program that asked no longer runs" : "the turn was stopped" });
         resolve({ deny: "The turn was stopped before the owner answered." });
       };
-      if (signal.aborted) onAbort();
-      else signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) return onAbort();
+      signal.addEventListener("abort", onAbort, { once: true });
+      // The mode or a grant may have changed since the call was judged (a PermissionRequest hook ran meanwhile).
+      this.recheck((w) => w.call === call);
     }).finally(() => signal.removeEventListener("abort", onAbort));
     if ("deny" in out) return out;
     this.allowedCalls.add(callKey(session.id, call.id));

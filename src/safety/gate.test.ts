@@ -990,3 +990,28 @@ test("a stop closes a waiting card also while the store takes no writes", async 
   store.refuse(false);
   expect([store.owes, g.approval(a!.id)?.state, g.approvals({ pending: true })]).toEqual([0, "cancelled", []]);
 });
+
+test("a mode or a grant changed while a PermissionRequest hook runs settles the card that would open", async () => {
+  const { g, session, call } = scratchGate();
+  g.setSandboxCheck(() => false);
+  const during = async (change: () => void) => {
+    g.setPerm("s1", { mode: "ask", sandbox: "off", network: true });
+    let entered!: () => void, release!: () => void;
+    const inside = new Promise<void>((r) => { entered = r; }), held = new Promise<void>((r) => { release = r; });
+    g.requestHook = async () => { entered(); await held; };
+    const stop = new AbortController();
+    const out = g.check(session, call(bash, { command: "touch made.txt" }, stop.signal));
+    await inside;
+    change();
+    release();
+    const r = await Promise.race([out, Bun.sleep(1_000).then(() => "waits" as const)]);
+    const open = g.approvals({ session: "s1", pending: true }).length;
+    stop.abort();
+    await out;
+    return [r === "waits" ? r : "deny" in r ? r.deny.slice(0, 25) : "runs", open];
+  };
+  expect(await during(() => {})).toEqual(["waits", 1]);
+  expect(await during(() => g.setPerm("s1", { mode: "read-only" }))).toEqual(["This session is read-only", 0]);
+  expect(await during(() => g.setPerm("s1", { mode: "full-auto" }))).toEqual(["runs", 0]);
+  expect(await during(() => g.addRule(session, "shell", "touch *", "session"))).toEqual(["runs", 0]);
+});
