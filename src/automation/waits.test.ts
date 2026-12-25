@@ -12,6 +12,7 @@ import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
 import { dropPending, flush, setDeps } from "./core.ts";
 import * as activity from "./activity.ts";
+import { limit } from "./line-match.ts";
 import * as waits from "./waits.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "keel-waits-"));
@@ -61,6 +62,46 @@ test("a log wait's pattern may start with an inline flag group", async () => {
   expect(status(w.id)).toBe("fired");
   expect(() => waits.normalize({ kind: "monitor", command: "true", match: "(?im)^exit" }, dir)).not.toThrow();
 });
+
+// A pattern that repeats a repetition takes most of a second on each ordinary line: every session waited for it.
+test("a match pattern that is too slow holds nothing, and ends its log wait or monitor with that reason", async () => {
+  const slow = "^(\\w+\\s?)*$";
+  const lines = Array.from({ length: 10 }, (_, i) => `compiling module number ${i} of the project into the output folder now.\n`).join("");
+  const was = limit.ms;
+  limit.ms = 1500;
+  try {
+    const p = log("slow.log");
+    const w = waits.create(s.id, waits.normalize({ kind: "log", path: p, match: slow }, dir), { timeout_seconds: 60 });
+    const m = waits.create(s.id, waits.normalize({ kind: "monitor", command: `cat ${p}.in; sleep 30`, match: slow }, (writeFileSync(`${p}.in`, lines), dir)), { timeout_seconds: 60 });
+    appendFileSync(p, lines);
+    let held = 0;
+    for (let i = 0; i < 400 && (status(w.id) === "active" || status(m.id) === "active"); i++) {
+      const at = performance.now();
+      await waits.tick();
+      await Bun.sleep(0);
+      held = Math.max(held, performance.now() - at);
+      await Bun.sleep(25);
+    }
+    expect(held).toBeLessThan(400);
+    for (const x of [w, m]) {
+      expect(status(x.id)).toBe("ended");
+      expect(waits.get(x.id)!.outcome).toContain("took over 1.5 s on a few lines and was stopped");
+    }
+  } finally { limit.ms = was; }
+}, 30_000);
+
+test("a pattern with groups and repetitions matches as a plain one does, in a log and in a monitor", async () => {
+  const p = log("groups.log", "FAIL 1\n");
+  const w = waits.create(s.id, waits.normalize({ kind: "log", path: p, match: "^(PASS|FAIL) \\d+$" }, dir), { timeout_seconds: 60 });
+  appendFileSync(p, "PASS none\nPASS 12\nFAIL 3\n");
+  const m = waits.create(s.id, waits.normalize({ kind: "monitor", command: "printf 'PASS none\\nPASS 12\\nother\\nFAIL 3'", match: "^(PASS|FAIL) \\d+$", coalesce_ms: 0 }, dir), { timeout_seconds: 60 });
+  for (let i = 0; i < 400 && (status(w.id) === "active" || status(m.id) === "active"); i++) { await waits.tick(); await Bun.sleep(25); }
+  expect(waits.get(w.id)).toMatchObject({ status: "fired" });
+  expect(waits.get(w.id)!.outcome).toContain(`Matched in ${p}:\nPASS 12`);
+  const event = () => sent.filter((t) => t.includes(`<monitor_event id="${m.id}"`)).join("\n");
+  await until(() => event().includes("FAIL 3"));
+  expect(event().match(/^(PASS|FAIL|other).*$/gm)).toEqual(["PASS 12", "FAIL 3"]);
+}, 30_000);
 
 // A model that wanted a pause, or the end of a command it started in the
 // background, sent a process wait with pid 0: the refusal says what to use.
@@ -907,12 +948,16 @@ test("a log line the writer left without a newline is matched at its end", async
   writeFileSync(out, "");
   const job = startJob({ sessionId: s.id, command: `sleep 0.3; printf 'step\\nDONE' >> ${out}`, cwd: dir, logDir: join(dir, "jobs") });
   const w = waits.create(s.id, waits.normalize({ kind: "log", path: out, match: "^DONE$" }, dir), { timeout_seconds: 600 });
+  const grouped = waits.create(s.id, waits.normalize({ kind: "log", path: out, match: "^(DONE|FAILED)$" }, dir), { timeout_seconds: 600 });
   await waitJob(job, 5000);
   await waits.tick();
   expect(status(w.id)).toBe("active");
   await Bun.sleep(2100);
   await waits.tick();
   expect(status(w.id)).toBe("fired");
+  for (let i = 0; i < 100 && status(grouped.id) === "active"; i++) { await waits.tick(); await Bun.sleep(100); }
+  expect(status(grouped.id)).toBe("fired");
+  expect(waits.get(grouped.id)!.outcome).toContain("its last line");
   expect(wakes(w.id)[0]).toContain(`its last line, which job ${job.id} left without a newline before it ended):\nDONE`);
 });
 

@@ -4,8 +4,9 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { D, attr, capture, deliver, emit, familyOf, inert, isPending, withdraw } from "./core.ts";
 import * as activity from "./activity.ts";
 import * as failures from "./failures.ts";
+import { matchLines, SlowPattern, stop as stopMatching } from "./line-match.ts";
 import { readStat } from "../core/pid.ts";
-import { pumpText, outputOf } from "../core/proc.ts";
+import { chunks, outputOf } from "../core/proc.ts";
 import { lastDown, lateWords, LATE_MS, span } from "../core/late.ts";
 import { sayAt, waitEndLine, waitSetLine } from "../admin/daemon-log.ts";
 import { timed } from "../admin/stall.ts";
@@ -170,7 +171,7 @@ type LogCursor = { offset: number; ident?: string; skip?: boolean; skipped?: num
 // `probing`: the one probe of the wait that has not answered yet (`late` once
 // it was given up on).
 type Probing = { started: number; abort: AbortController; late?: boolean };
-const live = new Map<string, { cpu?: number; quietSince?: number; aliveAt?: number; grew?: string; offset?: number; ident?: string; skip?: boolean; skipped?: number; lastProbe?: number; probing?: Probing; proc?: Bun.Subprocess; ws?: WebSocket; batch?: string[]; flushAt?: number; tail?: string[]; held?: number; left?: number; seen?: number; errs?: number; recent?: string[] }>();
+const live = new Map<string, { cpu?: number; quietSince?: number; aliveAt?: number; grew?: string; offset?: number; ident?: string; skip?: boolean; skipped?: number; lastProbe?: number; probing?: Probing; last?: { key: string; hit?: boolean }; proc?: Bun.Subprocess; ws?: WebSocket; batch?: string[]; flushAt?: number; tail?: string[]; held?: number; left?: number; seen?: number; errs?: number; recent?: string[] }>();
 export const batchOf = (id: string): readonly string[] | undefined => live.get(id)?.batch; // (a test's look at what is held)
 const LOG_READ = 4 << 20; // a probe reads at most this much of a log
 const LINE_MAX = 64 * 1024; // a monitor matches lines up to this long; a longer one is cut there
@@ -484,7 +485,7 @@ function judgeJob(w: WaitRecord, now: number): Judged | undefined {
 
 // A log wait's part after its cursor once its writer ended: the last line's match when the job left it
 // without a newline (a whole line was matched by the probe already), nothing when none matches, null
-// while more than one read of the file is still unread.
+// while more than one read of the file is still unread or the match is not known yet.
 function lastLine(w: WaitRecord): string | undefined | null {
   const s = w.spec as Extract<WaitSpec, { kind: "log" }>;
   const st = live.get(w.id);
@@ -498,7 +499,16 @@ function lastLine(w: WaitRecord): string | undefined | null {
     readSync(f.fd, buf, 0, buf.length, from);
     const rest = buf.toString("utf8");
     if (rest.includes("\n")) return null; // whole lines the probe has not read yet
-    return new RegExp(s.match).test(rest) ? rest : undefined;
+    // A pattern matched in another process answers at the next look: kept for the bytes it was asked of.
+    const key = `${from}:${f.size}`;
+    if (st?.last?.key !== key) {
+      const where = matchLines(s.match, [rest]);
+      if (!(where instanceof Promise)) return where[0]! >= 0 ? rest : undefined;
+      if (!st) { where.catch(() => {}); return null; }
+      const mine: NonNullable<typeof st.last> = (st.last = { key });
+      where.then((at) => { mine.hit = at[0]! >= 0; st.aliveAt = undefined; }, (e) => { st.last = undefined; probeFailed(w, e); });
+    }
+    return st.last!.hit === undefined ? null : st.last!.hit ? rest : undefined;
   } finally { closeSync(f.fd); }
 }
 
@@ -925,7 +935,8 @@ const PROBE_LIMIT_MS = 30_000;
 const limitOf = (kind: string) => (kind === "http" ? 5000 : PROBE_LIMIT_MS);
 
 // A probe of a local fact (a clock, a file, a process) answers at once; one
-// that asks something outside (HTTP, gh, another machine) returns a promise,
+// that asks something outside (HTTP, gh, another machine, the process that
+// matches a pattern: src/automation/line-match.ts) returns a promise,
 // which the scheduler does not wait for.
 function probe(w: WaitRecord, signal: AbortSignal): Promise<string | undefined> | string | undefined {
   const s = w.spec;
@@ -979,15 +990,21 @@ function probe(w: WaitRecord, signal: AbortSignal): Promise<string | undefined> 
           saveCursor(w.id, cursor(st));
           return undefined;
         }
-        const text = buf.subarray(from, cut).toString("utf8");
-        const re = new RegExp(s.match);
-        const hit = text.split(/\r?\n/).find((l) => re.test(l));
-        // The cursor does not pass a matching line: settling the wait is what
-        // consumes it, so a daemon that stops in between reads the line again.
-        if (hit !== undefined) return `Matched in ${s.path}:\n${hit.slice(0, DISPLAY)}`;
-        st.offset! += cut + 1;
-        saveCursor(w.id, cursor(st));
-        return undefined;
+        const lines = buf.subarray(from, cut).toString("utf8").split(/\r?\n/);
+        const at = st.offset ?? 0;
+        const matched = (where: number[]) => {
+          const hit = lines[where.findIndex((i) => i >= 0)];
+          // The cursor does not pass a matching line: settling the wait is what
+          // consumes it, so a daemon that stops in between reads the line again.
+          if (hit !== undefined) return `Matched in ${s.path}:\n${hit.slice(0, DISPLAY)}`;
+          // (Given up on, or the file was replaced or cut since: a later probe reads on from where the wait is.)
+          if (signal.aborted || st.ident !== f.ident || (st.offset ?? 0) !== at) return undefined;
+          st.offset = at + cut + 1;
+          saveCursor(w.id, cursor(st));
+          return undefined;
+        };
+        const where = matchLines(s.match, lines, { first: true, signal });
+        return where instanceof Promise ? where.then(matched) : matched(where);
       } finally {
         closeSync(fd);
       }
@@ -1044,10 +1061,9 @@ const cursor = (st: { offset?: number; ident?: string; skip?: boolean; skipped?:
 
 // What of a long line an event shows: the part around the match (or its
 // start), and how much was left out.
-export function shown(line: string, re?: RegExp): string {
+function shown(line: string, at: number): string {
   if (line.length <= DISPLAY) return line;
-  const at = re ? Math.max(0, (line.search(re) ?? 0) - DISPLAY / 4) : 0;
-  const from = Math.min(at, line.length - DISPLAY);
+  const from = Math.min(Math.max(0, at - DISPLAY / 4), line.length - DISPLAY);
   return `${from ? "[...] " : ""}${line.slice(from, from + DISPLAY)}${from + DISPLAY < line.length ? " [...]" : ""} (${DISPLAY} of ${line.length} characters)`;
 }
 
@@ -1056,19 +1072,32 @@ export function shown(line: string, re?: RegExp): string {
 // whole line (or socket message); only what is shown is cut. `cut`: the line
 // went past LINE_MAX and was cut there. What the batch has no room for is counted,
 // not kept, and a command still ending once its monitor is settled feeds nothing.
+// The lines come in lots: a promise is a lot still being matched, and the next one waits for it.
+type Line = { line: string; cut?: boolean };
 function lineSink(id: string, s: { match?: string; coalesce_ms?: number }) {
   const st = live.get(id)!;
-  const re = s.match ? new RegExp(s.match) : undefined;
-  return (line: string, cut = false) => {
-    if (!line.trim() || live.get(id) !== st) return;
-    const text = shown(line, re) + (cut ? ` (the line went on past ${LINE_MAX / 1024} KiB; matched up to there)` : "");
+  const put = ({ line, cut }: Line, at = 0) => {
+    if (live.get(id) !== st) return;
+    const text = shown(line, at) + (cut ? ` (the line went on past ${LINE_MAX / 1024} KiB; matched up to there)` : "");
     st.tail!.push(text);
     if (st.tail!.length > 20) st.tail!.shift();
-    if (re && !re.test(line)) return;
+    if (at < 0) return;
     const held = (st.held ?? 0) + text.length;
     if (held > BATCH_MAX) st.left = (st.left ?? 0) + 1;
     else { st.batch!.push(text); st.held = held + 1; }
     st.flushAt ??= Date.now() + (s.coalesce_ms ?? 500);
+  };
+  return (all: Line[]): void | Promise<void> => {
+    const lines = live.get(id) === st ? all.filter((l) => l.line.trim()) : [];
+    if (!lines.length) return;
+    const where = s.match ? matchLines(s.match, lines.map((l) => l.line)) : [];
+    const feed = (at: number[]) => lines.forEach((l, i) => put(l, at[i]));
+    if (!(where instanceof Promise)) return feed(where);
+    return where.then(feed).catch((e) => {
+      if (live.get(id) !== st) return;
+      flushMonitor(id, true);
+      settle(id, "ended", `The monitor was stopped: ${(e as Error).message}`);
+    });
   };
 }
 
@@ -1081,8 +1110,23 @@ function startSocket(w: WaitRecord) {
   live.set(w.id, st);
   st.batch = [];
   st.tail = [];
-  const onLine = lineSink(w.id, s);
-  const end = (why: string) => {
+  const sink = lineSink(w.id, s);
+  // (A socket cannot be read slower: what comes while a lot is matched waits for it, up to a bound.)
+  let waiting: Line[] = [], chars = 0, matching: Promise<void> | undefined;
+  const onLine = (line: string) => {
+    if (chars + line.length > LOG_READ) { st.left = (st.left ?? 0) + 1; return; }
+    waiting.push({ line });
+    chars += line.length;
+    if (!matching) next();
+  };
+  const next = () => {
+    const lot = waiting;
+    waiting = [];
+    chars = 0;
+    matching = lot.length ? sink(lot)?.then(next) : undefined;
+  };
+  const end = (why: string): void => {
+    if (matching) return void matching.then(() => end(why));
     if (get(w.id)?.status !== "active") return;
     flushMonitor(w.id, true);
     const tail = !get(w.id)?.events && st.tail?.length ? `\nLast messages:\n${st.tail.slice(-5).join("\n")}` : "";
@@ -1170,7 +1214,7 @@ function startMonitor(w: WaitRecord, run: MonitorRun = {}) {
   st.seen = 0; st.errs = 0; st.recent = [];
   // What a monitor that ends with no event says of its command's output: how much, how much on stderr, the last lines.
   const read = async (stream: ReadableStream<Uint8Array>, err: boolean) => {
-    const onLine = (raw: string, cut = false) => {
+    const take = (raw: string, cut = false): Line => {
       const line = conceal(raw, w.session_id); // (the call may have been given a secret's value: takeCallEnv)
       if (line.trim()) {
         st.seen!++;
@@ -1178,17 +1222,23 @@ function startMonitor(w: WaitRecord, run: MonitorRun = {}) {
         st.recent!.push(`${err ? "[stderr] " : ""}${line.length > 400 ? `${line.slice(0, 400)} [...]` : line}`);
         if (st.recent!.length > 20) st.recent!.shift();
       }
-      sink(line, cut);
+      return { line, cut };
     };
+    const dec = new TextDecoder();
     let buf = "";
-    await pumpText(stream, (t) => {
-      buf += t;
-      const parts = buf.split(/\r\n|\n|\r/);
-      buf = parts.pop()!;
-      for (const p of parts) onLine(p);
-      if (buf.length > LINE_MAX) { onLine(buf, true); buf = ""; }
-    }, "monitor").catch(() => {}); // the pipe closed with the process; what it wrote is already read
-    if (buf) onLine(buf);
+    try {
+      // (The next read waits for the lines of this one: a command that prints faster than they are matched waits.)
+      for await (const c of chunks(stream)) {
+        buf += dec.decode(c, { stream: true });
+        const parts = buf.split(/\r\n|\n|\r/);
+        buf = parts.pop()!;
+        const lines = parts.map((p) => take(p));
+        if (buf.length > LINE_MAX) { lines.push(take(buf, true)); buf = ""; }
+        await sink(lines);
+      }
+    } catch {} // the pipe closed with the process; what it wrote is already read
+    buf += dec.decode();
+    if (buf) await sink([take(buf)]);
   };
   Promise.all([read(proc.stdout as ReadableStream<Uint8Array>, false), read(proc.stderr as ReadableStream<Uint8Array>, true), proc.exited])
     .then(([, , code]) => {
@@ -1294,6 +1344,9 @@ function probed(w: WaitRecord, hit: string | undefined) {
   if (judged.status === "ended") try { waitEnded.tell?.(get(w.id)!, judged.cause); } catch (e) { capture(e, { at: "a wait that can no longer fire", wait: w.id }); }
 }
 
+// For a file or log probe whose answer is of use only at once: a pattern matched in another process is not asked.
+const ONLY_NOW = AbortSignal.abort();
+
 // The session's other file and log waits on the same file, probed when one of them fires: those that
 // hold too fire with it, in its wake (a second watch of one run woke the session a second time for the
 // same line). What they said, for the wake.
@@ -1304,7 +1357,8 @@ function firedWith(w: WaitRecord): string {
   for (const o of list(w.session_id, 0)) {
     if (o.id === w.id || o.status !== "active" || (o.kind !== "file" && o.kind !== "log") || (o.spec as { path: string }).path !== path) continue;
     let r: unknown;
-    try { r = probe(o, new AbortController().signal); } catch { continue; }
+    try { r = probe(o, ONLY_NOW); } catch { continue; }
+    if (r instanceof Promise) r.catch(() => {});
     if (typeof r !== "string") continue;
     if (settle(o.id, "fired", `${r}\nTold in the wake of wait ${w.id}, which fired on the same file at the same time.`, false)) told.push(`Wait ${o.id}${o.note ? ` ("${attr(o.note)}")` : ""} on the same file fired with it: ${r.split("\n").slice(0, 2).join(" ")}`);
   }
@@ -1379,11 +1433,16 @@ export function dropFallbacks(sessionId: string): string[] {
 // Whether a file or log wait's condition holds now (its probe, which for a log does not pass a matching line).
 function holds(w: WaitRecord): boolean {
   if (live.get(w.id)?.probing) return true; // a probe is out: its answer decides
-  try { return typeof probe(w, new AbortController().signal) === "string"; } catch { return false; }
+  try {
+    const r = probe(w, ONLY_NOW);
+    if (r instanceof Promise) r.catch(() => {}); // new lines, not matched yet: the next probe decides
+    return !!r;
+  } catch { return false; }
 }
 
 function probeFailed(w: WaitRecord, e: unknown) {
   const msg = (e as Error)?.message || String(e);
+  if (e instanceof SlowPattern) { settle(w.id, "ended", `The wait ended: ${msg}`, true, false, carried(w)); return; }
   setError(w.id, msg);
   if (Date.now() >= w.deadline) settle(w.id, "timeout", timedOut(w, msg));
 }
@@ -1497,6 +1556,7 @@ export function recover() {
 }
 
 export function stopAll() {
+  stopMatching();
   for (const pgid of ending) killGroup(pgid); // their waits are settled: no later start looks for them
   for (const [, st] of live) {
     st.probing?.abort.abort(); // gh has a process group of its own: nothing else stops it with the daemon

@@ -912,6 +912,7 @@ under `~/.cache/keel-work/bun/research/`.
 | `src/landing/` | the landing queue: branches built on the base and the entries ahead, checked on that tree, landed by fast-forward; and live branches checked together (`together.ts`, the pair choice in `pairs.ts`) |
 | `src/core/checkpoint.ts` | the checkpoint thread: the log's syncs off the loop |
 | `src/admin/stall-watch.ts` | the stall watcher's thread: what the main thread did while the loop was held |
+| `src/automation/line-match.ts` | a wait's or monitor's `match` pattern: one that repeats anything runs in a process that is killed at a time limit, never on the loop |
 | `ui/` | React 19 UI, bundled by Bun from `ui/index.html` |
 | `test/e2e/` | Playwright e2e per feature |
 | `desktop/` | the desktop app: a native window, tray mark and notifications around the page (Rust; the page drawn by Qt WebEngine through `desktop/qt/` where it is installed, else by GTK 4 and the system web view) |
