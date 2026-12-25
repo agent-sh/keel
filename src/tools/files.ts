@@ -331,7 +331,8 @@ export async function textPage(p: string, ctx: ToolContext, mtime: number, r: { 
   return { content: via.note ? `${via.note}\n${body}` : body, partial, ...(again.length ? { shown: { reread: { of: again } } } : {}) };
 }
 
-type PageOptions = { offset?: number; limit?: number; form?: RawForm; maxChars?: number };
+// `unasked`: the limit is the tool's own, not the caller's: a page that ends at it says that the file goes on.
+type PageOptions = { offset?: number; limit?: number; unasked?: boolean; form?: RawForm; maxChars?: number };
 type TextPage = { body: string; partial: boolean; note: string; total?: number; fittingLines: number };
 
 // Lines `offset`.. in the tool's format, cut to one page; `note` says where to continue.
@@ -355,7 +356,7 @@ export function numbered(text: string, options: PageOptions = {}): TextPage & { 
     last = i;
   }
   let body = out.join("\n");
-  const partial = last < total && (!limit || last < end);
+  const partial = last < total && (!limit || options.unasked === true || last < end);
   const note = partial ? `PARTIAL view: lines ${start}-${last} of ${total}. Continue with ${form.startKey} ${last + 1}.` : "";
   if (note) body += `\n\n${note}`;
   return { body, partial, total, note, fittingLines: size - 1 <= maxChars ? out.length : 0 };
@@ -420,7 +421,10 @@ export async function lineRange(p: string, o: PageOptions & { signal?: AbortSign
         if (line >= start && head.length < LINE_CAP) head += text.slice(i, Math.min(to, i + LINE_CAP - head.length));
         len += to - i;
         if (nl < 0) break;
-        if (!close()) break scan;
+        if (!close()) {
+          if (o.unasked && !cut) cut = nl + 1 < text.length || pos < bytes;
+          break scan;
+        }
         i = nl + 1;
       }
       if (!bytesRead) {
@@ -435,7 +439,7 @@ export async function lineRange(p: string, o: PageOptions & { signal?: AbortSign
   }
   const total = ended ? line - 1 : undefined;
   let body = out.join("\n");
-  // Cut by its size before the range's end: where to go on, without the line count a whole read would take.
+  // Cut by its size before the range's end, or at a limit the caller did not name: where to go on, without the line count a whole read would take.
   // The file's scale is said by bytes instead: how far into it the page ends.
   const share = bytes > 0 ? `, ending ${Math.min(99, Math.max(1, Math.round((pos / bytes) * 100)))}% into the file's ${bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`}` : "";
   const note = cut ? `PARTIAL view: lines ${start}-${last}${share}. Continue with ${form.startKey} ${last + 1}.` : "";
@@ -448,7 +452,7 @@ export async function lineRange(p: string, o: PageOptions & { signal?: AbortSign
 // `raw`: true for the file itself, never a reader's reading of it; false for a reading of a file that is read as
 // it is when nothing is said (prose, an instruction file, one the session's prompts name); `aim`: what the caller wants from the file, for the
 // reader; `form`: how the caller's family reads a file itself (the words a reading names it by).
-export type ReadAsk = { offset?: number; limit?: number; pages?: string; pdfFormat?: "text" | "image"; notebookJson?: boolean; large?: boolean; raw?: boolean; aim?: unknown; form?: RawForm };
+export type ReadAsk = { offset?: number; limit?: number; unasked?: boolean; pages?: string; pdfFormat?: "text" | "image"; notebookJson?: boolean; large?: boolean; raw?: boolean; aim?: unknown; form?: RawForm };
 export async function readFile(p: string, ctx: ToolContext, o: ReadAsk = {}): Promise<ReadResult> {
   // The file is held for the whole read: what is read is the file that was judged (hold).
   const h = await hold(p, ctx, "read");
@@ -488,7 +492,7 @@ async function readHeld(p: string, ctx: ToolContext, o: ReadAsk): Promise<ReadRe
     const first = (o.form ?? CLAUDE_RAW).range(1, 50, p);
     return { content: `${p} is ${(st.size / 1024).toFixed(0)} KB, over the ${WHOLE_FILE_BYTES / 1024} KB whole-file limit. Try ${first}, or search it.`, error: true };
   }
-  const options = { offset: o.offset, limit: o.limit, form: o.form, maxChars };
+  const options = { offset: o.offset, limit: o.limit, unasked: o.unasked, form: o.form, maxChars };
   let r: TextPage;
   if (range && st.size > WHOLE_FILE_BYTES) {
     // A range of a file too large to read whole: only the lines up to the page's end are read.

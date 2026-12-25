@@ -5,6 +5,7 @@ import { claudeTools } from "./claude.ts";
 import { applyEdit, changing, editFile, fileId, GLOB_SCAN_MAX, globFiles, hold, lineRange, readFile, writeFile, writeHeld } from "./files.ts";
 import { geminiTools } from "./gemini.ts";
 import { gptTools } from "./gpt.ts";
+import { grokTools } from "./grok.ts";
 import { notFound, similar } from "./missing.ts";
 
 test("an edit whose lines differ only in trailing whitespace applies once", () => {
@@ -375,4 +376,23 @@ test("a change that waits for another of its file is not made once its call is s
   await first;
   expect(await second).toBe("not made");
   expect(readFileSync(p, "utf8")).toBe("one\ntwo\n");
+});
+
+test("a read that ends at the tool's own limit says that the file goes on; one that ends at a named limit does not", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "page-")));
+  const ctx = { seen: new Map(), cwd: root, signal: new AbortController().signal } as any;
+  const read = async (tools: typeof claudeTools, name: string, input: object) => String((await tools.find((t) => t.name === name)!.run(input, ctx)).content);
+  const small = join(root, "small.md"), big = join(root, "big.md"), even = join(root, "even.md"), bigEven = join(root, "big-even.md");
+  writeFileSync(small, Array.from({ length: 5000 }, (_, i) => `l${i}\n`).join(""));
+  writeFileSync(big, Array.from({ length: 200_000 }, (_, i) => `l${i}\n`).join("")); // read as a range, in chunks
+  writeFileSync(even, "x\n".repeat(2000));
+  writeFileSync(bigEven, `${"x".repeat(150)}\n`.repeat(2000));
+  expect(await read(claudeTools, "Read", { file_path: small })).toEndWith("2000\tl1999\n\nPARTIAL view: lines 1-2000 of 5000. Continue with offset 2001.");
+  expect(await read(claudeTools, "Read", { file_path: big })).toMatch(/\n2000\tl1999\n\nPARTIAL view: lines 1-2000, .* Continue with offset 2001\.$/);
+  for (const p of [small, big]) expect(await read(claudeTools, "Read", { file_path: p, limit: 2000 })).toEndWith("2000\tl1999");
+  expect(await read(claudeTools, "Read", { file_path: even })).toEndWith("2000\tx");
+  expect((await lineRange(bigEven, { limit: 2000, unasked: true, maxChars: 1e6 })).partial).toBe(false);
+  expect(await read(grokTools, "read_file", { target_file: small })).toEndWith("PARTIAL view: lines 1-1000 of 5000. Continue with offset 1001.");
+  expect(await read(grokTools, "read_file", { target_file: small, limit: 1000 })).not.toContain("PARTIAL");
+  rmSync(root, { recursive: true });
 });

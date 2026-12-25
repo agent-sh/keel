@@ -141,8 +141,9 @@ const Read: Tool = {
   async run(input, ctx) {
     const at = fileOf(input, "file_path", ctx);
     if ("error" in at) return { content: at.error, is_error: true };
+    const limit = Number(input.limit) || undefined, unasked = !limit && !input.offset && !input.allow_large;
     const r = await readFile(at.p, ctx, {
-      offset: Number(input.offset) || undefined, limit: Number(input.limit) || (input.offset || input.allow_large ? undefined : 2000), pages: input.pages, large: !!input.allow_large,
+      offset: Number(input.offset) || undefined, limit: unasked ? 2000 : limit, unasked, pages: input.pages, large: !!input.allow_large,
       raw: typeof input.raw === "boolean" ? input.raw : undefined, aim: input.for, form: CLAUDE_RAW,
     });
     return { content: r.content, is_error: r.error, ...(r.shown ? { shown: r.shown } : {}) };
