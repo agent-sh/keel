@@ -792,3 +792,56 @@ test("a run that waited for the pace past its next run's due time is closed at t
   expect(sent).toHaveLength(0);
   expect(skipped(loop.id)).toEqual(["the daemon stopped before the session was free"]);
 });
+
+// --- two loops whose prompts one turn runs
+
+// Both loops' prompts wait for a busy session and go in one turn, `first` stored first.
+const together = (first: string, second: string, o: { id: string; t0: number }) => {
+  running.add(o.id);
+  for (const id of [first, second]) loops.runNow(id);
+  at(o.t0);
+  running.delete(o.id);
+  flush(o.id);
+  // The later prompt's run starts later on the clock.
+  store.db.run("UPDATE loop_runs SET started_ms = started_ms + 1 WHERE loop_id = ? AND ended_ms IS NULL", [second]);
+  step(o.id, 5);
+};
+
+for (const autoFirst of [true, false]) {
+  test(`a self-paced loop names its next run in a turn it shares with another loop, its prompt ${autoFirst ? "first" : "last"}`, () => {
+    const t0 = Date.now();
+    at(t0);
+    fresh();
+    const s = session();
+    const { loop: auto } = loops.create({ session_id: s.id, schedule: "auto", prompt: "pace yourself" });
+    const { loop: every } = loops.create({ session_id: s.id, schedule: "5m", prompt: "tick" });
+    together(autoFirst ? auto.id : every.id, autoFirst ? every.id : auto.id, { id: s.id, t0 });
+    expect([started(auto.id).length, started(every.id).length]).toEqual([1, 1]);
+    expect(loops.startsLoop(s.id, { prompt: "pace yourself" })).toBe(false);
+    expect(loops.scheduleNext(s.id, { delay_seconds: 600, prompt: "pace yourself" })).toContain("600 s after this one ends");
+    end(s.id);
+    expect(loops.get(auto.id)).toMatchObject({ enabled: true, next_ms: t0 + 600_000 });
+    expect(loops.list(s.id)).toHaveLength(2);
+  });
+}
+
+test("a loop whose run shares a turn with a later one is still running: no second run is queued, and a request waits", () => {
+  const t0 = Date.now();
+  at(t0);
+  const { s, loop, key } = hook({ min_interval_seconds: 10 });
+  const { loop: every } = loops.create({ session_id: s.id, schedule: "5m", prompt: "tick" });
+  const { loop: last } = loops.create({ session_id: s.id, schedule: "5m", prompt: "tock" });
+  running.add(s.id);
+  loops.webhook(key, "one");
+  together(every.id, last.id, { id: s.id, t0 });
+  expect(started(loop.id)).toHaveLength(1);
+  at(t0 + 60_000);
+  expect(loops.start(loops.get(every.id)!, t0 + 60_000)).toBeUndefined();
+  expect(skipped(every.id)).toEqual(["the previous run was still going"]);
+  expect(() => loops.runNow(every.id)).toThrow("already running");
+  loops.webhook(key, "two");
+  expect(loops.runs(loop.id)).toHaveLength(1); // kept with the loop, not queued as a run
+  end(s.id);
+  expect(sent.at(-1)!.text).toContain("two");
+  expect(started(loop.id)).toHaveLength(2);
+});

@@ -199,6 +199,11 @@ const openRun = (sessionId: string) =>
   db().query<RunRow, [string]>("SELECT * FROM loop_runs WHERE session_id = ? AND started_ms IS NOT NULL AND ended_ms IS NULL ORDER BY started_ms DESC LIMIT 1").get(sessionId);
 const openRuns = (sessionId: string) =>
   db().query<RunRow, [string]>("SELECT * FROM loop_runs WHERE session_id = ? AND started_ms IS NOT NULL AND ended_ms IS NULL ORDER BY started_ms").all(sessionId);
+// One turn can run several loops' prompts: a loop's own open run, and the one a self-paced loop has there.
+const openRunOf = (loopId: string) =>
+  db().query<RunRow, [string]>("SELECT * FROM loop_runs WHERE loop_id = ? AND started_ms IS NOT NULL AND ended_ms IS NULL LIMIT 1").get(loopId);
+const autoRun = (sessionId: string) =>
+  db().query<RunRow, [string]>("SELECT r.* FROM loop_runs r JOIN loops l ON l.id = r.loop_id WHERE r.session_id = ? AND l.kind = 'auto' AND r.started_ms IS NOT NULL AND r.ended_ms IS NULL ORDER BY r.started_ms DESC LIMIT 1").get(sessionId);
 const queuedRun = (loopId: string) =>
   db().query<RunRow, [string]>("SELECT * FROM loop_runs WHERE loop_id = ? AND started_ms IS NULL AND ended_ms IS NULL AND skip_reason IS NULL LIMIT 1").get(loopId);
 export const runOpenIn = (sessionId: string) => !!openRun(sessionId);
@@ -529,7 +534,7 @@ export function start(l: LoopRecord, due: number, opts: { note?: string; body?: 
   // for it, as for a running turn, while the engine may still decide.
   let cut = !D().engine.isRunning(l.session_id) && lastTurn(l.session_id) === "cut";
   if (cut && !deciding()) { release(l.session_id); cut = false; }
-  if (openRun(l.session_id)?.loop_id === l.id) { skip(l, due, stillGoing(s)); return undefined; }
+  if (openRunOf(l.id)) { skip(l, due, stillGoing(s)); return undefined; }
   if (queuedRun(l.id)) { skip(l, due, "a run was already waiting for the session's turn to end"); return undefined; }
   const runId = Bun.randomUUIDv7();
   const busy = cut || D().engine.isRunning(l.session_id);
@@ -585,15 +590,13 @@ pace.restorers.loop = (r) => {
 // The model's ScheduleWakeup inside a run of a self-paced loop.
 // Whether a wakeup call starts a loop (outside a self-paced run, with a prompt) and not only paces the run it is in.
 export function startsLoop(sessionId: string, input: { stop?: boolean; prompt?: string }): boolean {
-  const r = openRun(sessionId);
-  const l = r ? get(r.loop_id) : undefined;
-  return (!l || l.kind !== "auto") && !input.stop && !!input.prompt?.trim();
+  return !autoRun(sessionId) && !input.stop && !!input.prompt?.trim();
 }
 
 export function scheduleNext(sessionId: string, input: { delay_seconds?: number; reason?: string; stop?: boolean; prompt?: string }): string {
-  const r = openRun(sessionId);
+  const r = autoRun(sessionId);
   let l = r ? get(r.loop_id) : undefined;
-  if (!l || l.kind !== "auto") {
+  if (!l) {
     // Outside a self-paced run: start one in this session.
     if (input.stop) {
       const auto = list(sessionId).find((x) => x.kind === "auto" && x.enabled);
@@ -923,9 +926,10 @@ export function runNow(id: string): LoopRecord {
   const l = get(id);
   if (!l) throw new Error("no such loop");
   requireRestored(l.session_id);
-  if (openRun(l.session_id)?.loop_id === l.id || queuedRun(l.id)) {
+  const open = openRunOf(l.id);
+  if (open || queuedRun(l.id)) {
     const s = D().store.session(l.session_id);
-    const why = s && openRun(l.session_id)?.loop_id === l.id ? stillGoing(s).replace(/^the previous run was still/, "its run is still") : "";
+    const why = s && open ? stillGoing(s).replace(/^the previous run was still/, "its run is still") : "";
     throw Object.assign(new Error(why.startsWith("its run is still waiting") ? `the loop did not run again: ${why}` : "the loop is already running"), { status: 409 });
   }
   start(l, Date.now(), { manual: true });
@@ -994,7 +998,7 @@ export function webhook(key: string, body: string, headers: Headers = new Header
   if (l.until_ms && now >= l.until_ms) { skip(l, now, "the loop had expired"); return { status: 200 }; }
   if (l.max_runs && l.runs >= l.max_runs) { skip(l, now, "the loop had run its runs"); return { status: 200 }; }
   if (l.push) return { status: 200, pushed: pushEvent(l, body, delivery ?? deliveryId(headers)) };
-  const open = openRun(l.session_id)?.loop_id === l.id;
+  const open = !!openRunOf(l.id);
   const free = (r.last_hook_ms ?? 0) + gapOf(r);
   if (open || now < free) {
     // The request waits, kept with the loop: for the run before it (whose end
@@ -1055,7 +1059,7 @@ function drainWebhook(id: string, now = Date.now()) {
   if (l.until_ms && now >= l.until_ms) return drop("the loop expired while the request waited");
   if (!l.enabled) return drop(l.disabled_reason === "paused" ? "the loop was paused while the request waited" : `the loop was off when the request's turn came${l.disabled_reason ? `: ${l.disabled_reason}` : ""}`);
   // The run before it is still going (or waits for the session): its end drains this.
-  if (openRun(l.session_id)?.loop_id === l.id || queuedRun(l.id)) return void (r.next_ms !== null && patch(id, { next_ms: null }));
+  if (openRunOf(l.id) || queuedRun(l.id)) return void (r.next_ms !== null && patch(id, { next_ms: null }));
   const free = (r.last_hook_ms ?? 0) + gapOf(r);
   if (now < free) return void (r.next_ms !== free && patch(id, { next_ms: free }));
   db().query("UPDATE loops SET webhook_pending = NULL, last_hook_ms = ? WHERE id = ?").run(now, id);
@@ -1104,8 +1108,7 @@ export function recover() {
   for (const l of list()) {
     // A self-paced loop with no next time gets one, unless a run of its is
     // still open (its turn is being continued): that run's end names the next.
-    const going = !!db().query("SELECT 1 FROM loop_runs WHERE loop_id = ? AND started_ms IS NOT NULL AND ended_ms IS NULL LIMIT 1").get(l.id);
-    if (l.enabled && l.kind === "auto" && !l.next_ms && !going) patch(l.id, { next_ms: Date.now() + l.min_delay * 1000 });
+    if (l.enabled && l.kind === "auto" && !l.next_ms && !openRunOf(l.id)) patch(l.id, { next_ms: Date.now() + l.min_delay * 1000 });
     // A webhook request that waited when the daemon went down still goes, once.
     if (isEvent(l.kind)) drainWebhook(l.id, now);
   }
@@ -1169,7 +1172,7 @@ function admitEvent(id: string, server: string, method: string, params: unknown)
   if (l.max_runs && l.runs >= l.max_runs) return skip(l, now, "the loop had run its runs");
   const blocked = gateBlocked(l);
   if (blocked) return skip(l, now, `its ${method} event from ${server} was not run: ${blocked}`);
-  const open = openRun(l.session_id)?.loop_id === l.id;
+  const open = !!openRunOf(l.id);
   const free = (r.last_hook_ms ?? 0) + gapOf(r);
   if (open || now < free) {
     // Kept with the loop, the newest only, and counted: it is the run's when the one before it ends or the interval has passed.
