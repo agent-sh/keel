@@ -631,8 +631,14 @@ export class Checkpointer {
     this.own(false);
     this.onError(e);
     // (A sync or a copy that found the disk full: the thread is started again when there is room. So is one that
-    // failed in other words while the disk was full, or with writes still refused: the stop above ended the watch for room.)
-    if (noRoom(e) || full || this.store.refusing) { this.fullEnded = true; this.fullNow(); }
+    // failed in other words while the disk was full: the stop above ended the watch for room.)
+    if (noRoom(e) || full) { this.fullEnded = true; this.fullNow(); }
+    // (Writes still refused with room on the disk: the lock was not free yet when what is owed was tried. It is tried again.)
+    else if (this.store.refusing) {
+      Atomics.store(this.cells, CELL.lock_at, 0);
+      this.locked = { since: Date.now(), timer: setInterval(() => this.lookLocked(), 50), still: true, slow: false, sync_ms: 0 };
+      this.locked.timer.unref?.();
+    }
   }
 
   // The disk that holds the store has no room: a write failed for it (the loop's, or the thread's).
