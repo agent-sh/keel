@@ -14,6 +14,7 @@ import { contains, realOf } from "../core/paths.ts";
 import type { Session, ToolResultBlock } from "../core/types.ts";
 import type { Tool } from "../tools/types.ts";
 import { shellText } from "../safety/policy.ts";
+import { ASSIGNS, splitCommand } from "../safety/shell.ts";
 import { cleanTerm, stopJob, toolEnv, UNREAD_CAP, type Job } from "../tools/jobs.ts";
 import { slotRefusal, startHeld, takeFor } from "../tools/heavy.ts";
 import { shq } from "../tools/shell.ts";
@@ -25,22 +26,44 @@ export type RunTool = (tool: Tool, input: unknown, id: string) => Promise<ToolRe
 
 const fail = (message: string, code = -32000) => Object.assign(new Error(message), { code });
 
-// One command of plain words (`npm test`): variables written before it are its own, and the owner's rules read it as
-// that command. Any other line (an operator, a quote, an expansion, a word of the shell's grammar) is not.
-const PLAIN = /^\s*(?!(?:if|for|while|until|case|select|function|time|coproc)\s)[\w./@%+:,=-]+(?:[ \t]+[\w./@%+:,=-]+)*\s*$/;
+// The line with the variables written before each of its commands, where that gives them to all of it: every part is a
+// simple command, which the owner's rules read as that command. Null for any other line: a compound command, one that
+// expands a given variable (the shell does that before it sets it), one whose commands set variables for the next.
+function prefixed(command: string, names: string[], vars: string): string | null {
+  for (const m of command.matchAll(/\$(?:(\w+)|\{(\w+)\}|[{(\[])/g)) if (!(m[1] ?? m[2]) || names.includes((m[1] ?? m[2])!)) return null;
+  if (names.includes("IFS") || (names.includes("HOME") && command.includes("~"))) return null;
+  const parts = splitCommand(command);
+  if (!parts || (parts.length > 1 && names.some((n) => /^(OLD)?PWD$/.test(n)))) return null; // (a cd sets these)
+  let line = "", at = 0;
+  for (const p of parts) {
+    const program = p.words.find((w) => !/^[A-Za-z_]\w*(\[.*\])?\+?=/.test(w));
+    if (program === undefined || p.nested || p.flow || p.unknown || p.heredoc || p.def || /^(\[\[|coproc|function)$/.test(program)) return null;
+    if (parts.length > 1 && (ASSIGNS.test(program) || /^(trap|alias)$/.test(program))) return null;
+    const from = command.indexOf(p.text, at);
+    if (from < 0) return null;
+    line += `${command.slice(at, from)}${vars} ${p.text}`;
+    at = from + p.text.length;
+  }
+  line += command.slice(at);
+  // (Read again: each command is the one it was, with the variables before it.)
+  const again = splitCommand(line);
+  const same = again?.length === parts.length && again.every((p, i) => p.words.slice(names.length).join("\0") === parts[i]!.words.join("\0") && names.every((n, k) => p.words[k]!.startsWith(`${n}=`)));
+  return same ? line : null;
+}
 
 // The command line a terminal runs, as one text for bash: the agent's
 // variables first, then the program and its arguments, each word quoted.
 // A program with no arguments is taken as the command line it is
-// (`npm test`), as editors run it: one of more than a plain command has the
-// variables exported on a line before it, so that all of it sees them.
+// (`npm test`), as editors run it: its variables stand before each of its
+// commands, or where that does not give them to all of it they are exported
+// on a line before it (an `export` the owner's rules then have to cover too).
 export function commandLine(p: { command?: unknown; args?: unknown; env?: unknown }): string {
   const command = typeof p.command === "string" ? p.command : "";
   if (!command.trim()) throw fail("command is required", -32602);
   const args = Array.isArray(p.args) ? p.args.map(String) : [];
   const env = Array.isArray(p.env) ? p.env.filter((v: Json) => v && typeof v.name === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v.name)) : [];
   const vars = env.map((v: Json) => `${v.name}=${shq(String(v.value ?? ""))}`);
-  if (!args.length && vars.length && !PLAIN.test(command)) return `export ${vars.join(" ")}\n${command}`;
+  if (!args.length && vars.length) return prefixed(command, env.map((v: Json) => v.name), vars.join(" ")) ?? `export ${vars.join(" ")}\n${command}`;
   const line = args.length ? shellText({ command: [command, ...args] })! : command;
   return [...vars, line].join(" ");
 }

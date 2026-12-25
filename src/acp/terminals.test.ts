@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { servedCall } from "./external.ts";
 import { answer } from "./served.ts";
 import { commandLine, keepEnd } from "./terminals.ts";
+import { classify, decide, type Facts } from "../safety/policy.ts";
 import { splitCommand } from "../safety/shell.ts";
 
 test("a terminal's command is judged as the one text that runs, its variables first", () => {
@@ -20,8 +21,25 @@ test("a command line's variables reach all of it, whatever shell syntax it is ma
   expect(run("(cd / && sh -c 'echo $FOO')")).toBe("a b\n");
   expect(run("if true; then sh -c 'echo $FOO'; fi")).toBe("a b\n");
   expect(run("printenv BAR")).toBe("2\n");
+  expect(run("echo $FOO")).toBe("a b\n");
+  expect(run("printenv BAR; printenv FOO | cat")).toBe("2\na b\n");
+  expect(run("export BAR=3; printenv BAR")).toBe("3\n");
+  expect(run("BAR=3; printenv BAR")).toBe("3\n");
+  expect(run("[[ -d / ]] && printenv BAR")).toBe("2\n");
+  expect(run("# printenv FOO\nprintenv BAR # printenv FOO\nprintenv FOO")).toBe("2\na b\n");
+  expect(run("trap 'printenv BAR' EXIT; true")).toBe("2\n");
+  expect(run("cat <<E\n$FOO\nE")).toBe("a b\n");
   // One plain command stays that command to the owner's rules.
   expect(commandLine({ command: "npm run test:unit", env: [{ name: "CI", value: "1" }] })).toBe("CI='1' npm run test:unit");
+});
+
+test("variables an agent gives a command line the owner's rules cover ask for no card of their own", () => {
+  const facts: Facts = { mode: "ask", tool: "Bash", rules: [{ kind: "shell", pattern: "npm *" }] as Facts["rules"], home: "/home/u", workspace: "/ws", sandboxed: false };
+  const decided = (command: string) => decide(classify({ name: "Bash", kind: "shell", readOnly: false }, { command }, "/ws"), facts);
+  const env = [{ name: "CI", value: "1" }];
+  for (const command of ["npm test", 'npm test -- "a b"', "npm test 2>&1", "npm test -- src/*.ts ~/x", "npm run build && npm test", "npm run build; npm test | npm run fmt", "\nnpm test"]) expect([command, decided(command), decided(commandLine({ command, env }))]).toEqual([command, { allow: true }, { allow: true }]);
+  // A command they do not cover asks, as it does with no variables.
+  expect(decided(commandLine({ command: "npm test && make x", env }))).toMatchObject({ ask: { suggest: [{ pattern: "make x *" }] } });
 });
 
 test("a terminal's output keeps its end within the limit, cut at a character", () => {

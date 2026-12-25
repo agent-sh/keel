@@ -1063,7 +1063,7 @@ export function shimmedPrograms(command: string): string[] {
 // is that value: a written-out one is put in its place, and the output of a substitution stands where the variable
 // does. Not when a loop, a conditional or a group stands before the use, nor when anything else on the line could
 // give the name another value.
-const ASSIGNS = /^(read|declare|typeset|local|export|readonly|unset|printf|mapfile|readarray|getopts|let|wait|coproc|builtin|command|eval|source|\.)$/;
+export const ASSIGNS = /^(read|declare|typeset|local|export|readonly|unset|printf|mapfile|readarray|getopts|let|wait|coproc|builtin|command|eval|source|\.)$/;
 const WRITTEN = /^[A-Za-z0-9_.\/@:+,=%^-]+$/; // no blank, quote, glob or tilde: the same word quoted or not
 // A line that opens with more assignments than this is left as it is (its variables then ask): the work stays in step with the line's length.
 const MOST = 64;
