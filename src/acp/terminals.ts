@@ -14,7 +14,7 @@ import { contains, realOf } from "../core/paths.ts";
 import type { Session, ToolResultBlock } from "../core/types.ts";
 import type { Tool } from "../tools/types.ts";
 import { shellText } from "../safety/policy.ts";
-import { ASSIGNS, splitCommand } from "../safety/shell.ts";
+import { ASSIGNS, isReadOnly, splitCommand } from "../safety/shell.ts";
 import { cleanTerm, stopJob, toolEnv, UNREAD_CAP, type Job } from "../tools/jobs.ts";
 import { slotRefusal, startHeld, takeFor } from "../tools/heavy.ts";
 import { shq } from "../tools/shell.ts";
@@ -26,28 +26,45 @@ export type RunTool = (tool: Tool, input: unknown, id: string) => Promise<ToolRe
 
 const fail = (message: string, code = -32000) => Object.assign(new Error(message), { code });
 
+// Programs that only read and that no variable changes but one of ACTS (the locale, the loader, the places a name is
+// looked up in): in a form the gate reads as a read they stand without the variables, which would make it ask for them.
+const UNMOVED = /^(true|false|echo|printf|test|\[|\[\[|cd|pwd|command|type|which|cat|head|tail|wc|grep|egrep|fgrep|cut|tr|nl|sort|uniq|sed|ls)$/;
+const ACTS = /^(PATH|HOME|CDPATH|TZ|TZDIR|TMPDIR|LANG|LANGUAGE|LOCPATH|NLSPATH|GCONV_PATH|GLIBC_TUNABLES|POSIXLY_CORRECT|_POSIX2_VERSION|COLS|COLUMNS|TABSIZE|BLOCK_?SIZE|\w+_BLOCK_SIZE|TIME_STYLE|QUOTING_STYLE|(LC|LD|DYLD|MALLOC|BASH|GREP|LS)_\w+)$/;
+// A line's text with what the shell expands nothing in taken out: single quotes, and a character after a backslash.
+// As it stands when it has a comment, whose quotes are none.
+const live = (line: string) => /(^|\s)#/.test(line) ? line : line.replace(/\\[^]|\$'(?:\\[^]|[^'\\])*'|'[^']*'|"(?:\\[^]|[^"\\])*"/g, (q) => (q[0] === '"' ? q.replace(/\\[^]/g, "") : " "));
+
 // The line with the variables written before each of its commands, where that gives them to all of it: every part is a
-// simple command, which the owner's rules read as that command. Null for any other line: a compound command, one that
-// expands a given variable (the shell does that before it sets it), one whose commands set variables for the next.
+// simple command, which the owner's rules read as that command (`time` and `!` stay before them). Null for any other
+// line: a compound command, one that expands a given variable (the shell does that before it sets it), one whose
+// commands set variables for the next.
 function prefixed(command: string, names: string[], vars: string): string | null {
-  for (const m of command.matchAll(/\$(?:(\w+)|\{(\w+)\}|[{(\[])/g)) if (!(m[1] ?? m[2]) || names.includes((m[1] ?? m[2])!)) return null;
+  for (const m of live(command).matchAll(/\$(?:(\w+)|\{(\w+)\}|[{(\[])/g)) if (!(m[1] ?? m[2]) || names.includes((m[1] ?? m[2])!)) return null;
   if (names.includes("IFS") || (names.includes("HOME") && command.includes("~"))) return null;
   const parts = splitCommand(command);
   if (!parts || (parts.length > 1 && names.some((n) => /^(OLD)?PWD$/.test(n)))) return null; // (a cd sets these)
-  let line = "", at = 0;
+  const moved = names.some((n) => ACTS.test(n));
+  const given: number[] = []; // how many variables each part has before it
+  let line = "", at = 0, led = false; // (every part after a `time` or a `!` is read as one in a flow)
   for (const p of parts) {
     const program = p.words.find((w) => !/^[A-Za-z_]\w*(\[.*\])?\+?=/.test(w));
-    if (program === undefined || p.nested || p.flow || p.unknown || p.heredoc || p.def || /^(\[\[|coproc|function)$/.test(program)) return null;
-    if (parts.length > 1 && (ASSIGNS.test(program) || /^(trap|alias)$/.test(program))) return null;
+    const lead = p.flow ? (/^(?:(?:time(?:\s+-p)?|!)\s+)+/.exec(p.text)?.[0] ?? "") : "";
+    const own = p.text.slice(lead.length);
+    led ||= !!lead;
+    const alone = led ? splitCommand(own) : [p]; // (`time { ...; }` opens a group, not a command)
+    if (program === undefined || alone?.length !== 1 || alone[0]!.flow || p.nested || p.unknown || p.heredoc || p.def) return null;
+    const bare = !moved && UNMOVED.test(program) && isReadOnly(p);
+    if (!bare && (/^(\[\[|coproc|function)$/.test(program) || (parts.length > 1 && (ASSIGNS.test(program) || /^(trap|alias)$/.test(program))))) return null;
     const from = command.indexOf(p.text, at);
     if (from < 0) return null;
-    line += `${command.slice(at, from)}${vars} ${p.text}`;
+    line += command.slice(at, from) + (bare ? p.text : `${lead}${vars} ${own}`);
+    given.push(bare ? 0 : names.length);
     at = from + p.text.length;
   }
   line += command.slice(at);
   // (Read again: each command is the one it was, with the variables before it.)
   const again = splitCommand(line);
-  const same = again?.length === parts.length && again.every((p, i) => p.words.slice(names.length).join("\0") === parts[i]!.words.join("\0") && names.every((n, k) => p.words[k]!.startsWith(`${n}=`)));
+  const same = again?.length === parts.length && again.every((p, i) => p.words.slice(given[i]!).join("\0") === parts[i]!.words.join("\0") && names.slice(0, given[i]!).every((n, k) => p.words[k]!.startsWith(`${n}=`)));
   return same ? line : null;
 }
 
@@ -55,8 +72,9 @@ function prefixed(command: string, names: string[], vars: string): string | null
 // variables first, then the program and its arguments, each word quoted.
 // A program with no arguments is taken as the command line it is
 // (`npm test`), as editors run it: its variables stand before each of its
-// commands, or where that does not give them to all of it they are exported
-// on a line before it (an `export` the owner's rules then have to cover too).
+// commands that they can change, or where that does not give them to all of it they
+// are exported on a line before it (an `export` the owner's rules then have
+// to cover too).
 export function commandLine(p: { command?: unknown; args?: unknown; env?: unknown }): string {
   const command = typeof p.command === "string" ? p.command : "";
   if (!command.trim()) throw fail("command is required", -32602);

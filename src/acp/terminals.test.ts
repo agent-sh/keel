@@ -29,6 +29,15 @@ test("a command line's variables reach all of it, whatever shell syntax it is ma
   expect(run("# printenv FOO\nprintenv BAR # printenv FOO\nprintenv FOO")).toBe("2\na b\n");
   expect(run("trap 'printenv BAR' EXIT; true")).toBe("2\n");
   expect(run("cat <<E\n$FOO\nE")).toBe("a b\n");
+  expect(run("cd / && printenv BAR | tail -1; printf hi; ! printenv FOO")).toBe("2\nhia b\n");
+  expect(run("time -p printenv FOO 2>/dev/null")).toStartWith("a b\n");
+  expect(run("time { printenv FOO; } 2>/dev/null")).toStartWith("a b\n");
+  expect(run("! true; { printenv BAR; printenv FOO; }; for i in 1; do printenv BAR; done")).toBe("2\na b\n2\n");
+  expect(run("echo 'it' $'\\'s' \"$FOO's\" # it's $BAR")).toBe("it 's a b's\n");
+  expect(run("echo \"'$FOO'\"; [[ $FOO == a* ]] && echo \\'$BAR\\'")).toBe("'a b'\n'2'\n");
+  // One that reads by a variable given has it.
+  const at = commandLine({ command: "date -d @0 +%H | cat; printf '%(%H)T' 0", env: [{ name: "TZ", value: "UTC-3" }] });
+  expect(Bun.spawnSync(["bash", "-c", at]).stdout.toString()).toBe("03\n03");
   // One plain command stays that command to the owner's rules.
   expect(commandLine({ command: "npm run test:unit", env: [{ name: "CI", value: "1" }] })).toBe("CI='1' npm run test:unit");
 });
@@ -37,7 +46,9 @@ test("variables an agent gives a command line the owner's rules cover ask for no
   const facts: Facts = { mode: "ask", tool: "Bash", rules: [{ kind: "shell", pattern: "npm *" }] as Facts["rules"], home: "/home/u", workspace: "/ws", sandboxed: false };
   const decided = (command: string) => decide(classify({ name: "Bash", kind: "shell", readOnly: false }, { command }, "/ws"), facts);
   const env = [{ name: "CI", value: "1" }];
-  for (const command of ["npm test", 'npm test -- "a b"', "npm test 2>&1", "npm test -- src/*.ts ~/x", "npm run build && npm test", "npm run build; npm test | npm run fmt", "\nnpm test"]) expect([command, decided(command), decided(commandLine({ command, env }))]).toEqual([command, { allow: true }, { allow: true }]);
+  for (const command of ["npm test", 'npm test -- "a b"', "npm test 2>&1", "npm test -- src/*.ts ~/x", "npm run build && npm test", "npm run build; npm test | npm run fmt", "\nnpm test",
+    "npm test 2>&1 | tail -20", "npm test || true", "npm test | grep fail", "npm test; echo done", "cd sub && npm test", "[ -f x ] && npm test", "[[ -f x ]] && npm test", "npm test | sed -n 1,20p",
+    "printf hi; npm test", "command -v npm && npm test", "time npm test", "time -p npm test | tail -3", "! npm test", "npm test -- '$(x) ${y}'"]) expect([command, decided(command), decided(commandLine({ command, env }))]).toEqual([command, { allow: true }, { allow: true }]);
   // A command they do not cover asks, as it does with no variables.
   expect(decided(commandLine({ command: "npm test && make x", env }))).toMatchObject({ ask: { suggest: [{ pattern: "make x *" }] } });
 });
