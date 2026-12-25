@@ -94,7 +94,19 @@ test("approve a plan and start it in a fresh session", async ({ page, request })
   await line.getByTestId("plan-fresh-to").click();
   await expect(page).toHaveURL(new RegExp(`/s/${fresh}`));
 
-  for (const id of [fresh, planning.id]) await request.delete(`/api/sessions/${id}`);
+  // The same sessions read as another machine's (this daemon answers for it): the links stay on that machine.
+  const fork = (await (await request.post(`/api/sessions/${fresh}/fork`, { data: { event_id: prompt.id } })).json()).session.id as string;
+  await page.route("**/api/fleet/machines/far/api/**", async (r) => r.fulfill({ response: await r.fetch({ url: r.request().url().replace("/api/fleet/machines/far/api/", "/api/") }) }));
+  await page.goto(`/s/far--${planning.id}`);
+  await page.getByTestId("plan-fresh-to").click();
+  await expect(page).toHaveURL(new RegExp(`/s/far--${fresh}`));
+  await page.getByTestId("plan-from").click();
+  await expect(page).toHaveURL(new RegExp(`/s/far--${planning.id}`));
+  await page.goto(`/s/far--${fork}`);
+  await page.getByTestId("fork-source").click();
+  await expect(page).toHaveURL(new RegExp(`/s/far--${fresh}`));
+
+  for (const id of [fork, fresh, planning.id]) await request.delete(`/api/sessions/${id}`);
   const errorsAfter = (await (await request.get("/api/errors")).json()).errors.length;
   expect(errorsAfter).toBe(errorsBefore);
 });

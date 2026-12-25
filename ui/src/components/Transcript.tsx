@@ -24,6 +24,7 @@ import { actions, api, dropSession, failed, forgetEvents, getState, keepEvents, 
 import { useSafety } from "../lib/safety.ts";
 import { getUI, navigate, seedComposer, setUI, useUI } from "../lib/ui.ts";
 import { announce } from "../lib/announce.ts";
+import { besideId } from "../lib/fleet-ids.ts";
 import { useAgentCount, useToldState } from "../lib/watch.ts";
 import { composing } from "../lib/keys.ts";
 import { useFindAsk } from "../lib/find-ask.ts";
@@ -282,7 +283,7 @@ function UserMessage({ e, sid, vs }: { e: StoredEvent; sid: string; vs: StoredEv
         label={origin === "steer" ? <span className="k-label" data-testid="origin-steer">Steered into the turn</span>
           : e.data.edited_from === "steer" ? <span className="k-label" data-testid="origin-edited-steer">An edited steer, sent as a new turn</span>
           : origin === "queued" ? <span className="k-label" data-testid="origin-queued">From the queue</span>
-          : e.data.kind === "plan" && e.data.plan_from ? <span className="k-label" data-testid="origin-plan">The plan approved in <PlanLink id={e.data.plan_from} title={e.data.plan_from_title} testid="plan-from" /></span> : undefined}
+          : e.data.kind === "plan" && e.data.plan_from ? <span className="k-label" data-testid="origin-plan">The plan approved in <PlanLink id={besideId(sid, e.data.plan_from)} title={e.data.plan_from_title} testid="plan-from" /></span> : undefined}
         attached={e.data.images?.length > 0 ? <Images sid={sid} blocks={e.data.images} /> : undefined}
       >
         {text && (
@@ -553,14 +554,15 @@ function PlanLink({ id, title, testid }: { id: string; title?: string; testid: s
 }
 
 // Where a fork came from, with a way back (its queued prompts stayed there).
-function ForkNote({ e }: { e: StoredEvent }) {
-  const from = useStore((x) => x.sessions[e.data.from_session]);
+function ForkNote({ e, sid }: { e: StoredEvent; sid: string }) {
+  const source = besideId(sid, e.data.from_session);
+  const from = useStore((x) => x.sessions[source]);
   const left: number = e.data.queue_left ?? 0;
   return (
     <Divider testid="fork-note">
       <span className="flex items-center gap-1.5">
         <GitBranch className="size-3.5" /> Forked from
-        <button type="button" data-testid="fork-source" onClick={() => navigate({ name: "session", id: e.data.from_session })} className="rounded-sm px-1 font-medium text-accent-ink hover:bg-accent-soft">
+        <button type="button" data-testid="fork-source" onClick={() => navigate({ name: "session", id: source })} className="rounded-sm px-1 font-medium text-accent-ink hover:bg-accent-soft">
           {from?.title || e.data.from_title || "the source session"}
         </button>
         {left > 0 && <span data-testid="fork-queue-left">{left === 1 ? "One queued message stays there." : `${left} queued messages stay there.`}</span>}
@@ -904,7 +906,7 @@ const TranscriptRow = memo(function TranscriptRow({ row, sid }: { row: Row; sid:
     case "images":
       return <ImagesNote e={e} sid={sid} />;
     case "fork":
-      return <ForkNote e={e} />;
+      return <ForkNote e={e} sid={sid} />;
     case "peer_refused":
       return <RefusedNote e={e} />;
     case "model": {
@@ -914,7 +916,7 @@ const TranscriptRow = memo(function TranscriptRow({ row, sid }: { row: Row; sid:
     }
     case "note": {
       // The planning session's line once its plan went to a fresh session: which one carries it out.
-      if (e.data.kind === "plan_fresh") return <Divider testid="plan-fresh-note"><span>The plan went to a fresh session, <PlanLink id={e.data.to_session} title={e.data.to_title} testid="plan-fresh-to" /></span></Divider>;
+      if (e.data.kind === "plan_fresh") return <Divider testid="plan-fresh-note"><span>The plan went to a fresh session, <PlanLink id={besideId(sid, e.data.to_session)} title={e.data.to_title} testid="plan-fresh-to" /></span></Divider>;
       // What Keel did, in its own words to the owner: a line across the conversation.
       const own = e.data.skill ? `Loaded the ${e.data.skill} skill` : e.data.mcp_prompt ? `Loaded the ${e.data.mcp_prompt} prompt` : e.data.kind === "skill_mode" ? (e.data.skill_mode ? `Skill mode: ${e.data.skill_mode}` : "Skill mode off") : !e.data.model ? e.data.short ?? e.data.text : null;
       if (own !== null) return <Divider testid="note"><span>{own}</span></Divider>;
