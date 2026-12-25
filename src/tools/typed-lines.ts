@@ -13,6 +13,9 @@
 // is the one after it: another shell keeps the text, and Ctrl-O brings the next from history. Such a key may also be
 // the first of a sequence, or leave insert mode (vi): until the line ends, every key after it counts the same
 // (`loose`), on an empty line too (history may have filled it).
+// Page Up, Page Down and Insert are keys of history or none in readline since bash 5.2, and a pager's or an editor's own:
+// on an empty line they count as history does. After text they count as a key not named: an older readline in vi mode
+// takes them for Escape, and a key after them may run the line.
 //
 // A shell with no line editor (dash, sh) reads the terminal's own line, where most of these keys are text: a `#` and
 // Ctrl-A, Ctrl-K after a command remove nothing of it. `keyed` says a line such a shell runs held a key (typed.ts).
@@ -37,7 +40,7 @@ const ESC_MAX = 24;
 const BRINGS = new Set("\t\x0e\x10\x11\x12\x13\x14\x16\x19");
 
 // What a finished escape sequence does: a move of the cursor, a delete, the edges of a paste, or nothing known.
-type Key = "left" | "right" | "home" | "end" | "delete" | "history" | "paste" | "pasted" | "unknown";
+type Key = "left" | "right" | "home" | "end" | "delete" | "history" | "page" | "paste" | "pasted" | "unknown";
 
 // The key of an escape sequence, or undefined while it is not finished.
 function keyOfEscape(esc: string): Key | undefined {
@@ -52,7 +55,7 @@ function keyOfEscape(esc: string): Key | undefined {
   if (esc.length === 2 || last < 0x40 || last > 0x7e) return undefined; // parameters and intermediates go on
   const params = esc.slice(2, -1);
   const final = esc[esc.length - 1]!;
-  if (final === "~") return ({ "3": "delete", "1": "home", "7": "home", "4": "end", "8": "end", "200": "paste", "201": "pasted" } as Record<string, Key>)[params] ?? "unknown";
+  if (final === "~") return ({ "3": "delete", "1": "home", "7": "home", "4": "end", "8": "end", "2": "page", "5": "page", "6": "page", "200": "paste", "201": "pasted" } as Record<string, Key>)[params] ?? "unknown";
   if (params === "") return ({ A: "history", B: "history", C: "right", D: "left", H: "home", F: "end" } as Record<string, Key>)[final] ?? "unknown";
   return "unknown"; // a modifier on an arrow (a word moved), the rest
 }
@@ -97,6 +100,7 @@ export function step(from: Typing, chars: string): { lines: TypedLine[]; next: T
         case "paste": paste = true; opens = true; break;
         case "pasted": paste = false; break;
         case "history": unsure = true; break;
+        case "page": if (text.length) other(); else unsure = true; break;
         default:
           other();
           // Alt and Enter: no line editor binds it, but a program may take it for Enter.

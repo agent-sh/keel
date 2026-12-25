@@ -62,11 +62,18 @@ test("any key not named here may run the line, and so may every key after it unt
   expect(run("\x1bk", "v")).toEqual(["?"]);            // on an empty line, history first
   expect(run("\x18", "\x05")).toEqual(["?"]);
   for (const k of ["\x07", "\x1d", "\x1e", "\x1f", "\x1b[1;5D", "\x1b[24~", "\x1bOP", "\x9b"]) expect([JSON.stringify(k), run(`id${k}`)]).toEqual([JSON.stringify(k), ["id?"]]);
+  // A page key after text too: an older shell in vi mode takes it for Escape.
+  for (const k of ["\x1b[5~", "\x1b[6~", "\x1b[2~"]) expect([JSON.stringify(k), run(`id${k}`, "v")]).toEqual([JSON.stringify(k), ["id?", "id?"]]);
   // Its second half may be Enter: the text may still be in the line. Ctrl-C drops it all.
   expect(run("id\x18", "\n", "ls\n", "pwd\n")).toEqual(["id?", "id?", "ls?", "pwd"]);
   expect(run("\x18\x03ls\n")).toEqual(["ls"]);
   // Completion, history and the kill ring change the text and run nothing.
   for (const k of ["\t", "\x10", "\x12", "\x19", "\x1b[A", "\x1bOB"]) expect([JSON.stringify(k), run(`id${k}`, "x")]).toEqual([JSON.stringify(k), []]);
+});
+
+test("paging through a program completes no line, and what a page key brought is not known at Enter", () => {
+  expect(run("\x1b[6~", "\x1b[6~", "\x1b[5~", "\x1b[2~", "q")).toEqual([]);
+  expect(run("\x1b[6~", "\n", "ls\n")).toEqual(["?", "ls"]);
 });
 
 test("a key the terminal takes on an empty line is no part of the next one", () => {
