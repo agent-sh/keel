@@ -358,7 +358,9 @@ const LACKS = [
 ];
 const SETUP_LINE = [...LACKS, /(?:command not found|: not found$|Script not found)/i];
 // The same in a shell's own words ("sh: 1: x: not found"), which "GET /users/7: not found" is not.
-const SURE_LINE = [...LACKS, /^(?:(?:\S*\/)?(?:ba|da|k)?sh:|\S*sh: (?:line )?\d+:)(?: (?:line )?\d+:)? \S+: (?:command )?not found$/, /^(?:zsh|bun):(?:\d+:)? command not found: \S+$/];
+const SURE_LINE = [...LACKS, /^(?:(?:\S*\/)?(?:ba|da|k)?sh:|\S*sh: (?:line )?\d+:)(?: (?:line )?\d+:)? \S+: (?:command )?not found$/, /^(?:zsh|bun):(?:\d+:)? command not found: \S+$/,
+  // A script whose name does not end in "sh": bash's words are its own; dash's need a path without an extension.
+  /^\S+: line \d+: \S+: command not found$/, /^\S*\/[^\s./]+: \d+: [^\s/]+: not found$/];
 // `sure`: a run that may have done its work, so a line that only ends in "not found" says nothing of the setup.
 export function setupLineOf(out: string, exit?: number | null, sure = false): string | undefined {
   const lines = out.replace(ANSI, "").replace(/\r/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
