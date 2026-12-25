@@ -443,22 +443,30 @@ function codeRisks(prog: string, code: string, judge?: (path: string) => Risk[])
 const CODE_WRITES = /\bopen\(\s*["']((?:\/|~\/)[^"'\s]{1,300})["']\s*,\s*["'][wx]|\b(?:writeFileSync|writeFile|write_text|File\.write)\(\s*["']((?:\/|~\/)[^"'\s]{1,300})["']/g;
 // The options of each interpreter that take the next word as their value (python3 -W ignore -c CODE): the value
 // is not where the code or the script starts.
-const VALUED: Record<string, RegExp> = { python: /^-[A-Za-z]*[WX]$/, node: /^(-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--input-type|--env-file|--title)$/, perl: /^-[IMm]$/, ruby: /^(-[IrCE]|--encoding)$/, php: /^-[dcz]$/ };
+const VALUED: Record<string, RegExp> = { python: /^-[A-Za-z]*[WX]$/, node: /^(-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--input-type|--env-file|--title)$/, perl: /^-[IMm]$/, ruby: /^(-[IrCE]|--encoding)$/, php: /^-[dcz]$/, lua: /^-l$/ };
 const valued = (p: string) => VALUED[/^python/.test(p) ? "python" : /^(node|nodejs|bun)$/.test(p) ? "node" : p];
-// The code an interpreter is given on its command line.
-function inline(p: string, args: string[]): string | null {
-  const takesValue = valued(p);
-  // (perl -E is -e with the newer features on; ruby -E names an encoding.)
-  const short = p === "perl" ? /^-[A-Za-z0-9]*[eE]$/ : /^-[A-Za-z0-9]*e$/;
+// The options that give each interpreter its code, up to where code attached to one starts (python3 -cCODE, perl -neCODE,
+// node --eval=CODE). perl -E is -e with the newer features on; ruby -E names an encoding.
+const CODE_OPTION: Record<string, RegExp> = { python: /^-[^-cmWX]*c/, node: /^(-(e|p|pe)$|--(eval|print)(=|$))/, bun: /^(-(pe|e|p)|--(eval|print)(=|$))/, perl: /^-(?![MmIr])[A-Za-z0-9]*?[eE]/, ruby: /^-(?![MmIr])[A-Za-z0-9]*?e/, lua: /^-e/, php: /^-(r|-run(=|$))/ };
+// The code an interpreter is given on its command line, and the words that hold it: several -e are one program, a line each.
+function inlineAt(p: string, args: string[]): { code: string; at: number[] } | null {
+  const takesValue = valued(p), option = CODE_OPTION[/^python/.test(p) ? "python" : p === "nodejs" ? "node" : p];
+  const code: string[] = [], at: number[] = [];
+  const take = (k: number, text = args[k]) => { if (text !== undefined) { code.push(text); at.push(k); } };
   for (let k = 0; k < args.length; k++) {
     const a = args[k]!;
-    if (!a.startsWith("-")) return p === "deno" && a === "eval" ? args[k + 1] ?? null : null;
-    if (/^python/.test(p) ? /^-[A-Za-z]*c$/.test(a) : p === "php" ? a === "-r" : /^(node|nodejs|bun)$/.test(p) ? /^(-e|-p|-pe|--eval|--print)$/.test(a) : short.test(a)) return args[k + 1] ?? null;
-    if ((p === "perl" || p === "ruby") && (p === "perl" ? /^-[A-Za-z0-9]*[eE]./ : /^-[A-Za-z0-9]*e./).test(a) && !/^-[MmIr]/.test(a)) { const at = a.search(p === "perl" ? /[eE]/ : /e/); return a.slice(at + 1); }
-    if (takesValue?.test(a)) k++;
+    if (!a.startsWith("-")) { if (p === "deno" && a === "eval") take(k + 1); break; }
+    const given = option?.exec(a)?.[0];
+    if (given !== undefined) {
+      if (given.length < a.length) take(k, a.slice(given.length));
+      // (node -p -e CODE: the code is the last one's, and is never a word with a dash.)
+      else if (!(/^(node|nodejs|bun)$/.test(p) && args[k + 1]?.startsWith("-"))) take(++k);
+      if (/^python/.test(p)) break; // what follows is the code's own arguments
+    } else if (takesValue?.test(a)) k++;
   }
-  return null;
+  return code.length ? { code: code.join("\n"), at } : null;
 }
+const inline = (p: string, args: string[]) => inlineAt(p, args)?.code ?? null;
 // What code given on the command line does with a file it names, as far as its text shows. Each mention of the file
 // (a string that names it, or the name of its module) must be a known read that runs nothing of it: json.load(open(f)),
 // open(f).read() handed straight to a parser or print, csv.reader, pd.read_csv, yaml.safe_load, tomllib.load, a hash,
@@ -621,10 +629,11 @@ function takes(words: string[], hit: (path: string) => boolean, scripts: Scripts
   // An interpreter: what an option loads (node -r f.js, python3 -m f), then the script, the first word that is no
   // option and no option's value. The words after the script or after code it is given are their arguments.
   const takesValue = valued(q);
-  const code = inline(q, args);
-  const end = code === null ? args.length : args.findIndex((a) => a === code || (a.startsWith("-") && a.length > code.length && a.endsWith(code)));
+  const given = inlineAt(q, args), code = given?.code ?? null;
+  const end = given?.at.at(-1) ?? args.length;
   for (let k = 0; k < end; k++) {
     const a = args[k]!;
+    if (given?.at.includes(k)) continue;
     if (code === null && /^python/.test(q) && /^-m/.test(a)) {
       // (-mx is -m x.) Its arguments name the file by its path, or by its module (python3 -m runpy x, -m unittest x,
       // -m timeit -s "import x").
@@ -1203,7 +1212,7 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
       else if (args.some((a) => STDIN.test(a))) out.push({ rule: "hidden", why: "runs as a script what it is handed on its input: its text is not in the command" });
     } else if (x.p === "alias" && args.some((a) => /^[^=\s-][^=\s]*=/.test(a))) out.push({ rule: "hidden", why: "gives a word another meaning (alias): what a later command runs is not what it says" });
     else if (INTERPRETERS.test(x.p) || x.p === "lua") {
-      const code = x.p === "lua" ? args[args.indexOf("-e") + 1] ?? null : inline(x.p, args);
+      const code = inline(x.p, args);
       if (code !== null) out.push(...codeRisks(x.p, code, judge), ...codeWrites(code, i, dir, vals, cx.w));
     } else if (x.p === "awk" || x.p === "gawk") {
       // awk runs what its script hands to system() or pipes into a shell.
