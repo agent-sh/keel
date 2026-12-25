@@ -71,7 +71,9 @@ async function decoding<T>(work: () => Promise<T>): Promise<T> {
 // The block as `l` allows it: itself when it passes, else scaled to fit with
 // its aspect ratio kept. A PNG stays PNG (text in a screenshot stays sharp), a
 // JPEG stays JPEG, any other format becomes PNG; a copy still over the byte
-// limit is encoded as JPEG, then made smaller until it passes.
+// limit is encoded as JPEG (as WebP when it may be transparent: a JPEG shows
+// transparent pixels black, and dark text on them is gone), then made smaller
+// until it passes.
 export async function fitImage(b: ImageBlock, l: ImageLimits): Promise<Fitted> {
   const heavy = (data: string) => !!l.base64 && data.length > l.base64;
   // Within the limits by its header: the block itself, and nothing is decoded
@@ -88,13 +90,14 @@ export async function fitImage(b: ImageBlock, l: ImageLimits): Promise<Fitted> {
     const type = `image/${meta.format}`;
     let { w, h } = fitSize(meta.width, meta.height, l);
     if (w === meta.width && h === meta.height && l.formats.includes(type) && !heavy(b.data)) return { block: b.media_type === type ? b : { type: "image", media_type: type, data: b.data } };
-    let jpeg = meta.format === "jpeg";
+    let light = meta.format === "jpeg";
+    const opaque = light || (meta.format === "png" && !(bytes[25]! & 4) && !bytes.includes("tRNS")); // (a PNG's colour type: 4 is its alpha bit)
     try {
       for (let i = 0; i < 12; i++) {
         const img = w === meta.width && h === meta.height ? open() : open().resize(w, h);
-        const data = Buffer.from(await (jpeg ? img.jpeg({ quality: 85 }) : img.png()).bytes()).toString("base64");
-        if (!heavy(data)) return { block: { type: "image", media_type: jpeg ? "image/jpeg" : "image/png", data }, from: { w: meta.width, h: meta.height, type }, to: { w: img.width, h: img.height } };
-        if (!jpeg) jpeg = true;
+        const data = Buffer.from(await (!light ? img.png() : opaque ? img.jpeg({ quality: 85 }) : img.webp({ quality: 85 })).bytes()).toString("base64");
+        if (!heavy(data)) return { block: { type: "image", media_type: !light ? "image/png" : opaque ? "image/jpeg" : "image/webp", data }, from: { w: meta.width, h: meta.height, type }, to: { w: img.width, h: img.height } };
+        if (!light) light = true;
         else { w = Math.max(1, Math.round(w * 0.75)); h = Math.max(1, Math.round(h * 0.75)); }
       }
     } catch (e) {
