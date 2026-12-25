@@ -246,6 +246,7 @@ const READS_MORE = new Map<string, [number, string]>([
   ["src/server/routes/content-routes.ts", [1, "one session's tree for its folder's provider rules; a session another harness runs sends nothing to a provider"]],
   ["src/safety/checkpoints.ts", [2, "checkpoints: made by Keel's own tool calls"]],
   ["src/safety/egress-report.ts", [1, "egress rows: made by Keel's own commands"]],
+  ["src/safety/gate.ts", [1, "the ids alone: each session with no mode of its own keeps the default it had, before the owner changes it"]],
   ["src/automation/earlier-facts.ts", [1, "agents: started only under Keel's own sessions"]],
   ["src/automation/lessons-mine.ts", [1, "the sessions the hits name, and hitsOf leaves copies out"]],
   ["src/core/outside.ts", [1, "the outside sessions' harness and own id (no words of theirs), to leave them out of the sessions elsewhere list for a blind caller"]],

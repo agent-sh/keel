@@ -1011,11 +1011,11 @@ test("a mode or a grant changed while a PermissionRequest hook runs settles the 
   const during = async (change: () => void) => {
     g.setPerm("s1", { mode: "ask", sandbox: "off", network: true });
     let entered!: () => void, release!: () => void;
-    const inside = new Promise<void>((r) => { entered = r; }), held = new Promise<void>((r) => { release = r; });
+    const begun = new Promise<void>((r) => { entered = r; }), held = new Promise<void>((r) => { release = r; });
     g.requestHook = async () => { entered(); await held; };
     const stop = new AbortController();
     const out = g.check(session, call(bash, { command: "touch made.txt" }, stop.signal));
-    await inside;
+    await begun;
     change();
     release();
     const r = await Promise.race([out, Bun.sleep(1_000).then(() => "waits" as const)]);
