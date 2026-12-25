@@ -1,11 +1,12 @@
 // The claim on a state folder is a kernel lock another process cannot see
 // from a page: whether a second process gets the folder is asked of a child.
 import { afterAll, expect, test } from "bun:test";
-import { linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFile } from "../tools/files.ts";
 import { claimState, isClaimFile } from "./claim.ts";
+import { Store } from "./store.ts";
 import { pidBorn, pidState, readStat } from "./pid.ts";
 import { zombie } from "../../test/zombie.ts";
 
@@ -46,6 +47,23 @@ test("the daemon's own Read does not open its claim file, so the claim holds", a
     claim.release();
   }
   expect(claimIn(dir).out).toBe("got it");
+});
+
+test("the state folder is its owner's alone, a new one and one that was open to others", () => {
+  const root = scratch();
+  const was = process.umask(0o022);
+  try {
+    const mode = (dir: string) => (statSync(dir).mode & 0o7777).toString(8);
+    const opens = [(dir: string) => new Store(dir).db.close(), (dir: string) => claimState(dir)!.release()];
+    opens.forEach((open, i) => {
+      const made = join(root, `made${i}`, "state"), had = join(root, `had${i}`), shared = join(root, `shared${i}`);
+      mkdirSync(had);
+      mkdirSync(shared);
+      chmodSync(shared, 0o1777);
+      for (const dir of [made, had, shared]) open(dir);
+      expect([mode(made), mode(had), mode(shared)]).toEqual(["700", "700", "1777"]);
+    });
+  } finally { process.umask(was); }
 });
 
 test("a live daemon named in the lock file is not replaced, with or without its claim", () => {

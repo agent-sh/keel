@@ -111,6 +111,7 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
       else if (!stopKind(result.content)) result.content = result.content ? `${result.content}\n\n${text}` : text;
     },
     callOutcome: (sid, callId) => g.callOutcome(sid, callId),
+    callStopped: (sid, callId) => g.callStopped(sid, callId),
     awaitsOwner: (sid, callId) => g.awaitsOwner(sid, callId),
     turnParking: (sid) => g.park(sid),
     // A call that was dispatched, or whose result is stored, has no use for a card a restart left parked for it.

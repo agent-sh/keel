@@ -130,7 +130,7 @@ const OWED_STOP_MS = 3_000;
 // The store as the thread's owner uses it. `refuse`: the store takes no writes, or takes them again
 // (Store.refuse). `lockedOut`: set here; the store calls it when a write of its connection waited
 // its whole wait for the write lock and did not get it.
-type CheckpointStore = { db: Database; stateDir: string; full?: () => void; refuse?: (on: boolean, failed?: (e: unknown, what: string) => void, budgetMs?: number) => void; lockedOut?: (waitedMs: number) => boolean; pacing?: () => boolean };
+type CheckpointStore = { db: Database; stateDir: string; refusing?: boolean; full?: () => void; refuse?: (on: boolean, failed?: (e: unknown, what: string) => void, budgetMs?: number) => void; lockedOut?: (waitedMs: number) => boolean; pacing?: () => boolean };
 // How long a write of the loop waits for the write lock the thread holds before the store stops
 // taking writes: whether the thread stands still that long (a call that does not return) or moves
 // (a restart of the log on a disk whose syncs take seconds). The loop waits a fifth of a second at
@@ -625,10 +625,20 @@ export class Checkpointer {
     if (w && this.worker !== w) return;
     this.failures++;
     this.off = true;
+    const full = !!this.fullSince;
     this.stop();
+    // (It has said its failure or is gone: a lock it held is given up, so a store that was locked is not left without checkpoints.)
+    this.own(false);
     this.onError(e);
-    // (A sync or a copy that found the disk full: the thread is started again when there is room.)
-    if (noRoom(e)) { this.fullEnded = true; this.fullNow(); }
+    // (A sync or a copy that found the disk full: the thread is started again when there is room. So is one that
+    // failed in other words while the disk was full: the stop above ended the watch for room.)
+    if (noRoom(e) || full) { this.fullEnded = true; this.fullNow(); }
+    // (Writes still refused with room on the disk: the lock was not free yet when what is owed was tried. It is tried again.)
+    else if (this.store.refusing) {
+      Atomics.store(this.cells, CELL.lock_at, 0);
+      this.locked = { since: Date.now(), timer: setInterval(() => this.lookLocked(), 50), still: true, slow: false, sync_ms: 0 };
+      this.locked.timer.unref?.();
+    }
   }
 
   // The disk that holds the store has no room: a write failed for it (the loop's, or the thread's).

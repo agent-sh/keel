@@ -50,6 +50,16 @@ test("the six kinds of secret are hidden, with the other common shapes", async (
   expect(keyShapedDeep({ at: "tool", out: [`x ${KEY}`], n: 3, deep: { k: KEY } })).toEqual({ at: "tool", out: ["x <redacted>"], n: 3, deep: { k: "<redacted>" } });
 });
 
+test("the scrub's time grows with a text's length, not with its square", async () => {
+  const { keyShaped } = await import("./conceal.ts");
+  for (const part of ["key=", "token=:", `-eyJ${"a".repeat(20)}`]) {
+    const text = part.repeat(Math.ceil(100_000 / part.length));
+    const t = performance.now();
+    expect(keyShaped(text)).toBe(text);
+    expect([part, performance.now() - t < 300]).toEqual([part, true]);
+  }
+});
+
 // The scrub runs on what a person and a model read about a failure: a file name, a hash,
 // an id or an assignment in code that it ate would make the failure unreadable.
 test("ordinary lines pass the scrub unchanged", async () => {

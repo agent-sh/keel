@@ -10,7 +10,9 @@ Every step works on one state folder. The daemon uses, in this order:
 `--state-dir DIR`, then `KEEL_STATE_DIR`, then `$XDG_STATE_HOME/keel-bun`
 (`~/.local/state/keel-bun` when that is unset). `keel status` prints the folder
 of the daemon it reaches. Pass `--state-dir` to `keel restore` every time, so a
-restore never lands in the folder of another daemon on the machine.
+restore never lands in the folder of another daemon on the machine. A start
+makes the folder readable by your account alone (mode 0700), also one that was
+open to others before; a folder with the sticky bit, as `/tmp`, is left as it is.
 
 The config folder is a second folder, outside the state: `$KEEL_CONFIG_DIR`,
 else `$XDG_CONFIG_HOME/keel-bun` (`~/.config/keel-bun`). A backup carries its

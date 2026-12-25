@@ -573,6 +573,41 @@ test("a turn that asks first holds its write off the loop while the thread holds
   } finally { r.end(); }
 }, 60_000);
 
+// The thread that held the lock too long then fails, and says so before the lock is looked at again.
+test("a thread that fails after its lock stopped the writes gives the checkpoints back to the daemon's connection", async () => {
+  const program = URL.createObjectURL(new Blob([`
+    import { Database } from "bun:sqlite";
+    self.onmessage = (ev) => {
+      const m = ev.data;
+      if (!m.open) return;
+      const cells = new Int32Array(m.cells);
+      const stamp = () => (Date.now() % 0x7fffffff) + 1;
+      const W = new Database(m.open);
+      Atomics.store(cells, 13, stamp());
+      Atomics.store(cells, 1, 1);
+      postMessage({ armed: true });
+      setTimeout(() => {
+        W.exec("BEGIN IMMEDIATE");
+        Atomics.store(cells, 14, stamp());
+        Bun.sleepSync(1_500);
+        W.exec("ROLLBACK");
+        W.close();
+        postMessage({ error: "disk I/O error" });
+      }, 20);
+    };`], { type: "application/javascript" }));
+  const r = rig({ deadlineMs: 60_000, goneMs: 100, lockedMs: 500 }, program);
+  try {
+    const id = r.store.createSession({ model: "p:m", workspace: "/" }).id;
+    r.c.start();
+    expect(await until(() => r.c.armed)).toBe(true);
+    await Bun.sleep(200);
+    expect(() => r.store.append(id, "note", { text: "waited" })).toThrow(/readonly/);
+    expect(await until(() => r.failures.some((e) => /disk I\/O error/.test(String((e as Error).message))))).toBe(true);
+    expect([r.c.armed, r.c.refusing, r.store.refusing, pragma(r.store, "wal_autocheckpoint")]).toEqual([false, false, false, NEAR]);
+    r.store.append(id, "note", { text: "taken again" });
+  } finally { r.end(); }
+}, 60_000);
+
 // A disk with no room: a write of the loop fails for it, or the thread's sync does. The store then takes
 // no writes, as with a disk that does not answer, and says so in its own words; with room again it
 // takes them, makes what it owed, and the thread that ended for it runs again.
@@ -615,6 +650,50 @@ test("a full disk: the store takes no writes and says so, and with room again wr
     free = 900;
     (r.c as any).lookFull();
     expect(r.c.refusing).toBe(false);
+  } finally { r.end(); }
+}, 60_000);
+
+// The lock is another's when the failed thread's store tries what it owes: the disk is not said to be full for it.
+test("a thread that fails with the write lock still held: writes are taken again when it is given up, and no full disk is said", async () => {
+  const r = rig({ deadlineMs: 60_000, goneMs: 100 });
+  const other = new Database(join(r.dir, "keel.db"));
+  try {
+    const id = r.store.createSession({ model: "p:m", workspace: "/" }).id;
+    r.c.start();
+    expect(await until(() => r.c.armed)).toBe(true);
+    other.exec("PRAGMA busy_timeout = 2000; BEGIN IMMEDIATE");
+    Atomics.store((r.c as any).cells, 14, (Date.now() % 0x7fffffff) + 1);
+    expect((r.c as any).lockedOut(60_000)).toBe(true);
+    r.store.appendOrLater(id, "turn_end", { reason: "interrupted" });
+    (r.c as any).failed((r.c as any).worker, new Error("the checkpoint thread failed: disk I/O error"));
+    expect([r.c.refusing, r.store.refusing, r.store.owes, r.c.said?.full]).toEqual([true, true, 1, undefined]);
+    other.exec("ROLLBACK");
+    expect(await until(() => !r.store.refusing)).toBe(true);
+    expect([r.c.refusing, r.store.owes, r.store.events(id).map((e) => e.kind)]).toEqual([false, 0, ["turn_end"]]);
+    expect(r.failures.filter((e) => /is full|has room/.test(String((e as Error).message)))).toEqual([]);
+    r.store.append(id, "note", { text: "taken again" });
+  } finally { other.close(); r.end(); }
+}, 60_000);
+
+// The thread fails in words that do not say the disk is full, while it is: the room is still looked for.
+test("a thread that fails for another reason while the disk is full: writes are taken again when there is room", async () => {
+  const r = rig({ deadlineMs: 60_000, goneMs: 100 });
+  try {
+    const id = r.store.createSession({ model: "p:m", workspace: "/" }).id;
+    r.c.start();
+    expect(await until(() => r.c.armed)).toBe(true);
+    let free = 5, made = 0;
+    (r.c as any).freeMb = () => free;
+    r.store.full!();
+    r.store.orLater("a write", () => { if (free < 64) throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }); made++; });
+    (r.c as any).failed((r.c as any).worker, new Error("the checkpoint thread failed: disk I/O error"));
+    expect([r.c.armed, r.c.refusing, r.store.refusing, r.store.owes]).toEqual([false, true, true, 1]);
+    expect(r.c.said).toMatchObject({ full: { free_mb: 5 }, refusing: true });
+    free = 900;
+    (r.c as any).lookFull();
+    expect([r.c.refusing, r.store.refusing, r.store.owes, made, r.c.said]).toEqual([false, false, 0, 1, null]);
+    r.store.append(id, "note", { text: "taken again" });
+    expect(await until(() => r.c.armed)).toBe(true);
   } finally { r.end(); }
 }, 60_000);
 

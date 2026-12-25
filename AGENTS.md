@@ -857,7 +857,8 @@ under `~/.cache/keel-work/bun/research/`.
   trusts it (`headHeld.from` and `carry`); one started from a held tree's branch too, by name or as
   what the folder has or had out (its reflog, its branch's, and that of any branch that had one of the head's commits out, from there on: one made on the head or renamed, then amended or rebased), its session deleted, its folder gone or its head amended, or from a branch built on those commits before the base or origin's default branch took them, unless a tree whose head is trusted
   holds the commit or a branch of origin held it at the start (the one the request is built on, `origin_had`). Any session
-  working in the held folder shows the head and takes the trust, which is of the folder; a checkout made to review a request (`HeadTrust.hold`), and what is made from it, is held whoever wrote the head, is not
+  working in the held folder shows the head and takes the trust, which is of the folder; not seen, once the folder is gone, are
+  the head's work squashed or cherry-picked onto a clean branch, and a branch of an amended head whose own branch was deleted; a checkout made to review a request (`HeadTrust.hold`), and what is made from it, is held whoever wrote the head, is not
   shown and takes no trust. Work handed to a new worktree moves first and the setup runs after (the same `settleSetup`). One the
   daemon stopped in the middle of is a failure told at the next start (`cutSetups`), never run again by itself. Each step runs in a job scope of its own (`sessionScope`, a `keel-setup-` unit; else a process
   group), stopped at the step's end and at the time limit, so a process that started a session of its own goes too. It

@@ -28,7 +28,8 @@
 // card and no alert waits here: those are written as they were. A span
 // whose start was lost has no row for its end to change; a ledger misses a
 // call; the activity list misses a line. A daemon that stops makes what
-// waits before it ends.
+// waits before it ends. A store that takes no writes for a while loses none:
+// they wait for it, up to SIDE_MAX of them.
 import type { Database } from "bun:sqlite";
 
 // The tables whose writes may wait. A statement that names one of them makes the waiting writes first.
@@ -38,6 +39,9 @@ const NAMES = new RegExp(`\\b(${SIDE_TABLES.join("|")})\\b`);
 export const SIDE_MS = Number(process.env.KEEL_SIDE_MS) > 0 ? Number(process.env.KEEL_SIDE_MS) : 500;
 // And how many wait at most: past it they are made at once.
 export const SIDE_MAX = 512;
+
+// A store that takes no writes for now, in SQLite's words: refused, its lock held, its disk full.
+const REFUSED = /readonly database|SQLITE_READONLY|SQLITE_BUSY|database is locked|SQLITE_FULL|database or disk is full/i;
 
 const TRACE = process.env.KEEL_TRACE_SIDE;
 
@@ -112,9 +116,13 @@ export class Side {
     this.arm(this.ms);
   }
 
-  // What waits is made now, as one commit. A store that takes no write keeps it waiting (within
-  // SIDE_MAX) for the next try, a few times; a store that is closed has nothing written again.
+  // What waits is made now, as one commit. A store that takes no write keeps it waiting for the
+  // next try, for as long as that lasts (said once): what it could not take is written when it takes
+  // writes again. Another failure is tried a few times; a store that is closed has nothing written again.
+  // Past SIDE_MAX the newest go, a durable one last: a row that waited since before the store stopped may be
+  // of an event it holds, which nothing indexes later (search-index.ts, `upto`).
   private tries = 0;
+  private refused = false;
   flush() {
     if (this.making || !this.waiting.length) return;
     const n = this.waiting.length;
@@ -123,15 +131,19 @@ export class Side {
       this.around(() => `writing ${n} rows beside the conversation (spans, ledgers, the search index)`, () => this.db.transaction(() => this.join())());
       this.counts.commits++;
       this.tries = 0;
+      this.refused = false;
     } catch (e) {
       // The transaction did not begin or did not commit (the store takes no write, its lock was not had):
       // nothing of it is stored, and what it had made waits again (leave).
       clearTimeout(this.timer);
       this.timer = undefined;
-      const closed = /closed|not open/i.test(String((e as Error)?.message ?? e));
-      if (closed || ++this.tries > 5) { this.waiting = []; this.tries = 0; if (!closed) try { this.failed(e, `${n} side writes`); } catch {} return; }
-      this.waiting = this.waiting.slice(-SIDE_MAX);
-      try { this.failed(e, `${n} side writes`); } catch {}
+      const words = `${(e as { code?: string })?.code ?? ""} ${(e as Error)?.message ?? e}`;
+      const closed = /closed|not open/i.test(words), refused = REFUSED.test(words), said = refused && this.refused;
+      this.refused = refused;
+      if (closed || (!refused && ++this.tries > 5)) { this.waiting = []; this.tries = 0; if (!closed) try { this.failed(e, `${n} side writes`); } catch {} return; }
+      let room = SIDE_MAX - this.waiting.filter((w) => w.durable).length;
+      this.waiting = this.waiting.filter((w) => w.durable || room-- > 0).slice(0, SIDE_MAX);
+      if (!said) try { this.failed(e, `${n} side writes`); } catch {}
       this.arm(this.ms * 5);
     }
   }

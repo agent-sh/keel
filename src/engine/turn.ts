@@ -127,6 +127,13 @@ const cutResult = (session: string, u: { id: string; name: string }, reading?: (
 // card is open (Gate), a question, a plan put up for approval. A restart does
 // not answer it: it keeps no result and waits on the same card afterwards.
 const waitsOnOwner = (session: string, u: { id: string; name: string }) => asksOwner(u.name) || outcomeOf(session, u.id) === "waiting";
+// What such a call is answered with when its turn is stopped `by` before it was continued. Its card closes with it;
+// a denial the owner gave meanwhile reaches the model.
+const stoppedResult = (session: string, u: { id: string }, by: string): { content: string; is_error: boolean } => {
+  const unrun = allHooks().map((h) => h.callStopped?.(session, u.id)).some(Boolean);
+  const o = outcomeOf(session, u.id);
+  return { content: o && typeof o === "object" && "denied" in o ? o.denied : unrun ? stoppedBefore(by) : stoppedWhile(by), is_error: true };
+};
 // A call a restart cut while its card was open has no result: the next turn
 // runs it again on that card. These are such calls of the branch.
 const owedCalls = (session: string, line: readonly StoredEvent[]): ToolUseBlock[] => unanswered(line).filter((b) => waitsOnOwner(session, b));
@@ -925,6 +932,13 @@ export class Engine {
     // The turn the stop ended, by its turn_start event: a session can be held while a turn nobody stopped runs in it.
     if (!store.columnExists("queue_holds", "turn")) store.migrate("ALTER TABLE queue_holds ADD COLUMN turn TEXT");
     this.held = new Map(store.db.query<{ session_id: string; by: string | null }, []>("SELECT session_id, by FROM queue_holds").all().map((r) => [r.session_id, r.by]));
+    // (A stop the daemon before this one owed, made once the disk has room.)
+    store.heldLate = (id, by) => {
+      if (this.held.has(id)) return;
+      this.held.set(id, by);
+      this.cachePlans.end(id, "held");
+      this.emitQueue(id);
+    };
     store.migrate("CREATE TABLE IF NOT EXISTS queue_owed (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE)");
     this.owed = new Set(store.db.query<{ session_id: string }, []>("SELECT session_id FROM queue_owed").all().map((r) => r.session_id));
     // The inputs a sender named with a key of its own: each is stored once (claim).
@@ -1350,7 +1364,7 @@ export class Engine {
       // No turn: the owner's compaction, if one is being written, is what the stop is for.
       const c = this.compacting.get(id);
       if (c && !c.abort.signal.aborted) { c.by = by; c.abort.abort(); }
-      await freed;
+      await Promise.all([freed, this.stopCut(id, by)]);
       return;
     }
     if (!this.stoppedEarly.has(id) && (!this.stoppedBy.has(id) || ownerStop(by))) this.stoppedBy.set(id, by);
@@ -1387,6 +1401,40 @@ export class Engine {
     r.abort.abort();
     await Promise.all([r.done, freed]);
     owed(() => void this.store.sqlOrLater("unsteer", [id], "the queue after a stop"));
+    this.emitQueue(id);
+  }
+
+  // Stopped while the start's recovery has yet to close the turn the last daemon left open (it waits for as long
+  // as the disk has no room): that turn is closed as stopped, not as cut, so it is not continued. Owed like any
+  // stop's writes; the recovery finds the session idle.
+  private async stopCut(id: string, by: string) {
+    const open = () => this.store.bootWorking.includes(id) && !this.running.has(id) && this.store.session(id)?.phase === "working";
+    // (Its end can be owed already, by the last daemon or an earlier stop: the owner's Stop after it still holds the queue.)
+    const ended = this.store.owesEnd(id);
+    if (!ended && !open()) return;
+    if (holds(by)) this.holdQueue(id, by);
+    if (ended) {
+      // (That end can be the one a restart gives a turn it cut, which is continued: the hold says the turn was stopped.)
+      const turn = holds(by) ? this.lineage(id).findLast((e) => e.kind === "turn_start") : undefined;
+      if (turn) this.store.sqlOrLater("hold_turn", [turn.id, id], "the turn a stop ended");
+      return;
+    }
+    await this.store.warm(id, false);
+    const session = this.store.session(id);
+    if (!session || !open() || this.store.owesEnd(id)) return; // closed or stopped meanwhile
+    const at = Date.now();
+    const ends = this.cutEnd(id, session, by).map((e) => ({ op: "event" as const, id: Bun.randomUUIDv7(), session: id, kind: e.kind, data: this.store.redact(id, e.kind, e.data), at }));
+    const made = this.store.orLater("a stopped turn's end", () => {
+      const closing = this.store.atomic(id, () => {
+        const events = ends.map((e) => this.store.append(id, e.kind, e.data, undefined, at, e.id));
+        this.store.bootSettled(id);
+        return events;
+      });
+      for (const e of closing) this.emitEvent(e);
+      this.emitSession(id);
+    }, ends);
+    if (!made) { this.store.phaseOwed(id, "idle"); this.emitSession(id); }
+    this.store.sqlOrLater("unsteer", [id], "the queue after a stop");
     this.emitQueue(id);
   }
 
@@ -5609,8 +5657,11 @@ export class Engine {
   // stores is not mistaken for one the last daemon owed a turn. `openAtBoot`
   // are the sessions that carried the working mark when the store was opened;
   // one that no longer does (closed already, or its turn was parked since) or
-  // that runs a turn now is left alone. Safe to call again.
-  closeCut(openAtBoot: string[]): Promise<void> {
+  // that runs a turn now is left alone. Safe to call again. While the store
+  // takes no writes (a disk with no room) this waits, and what the start does
+  // after it waits with it.
+  async closeCut(openAtBoot: string[]): Promise<void> {
+    await this.store.taken();
     return during("start", () => this.closeCuts(openAtBoot), "the start's recovery: closing the turns the last daemon left open");
   }
 
@@ -5619,7 +5670,9 @@ export class Engine {
     try {
       timed(() => "pruning old reader answers at startup", () => this.readerKept.start(), false, "startup recovery");
     } catch (e) { this.errors.capture("server", e, { at: "pruning readers' answers" }); }
-    for (const id of openAtBoot) {
+    const left = [...openAtBoot];
+    for (const id of left) {
+      await this.store.taken();
       const session = this.store.session(id);
       if (!session || session.phase !== "working" || this.running.has(id)) continue;
       const release = this.store.hold(id);
@@ -5639,6 +5692,8 @@ export class Engine {
         if (now?.phase !== "working" || this.running.has(id)) continue;
         timed(() => "closing a crash-cut turn at startup", () => this.closeOne(id, now), false, "startup closing turns");
       } catch (e) {
+        // (The store stopped taking writes: the session keeps its mark, and is closed when it takes them again.)
+        if (this.store.refusing) { left.push(id); continue; }
         // One session that cannot be read must not stop the others: its mark
         // is taken off without acting, and it is left as it was found.
         this.errors.capture("server", e, { at: "recover", session: id });
@@ -5650,41 +5705,51 @@ export class Engine {
   }
 
   private closeOne(id: string, session: Session) {
-    {
-      const line = this.lineage(id);
-      const lastStart = line.findLastIndex((e) => e.kind === "turn_start");
-      const lastEnd = line.findLastIndex((e) => e.kind === "turn_end");
-      // Closed in the write that takes the working mark off the session: a
-      // daemon killed here closes it at its next start, once.
-      const closing: StoredEvent[] = [];
-      // Stopped, and the daemon went down before the turn's end was stored: it ends as stopped, and nothing goes on with it.
-      const by = lastStart > lastEnd ? this.turnStopper(id, line[lastStart]!.id) : undefined;
-      this.store.atomic(id, () => {
-        if (lastStart > lastEnd) {
-          // A call whose card is still open is left for the continued turn (owedCalls); a stopped turn has none.
-          // (A call an earlier cut left on its card, allowed in this turn, was running too: looked for from the work's start.)
-          const cut = unanswered(line, workStart(line, lastStart)).filter((u) => by || !waitsOnOwner(id, u));
-          if (cut.length) closing.push(this.store.append(id, "tool_result", { results: cut.map((u) => ({ type: "tool_result", tool_use_id: u.id, ...cutResult(id, u, this.cutReading) })) }));
-          // It ran until the daemon went down (its last sign of life, or the
-          // turn's own last event when that is later), not until this start.
-          const down = Math.min(Date.now(), Math.max(this.wentDown ?? 0, line.at(-1)!.ts));
-          const waiting = !cut.length ? this.providers.outages?.carriedWait(id) : undefined;
-          const duration = Math.max(0, down - line[lastStart]!.ts);
-          const waitMs = waiting === undefined ? 0 : Math.max(0, down - Math.max(waiting.at, line[lastStart]!.ts));
-          closing.push(this.store.append(id, "turn_end", { ...(by ? { reason: "interrupted", stopped_by: by } : { reason: "restart" }), usage: emptyUsage(), ms: duration - waitMs, crashed: true, down_ms: down,
-            ...(waiting === undefined ? {} : { provider_waiting: true, provider_wait_ms: waitMs, provider_retry: waiting.retry }),
-          }));
-        } else if (owedTurn(line.slice(lastEnd + 1))) {
-          closing.push(this.store.append(id, "turn_start", { model: session.model }));
-          closing.push(this.store.append(id, "turn_end", { reason: "restart", usage: emptyUsage(), ms: 0, crashed: true, unstarted: true }));
-        }
-        this.store.bootSettled(id);
-      });
-      const end = closing.at(-1);
-      if (end && !by) this.cutAtBoot.set(id, cutOf(id, this.lineage(id), end));
-      for (const e of closing) this.emitEvent(e);
-      this.emitSession(id);
+    // Closed in the write that takes the working mark off the session: a
+    // daemon killed here closes it at its next start, once.
+    // Stopped, and the daemon went down before the turn's end was stored: it ends as stopped, and nothing goes on with it.
+    const line = this.lineage(id), last = line.findLast((e) => e.kind === "turn_start" || e.kind === "turn_end");
+    const by = last?.kind === "turn_start" ? this.turnStopper(id, last.id) : undefined;
+    const closing = this.store.atomic(id, () => {
+      const events = this.cutEnd(id, session, by).map((e) => this.store.append(id, e.kind, e.data));
+      this.store.bootSettled(id);
+      return events;
+    });
+    const end = closing.at(-1);
+    if (end && !by) this.cutAtBoot.set(id, cutOf(id, this.lineage(id), end));
+    for (const e of closing) this.emitEvent(e);
+    this.emitSession(id);
+  }
+
+  // The events that close the turn the last daemon left open in the session: as cut by the restart, or as
+  // stopped `by` who stopped it before it was closed. None when nothing is open.
+  // A call whose card is still open is left for the continued turn (owedCalls). A stop answers it and closes its card.
+  private cutEnd(id: string, session: Session, by?: string): { kind: StoredEvent["kind"]; data: unknown }[] {
+    const line = this.lineage(id);
+    const lastStart = line.findLastIndex((e) => e.kind === "turn_start");
+    const lastEnd = line.findLastIndex((e) => e.kind === "turn_end");
+    const why = by === undefined ? { reason: "restart" } : { reason: "interrupted", stopped_by: by };
+    const result = (calls: ToolUseBlock[], of: (u: ToolUseBlock) => { content: string; is_error: boolean }) => calls.map((u) => ({ type: "tool_result", tool_use_id: u.id, ...of(u) }));
+    const answered = (results: unknown[]) => (results.length ? [{ kind: "tool_result" as const, data: { results } }] : []);
+    const stopped = () => (by === undefined ? [] : result(owedCalls(id, line), (u) => stoppedResult(id, u, by)));
+    if (lastStart > lastEnd) {
+      // (A call an earlier cut left on its card, allowed in this turn, was running too: looked for from the work's start.)
+      const cut = unanswered(line, workStart(line, lastStart)).filter((u) => !waitsOnOwner(id, u));
+      // It ran until the daemon went down (its last sign of life, or the
+      // turn's own last event when that is later), not until this start.
+      const down = Math.min(Date.now(), Math.max(this.wentDown ?? 0, line.at(-1)!.ts));
+      const waiting = !cut.length ? this.providers.outages?.carriedWait(id) : undefined;
+      const duration = Math.max(0, down - line[lastStart]!.ts);
+      const waitMs = waiting === undefined ? 0 : Math.max(0, down - Math.max(waiting.at, line[lastStart]!.ts));
+      return [
+        ...answered([...result(cut, (u) => cutResult(id, u, this.cutReading)), ...stopped()]),
+        { kind: "turn_end", data: { ...why, usage: emptyUsage(), ms: duration - waitMs, crashed: true, down_ms: down,
+          ...(waiting === undefined ? {} : { provider_waiting: true, provider_wait_ms: waitMs, provider_retry: waiting.retry }),
+        } },
+      ];
     }
+    if (!owedTurn(line.slice(lastEnd + 1))) return [];
+    return [{ kind: "turn_start", data: { model: session.model } }, ...answered(stopped()), { kind: "turn_end", data: { ...why, usage: emptyUsage(), ms: 0, crashed: true, unstarted: true } }];
   }
 
   private async continueCut(waitModel: (model: string) => Promise<void>) {

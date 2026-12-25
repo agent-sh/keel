@@ -106,6 +106,42 @@ test("a kept failure is redacted like a stored one, folded by kind, and bounded 
   }
 });
 
+// A server's error is as long as it likes, and all of it is looked through for keys on the loop.
+test("a failure's text is cut before it is looked through, with nothing of a secret left at the cut", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keel-errors-"));
+  const store = new Store(dir);
+  const secret = "hunter2-hunter2-hunter2";
+  store.redact = (_s, _k, v) => JSON.parse(JSON.stringify(v).replaceAll(secret, "[secret:1a2b]"));
+  const errors = new ErrorTracker(store, new Bus());
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    const t = performance.now();
+    const rec = errors.capture("tool", new Error("key=".repeat(250_000)), { args: ["token=:".repeat(100_000)] });
+    expect(performance.now() - t).toBeLessThan(200);
+    expect([rec.message.length < 33_000, rec.stack!.length < 33_000, JSON.stringify(rec.context).length < 33_000]).toEqual([true, true, true]);
+    expect(rec.message).toMatch(/\.\.\. \(96\d{4} more characters\)$/);
+    // The cut falls inside a secret, and inside a key's block.
+    const split = (words: number, tail: string) => errors.capture("tool", new Error("word ".repeat(words) + tail + " end".repeat(100))).message;
+    expect(split(6_550, ` ${secret}`)).toContain("word  [secret:1a2b] end");
+    // Wherever the cut falls in it, in text with no space at all: a secret the vault knows, and one it does not.
+    const github = `ghp_${"Ab1".repeat(12)}`;
+    for (const s of [secret, github]) for (const at of [32_768, 32_768 + 4_096]) for (const before of [1, 9, s.length - 1]) {
+      const text = errors.capture("tool", new Error(",".repeat(at - before) + s + ",".repeat(9_000))).message;
+      expect([text.includes(s.slice(0, 8)), text.length > 31_000]).toEqual([false, true]);
+    }
+    expect(split(6_500, `\n-----BEGIN ${"PRIVATE"} KEY-----\n${"MIIB abc\n".repeat(200)}`)).not.toContain("MIIB");
+    // A context that holds itself is kept without it: nothing is thrown.
+    const own: Record<string, unknown> = {};
+    own.own = own;
+    expect(() => errors.capture("tool", new Error("circular"), own)).not.toThrow();
+  } finally {
+    console.error = quiet;
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // An outage tried again ten times read as ten log lines of the same failure, a session's each. Its first
 // try is said, the tries after it on the same failure are counted in the row and said by the retry lines.
 test("a request tried again on the same failure is said once on the console, and counted each time", () => {

@@ -297,7 +297,10 @@ export async function startDaemon(opts: { stateDir?: string; bind: string; works
   }
   const stop = async (drainMs = 0) => {
     stopDiagnostics?.();
-    await jobs;
+    // (While the store takes no writes the recovery waits for it: the stop does not, and the next start recovers.)
+    let recovered = !jobs;
+    void jobs?.finally(() => { recovered = true; });
+    while (!recovered && !store.refusing) await Bun.sleep(10);
     // The stop's two lines in the log: what it waits for, and what it parked.
     const running = store.db.query<{ id: string }, []>("SELECT id FROM sessions").all().filter((r) => engine.isRunning(r.id)).length;
     const up = Date.now() - ((globalThis as { __keelStarted?: number }).__keelStarted ?? Date.now());
@@ -316,5 +319,7 @@ export async function startDaemon(opts: { stateDir?: string; bind: string; works
     endLife("signal");
     server.stop(true);
   };
+  // (Last: with still no room for what the daemon before this one owed, the store takes no writes from here, and a start cut by that would not run.)
+  store.makeEarlier();
   return { url, stateDir, engine, stop };
 }

@@ -63,7 +63,8 @@ const socketKind = (ws: Bun.ServerWebSocket<any>) => (ws.data && typeof ws.data 
 
 export type Deps = { store: Store; bus: Bus; engine: Engine; providers: Providers; errors: ErrorTracker; workspace: string;
   // Set only for a serving daemon's start. Tool and automation routes provide the recovery; session requests and
-  // the startup hooks wait for it rather than treating a previous daemon's commands as missing.
+  // the startup hooks wait for it rather than treating a previous daemon's commands as missing. (A request goes on
+  // while the recovery itself waits for the store to take writes: Store.awaited.)
   boot?: { jobs?: Promise<void> };
 };
 
@@ -246,7 +247,9 @@ export function serve(deps: Deps, opts: { hostname: string; port: number; develo
         const refused = await admit(req, srv);
         if (refused) return refused;
         if (deps.boot?.jobs && routeOf(req) !== "GET /api/daemon") {
-          await deps.boot.jobs;
+          // (A recovery that waits for the store to take writes, on a full disk, does not hold the request: sessions
+          // are read, cards answered and the daemon stopped meanwhile.)
+          await Promise.race([deps.boot.jobs, store.awaited()]);
           // A drain or a write hold can have started while the request waited.
           const nowRefused = await admit(req, srv);
           if (nowRefused) return nowRefused;

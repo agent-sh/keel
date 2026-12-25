@@ -234,6 +234,9 @@ export type TurnHooks = {
   // (a message kept for its receiver): the text says so, and the result is no
   // error. Nothing known: it may have partly run.
   callOutcome?: (sessionId: string, callId: string) => { denied: string } | { done: string } | "not_run" | "waiting" | undefined;
+  // A call that is `waiting` is given a result and not run again: its turn was stopped before it was continued.
+  // Its card closes. True: the card stood in front of the call, so the call never ran.
+  callStopped?: (sessionId: string, callId: string) => boolean;
   // Whether the call waits on a card only the owner can answer, right now (an open approval).
   awaitsOwner?: (sessionId: string, callId: string) => boolean;
   // The sessions of the agents a call blocks on while it waits for them (wait_agent, an agent called in the
