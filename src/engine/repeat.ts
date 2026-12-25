@@ -18,31 +18,41 @@ import { SAVED_NAME } from "../tools/spill-note.ts";
 
 export const NUDGE_AT = 3;
 export const REFUSE_AT = 6;
+// The note and the refusal of this rule, by the words a stored result has them in (src/engine/cycle.ts repeatsOf).
+export const NOTED = /\n\n\[harness\] This call returned the same result \d+ times in a row\. [^\n]*$/;
+export const REFUSED = /^Not run: this exact \S+ call returned the same result \d+ times in a row this turn/;
 
 // Tools whose job is to wait: a repeat is how they work.
-const WAITS = new Set(["WaitFor", "wait_for", "ScheduleWakeup", "schedule_wakeup", "Monitor", "monitor", "wait_agent", "write_stdin", "TaskOutput"]);
+export const WAITS = new Set(["WaitFor", "wait_for", "ScheduleWakeup", "schedule_wakeup", "Monitor", "monitor", "wait_agent", "write_stdin", "TaskOutput"]);
 
 type Run = { key: string; result: string; count: number };
 const runs = new Map<string, Run>();
 
-const digest = (v: unknown) => createHash("sha1").update(typeof v === "string" || v instanceof Uint8Array ? v : JSON.stringify(v) ?? "").digest("hex");
-const keyOf = (name: string, input: unknown) => `${name}\0${digest(input)}`;
+export const digest = (v: unknown) => createHash("sha1").update(typeof v === "string" || v instanceof Uint8Array ? v : JSON.stringify(v) ?? "").digest("hex");
+export const keyOf = (name: string, input: unknown) => `${name}\0${digest(input)}`;
 
 // A saved output larger than this is not read back to be compared.
 const COMPARE_MAX = 16 << 20;
+// Nor is one larger than this cleaned of its noise first (the pass is a few milliseconds here, and runs on the loop).
+const CLEAN_MAX = 256 << 10;
+type Clean = (text: string) => string;
 // What a file of the session's spill folder holds, as a digest. (A result can print any name: only a plain file is read.)
-function savedDigest(dir: string, name: string): string | undefined {
+function savedDigest(dir: string, name: string, clean?: Clean): string | undefined {
   try {
     const path = join(dir, name), st = statSync(path);
-    return dir && st.isFile() && st.size <= COMPARE_MAX ? digest(readFileSync(path)) : undefined;
+    return dir && st.isFile() && st.size <= COMPARE_MAX ? digest(clean && st.size <= CLEAN_MAX ? clean(readFileSync(path, "utf8")) : readFileSync(path)) : undefined;
   } catch { return undefined; }   // removed, or on another machine
 }
 
 // Where the file cannot be compared, a failure counts by the part it shows; a success keeps the file's name, which
-// is another each run, so it never counts as the same.
-function resultOf(r: ToolResultBlock, spillDir: string) {
-  const own = (text: string) => withoutRunLines(text).replace(SAVED_NAME, (_, before: string, name: string) =>
-    before + (savedDigest(spillDir, name) ?? (r.is_error ? "<file>" : name)));
+// is another each run, so it never counts as the same. `clean`: what else to take out of the text before it is
+// compared (the times of src/engine/cycle.ts).
+export function resultOf(r: ToolResultBlock, spillDir: string, clean?: Clean) {
+  const own = (text: string) => {
+    const lines = withoutRunLines(text);
+    return (clean ? clean(lines) : lines).replace(SAVED_NAME, (_, before: string, name: string) =>
+      before + (savedDigest(spillDir, name, clean) ?? (r.is_error ? "<file>" : name)));
+  };
   return digest([r.is_error ?? false, typeof r.content === "string" ? own(r.content) : r.content.map((b) => (b.type === "text" ? { ...b, text: own(b.text) } : b))]);
 }
 
