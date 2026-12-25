@@ -478,7 +478,7 @@ async function readHeld(p: string, ctx: ToolContext, o: ReadAsk): Promise<ReadRe
     // Scaled to what Keel stores before it enters the history (src/engine/image-fit.ts).
     return { content: [{ type: "image", media_type: f.type, data: Buffer.from(await f.arrayBuffer()).toString("base64"), path: p }] };
   }
-  if (ext === ".pdf") return readPdf(p, ctx, o.pages, o.pdfFormat);
+  if (ext === ".pdf") return readPdf(p, ctx, o);
   if (ext === ".ipynb" && !o.notebookJson) return readNotebook(p, ctx);
   if (BINARY.has(ext)) return { content: `${p} is a binary file (${ext}); read it with a script or tool for that format.`, error: true };
   // About four characters a token; a quarter of the room stays for the work after the read.
@@ -533,8 +533,15 @@ async function run(argv: string[]): Promise<{ out: string; err: string; code: nu
 }
 
 // A PDF: short ones whole as text (far cheaper than page images); a page
-// range as images of those pages, for layout, figures and scans.
-async function readPdf(p: string, ctx: ToolContext, pages?: string, format?: "text" | "image"): Promise<ReadResult> {
+// range as images of those pages, for layout, figures and scans. Text longer than one read is paged by its lines.
+async function readPdf(p: string, ctx: ToolContext, o: ReadAsk): Promise<ReadResult> {
+  let pages = o.pages;
+  const format = o.pdfFormat;
+  const page = (text: string, head = ""): ReadResult => {
+    const first = Math.max(1, o.offset ?? 1);
+    const r = numbered(text, { offset: first, limit: o.unasked ? undefined : o.limit, form: { ...(o.form ?? CLAUDE_RAW), numbered: false } });
+    return first > r.total ? { content: `The text of ${p} has ${r.total} lines; line ${first} is past the end.`, error: true } : { content: head + r.body };
+  };
   if (!Bun.which("pdfinfo")) return { content: "Reading PDFs needs poppler-utils (pdfinfo, pdftotext, pdftoppm).", error: true };
   // (The programs are given the held file's own path, not its name.)
   const at = ioOf(p);
@@ -547,7 +554,7 @@ async function readPdf(p: string, ctx: ToolContext, pages?: string, format?: "te
     if (count > 10) return { content: `${p} has ${count} pages. Read it in ranges with pages, e.g. "1-5" (at most 20 at a time).`, error: true };
     const t = await run(["pdftotext", "-layout", "-enc", "UTF-8", at, "-"]);
     if (t.code !== 0) return { content: `pdftotext failed: ${t.err.trim()}`, error: true };
-    if (t.out.trim()) return { content: `PDF, ${count} pages, as text:\n\n${numbered(t.out, { form: { ...CLAUDE_RAW, numbered: false } }).body}` };
+    if (t.out.trim()) return page(t.out, `PDF, ${count} pages, as text:\n\n`);
     pages = `1-${Math.max(1, count)}`; // a scan: no text layer, so look at it
   }
   const r = pageRange(pages, count);
@@ -555,7 +562,7 @@ async function readPdf(p: string, ctx: ToolContext, pages?: string, format?: "te
   if (format === "text") {
     const t = await run(["pdftotext", "-layout", "-enc", "UTF-8", "-f", String(r[0]), "-l", String(r[1]), at, "-"]);
     if (t.code !== 0) return { content: `pdftotext failed: ${t.err.trim()}`, error: true };
-    return { content: t.out.trim() ? numbered(t.out, { form: { ...CLAUDE_RAW, numbered: false } }).body : "These pages contain no extractable text." };
+    return t.out.trim() ? page(t.out) : { content: "These pages contain no extractable text." };
   }
   if (!Bun.which("pdftoppm")) return { content: "pdftoppm is not installed (poppler-utils).", error: true };
   const dir = join(ctx.spillDir, "pdf", `${Bun.hash(p + mtime(p)).toString(36)}`);

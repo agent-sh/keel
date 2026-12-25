@@ -396,3 +396,29 @@ test("a read that ends at the tool's own limit says that the file goes on; one t
   expect(await read(grokTools, "read_file", { target_file: small, limit: 1000 })).not.toContain("PARTIAL");
   rmSync(root, { recursive: true });
 });
+
+test.skipIf(!Bun.which("pdftotext"))("the text of a long PDF is read on from the line its first page names", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "pdf-")));
+  const ctx = { seen: new Map(), cwd: root, signal: new AbortController().signal } as any;
+  const p = join(root, "dense.pdf"), PAGES = 10, LINES = 130;
+  const objs = ["<< /Type /Catalog /Pages 2 0 R >>", `<< /Type /Pages /Count ${PAGES} /Kids [${Array.from({ length: PAGES }, (_, i) => `${4 + 2 * i} 0 R`).join(" ")}] >>`, "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>"];
+  for (let i = 0; i < PAGES; i++) {
+    const text = `BT /F1 4 Tf 5 TL 20 780 Td ${Array.from({ length: LINES }, (_, k) => `(row ${i * LINES + k + 1} ${"abcd ".repeat(24)}) Tj T*`).join("\n")} ET`;
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R >>`, `<< /Length ${text.length} >>\nstream\n${text}\nendstream`);
+  }
+  let out = "%PDF-1.4\n";
+  const at = objs.map((o, i) => { const a = out.length; out += `${i + 1} 0 obj\n${o}\nendobj\n`; return a; });
+  writeFileSync(p, `${out}xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((a) => `${String(a).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${out.length}\n%%EOF\n`);
+  for (const [tools, name, path, key, more] of [[claudeTools, "Read", "file_path", "offset", {}], [grokTools, "read_file", "target_file", "offset", { format: "text" }], [geminiTools, "read_file", "file_path", "start_line", {}]] as const) {
+    const read = async (o: object) => String((await tools.find((t) => t.name === name)!.run({ [path]: p, ...more, ...o }, ctx)).content);
+    const rows = (s: string) => [...s.matchAll(/\brow (\d+) /g)].map((m) => Number(m[1]));
+    const first = await read({});
+    const next = Number(new RegExp(`Continue with ${key} (\\d+)\\.$`).exec(first)?.[1]);
+    expect(next).toBeGreaterThan(1);
+    const second = await read({ [key]: next });
+    expect(rows(second)[0]).toBe(rows(first).at(-1)! + 1);
+    expect(rows(second).at(-1)).toBe(PAGES * LINES);
+    expect(await read({ [key]: 99_999 })).toContain("past the end");
+  }
+  rmSync(root, { recursive: true });
+});

@@ -95,6 +95,10 @@ const read_file: Tool = {
     const e = Number(input.end_line) || undefined;
     const asked = { raw: typeof input.raw === "boolean" ? input.raw : undefined, aim: input.for, form: GEMINI_RAW };
     const page = (r: ReadResult) => ({ content: r.content, is_error: r.error, ...(r.shown ? { shown: r.shown } : {}) });
+    const limit = e ? e - (s ?? 1) + 1 : undefined;
+    if (limit !== undefined && limit < 1) return fail(`end_line ${e} is before start_line ${s}: no line is in that range. Leave end_line out to read on from start_line.`);
+    // (A PDF's lines are its text's, not the file's.)
+    if (p.toLowerCase().endsWith(".pdf")) return page(await readFile(p, ctx, { ...asked, offset: s, limit }));
     if (s || e) {
       if (mtime(p) === -1) return fail(notFound(p, ctx.cwd));
       { const held = heldFile(p); if (held) return fail(held); }
@@ -103,8 +107,6 @@ const read_file: Tool = {
       if ("refused" in h) return fail(h.refused);
       if (!h.existed) { h.close(); return fail(notFound(p, ctx.cwd)); }
       try {
-      const limit = e ? e - (s ?? 1) + 1 : undefined;
-      if (limit !== undefined && limit < 1) return fail(`end_line ${e} is before start_line ${s}: no line is in that range. Leave end_line out to read on from start_line.`);
       if (Bun.file(h.io).size > WHOLE_FILE_BYTES) {
         // Too large to read whole: only the lines up to the range's end are read.
         const r = await lineRange(p, { offset: s ?? 1, limit, form: GEMINI_RAW, signal: ctx.signal });
