@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pinnedFetch } from "./pinned.ts";
+import { pinnedFetch, vettedFetch } from "./pinned.ts";
 import { setEgressSink } from "../safety/egress.ts";
 import { fetched, fetchFor, htmlToText, MARKUP_MAX, plainFetch, webFetch } from "./web.ts";
 import { viaProxy } from "./pinned.ts";
@@ -355,4 +355,21 @@ test("with a proxy in the way the fetch program is not used: the name is not lef
   } finally {
     for (const [k, v] of Object.entries(keep)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
+}));
+
+test("a request that sends something is not sent to a second address after one that took it and gave no answer", () => scene(async ({ answers, led }) => {
+  answers.splice(0, answers.length, PUBLIC, "93.184.216.35");
+  const real = globalThis.fetch;
+  const tried: string[] = [];
+  let code = "ECONNRESET";
+  globalThis.fetch = (async (u: string) => { tried.push(new URL(u).hostname); if (tried.length === 1) throw Object.assign(new Error(code), { code }); return new Response("ok"); }) as any;
+  const send = async (method?: string) => { tried.length = 0; try { await vettedFetch(new URL(`https://${HOST}/x`), { method }); } catch {} return tried.length; };
+  try {
+    expect(await send("POST")).toBe(1);
+    expect(led.rows.at(-1).outcome).toBe("failed");
+    // A read is asked for again, and so is anything the first address never took.
+    expect([await send(), await send("HEAD")]).toEqual([2, 2]);
+    code = "ECONNREFUSED";
+    expect(await send("POST")).toBe(2);
+  } finally { globalThis.fetch = real; }
 }));
