@@ -121,8 +121,9 @@ function relay(flushed: typeof flushTo) {
         process.stdin.pipe(s);
       };
       s.on("data", onData);
-      // (What came is written out first: what waits in the socket, then what waits in the output.)
-      const done = () => process.stdout.write("", () => process.exit(0));
+      // (What came is written out first: what waits in the socket, then what waits in the output. The end of the output
+      // is waited for: an empty write is said to be done while the pipe still has to take what came before it.)
+      const done = () => process.stdout.end(() => process.exit(0));
       s.on("close", () => { if (s.readableLength) s.once("end", done); else done(); });
       s.on("error", () => process.exit(1));
     }, (e) => { process.stderr.write(`keel: the sandbox's proxy is not reachable: ${e.message}\n`); process.exit(1); });

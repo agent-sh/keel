@@ -233,7 +233,7 @@ test("what a server sent before it closed reaches a slow reader whole: through t
   writeFileSync(file, RELAY_JS);
   const server = startProxy(sock, { policy: () => () => ({ allow: true }) });
   const relay = (...args: string[]) => Bun.spawn([process.execPath, file, ...args], { stdin: "pipe", stdout: "pipe", env: { ...process.env, BUN_BE_BUN: "1" } as Record<string, string> });
-  const listening = relay("listen", sock), inward = relay("into", into, String(port), String(process.pid)), through = relay("connect", sock, "127.0.0.1", String(port));
+  const listening = relay("listen", sock), inward = relay("into", into, String(port), String(process.pid)), through = Array.from({ length: 16 }, () => relay("connect", sock, "127.0.0.1", String(port)));
   // (A reader that takes a piece, then rests: what it has not taken waits on the way.)
   const slowly = (to: NetConnectOpts, text: string) => new Promise<number>((done) => {
     const c = createConnection(to);
@@ -250,13 +250,16 @@ test("what a server sent before it closed reaches a slow reader whole: through t
     expect(await slowly({ path: sock }, get)).toBe(SIZE);
     expect(await slowly({ port: relayPort, host: "127.0.0.1" }, get)).toBe(SIZE);
     expect(await slowly({ path: into }, "x")).toBe(SIZE);
-    through.stdin.write("x");
-    through.stdin.flush();
-    let got = 0;
-    for await (const d of through.stdout as unknown as AsyncIterable<Uint8Array>) { got += d.length; await Bun.sleep(2); }
-    expect(got).toBe(SIZE);
+    // (Several at once: what one loses as it ends is lost in some runs only.)
+    expect(await Promise.all(through.map(async (p) => {
+      p.stdin.write("x");
+      p.stdin.flush();
+      let got = 0;
+      for await (const d of p.stdout as unknown as AsyncIterable<Uint8Array>) { got += d.length; await Bun.sleep(2); }
+      return got;
+    }))).toEqual(through.map(() => SIZE));
   } finally {
-    for (const p of [listening, inward, through]) p.kill();
+    for (const p of [listening, inward, ...through]) p.kill();
     server.close();
     big.close();
   }
