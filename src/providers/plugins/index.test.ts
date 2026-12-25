@@ -189,3 +189,20 @@ test("the late answer of a plugin process that was replaced does not end the new
     expect([t.proc.pid, t.proc.state, t.proc.violations.count]).toEqual([second, "ready", 0]);
   } finally { t.end(); }
 }, 30_000);
+
+test("a plugin request stopped while it waits for a slot ends at once and is never sent", async () => {
+  const t = await plugged(answer(1500), 1);
+  try {
+    const first = t.ask();
+    await t.until(() => t.seen("request/start") === 1);
+    const stop = new AbortController();
+    const queued = t.ask(stop.signal), next = t.ask();
+    await Bun.sleep(50);
+    stop.abort();
+    expect(await Promise.race([queued, first])).toBe("cancelled: cancelled");
+    // One stopped before it asked is not sent either, and the slot goes to the next in line.
+    expect(await t.ask(stop.signal)).toBe("cancelled: cancelled");
+    expect(await Promise.all([first, next])).toEqual(["hi", "hi"]);
+    expect(t.seen("request/start")).toBe(2);
+  } finally { t.end(); }
+}, 30_000);

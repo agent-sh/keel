@@ -349,9 +349,18 @@ export class PluginProcess {
 
   // ---- requests ----
 
-  private async slot() {
-    if (this.inFlight < this.limit) { this.inFlight++; return; }
-    await new Promise<void>((res) => this.queue.push(res));
+  private async slot(signal: AbortSignal) {
+    if (this.inFlight >= this.limit) {
+      let go = () => {};
+      const turn = new Promise<void>((res) => this.queue.push((go = res)));
+      await unlessAborted(turn, signal).catch((e) => {
+        const i = this.queue.indexOf(go);
+        // Handed a slot as it was stopped: the next in line gets it.
+        if (i >= 0) this.queue.splice(i, 1);
+        else this.queue.shift()?.();
+        throw e;
+      });
+    }
     this.inFlight++;
   }
   private release() {
@@ -363,9 +372,9 @@ export class PluginProcess {
   async *request(o: {
     provider: PluginProviderDecl; model: string; sessionId: string; operation: string; headers: Record<string, string>; body: object; signal: AbortSignal;
   }): AsyncGenerator<SseEvent> {
-    if (this.state === "starting") await this.ready;
+    if (this.state === "starting") await unlessAborted(this.ready, o.signal);
     if (this.state !== "ready") throw new ProviderError("network", `plugin ${this.entry.id} is ${this.state.replace("_", " ")}${this.reason ? `: ${this.reason}` : ""}`);
-    await this.slot();
+    await this.slot(o.signal);
     const requestId = `r-${Date.now().toString(36)}-${(this.nextId++).toString(36)}`;
     const ch = new Channel<Msg>();
     this.requests.set(requestId, ch);
@@ -377,6 +386,7 @@ export class PluginProcess {
     };
     o.signal.addEventListener("abort", cancel, { once: true });
     try {
+      if (o.signal.aborted) throw new ProviderError("cancelled", "cancelled");
       await this.call("request/start", {
         request_id: requestId,
         provider: o.provider.id,
@@ -473,6 +483,15 @@ export class PluginProcess {
     this.stopping = true;
     try { this.proc?.kill("SIGKILL"); } catch {}
   }
+}
+
+// A wait before the request is sent, given up when the turn is stopped.
+async function unlessAborted<T>(wait: Promise<T>, signal: AbortSignal): Promise<T> {
+  const stopped = Promise.withResolvers<never>();
+  const stop = () => stopped.reject(new ProviderError("cancelled", "cancelled"));
+  if (signal.aborted) stop();
+  signal.addEventListener("abort", stop, { once: true });
+  try { return await Promise.race([wait, stopped.promise]); } finally { signal.removeEventListener("abort", stop); }
 }
 
 function pluginError(p: any): ProviderError {
