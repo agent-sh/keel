@@ -312,6 +312,19 @@ test("a turn with no answer is told as failed, with the reason", () => {
   expect([a.kind, a.title, a.body]).toEqual(["failed", "No answer: Read the logs", "M gave no answer in 3 tries."]);
 });
 
+test("a turn ended for repeating itself is told as failed, with its closing words, and not for a loop run", () => {
+  const { store, session } = scratch();
+  const s = session("Fix the build");
+  store.append(s, "turn_start", {});
+  const closing = store.append(s, "assistant", { blocks: [{ type: "text", text: "The linker is missing." }], stop: "end_turn" });
+  const before = alerts.list({}).length;
+  alerts.onTurnEnd(s, "looping", { subagent: false, loopRun: true, more: false });
+  expect(alerts.list({}).length).toBe(before);
+  alerts.onTurnEnd(s, "looping", { subagent: false, loopRun: false, more: false });
+  const a = alerts.list({})[0]!;
+  expect([a.kind, a.title, a.body, a.data?.event_id]).toEqual(["failed", "Stopped repeating itself: Fix the build", "The linker is missing.", closing.id]);
+});
+
 // A declined turn has an alert kind of its own, and every channel reads its title.
 test("a turn the model declined is told as Declined, on every channel", () => {
   const { store, session } = scratch();

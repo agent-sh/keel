@@ -51,7 +51,7 @@ export const reviewRoutes: RouteModule = (deps: Deps) => {
   const finish = (r: Review, reason: string) => {
     if (!r.child_id) return;
     if (stopping.delete(r.id)) { save({ ...r, state: "stopped", error: "Stopped by you", ended: Date.now() }); return; }
-    if (reason === "interrupted" || reason === "error" || reason === "refusal" || reason === "no_answer") {
+    if (reason === "interrupted" || reason === "error" || reason === "refusal" || reason === "no_answer" || reason === "looping") {
       save({ ...r, state: "failed", error: reason === "interrupted" ? "the reviewer's turn was cut off" : `the reviewer's turn ended: ${reason}`, ended: Date.now() });
       return;
     }

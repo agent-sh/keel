@@ -1407,6 +1407,15 @@ test("an agent whose model gave no answer ends incomplete, with none of the call
   expect(r.result).not.toContain("Earlier reports");
 });
 
+test("an agent ended for repeating itself ends incomplete, and its report says so", async () => {
+  const a = await spawn();
+  end(a, "looping", "The build fails the same way each time.");
+  await settled();
+  const r = agents.get(a.id)!;
+  expect([r.status, r.end_reason]).toEqual(["incomplete", "looping"]);
+  expect(r.result).toContain("It did not finish: it kept repeating the same steps.");
+});
+
 // What starts the next turn by itself makes a silent reply right: it is asked by the engine's goesOn.
 test("a session goes on by itself while an agent or a wait of it is out", async () => {
   const p = store.createSession({ model: "m", workspace: "/tmp" });

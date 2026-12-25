@@ -143,7 +143,7 @@ test("a prompt's live reply: missed text sent, the turn's end said as it was", a
     expect(r.text).toBe("Build finished. Tests failed.");
     expect(r.answer.result.stopReason).toBe("end_turn");
   }
-  expect((await turn([end("max_steps")])).answer.result.stopReason).toBe("max_turn_requests");
+  for (const reason of ["max_steps", "looping"]) expect((await turn([end(reason)])).answer.result.stopReason).toBe("max_turn_requests");
   expect((await turn([end("interrupted")])).answer.result.stopReason).toBe("cancelled");
   const failed = await turn([{ t: "event", event: { session_id: "s", kind: "error", data: { message: "fixture provider unavailable" } } }, end("error")]);
   expect(failed.text).toContain("fixture provider unavailable");

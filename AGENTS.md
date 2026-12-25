@@ -133,6 +133,11 @@ under `~/.cache/keel-work/bun/research/`.
   reply or thinking alone is accepted where nothing is owed or something else starts the next turn (the
   `goesOn` hook). The count is read from the branch, so a restart does not start it again. A new `turn_end`
   reason goes to every reader of one in the same change (grep `no_answer`): one a reader does not know reads as Done.
+- A model that makes the same one to five steps again with the same results is told at the third round (`src/engine/cycle.ts`,
+  pure; its state per session in `src/server/routes/repeat.ts`). Only with `sessions.repeats` at `"stop"` is the sixth
+  round refused and the turn ended `looping` after three refusals in a row. The default stays `"note"` until the replay
+  of a real store (`scripts/bench/repeat-replay.ts`, counts and event ids only) says otherwise. A successful result
+  that differs in its times alone is never refused.
 - Every model request passes its account's line for its model
   (`src/providers/admission.ts`, in the registry's wrap): limits are counted per
   model, so a 429 holds that model's line, and the whole account only when the

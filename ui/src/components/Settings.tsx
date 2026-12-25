@@ -10,7 +10,7 @@ import { settingsFind } from "../lib/settings-find.macro.ts" with { type: "macro
 import { findSettings } from "../lib/settings-match.ts";
 import { everyCommand, composing, keyLabel, SEND_KEYS } from "../lib/keys.ts";
 import { ShortcutList } from "./ShortcutSheet.tsx";
-import { AskAgain, ReadThrough } from "./ReadThrough.tsx";
+import { AskAgain, EndRepeats, ReadThrough } from "./ReadThrough.tsx";
 import { SmallModels } from "./SmallModels.tsx";
 import { NewModelCards } from "./NewModels.tsx";
 import { RouteChange } from "./RouteChange.tsx";
@@ -154,6 +154,7 @@ function Models() {
         </SettingRow>
         <ReadThrough />
         <AskAgain />
+        <EndRepeats />
         <SettingRow label="Listings" hint={`${models.length} models from ${byProvider.length} providers, as each provider lists them.`}>
           <button
             type="button"

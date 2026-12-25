@@ -89,7 +89,7 @@ function loopsDue(): string | undefined {
   const n = D().store.db.query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM loops WHERE enabled = 1 AND next_ms IS NOT NULL AND next_ms <= ?").get(Date.now() + LOOP_HORIZON)?.n ?? 0;
   return n ? `${n} loop${n > 1 ? "s" : ""} due within 15 minutes` : undefined;
 }
-const TURN_WORDS: Record<string, string> = { budget: "stopped at its dollar cap", end_turn: "finished", error: "failed", interrupted: "stopped", max_tokens: "cut off at the output limit", no_answer: "ended with no answer", refusal: "declined by the model", restart: "parked for a daemon stop" };
+const TURN_WORDS: Record<string, string> = { budget: "stopped at its dollar cap", end_turn: "finished", error: "failed", interrupted: "stopped", max_tokens: "cut off at the output limit", no_answer: "ended with no answer", looping: "ended for repeating the same steps", refusal: "declined by the model", restart: "parked for a daemon stop" };
 const QUESTION_TOOLS = new Set(["AskUserQuestion", "request_user_input", "ask_user"]);
 
 function init(deps: Deps) {

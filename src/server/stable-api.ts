@@ -135,6 +135,7 @@ export function renderApiDoc(): string {
     "   until `running` is false to have both. A `turn_end` with reason `restart` is a turn a daemon",
     "   restart cut: while `state.watch` is `resume` the daemon continues it. One with reason `no_answer`",
     "   is a turn whose model gave no answer when asked again: it failed, and a `note` before it says why.",
+    "   One with reason `looping` was ended because its model kept repeating the same steps (`sessions.repeats`).",
     "3. Answer with the approvals or questions route, or stop the turn with the interrupt route.",
     "4. `POST /api/run` with `session_id` for the next prompt.",
     "",

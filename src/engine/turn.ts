@@ -38,7 +38,7 @@ import { shutWords } from "../providers/account.ts";
 import { EFFORT_LADDER, type Family, type ModelInfo, type Price, type Provider, type ProviderRequest, type ProviderResult } from "../providers/types.ts";
 import { asksOwner, registerPinnedDeferred, sessionToolsKey, sharedTool, toolsFor } from "../tools/registry.ts";
 import { allPendingQuestions } from "../tools/interact.ts";
-import { AGENT_BUDGET_SPENT, APPROVAL_CUT, CAP_SPENT, BUDGET_SPENT, CUT_CALL, QUESTION_CUT, RESTART_CUT, SLOT_STEERED, stopKind, stoppedBefore, stoppedWhile } from "../core/stops.ts";
+import { AGENT_BUDGET_SPENT, APPROVAL_CUT, CAP_SPENT, BUDGET_SPENT, CUT_CALL, LOOP_SPENT, QUESTION_CUT, RESTART_CUT, SLOT_STEERED, stopKind, stoppedBefore, stoppedWhile } from "../core/stops.ts";
 import { holds, ownerStop, stopSays } from "../core/stoppers.ts";
 import { dropCallEnv, moveToBackground, steerWaiting, stopReleased } from "../tools/jobs.ts";
 import { pool as heavyPool } from "../tools/heavy.ts";
@@ -745,6 +745,8 @@ const parseJsonObject = (s: string): Record<string, unknown> | undefined => {
 
 // A turn that waits for the spend window looks again this often (the owner's steer into it is read then).
 const SPEND_RECHECK_MS = 3_000;
+// What a call made in a turn's last step gets, by what ends the turn.
+const CLOSING_SPENT = { budget: AGENT_BUDGET_SPENT, cap: CAP_SPENT, looping: LOOP_SPENT };
 const abortError = () => Object.assign(new Error("interrupted"), { name: "AbortError" });
 
 // What became of an input: stored as the session's prompt (`event`), kept in
@@ -1972,7 +1974,7 @@ export class Engine {
     // A turn that sent nothing has nothing to continue from: its prompt is asked again as it stands.
     // Otherwise said as what happened: a turn that failed was not stopped.
     const was = this.lineage(id).findLast((e) => e.kind === "turn_end")?.data.reason;
-    const said = was === "error" ? "failed before it finished. Try again, and continue where it left off." : was === "no_answer" ? "ended with no answer. Continue where it left off, and give your answer in words." : "was stopped before it finished. Continue where it left off.";
+    const said = was === "error" ? "failed before it finished. Try again, and continue where it left off." : was === "no_answer" ? "ended with no answer. Continue where it left off, and give your answer in words." : was === "looping" ? "was ended because it kept repeating the same steps. Go on with the task in another way." : "was stopped before it finished. Continue where it left off.";
     // Pressed before a cut turn was continued: the restart message is what continues it.
     if (!this.acceptRestart(id) && !this.unanswered(id)) this.accept(id, { text: `[harness] The previous turn ${said}`, origin: "harness" });
     this.start(id);
@@ -3526,10 +3528,9 @@ export class Engine {
     // The message that says the step budget's last step has come, by its event.
     let lastStepSaid: string | undefined;
     // A budget a hook keeps for the session (an agent's) is spent: this step is its last, a report in
-    // words with no call run, and the turn ends "budget" after it.
-    let closing = false;
-    // The closing step is a dollar cap's, and the cap's note was told in this turn.
-    let closingCap = false;
+    // words with no call run, and the turn ends "budget" after it. So does one that keeps repeating its steps, "looping".
+    let closing: "budget" | "cap" | "looping" | undefined;
+    // The dollar cap's note was told in this turn.
     let capNoted = false;
     // The spend window's note was told in this turn.
     let windowNoted = false;
@@ -3677,16 +3678,22 @@ export class Engine {
             if (!capNoted) { capNoted = true; this.append(id, "user", { text: o.text, origin: "harness" }); }
             continue;
           }
-          closing = true;
-          closingCap = !!o.cap;
+          closing = o.cap ? "cap" : "budget";
           this.append(id, "user", { text: o.text, origin: "harness" });
           break;
         }
+        // Steps that keep repeating (src/engine/cycle.ts): the model is told once, or the turn gets its last step.
+        // (`closing` is set once the words are stored: a step taken again after a refused write asks again.)
+        const said = closing ? undefined : this.repeating(session);
+        if (said && "stop" in said) {
+          this.append(id, "user", { text: said.stop, origin: "harness" });
+          closing = "looping";
+        } else if (said) this.append(id, "note", { kind: "repeat", model: true, system: true, period: said.period, rounds: said.rounds, short: said.short, text: said.note });
         steps++;
         // The last step of the budget answers in words: the request keeps its
         // tools (the cached prefix), and calls it still makes are not run.
         // (Said again to a step taken again only when a compaction took the message away.)
-        if (budget > 0 && steps === budget) {
+        if (budget > 0 && steps === budget && !closing) {
           const line = this.lineage(id);
           if (!lastStepSaid || !line.slice(checkpointAt(line).keepFrom).some((e) => e.id === lastStepSaid)) lastStepSaid = this.append(id, "user", { text: `[harness] This is the last model step this turn may take (the session's step budget is ${maxSteps}). Do not call tools: reply with where the work stands and what is left to do.`, origin: "harness", system: true }).id;
         }
@@ -3913,15 +3920,15 @@ export class Engine {
           // reply that can write (a command, an edit): a reply that runs a command and then reads the file it
           // makes means that order, and the read otherwise found nothing (src/engine/step-order.ts).
           const behind = new StepOrder(st.tools, signal);
-          await batch(uses.map((u, index) => (spent ? Promise.resolve<ToolResultBlock>({ type: "tool_result", tool_use_id: u.id, is_error: true, content: closing ? (closingCap ? CAP_SPENT : AGENT_BUDGET_SPENT) : BUDGET_SPENT }) : behind.run(u, (ordered) => this.tracked(id, u, this.runTool(session, st.tools, u, { ...ctx, reply: { seq: stored.seq, index }, ordered })))).then(settle(u))));
+          await batch(uses.map((u, index) => (spent ? Promise.resolve<ToolResultBlock>({ type: "tool_result", tool_use_id: u.id, is_error: true, content: closing ? CLOSING_SPENT[closing] : BUDGET_SPENT }) : behind.run(u, (ordered) => this.tracked(id, u, this.runTool(session, st.tools, u, { ...ctx, reply: { seq: stored.seq, index }, ordered })))).then(settle(u))));
           } finally { planned?.(); }
           if (cut) await settleNow(cut)({ type: "tool_result", tool_use_id: cut.id, is_error: true, content: CUT_CALL });
           this.status(id, { kind: "idle" });
           for (const h of allHooks()) await (async () => h.stepDone?.(session))().catch((e) => this.errors.capture("server", e, { hook: "stepDone", session: id }));
           if (signal.aborted) { reason = this.parking.has(id) ? "restart" : "interrupted"; break; }
         }
-        // The budget's report is written: the turn ends here, whatever the reply asked for.
-        if (closing && res.stop !== "pause_turn") { reason = "budget"; break; }
+        // The report is written: the turn ends here, whatever the reply asked for.
+        if (closing && res.stop !== "pause_turn") { reason = closing === "looping" ? "looping" : "budget"; break; }
         if (res.stop === "max_tokens") {
           if (++cuts > MAX_CONTINUATIONS) { reason = "max_tokens"; break; }
           this.append(id, "user", { text: `[harness] Your last reply was cut off at the output limit (${st.info.output} tokens). Continue exactly where it stopped.`, origin: "harness" });
@@ -3988,6 +3995,17 @@ export class Engine {
   // Whether a hook knows of something that starts the session's next turn by itself.
   private goesOn(s: Session): boolean {
     return allHooks().some((h) => { try { return h.goesOn?.(s) === true; } catch (e) { this.errors.capture("server", e, { hook: "goesOn", session: s.id }); return false; } });
+  }
+
+  // What a hook says of the steps the turn just took (the looping hook), asked with whether an input joined since their results.
+  private repeating(s: Session): ReturnType<NonNullable<TurnHooks["looping"]>> {
+    const line = this.lineage(s.id);
+    const since = line.slice(line.findLastIndex((e) => e.kind === "tool_result") + 1);
+    const news = since.some((e) => e.kind === "user" && e.data.origin !== "harness");
+    let said: ReturnType<NonNullable<TurnHooks["looping"]>>;
+    for (const h of allHooks()) try { said ??= h.looping?.(s, news); } catch (e) { this.errors.capture("server", e, { hook: "looping", session: s.id }); }
+    // (A step whose request got no reply is taken again: it was told.)
+    return said && "note" in said && since.some((e) => e.kind === "note" && e.data.kind === "repeat") ? undefined : said;
   }
 
   // The calls of a turn whose results were owed when the store took no writes: what each was, and whether it was stopped.

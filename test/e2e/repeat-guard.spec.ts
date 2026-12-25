@@ -57,3 +57,46 @@ test("a command with the same output is noted, then refused, on a GPT shell and 
     expect(outs.map((o) => o.startsWith("Not run: this exact")), model).toEqual([false, false, false, false, false, true]);
   }
 });
+
+// Two calls that go round: told once by default, and with the switch in Settings > Models on, refused at the
+// sixth round and ended after the third refusal, with the reason, an alert and a next message that goes on.
+test("steps that go round are told, and end the turn once the owner turned that on", async ({ page, request }) => {
+  const ids = ((await (await request.get("/api/models")).json()).models as any[]).map((m) => m.id);
+  test.skip(!ids.includes("scripted:stand-in"), "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:stand-in", title: "Going round" } })).json();
+  await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto" } });
+  const calls = Array.from({ length: 16 }, (_, i) => ({ name: "Bash", input: { command: i % 2 ? "echo built" : "echo tested", description: i % 2 ? "Build" : "Test" } }));
+  const say = (text: string) => request.post(`/api/sessions/${session.id}/messages`, { data: { text } });
+  const events = async () => (await (await request.get(`/api/sessions/${session.id}`)).json()).events as any[];
+  const ends = async () => (await events()).filter((e) => e.kind === "turn_end").map((e) => e.data.reason);
+  try {
+    await page.goto(`/s/${session.id}`);
+    await say(`script:calls ${JSON.stringify(calls)}`);
+    await expect.poll(ends, { timeout: 60_000 }).toEqual(["end_turn"]);
+    await expect(page.getByTestId("note")).toContainText("Told the model that its last 6 steps repeat");
+    await shoot(page, "repeat-02-told");
+
+    await page.goto("/settings/models");
+    await page.getByTestId("end-repeats").click();
+    await expect.poll(async () => (await (await request.get("/api/settings")).json()).settings.sessions.repeats).toBe("stop");
+    await page.getByTestId("end-repeats-row").scrollIntoViewIfNeeded();
+    await shoot(page, "repeat-03-setting");
+
+    await page.goto(`/s/${session.id}`);
+    await say(`script:calls ${JSON.stringify(calls)}`);
+    await expect.poll(ends, { timeout: 60_000 }).toEqual(["end_turn", "looping"]);
+    const turn = (await events()).slice((await events()).findLastIndex((e) => e.kind === "turn_start"));
+    const outs = turn.filter((e) => e.kind === "tool_result").flatMap((e) => e.data.results).map((r: any) => String(r.content));
+    expect(outs.map((o) => o.startsWith("Not run: this step repeats a cycle of 2 steps"))).toEqual([...Array(10).fill(false), true, true, true]);
+    await expect(page.getByTestId("turn-reason").last()).toHaveText("Stopped: repeating itself");
+    await expect(page.getByTestId("assistant-text").last()).toContainText("Report at the end: 13 of 16 steps taken");
+    await expect.poll(async () => ((await (await request.get("/api/alerts")).json()).alerts as any[]).filter((a) => a.session_id === session.id).map((a) => a.title)).toContain("Stopped repeating itself: Going round");
+    await shoot(page, "repeat-04-ended");
+
+    await say("Say hello.");
+    await expect.poll(ends, { timeout: 60_000 }).toEqual(["end_turn", "looping", "end_turn"]);
+  } finally {
+    await request.patch("/api/settings", { data: { sessions: { repeats: "note" } } });
+    await request.delete(`/api/sessions/${session.id}`);
+  }
+});

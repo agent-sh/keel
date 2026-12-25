@@ -654,6 +654,8 @@ export class ScriptedProvider implements Provider {
         }
         // An agent's budget is spent: it writes its report in words, as a model told so does.
         if (lastText.includes("[harness] Your budget for this task is spent")) return reply(`Report at the budget: ${done} of ${calls.length} steps taken.`);
+        // The turn is ending for repeating itself: it says so in words, and calls nothing.
+        if (lastText.includes("[harness] This turn is ending because it kept repeating")) return reply(`Report at the end: ${done} of ${calls.length} steps taken, and nothing changed.`);
         // `script:then-batch` on a later line: once a result said the reads could go as parallel calls in one
         // step (src/engine/read-run.ts), the calls left go in one reply, as a model that follows it does.
         if (/\nscript:then-batch\b/.test(owner)) {

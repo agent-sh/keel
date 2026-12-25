@@ -41,6 +41,22 @@ export function ReadThrough() {
   );
 }
 
+// Whether a turn that keeps repeating its steps is ended (`sessions.repeats`, src/engine/cycle.ts), in agents too. Off, the model is only told.
+export function EndRepeats() {
+  const [settings, patch] = useSettings();
+  if (!settings) return null;
+  return (
+    <SettingRow
+      label="End a turn that keeps repeating itself"
+      hint="Off, the model is only told that its last steps repeat."
+      help="A model that makes the same one to five steps again with the same results is told at the third round. With this on, the sixth round does not run, and after three such steps in a row the model reports in one last step and the turn ends as Stopped. Your next message goes on from there."
+      testid="end-repeats-row"
+    >
+      <Toggle on={settings.sessions?.repeats === "stop"} label="End a turn that keeps repeating itself" testid="end-repeats" onChange={(on) => patch({ sessions: { repeats: on ? "stop" : "note" } }).catch(reportError)} />
+    </SettingRow>
+  );
+}
+
 // Whether a reply with no answer in it is asked again (`sessions.ask_again`, src/engine/no-answer.ts), in agents too.
 export function AskAgain() {
   const [settings, patch] = useSettings();

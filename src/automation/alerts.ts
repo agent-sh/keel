@@ -1481,6 +1481,12 @@ export function onTurnEnd(sessionId: string, reason: string, opts: { subagent: b
     if (!opts.loopRun) raise("failed", sessionId, `No answer: ${title}`, String(evs.findLast((e) => e.kind === "note" && e.data.kind === "no_answer")?.data.text ?? "The model gave no answer."), { cls: "no_answer" });
     return;
   }
+  if (reason === "looping") {
+    const said = evs.findLast((e) => e.kind === "assistant");
+    const text = ((said?.data.blocks ?? []) as any[]).filter((b) => b.type === "text").map((b) => b.text).join(" ");
+    if (!opts.loopRun) raise("failed", sessionId, `Stopped repeating itself: ${title}`, plainLine(text) || "The turn kept repeating the same steps.", { cls: "looping", ...(said ? { event_id: said.id } : {}) });
+    return;
+  }
   // The model declined the turn: it did not finish, and it is not filed as finished. What it said, when it said anything.
   if (reason === "refusal") {
     if (opts.loopRun) return;

@@ -606,7 +606,7 @@ export class AcpBridge {
     const open = prompts.filter((p) => this.take(sessionId, p));
     if (!open.length) return;
     const stopReason = reason === "interrupted" || reason === "restart" ? "cancelled"
-      : reason === "max_tokens" ? "max_tokens" : reason === "refusal" ? "refusal" : reason === "max_steps" ? "max_turn_requests" : "end_turn";
+      : reason === "max_tokens" ? "max_tokens" : reason === "refusal" ? "refusal" : reason === "max_steps" || reason === "looping" ? "max_turn_requests" : "end_turn";
     const answer = () => {
       for (const p of open) {
         if (reason === "error" && !p.cancelled) p.reject(Object.assign(new Error(error ?? "the turn failed"), { code: -32603 }));

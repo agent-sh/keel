@@ -120,6 +120,7 @@ export const END_TEXT: Record<string, string> = {
   max_steps: "it ran out of its step budget",
   budget: "it ran out of its budget",
   no_answer: "its model gave no answer, or wrote its tool call as text",
+  looping: "it kept repeating the same steps",
   parent_ended: "its agent ended the turn that started it without saying how it ended",
   disconnected: "the connection to the agent that runs it ended, so what it did next is not known",
 };
@@ -2111,7 +2112,7 @@ async function lookAtParks(ids = [...onCommand.keys()]) {
 }
 
 const stopping = new Map<string, StopBy>();
-const INCOMPLETE = new Set(["refusal", "max_tokens", "max_steps", "budget", "no_answer"]);
+const INCOMPLETE = new Set(["refusal", "max_tokens", "max_steps", "budget", "no_answer", "looping"]);
 
 // --- budgets -------------------------------------------------------------------
 

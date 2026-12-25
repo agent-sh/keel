@@ -170,6 +170,10 @@ export type TurnHooks = {
   // carries once (a cap that is reached while the owner's own message runs the turn). `byOwner`: the
   // turn was started or steered by the owner's own words (asked only when it matters).
   budget?: (s: Session, byOwner: () => boolean) => string | { text: string; cap?: boolean; note?: boolean } | undefined;
+  // Before each model step: what the rule for repeated steps says of the ones just taken (src/engine/cycle.ts). `note`: words
+  // for the model, stored at the tail. `stop`: the words of the turn's last request; that step's calls are not run and the
+  // turn ends "looping" after it. `news`: an input joined the turn since its last results. Asked again when the step is taken again.
+  looping?: (s: Session, news: boolean) => { note: string; short: string; period: number; rounds: number } | { stop: string } | undefined;
   // Before each model step: the daemon's spend cap over a rolling window (src/automation/window-cap.ts). `note`
   // alone: the step goes on and the turn carries the note once (the owner's own turn past the cap). `wait`
   // too: the step does not start until the wait settles, and `why` says why in the turn's status.
