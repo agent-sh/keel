@@ -845,3 +845,22 @@ test("a loop whose run shares a turn with a later one is still running: no secon
   expect(sent.at(-1)!.text).toContain("two");
   expect(started(loop.id)).toHaveLength(2);
 });
+
+// --- a self-paced loop whose runs do not finish
+
+test("a self-paced loop whose runs fail goes on until the third, and the owner's stops do not end it", () => {
+  const t0 = Date.now();
+  at(t0);
+  fresh();
+  const run = (id: string, sid: string, reason: string) => { loops.runNow(id); step(sid, 5); end(sid, reason); return loops.get(id)!; };
+  const s = session();
+  const { loop } = loops.create({ session_id: s.id, schedule: "auto", prompt: "pace yourself" });
+  for (const fails of [1, 2]) expect(run(loop.id, s.id, "error")).toMatchObject({ enabled: true, fails, next_ms: t0 + 1_200_000 });
+  expect(run(loop.id, s.id, "error")).toMatchObject({ enabled: false, disabled_reason: "paused after 3 runs in a row that failed or did not finish" });
+  const o = session();
+  const { loop: stopped } = loops.create({ session_id: o.id, schedule: "auto", prompt: "pace yourself" });
+  for (let i = 0; i < 2; i++) expect(run(stopped.id, o.id, "interrupted")).toMatchObject({ enabled: true, fails: 0 });
+  // Two finished runs that named none still end it.
+  expect(run(stopped.id, o.id, "end_turn")).toMatchObject({ enabled: true });
+  expect(run(stopped.id, o.id, "end_turn")).toMatchObject({ enabled: false, disabled_reason: "two runs in a row named no next delay" });
+});

@@ -699,6 +699,8 @@ function settleLoop(l: LoopRecord, r: RunRow, outcome: NonNullable<RunRecord["ou
     const run = db().query<{ next_delay_seconds: number | null; stop: number }, [string]>("SELECT next_delay_seconds, stop FROM loop_runs WHERE id = ?").get(r.id)!;
     if (run.stop) Object.assign(out, { enabled: false, next_ms: null, disabled_reason: "the model ended the loop" });
     else if (run.next_delay_seconds) Object.assign(out, { next_ms: now + run.next_delay_seconds * 1000, fallback_used: 0 });
+    // A run that did not finish may have been cut before it could name one: its failure is what counts (FAIL_PAUSE).
+    else if (outcome !== "ok") out.next_ms = now + AUTO_DEFAULT * 1000;
     else if (!row(l.id)!.fallback_used) {
       // A run that named no delay gets one fallback run; a second ends the loop.
       Object.assign(out, { next_ms: now + AUTO_DEFAULT * 1000, fallback_used: 1 });
