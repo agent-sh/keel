@@ -13,7 +13,9 @@ test("a span that ran in the window is named with its count and time", async () 
   // Too short to name: nothing of a millisecond holds memory worth a line.
   duringSync("route", "GET /api/quick", () => 1);
   const got = ran(from, Date.now());
-  expect(got.map((r) => r.label).sort()).toEqual(["a compaction", "read on the thread: session.whole"]);
+  // (A test file that ran before in this process can leave work of its own that ends in the window.)
+  const own = new Set(["a compaction", "read on the thread: session.whole", "GET /api/quick"]);
+  expect(got.map((r) => r.label).filter((l) => own.has(l)).sort()).toEqual(["a compaction", "read on the thread: session.whole"]);
   const read = got.find((r) => r.kind === "read")!;
   expect(read.n).toBe(1);
   expect(read.longest_ms).toBeGreaterThanOrEqual(15);

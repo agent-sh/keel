@@ -37,7 +37,8 @@ test("a named pipe among the definitions of a repository, or in an agent's memor
       const { definitions } = await import(${src("automation/agents.ts")}); console.log(JSON.stringify({ names: definitions(${JSON.stringify(repo)}).map((d) => d.name), said }))`);
     expect(names).toContain("fine");
     expect(names).toContain("good");
-    expect(said).toEqual(["not a regular file", "not a regular file"]);
+    // (Passed over, as a definition past the size bound is: no error of Keel's.)
+    expect(said).toEqual([]);
 
     const memory = run(`const { agentMemory } = await import(${src("automation/agent-memory.ts")}); console.log(JSON.stringify(agentMemory("project", "fine", ${JSON.stringify(repo)})))`);
     expect(memory.block).toContain("MEMORY.md does not exist yet.");
