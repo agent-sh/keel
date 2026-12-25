@@ -1,4 +1,4 @@
-// A turn nobody started merges, approves, turns on auto-merge and force-pushes nothing, in every mode.
+// A turn nobody started merges, approves, turns on auto-merge, force-pushes and deletes a remote branch or tag nothing, in every mode.
 import { expect, test } from "bun:test";
 import { decide, type Facts, type Mode } from "./policy.ts";
 import { splitCommand } from "./shell.ts";
@@ -34,6 +34,12 @@ const REFUSED = [
   "git -c alias.p='push --force' p", "git -c alias.p=!sh p", "git --config-env=alias.p=PUSH p", "git config alias.p 'push -f'", "git config --global alias.m '!gh pr merge'", "git config --file x.cfg alias.p 'push -f'",
   // A push that deletes.
   "git push origin --delete feature", "git push --delete origin feature", "git push -d origin feature", "git push origin :feature", "git push origin :refs/tags/v1", "git push --prune origin", "git push origin --tags --prune",
+  // A branch or tag deleted through the forge.
+  "gh pr close 5 -d", "gh pr close 5 --delete-branch", "gh pr close -dc done 5", "gh release delete v1 --cleanup-tag", "gh release delete v1 -y --cleanup-tag=true", "glab release delete v1 --with-tag", "glab release delete v1 -yt",
+  "gh api -X DELETE repos/o/r/git/refs/heads/x", "gh api repos/o/r/git/refs/tags/v1 --method delete", "gh api graphql -f query='mutation { deleteRef(input: {refId: \"x\"}) { clientMutationId } }'",
+  "glab api -X DELETE projects/9/repository/branches/x", "glab api --method DELETE projects/9/repository/tags/v1", "glab api -X DELETE projects/9/repository/merged_branches",
+  "curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/x", "curl -sXDELETE https://git.example.com/api/v4/projects/9/repository/branches/x", "curl --request DELETE https://git.example.com/api/v4/projects/9/repository/tags/v1", "wget --method=DELETE https://api.github.com/repos/o/r/git/refs/tags/v1",
+  "python3 -c \"import requests; requests.delete('https://api.github.com/repos/o/r/git/refs/heads/x')\"", "curl -d '{\"query\":\"mutation { deleteRef(input: {refId: 1}) { clientMutationId } }\"}' https://api.github.com/graphql",
   "cd /w/repo && git status && gh pr merge 12", "FOO=1 gh pr merge 12", "env GH_TOKEN=x gh pr merge 12", "bash -c 'gh pr merge 12'", "sh -c \"git push -f origin x\"", "eval 'gh pr merge 12'", "echo 1 | xargs gh pr merge",
   "/usr/bin/time -o /tmp/o gh pr merge 12", "/usr/bin/time -f %e gh pr merge 12", "stdbuf --output L gh pr merge 1", "taskset 1 git push -f origin main", "echo 1 | xargs --max-args 1 gh pr merge", "sudo -nu bot gh pr merge 1",
   "find . -maxdepth 0 -exec true \\; -exec git push -f \\;", "find . -maxdepth 0 -exec true \\; -exec sh -c 'gh pr merge 5' \\;",
@@ -43,6 +49,8 @@ const ALLOWED = [
   "gh api /graphql -f query='query { viewer { login } }'",
   "gh pr view 12", "gh pr list", "gh pr create --fill", "gh pr comment 12 -b merge", "gh pr review 12 --comment -b ok", "gh pr review 12 -r -b no", "gh pr checks 12", "gh pr diff 12",
   "gh api repos/o/r/pulls/12/merge", "gh api repos/o/r/pulls/12", "gh api repos/o/r/pulls/12/reviews", "gh api repos/o/r/pulls/12/reviews -f event=COMMENT -f body=x", "gh api graphql -f query='query { viewer { login } }'",
+  "gh pr close 5", "gh pr close 5 -c done", "gh release delete v1", "gh release delete-asset v1 a.zip", "glab release delete v1", "glab mr close 4", "gh api repos/o/r/git/refs/heads/x", "gh api -X DELETE repos/o/r/issues/comments/5",
+  "gh api -X POST repos/o/r/git/refs -f ref=refs/heads/x -f sha=abc", "glab api projects/9/repository/branches/x", "glab api -X DELETE projects/9/merge_requests/4/notes/5", "curl https://api.github.com/repos/o/r/git/refs/heads/x", "curl -X DELETE https://git.example.com/api/v4/projects/9/protected_branches/x",
   "gh alias list", "gh alias delete m", "git config alias.p", "git config --get alias.p", "git config user.name x", "git -c user.name=x commit -m y", "git config --list",
   "curl https://api.github.com/repos/o/r/pulls/12", "curl -X POST https://api.github.com/repos/o/r/pulls/12/comments -d '{}'", "curl -d '{\"event\":\"COMMENT\"}' https://api.github.com/repos/o/r/pulls/12/reviews",
   "curl -d '{\"query\":\"query { viewer { login } }\"}' https://api.github.com/graphql", "grep -rn mergePullRequest src", "cat repos/o/r/merges", "ls /w/repos/a/b/merges", "rg 'pulls/1/merge' docs",
