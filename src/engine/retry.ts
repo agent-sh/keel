@@ -129,13 +129,15 @@ export function movesToFallback(f: MoveFacts): MoveWhy | undefined {
 // The wait before try `attempt + 1`: what the provider asked for, else 0.5 s doubling with a
 // quarter's jitter either way, to 32 s; an overloaded model's grows on, and never past
 // RETRY_WAIT_MAX_MS with its jitter (a wait over that is only ever one the provider asked for).
+// An overloaded model's tries have no count, so a shorter wait it asks for (none at all, a date
+// already past) does not replace the growing one: the longer of the two is waited.
 export function backoffMs(attempt: number, e?: unknown): number {
   const asked = retryAfterMs(e);
-  if (asked !== undefined) return asked;
   const full = overloaded(e);
+  if (asked !== undefined && !full) return asked;
   const exp = Math.min(full ? RETRY_WAIT_MAX_MS : RETRY.capMs, RETRY.baseMs * 2 ** attempt);
   const ms = Math.round(exp * (0.75 + Math.random() * 0.5));
-  return full ? Math.min(ms, RETRY_WAIT_MAX_MS) : ms;
+  return full ? Math.max(asked ?? 0, Math.min(ms, RETRY_WAIT_MAX_MS)) : ms;
 }
 
 export function sleep(ms: number, signal: AbortSignal): Promise<void> {
