@@ -290,6 +290,39 @@ test("a page that redirects to itself ends after ten redirects, and a 3xx with n
   } finally { restore(); }
 }));
 
+test("what a request sent is not sent again to the page its answer names, unless the redirect asks for the same request", async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "webfetch-"));
+  let status = 303;
+  const got: string[] = [];
+  const restore = answering((path, init) => {
+    const h = new Headers(init.headers);
+    got.push([init.method, path, init.body ?? "-", h.get("content-type") ?? "-", h.get("x-own")].join(" "));
+    return path === "/create" ? new Response(null, { status, headers: { location: "/result" } }) : new Response("made", { headers: { "content-type": "text/plain" } });
+  });
+  // (The built-in path, whatever is installed: a proxy in the way.)
+  const keep = { HTTPS_PROXY: process.env.HTTPS_PROXY, NO_PROXY: process.env.NO_PROXY };
+  process.env.HTTPS_PROXY = "http://proxy.test:3128";
+  process.env.NO_PROXY = "localhost";
+  const second = async (code: number, method: string, body?: string) => {
+    status = code; got.length = 0;
+    await webFetch(`https://${HOST}/create`, { spillDir: dir, method, body, headers: { "Content-Type": "text/x", "x-own": "1" } });
+    expect(got[0]).toBe(`${method} /create ${body ?? "-"} text/x 1`);
+    expect(got).toHaveLength(2);
+    return got[1];
+  };
+  try {
+    for (const code of [301, 302, 303]) expect(await second(code, "POST", "a=1")).toBe("GET /result - - 1");
+    for (const code of [307, 308]) expect(await second(code, "POST", "a=1")).toBe("POST /result a=1 text/x 1");
+    expect(await second(303, "PUT", "a=1")).toBe("GET /result - - 1");
+    expect(await second(302, "PUT", "a=1")).toBe("PUT /result a=1 text/x 1");
+    expect(await second(303, "HEAD")).toBe("HEAD /result - text/x 1");
+  } finally {
+    for (const [k, v] of Object.entries(keep)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the second request is made only for a read: a request with a method or a body is answered with the program's refusal", () => scene(async ({ dir }) => {
   for (const o of [{ method: "POST", body: "a=1" }, { method: "PUT" }, { method: "DELETE" }, { body: "a=1" }]) {
     const r = await webFetch(`https://${HOST}/img`, { spillDir: dir, ...o });

@@ -193,6 +193,15 @@ export async function webFetch(url: string, o: FetchOpts, signal?: AbortSignal, 
   return plainFetch(u, o, signal, false, hops);
 }
 
+// What is asked of the address a redirect names, as a browser asks it: a 303, and a 301 or 302 that answers a
+// POST, say where to read the outcome, so what was sent is not sent again. A 307 or 308 wants the same request.
+function afterRedirect(status: number, o: FetchOpts): FetchOpts {
+  const method = (o.method ?? "GET").toUpperCase();
+  if (!(status === 303 ? method !== "HEAD" : status < 303 && method === "POST")) return o;
+  const headers = o.headers && Object.fromEntries(Object.entries(o.headers).filter(([k]) => !/^content-/i.test(k)));
+  return { ...o, method: "GET", body: undefined, headers };
+}
+
 // The built-in fetch of a page webFetch has let through. The name is resolved
 // here and the request goes to an address that is on the public internet
 // (src/tools/pinned.ts), at every hop. `refused`: the fetch program refused
@@ -220,7 +229,7 @@ export async function plainFetch(u: URL, o: FetchOpts, signal?: AbortSignal, ref
     void res.body?.cancel().catch(() => {});
     if (hops >= HOPS_MAX) return { text: `Too many redirects: ${HOPS_MAX} were followed, and the last page redirects again to ${to}`, error: true };
     // Where it ended is said, as the fetch CLI says it: the page there is the page fetched.
-    const r = await webFetch(to, o, signal, hops + 1);
+    const r = await webFetch(to, afterRedirect(res.status, o), signal, hops + 1);
     return /^Final URL: /.test(r.text) ? r : { ...r, text: `Final URL: ${to}\n\n${r.text}` };
   }
   const type = res.headers.get("content-type") ?? "";
