@@ -974,6 +974,6 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   const more = lines.length - offset - limit;
   lines = lines.slice(offset, offset + limit);
   // (Without line numbers a blank line that matched prints nothing to see.)
-  const shown = lines.some((l) => l.trim()) ? lines.join("\n") : `[${lines.length} matching line${lines.length === 1 ? "" : "s, all"} blank]`;
+  const shown = !lines.length || lines.some((l) => l.trim()) ? lines.join("\n") : `[${lines.length} matching line${lines.length === 1 ? "" : "s, all"} blank]`;
   return { text: shown + (more > 0 ? `\n[${more} more; continue with offset ${offset + limit}]` : "") + total + note };
 }

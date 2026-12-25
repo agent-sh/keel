@@ -69,6 +69,8 @@ test("a search of one file without line numbers keeps blank lines, and says so w
   expect((await one("\n", { pattern: "^$" })).text).toBe("[1 matching line blank]");
   expect((await one("\n\nhit\n\n", { context: 2 })).text).toBe("\n\nhit\n");
   expect((await one("")).text).toBe("No matches found.");
+  // A page of no lines says nothing of what matched.
+  for (const mode of ["content", "files_with_matches", "count"] as const) expect((await one("x:1\ny:1\n", { mode, headLimit: 0 })).text).toStartWith("\n[2 more; continue with offset 0]");
 });
 
 test.skipIf(!rgHere || process.getuid?.() === 0)("a real unreadable file", async () => {
