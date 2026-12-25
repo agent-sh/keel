@@ -72,6 +72,26 @@ test("a prompt that comes back to a box with words sets them aside above it", as
   await expect(box).toHaveValue("my unsent words");
 });
 
+test("a prompt a rewind put in the box, left as it was, makes way for the next one with its pictures", async ({ page, request }) => {
+  const { id } = await twoTurns(request, page, { files: false });
+  const image = { type: "image", media_type: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" };
+  expect((await request.post(`/api/sessions/${id}/messages`, { data: { text: "script:say third", images: [image] } })).ok()).toBe(true);
+  await endsAre(page, 3);
+  const box = page.getByTestId("composer"), pictures = async () => (await (await request.get(`/api/sessions/${id}/draft`)).json()).attachments.length;
+  const back = async (n: number) => {
+    await page.getByTestId("user-message").nth(n).hover();
+    await page.getByRole("button", { name: "Rewind to before this prompt" }).nth(n).click();
+    await page.getByTestId("rewind-dialog").getByTestId("rewind-prompt-go").click();
+  };
+  await back(2);
+  await expect(box).toHaveValue("script:say third");
+  await expect.poll(pictures).toBe(1);
+  await back(1);
+  await expect(box).toHaveValue("script:say second");
+  await expect.poll(pictures).toBe(0);
+  await expect(page.getByTestId("saved-draft")).toHaveCount(0);
+});
+
 test("Undo takes back the chat and the files", async ({ page, request }) => {
   const { id, ws } = await twoTurns(request, page);
   await page.getByTestId("composer").fill("/rewind");

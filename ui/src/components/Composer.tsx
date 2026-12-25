@@ -275,6 +275,7 @@ const SessionComposer = memo(function SessionComposer({
   const setText = (next: SetStateAction<string>) => {
     const value = typeof next === "function" ? next(draft.current.text) : next;
     if (dictating.current && value !== draft.current.text) dictating.current.edited = true;
+    if (!value) seeded.current = null; // sent or cleared: what comes next is the owner's
     writeText(value);
   };
   const setImages = (next: SetStateAction<Attachment[]>) => commitImages(draft.current.images = typeof next === "function" ? next(draft.current.images) : next);
@@ -283,6 +284,8 @@ const SessionComposer = memo(function SessionComposer({
   const pointsKey = `keel.points.${sid ?? "new"}`;
   const [points, commitPoints] = useState<Point[]>(() => { try { return JSON.parse(localStorage.getItem(pointsKey) ?? "[]") as Point[]; } catch { return []; } });
   const pointed = useRef(points);
+  // What a button put in this box last (a starter, a prompt that came back): while the box holds just that, none of it is the owner's.
+  const seeded = useRef<{ text: string; images: string[] } | null>(null);
   // The preview and the send take the same snapshot, including Point's notes
   // and each crop's place among the pictures. Typing does not build the notes.
   const readDraft = useCallback(() => {
@@ -591,13 +594,17 @@ const SessionComposer = memo(function SessionComposer({
     if (!seed || !newFilesReady) return;
     setUI({ composerSeed: null }); // consumed: another message box mounted later must not take it
     if (seed.replacing !== undefined) { setText((cur) => (cur === seed.replacing ? "" : cur)); return; }
-    // Words the owner has not sent are not replaced: they are set aside.
-    if (!seed.append && draft.current.text.trim() && draft.current.text !== seed.text) setAside();
+    // Words the owner has not sent are not replaced: they are set aside. What a button put here goes with the next one.
+    const last = seeded.current, now = draft.current;
+    if (!seed.append && last && now.text === last.text && !pointed.current.length && now.images.every((a) => last.images.includes(a.id))) now.images.forEach(removeFile);
+    else if (!seed.append && now.text.trim() && now.text !== seed.text) setAside();
     setText((cur) => seed.append ? appendDraftText(cur, seed.text, seed.append === "inline") : seed.text);
     if (seed.notice) setNotice(seed.notice);
-    if (seed.blocks?.length) {
-      // Attachments in their order: a picture is kept in the server draft like a pasted one.
-      const add = seed.blocks.map(fromBlock).slice(0, Math.max(0, room()));
+    // Attachments in their order: a picture is kept in the server draft like a pasted one.
+    const add = (seed.blocks ?? []).map(fromBlock).slice(0, Math.max(0, room()));
+    // (An appended text joins the owner's, and one with a notice is what they typed.)
+    seeded.current = seed.append || seed.notice ? null : { text: seed.text, images: add.map((a) => a.id) };
+    if (add.length) {
       setImages((cur) => [...cur, ...add]);
       for (const a of add) void keep(a);
     }
