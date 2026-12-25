@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { withoutRunLines } from "../core/tool-line.ts";
+import { gptShellStatus, withoutRunLines } from "../core/tool-line.ts";
 import type { ToolResultBlock } from "../core/types.ts";
 import { SAVED_NAME } from "../tools/spill-note.ts";
 
@@ -30,19 +30,27 @@ const keyOf = (name: string, input: unknown) => `${name}\0${digest(input)}`;
 
 // A saved output larger than this is not read back to be compared.
 const COMPARE_MAX = 16 << 20;
-// What a file of the session's spill folder holds, as a digest. (A result can print any name: only a plain file is read.)
-function savedDigest(dir: string, name: string): string | undefined {
+// What a file of the session's spill folder holds, as a digest of `read` of its text. (A result can print any name: only a plain file is read.)
+function savedDigest(dir: string, name: string, read?: (text: string) => string): string | undefined {
   try {
     const path = join(dir, name), st = statSync(path);
-    return dir && st.isFile() && st.size <= COMPARE_MAX ? digest(readFileSync(path)) : undefined;
+    if (!dir || !st.isFile() || st.size > COMPARE_MAX) return undefined;
+    const held = readFileSync(path);
+    return digest(read ? read(held.toString()) : held);
   } catch { return undefined; }   // removed, or on another machine
 }
 
 // Where the file cannot be compared, a failure counts by the part it shows; a success keeps the file's name, which
 // is another each run, so it never counts as the same.
 function resultOf(r: ToolResultBlock, spillDir: string) {
-  const own = (text: string) => withoutRunLines(text).replace(SAVED_NAME, (_, before: string, name: string) =>
-    before + (savedDigest(spillDir, name) ?? (r.is_error ? "<file>" : name)));
+  // (A GPT shell sets no error flag: its text says the exit.)
+  const failed = r.is_error || !!(typeof r.content === "string" && gptShellStatus(r.content)?.exit);
+  // A saved result is itself a result, and can name the run's log where it was cut (takeUnread). A log is the program's own.
+  const own = (text: string, saved = false): string => withoutRunLines(text).replace(SAVED_NAME, (all, before: string, name: string) => {
+    const log = name.startsWith("jobs/");
+    if (saved && !log) return all;
+    return before + (savedDigest(spillDir, name, log ? undefined : (t) => own(t, true)) ?? (failed ? "<file>" : name));
+  });
   return digest([r.is_error ?? false, typeof r.content === "string" ? own(r.content) : r.content.map((b) => (b.type === "text" ? { ...b, text: own(b.text) } : b))]);
 }
 

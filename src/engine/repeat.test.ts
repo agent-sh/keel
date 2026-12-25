@@ -48,11 +48,18 @@ test("each family's shell giving the same output again gives the same result, lo
   await runsOf(["echo same; exit 1", "cat long.txt; exit 1", "cat long.txt"], SAME);
 });
 
+// (On its own: a log's name grows by a character at the 36th job of the process, and the count of what was cut with it.)
+test("an output so long that its saved file holds only its two ends is compared by the run's log", async () => {
+  writeFileSync(join(root, "longer.txt"), "a line of output\n".repeat(80_000));
+  await runsOf(["cat longer.txt"], SAME);
+});
+
 test("a change in the part of a long output that was cut is a changed result, though what is shown is the same", async () => {
   writeFileSync(join(root, "lines.txt"), "a line of output\n".repeat(10_000));
   // $RANDOM is another each run; the output's length, its two ends and its line count stay.
   const changing = "cat lines.txt; printf 'job %05d\\n' $RANDOM; cat lines.txt";
-  await runsOf([changing, `${changing}; exit 1`], DIFFERENT);
+  writeFileSync(join(root, "half.txt"), "a line of output\n".repeat(40_000));
+  await runsOf([changing, `${changing}; exit 1`, changing.replaceAll("lines.txt", "half.txt")], DIFFERENT);
 });
 
 test("a saved output that cannot be compared: a failure counts by what it shows, a success never as the same", () => {
@@ -60,6 +67,10 @@ test("a saved output that cannot be compared: a failure counts by what it shows,
   for (const dir of ["", join(root, "gone")]) {
     expect(seen(cut, true, dir)).toEqual(SAME);
     expect(seen(cut, false, dir)).toEqual(DIFFERENT);
+    // A GPT shell says a failure in its text alone.
+    const gpt = (exit: number) => cut.map((c, n) => `Chunk ID: ${n}\nWall time: 0.${n} seconds\nProcess exited with code ${exit}\nOutput:\n${c}`);
+    expect(seen(gpt(1), undefined, dir)).toEqual(SAME);
+    expect(seen(gpt(0), undefined, dir)).toEqual(DIFFERENT);
   }
 });
 
