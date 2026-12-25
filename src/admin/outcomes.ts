@@ -18,6 +18,7 @@ import { meanInterval, type Interval } from "./stats.ts";
 import { regressionRows, type RegressionRow } from "./regressions.ts";
 import { readsOf } from "../server/reads.ts";
 import { ownerStop, stopper } from "../core/stoppers.ts";
+import { repeatsOf } from "../engine/cycle.ts";
 import { readSteps } from "../engine/read-run.ts";
 
 const SCHEMA = `
@@ -54,7 +55,10 @@ CREATE TABLE IF NOT EXISTS telemetry_turns (
   rating INTEGER,
   keep_miss REAL,
   steps_per_read REAL,
-  recoveries INTEGER
+  recoveries INTEGER,
+  repeat_notes INTEGER,
+  repeat_refusals INTEGER,
+  repeat_period INTEGER
 );
 CREATE INDEX IF NOT EXISTS telemetry_turns_ts ON telemetry_turns(ts);
 CREATE INDEX IF NOT EXISTS telemetry_turns_session ON telemetry_turns(session_id, ts);
@@ -111,6 +115,7 @@ export class Outcomes {
     if (!store.columnExists("telemetry_turns", "keep_miss")) store.migrate("ALTER TABLE telemetry_turns ADD COLUMN keep_miss REAL");
     if (!store.columnExists("telemetry_turns", "steps_per_read")) store.migrate("ALTER TABLE telemetry_turns ADD COLUMN steps_per_read REAL");
     if (!store.columnExists("telemetry_turns", "recoveries")) store.migrate("ALTER TABLE telemetry_turns ADD COLUMN recoveries INTEGER");
+    for (const c of ["repeat_notes", "repeat_refusals", "repeat_period"]) if (!store.columnExists("telemetry_turns", c)) store.migrate(`ALTER TABLE telemetry_turns ADD COLUMN ${c} INTEGER`);
     this.backfill();
     registerHooks({
       turnEnd: (s, reason) => {
@@ -201,6 +206,7 @@ export class Outcomes {
     const last = turnCalls.at(-1) ?? calls.at(-1);
     const tag = armOf(this.store, sessionId);
     const stoppedBy = end.data?.stopped_by ?? null;
+    const repeats = repeatsOf(span);
     const row: Turn = {
       session_id: sessionId, turn_event: start.id, ts: start.ts, ms: end.data?.ms ?? end.ts - start.ts, reason, outcome: outcomeOf(reason, stoppedBy), stopped_by: stoppedBy,
       model: last?.model ?? start.data?.model ?? null, requests: calls.length, failed_attempts: calls.filter((c) => c.outcome === "error").length,
@@ -216,6 +222,8 @@ export class Outcomes {
       steps_per_read: readSteps(span),
       // Replies with no answer in them that another reply of the turn followed (src/engine/no-answer.ts).
       recoveries: span.filter((e, i) => e.kind === "assistant" && e.data?.missed && span.slice(i + 1).some((x) => x.kind === "assistant")).length,
+      // What the rules for repeated calls and steps did in the turn (src/engine/cycle.ts).
+      repeat_notes: repeats.notes, repeat_refusals: repeats.refusals, repeat_period: repeats.period,
     };
     const cols = Object.keys(row);
     // (Written with the next commit, src/core/side.ts: a reader of the table has it written first.)
