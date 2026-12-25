@@ -2484,7 +2484,8 @@ export class Gate {
         // program is gone with the daemon), so its card closes: left open, it
         // would take an answer and run nothing.
         if (this.parking.has(session.id) && !call.ctx.nestedIn) this.parked.set(callKey(session.id, call.id), a.id);
-        else this.save({ ...a, state: "cancelled", reason: this.parking.has(session.id) ? "the daemon restarted before it was answered, and the program that asked no longer runs" : "the turn was stopped", resolved: Date.now() });
+        // (Owed to a store that takes no writes now: a stop always works.)
+        else this.finish(a, { state: "cancelled", reason: this.parking.has(session.id) ? "the daemon restarted before it was answered, and the program that asked no longer runs" : "the turn was stopped" });
         resolve({ deny: "The turn was stopped before the owner answered." });
       };
       if (signal.aborted) onAbort();

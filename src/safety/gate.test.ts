@@ -971,3 +971,22 @@ test("a compound command's grant keeps only the parts picked, and an empty pick 
   expect(await unasked("mkdir two")).toBe(true);
   expect(await unasked("touch b.txt")).toBe(false);
 });
+
+test("a stop closes a waiting card also while the store takes no writes", async () => {
+  const { g, session, call } = scratchGate();
+  const store = (g as unknown as { store: Store }).store;
+  g.setSandboxCheck(() => false);
+  g.setPerm(session.id, { mode: "ask", sandbox: "off" });
+  const stop = new AbortController();
+  const pending = g.check(session, call(bash, { command: "touch made.txt" }, stop.signal));
+  for (let n = 0; n < 200 && !g.approvals({ pending: true }).length; n++) await Bun.sleep(5);
+  const [a] = g.approvals({ pending: true });
+  store.db.exec("PRAGMA query_only = ON");
+  store.refuse(true);
+  stop.abort();
+  expect(await Promise.race([pending, Bun.sleep(1_000)])).toEqual({ deny: "The turn was stopped before the owner answered." });
+  expect(store.owes).toBe(1);
+  store.db.exec("PRAGMA query_only = OFF");
+  store.refuse(false);
+  expect([store.owes, g.approval(a!.id)?.state, g.approvals({ pending: true })]).toEqual([0, "cancelled", []]);
+});
