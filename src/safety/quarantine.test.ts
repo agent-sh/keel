@@ -86,3 +86,24 @@ test("a file that could not be moved out is said, never passed over", () => {
   expect(q.sweep("s1", dir, before, (rel) => failed.push(rel))).toBeNull();
   expect(failed).toEqual([".envrc"]);
 });
+
+test("a protected link is what it points at: one pointed elsewhere, or replaced by a file, is quarantined and put back", () => {
+  const dir = mkdtempSync(join(root, "links-"));
+  for (const f of ["ok", "evil"]) writeFileSync(join(dir, f), `${f}\n`);
+  mkdirSync(join(dir, ".husky"));
+  for (const l of [".envrc", ".npmrc", ".husky/pre-commit"]) symlinkSync(l.includes("/") ? "../ok" : "ok", join(dir, l));
+  const q = new Quarantine(new Store(join(root, "state-links")), join(root, "held-links"));
+  const before = snapshot(dir);
+  expect(q.sweep("s1", dir, before)).toBeNull();
+  rmSync(join(dir, ".envrc")); symlinkSync("evil", join(dir, ".envrc"));
+  rmSync(join(dir, ".husky/pre-commit")); writeFileSync(join(dir, ".husky/pre-commit"), "evil\n");
+  const b = q.sweep("s1", dir, before)!;
+  expect(b?.paths.sort()).toEqual([".envrc", ".husky/pre-commit"]);
+  expect([readlinkSync(join(dir, ".envrc")), readlinkSync(join(dir, ".husky/pre-commit"))]).toEqual(["ok", "../ok"]);
+  expect(q.read(b.id, ".envrc")).toBe("a link to evil");
+  // The owner puts them back: as they were, and nothing is written through the links that are there now.
+  q.restore(b.id);
+  expect(readlinkSync(join(dir, ".envrc"))).toBe("evil");
+  expect([readFileSync(join(dir, ".husky/pre-commit"), "utf8"), readFileSync(join(dir, "ok"), "utf8")]).toEqual(["evil\n", "ok\n"]);
+});
+
