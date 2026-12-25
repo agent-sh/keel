@@ -53,6 +53,15 @@ test("a search keeps its matches when some paths could not be read", async () =>
   expect(await search({}, said(`${root}/x/a\0`, ignore, 2))).toEqual({ text: "x/a" });
 });
 
+test("grep_search's exclude_pattern leaves out matches, before they are counted, and none of the search's own notes", async () => {
+  const grep = geminiTools.find((t) => t.name === "grep_search")!;
+  const run = async (o: object) => (await grep.run({ pattern: "hit", dir_path: root, ...o }, said(`${root}/x/a\0${"1:hit locked\n"}${root}/x/c\0${"2:hit\n"}`, `rg: ${root}/x/locked: Permission denied (os error 13)\n`, 2))).content;
+  const note = "\n[1 path could not be read, so matches there are missing: x/locked]";
+  expect(await run({ exclude_pattern: "locked", total_max_matches: 1 })).toBe(`x/c:2:hit${note}`);
+  expect(await run({ exclude_pattern: "hit|locked" })).toBe(`No matches found.${note}`);
+  expect(await run({ exclude_pattern: "(" })).toBe(`x/a:1:hit locked\nx/c:2:hit${note}`);
+});
+
 test.skipIf(!rgHere || process.getuid?.() === 0)("a real unreadable file", async () => {
   put("real/a", "hit\n"); put("real/b", "hit\n"); chmodSync(join(root, "real/b"), 0);
   try { expect((await search({ path: join(root, "real") })).text).toContain("[1 path could not be read, so matches there are missing: real/b]"); } finally { chmodSync(join(root, "real/b"), 0o600); }

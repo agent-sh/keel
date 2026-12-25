@@ -220,17 +220,15 @@ const grep_search: Tool = {
     total_max_matches: { type: "integer", description: "Maximum total matches to return (default 100)." },
   }, ["pattern"]),
   async run(input, ctx) {
+    let exclude: RegExp | undefined;
+    if (input.exclude_pattern) try { exclude = new RegExp(input.exclude_pattern); } catch {}
     const r = await ripgrep({
       pattern: String(input.pattern ?? ""), path: input.dir_path, glob: input.include_pattern, fixed: input.fixed_strings,
       mode: input.names_only ? "files_with_matches" : "content", ignoreCase: input.case_sensitive !== true,
       context: input.context, after: input.after, before: input.before,
-      noIgnore: String(input.no_ignore) === "true", perFile: input.max_matches_per_file, headLimit: Number(input.total_max_matches) || 100,
+      noIgnore: String(input.no_ignore) === "true", perFile: input.max_matches_per_file, exclude, headLimit: Number(input.total_max_matches) || 100,
     }, ctx);
-    let text = r.text;
-    if (input.exclude_pattern && !r.error) {
-      try { const re = new RegExp(input.exclude_pattern); text = text.split("\n").filter((l) => !re.test(l)).join("\n"); } catch {}
-    }
-    return { content: text, is_error: r.error };
+    return { content: r.text, is_error: r.error };
   },
 };
 

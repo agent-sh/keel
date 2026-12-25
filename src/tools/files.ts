@@ -853,7 +853,7 @@ async function globHeld(pattern: string, root: string, at: string, cwd: string, 
 export type RgOpts = {
   pattern: string; path?: string; glob?: string; type?: string; mode?: "content" | "files_with_matches" | "count";
   ignoreCase?: boolean; lineNumbers?: boolean; before?: number; after?: number; context?: number; multiline?: boolean;
-  fixed?: boolean; noIgnore?: boolean; perFile?: number; headLimit?: number; offset?: number;
+  fixed?: boolean; noIgnore?: boolean; perFile?: number; exclude?: RegExp; headLimit?: number; offset?: number;
 };
 
 // The credential a path found inside a searched folder is or is in: the gate's (with Keel's own folders), else the
@@ -963,6 +963,7 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   if (!folder) lines = out.trimEnd().split("\n").filter(Boolean).map(rel);
   else if (mode === "files_with_matches") lines = out.split("\0").map((l) => l.replace(/^\n/, "")).filter((l) => l && kept(l)).sort(byText).map(rel);
   else lines = inPathOrder(out, mode, kept, rel);
+  if (o.exclude) lines = lines.filter((l) => !o.exclude!.test(l));
   const note = unreadNote(unread.filter(kept).map(rel), other) + leftOut([...skipped]);
   if (!lines.length) return { text: (mode === "count" ? "No matches. Total: 0" : "No matches found.") + note };
   let total = "";
