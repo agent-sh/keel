@@ -69,6 +69,8 @@ const ROOT_WORD = "${CLAUDE_PLUGIN_ROOT}";
 export const FOLDER_MOST = 512 * 1024 * 1024;
 const safe = (v: string) => v.replace(/[^\w.+-]/g, "_").slice(0, 80);
 const mb = (n: number) => `${(n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+// Whether a plugin's folder holds anything in its data/ (so too one whose data/ cannot be read).
+const keepsData = (dir: string) => { try { return readdirSync(join(dir, "data")).length > 0; } catch (e) { return (e as NodeJS.ErrnoException).code !== "ENOENT"; } };
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
 
 export class Installer {
@@ -92,6 +94,8 @@ export class Installer {
     for (const n of names) {
       if (n === ".staging") continue;
       const u = units.get(n);
+      // (One that still keeps data is of a plugin whose record was lost, not of an install that stopped: its data has no other copy.)
+      if (!u && keepsData(join(home, n))) continue;
       if (!u) { void rm(join(home, n), { recursive: true, force: true }).catch(() => {}); continue; }
       let versions: string[] = [];
       try { versions = readdirSync(join(home, n, "versions")); } catch {}
@@ -477,8 +481,8 @@ export class Installer {
       const reg = readRegistry();
       const u = reg.plugins.find((x) => x.id === id);
       if (!u) throw fail(404, `no plugin ${id} is installed`);
-      this.host.setServers(id, []);
       writeRegistry({ plugins: reg.plugins.filter((x) => x.id !== id) });
+      this.host.setServers(id, []);
       for (const k of u.secrets ?? []) await dropSecret(id, k).catch(() => {});
       forgetPlugin(id);
       await rm(join(pluginsHome(), id), { recursive: true, force: true });

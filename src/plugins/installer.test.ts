@@ -201,3 +201,33 @@ test("a locked keyring holds no change of a plugin, and its servers start once i
     expect(Date.now() - t).toBeLessThan(8000);
   } finally { keyringRead.get = get; Object.assign(keyringWrite, write); }
 }, 12_000);
+
+test("a plugin's data outlives the loss of plugins.json and an install after it", async () => {
+  const w = world({});
+  const p = await w.prepare();
+  await w.inst.install(p.token, null);
+  const other = join(pluginsHome(), "other", "data"), empty = join(pluginsHome(), "empty", "data");
+  mkdirSync(other, { recursive: true });
+  mkdirSync(empty, { recursive: true });
+  writeFileSync(join(other, "notes.db"), "x");
+  w.make();
+  // An install that stopped left nothing in its data folder: it still goes.
+  for (let i = 0; i < 100 && existsSync(dirname(empty)); i++) await Bun.sleep(20);
+  await Bun.sleep(50);
+  expect(existsSync(dirname(empty))).toBe(false);
+  expect(existsSync(join(other, "notes.db"))).toBe(true);
+});
+
+test("a plugin whose removal is refused keeps its servers", async () => {
+  const set: [string, number][] = [];
+  const w = world({ ".mcp.json": JSON.stringify({ mcpServers: { api: { command: "node", args: ["x"] } } }) }, (id, s) => { set.push([id, s.length]); });
+  const p = await w.prepare();
+  await w.inst.install(p.token, p.consent);
+  const good = readFileSync(registryPath(), "utf8");
+  writeFileSync(registryPath(), good.replace(/\]\s*\}\s*$/, ', { "bad": 1 }] }'));
+  await expect(w.inst.remove("kit")).rejects.toMatchObject({ status: 409 });
+  expect(set.at(-1)).toEqual(["kit", 1]);
+  writeFileSync(registryPath(), good);
+  await w.inst.remove("kit");
+  expect(set.at(-1)).toEqual(["kit", 0]);
+});
