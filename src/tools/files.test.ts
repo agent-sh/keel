@@ -7,6 +7,7 @@ import { geminiTools } from "./gemini.ts";
 import { gptTools } from "./gpt.ts";
 import { grokTools } from "./grok.ts";
 import { notFound, similar } from "./missing.ts";
+import { gather } from "./readers.ts";
 
 test("an edit whose lines differ only in trailing whitespace applies once", () => {
   const file = "a\n  b  \nc\n";
@@ -514,5 +515,26 @@ test("a glob whose pattern starts at a folder of its own lists that folder's fil
     expect(await run(`${root}/other/**/*.ts`, undefined, [cwd])).toContain("is not the file this call was checked for");
   }
   expect(((await globFiles("et*/hostname", "/", "/", 100, {})) as { files: string[] }).files).toEqual(existsSync("/etc/hostname") ? ["/etc/hostname"] : []);
+  rmSync(root, { recursive: true });
+});
+
+test("a search by names leaves node_modules and .git out unless the call names them", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "deps-")));
+  const put = (p: string) => { mkdirSync(join(root, p, ".."), { recursive: true }); writeFileSync(join(root, p), "text\n"); return join(root, p); };
+  const src = put("src/a.d.ts"), dep = put("node_modules/p/i.d.ts"), deep = put("node_modules/p/node_modules/q/j.d.ts"), hook = put(".git/hooks/h.d.ts");
+  const ctx = { cwd: root, spillDir: root, seen: new Map(), signal: new AbortController().signal, credential: () => null } as any;
+  for (const [tools, name, key] of [[claudeTools, "Glob", "path"], [geminiTools, "glob", "dir_path"]] as const) {
+    const run = async (pattern: string, path?: string) => String((await tools.find((t) => t.name === name)!.run({ pattern, ...(path ? { [key]: path } : {}) }, ctx)).content).split("\n").filter((l) => l.startsWith("/")).sort();
+    expect(await run("**/*.ts")).toEqual([src]);
+    expect(await run("**/*.d.ts", join(root, "node_modules/p"))).toEqual([dep]);
+    expect(await run("node_modules/p/*.d.ts")).toEqual([dep]);
+    expect(await run("node_modules/**/*.d.ts")).toEqual([dep, deep].sort());
+    expect(await run(`${root}/node_modules/p/*.d.ts`)).toEqual([dep]);
+    expect(await run("*.ts", join(root, ".git/hooks"))).toEqual([hook]);
+  }
+  const gathered = async (...paths: string[]) => (await gather({ paths }, ctx, { budget: 1e6 })).items.map((i) => i.source);
+  expect(await gathered("node_modules/p/*.d.ts")).toEqual(["node_modules/p/i.d.ts"]);
+  expect(await gathered("**/*.d.ts")).toEqual(["src/a.d.ts"]);
+  expect(await gathered(join(root, "node_modules/p"))).toEqual(["node_modules/p/i.d.ts"]);
   rmSync(root, { recursive: true });
 });

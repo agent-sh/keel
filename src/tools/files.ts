@@ -903,6 +903,12 @@ export async function globCall(pattern: string, path: string | undefined, ctx: T
   // (The session's own folder when no path is given: held as itself.)
   return globFiles(pattern, root, ctx.cwd, cap, path ? ctx : { judged: [realOf(root)] });
 }
+// Whether a file found in a searched folder is left out: it is in a node_modules or .git below that folder which the
+// pattern does not name. `below`: its path from the folder on, with the slash. A folder the call names is searched.
+export function unnamed(pattern: string): (below: string) => boolean {
+  const named = pattern.split(/[/{},]/), out = ["node_modules", ".git"].filter((d) => !named.includes(d)).map((d) => `/${d}/`);
+  return (below) => out.some((d) => below.includes(d));
+}
 // The fixed folders before a pattern's first wildcard, where they are, and the pattern from there on.
 export const WILD = /[*?[{]/;
 export function globStart(pattern: string, cwd: string): { lead: string; base: string; rest: string } {
@@ -925,13 +931,14 @@ async function globHeld(pattern: string, root: string, at: string, cwd: string, 
   const files: { p: string; m: number; at: string }[] = [];
   let stopped: string | undefined;
   let ceiling: string | undefined;
+  const skip = unnamed(pattern);
   try {
     for await (const found of new Bun.Glob(pattern).scan({ cwd: at, absolute: true, onlyFiles: true, dot: true })) {
       // (Scanned from the folder's handle: named as the folder's own path.)
       // A `..` or a second root further into the pattern can leave the folder: what is found there has no name here.
       if (at !== "/" && !found.startsWith(at + "/")) { stopped = `Matches outside ${root} were left out: give the folder to search as the path.`; continue; }
       const f = at === root ? found : (root === "/" ? "" : root) + found.slice(at.length);
-      if (f.includes("/node_modules/") || f.includes("/.git/")) continue;
+      if (skip(found.slice(at === "/" ? 0 : at.length))) continue;
       // One match past the ceiling proves the scan was cut, not that it ended exactly there.
       if (files.length >= GLOB_SCAN_MAX) {
         ceiling = `The scan stopped after ${GLOB_SCAN_MAX} matches, before it had examined them all: files that match may be missing here, and newest first holds only among the ${GLOB_SCAN_MAX} examined. Use a narrower path or pattern.`;

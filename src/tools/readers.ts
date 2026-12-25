@@ -8,7 +8,7 @@ import { lstatSync, mkdirSync, statSync } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { atCwd, canonical, realOf } from "../core/paths.ts";
-import { credentialFor, globStart, hold, WILD, type HoldContext } from "./files.ts";
+import { credentialFor, globStart, hold, unnamed, WILD, type HoldContext } from "./files.ts";
 import { READ_WHOLE_CHARS, readersAtOnce, wholeText, type Material } from "../engine/reader.ts";
 import { coverageNote } from "../engine/readers.ts";
 import { isClaimFile } from "../core/claim.ts";
@@ -25,7 +25,6 @@ import { MARKUP_MAX, webFetch, type Fetched, type FetchOpts } from "./web.ts";
 // applied here before a file or a page is read, never after.
 const GATHER_MAX_CHARS = 64_000_000;
 
-const skipDir = (f: string) => f.includes("/node_modules/") || f.includes("/.git/");
 
 // Every file git does not ignore under `dir`, else every file under it.
 // The folder is held while it is listed (files.ts hold): what is listed is the folder the gate judged. git lists
@@ -43,8 +42,8 @@ async function filesIn(dir: string, signal: AbortSignal, ctx: HoldContext): Prom
     } catch {}
     // A stop killed the listing: no scan in its place.
     if (signal.aborted) throw Object.assign(new Error("interrupted"), { name: "AbortError" });
-    const out: string[] = [];
-    for await (const f of new Bun.Glob("**/*").scan({ cwd: h.io, absolute: true, onlyFiles: true })) { const at = dir + f.slice(h.io.length); if (!skipDir(at)) out.push(at); }
+    const out: string[] = [], skip = unnamed("");
+    for await (const f of new Bun.Glob("**/*").scan({ cwd: h.io, absolute: true, onlyFiles: true })) { const below = f.slice(h.io.length); if (!skip(below)) out.push(dir + below); }
     return out.sort();
   } finally { h.close(); }
 }
@@ -56,8 +55,8 @@ async function globbed(pattern: string, cwd: string, ctx: HoldContext): Promise<
   const h = await hold(base, ctx, "read");
   if ("refused" in h || !h.existed) { if (!("refused" in h)) h.close(); return []; }
   try {
-    const out: string[] = [];
-    for await (const f of new Bun.Glob(rest).scan({ cwd: h.io, absolute: true, onlyFiles: true })) { const name = (base === "/" ? "" : base) + f.slice(h.io.length); if (!skipDir(name)) out.push(name); }
+    const out: string[] = [], skip = unnamed(rest);
+    for await (const f of new Bun.Glob(rest).scan({ cwd: h.io, absolute: true, onlyFiles: true })) { const below = f.slice(h.io.length); if (!skip(below)) out.push((base === "/" ? "" : base) + below); }
     return out.sort();
   } finally { h.close(); }
 }
