@@ -787,3 +787,13 @@ test("the target of >& is read as bash reads it, expanded again once its quotes 
   expect(how("x='a$(rm -rf ~/x)'; echo hi >&$x")).toBe("high:destroys");
   for (const c of ["echo hi >&2", "echo hi >&\"$log\"", "echo hi >&'out.log'", "echo '$x' >&2"]) expect([c, splitCommand(c) === null]).toEqual([c, false]);
 });
+
+test("a shift in arithmetic is no here-document: the lines after it are not hidden", () => {
+  for (const c of ["x=abc; echo ${x:1<<2}; git status", "echo $[1<<2]", "echo $[ a[1] << 2 ]", "((x = \"1\"<<2))", "for ((i=\"1\"<<2; i<5; i++)); do ls; done", "echo $((\"1\"<<2\n+1))", "a[1<<2]=5", "a[1 << 2]=5", "a[\"1\"<<2]=5"]) for (const [act, byOwner] of [["rm -rf ~/x", true], ["gh pr merge 1", false]] as const)
+    expect([c, act, "allow" in decide(sh(`${c}\n${act}\n2\n: ))`), { ...facts("full-auto"), byOwner: () => byOwner })]).toEqual([c, act, false]);
+  // A here-document beside arithmetic, a subshell or a pattern is one still.
+  for (const c of ["echo $[1+2] ${x:1} $((1<<2)); cat", "((1<<2)); a[1]=5; cat", "(( \"1\" )); (cat", "(cd x; cat", "[ -f x ] && cat", "ls x[ab] | cat"]) {
+    const line = `${c} <<'EOF'\nrm -rf ~/x\nEOF${c.includes("; (cat") || c.startsWith("(cd") ? "\n)" : ""}`;
+    expect([c, splitCommand(line)?.some((p) => p.heredoc)]).toEqual([c, true]);
+  }
+});

@@ -178,6 +178,9 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
   let targets: Made["vars"] = []; // the variables the targets of its redirects name
   let quotes: number[] = []; // the words that have a quoted or escaped character
   let param = 0; // ${ ... } still open: what stands in it is its text, whatever it looks like
+  let index = 0; // the brackets still open of a $[ ... ] or an assignment's NAME[ ... ]=, which are arithmetic
+  // The depth of parentheses outside a (( that is not read as arithmetic here (a quote is in it): what stands in it may be.
+  let sums = inner && cmd[start] === "(" && cmd[start - 1] === "(" && cmd[start - 2] === "$" ? 0 : -1;
   let want: Redirect | null = null; // a redirect operator waiting for its target word
   let bad = false;
   let docs: { delim: string; tabs: boolean; quoted: boolean }[] = [];
@@ -528,6 +531,7 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
     if (c === "$") {
       dollar(i, false, word.length);
       if (cmd[i + 1] === "{") { put("${"); inWord = true; text += "${"; i++; continue; }
+      if (cmd[i + 1] === "[") { index++; put("$["); inWord = true; text += "$["; i++; continue; }
     }
     if (c === "#" && !inWord && !param) {
       const nl = cmd.indexOf("\n", i);
@@ -536,6 +540,8 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
     }
     if (c === ">" || c === "<" || (c === "&" && cmd[i + 1] === ">")) {
       if (bare) return null; // a syntax error in an array's elements
+      // In arithmetic << is a shift: read as a here-document it would hide the lines after it, so the line is not followed.
+      if (c === "<" && cmd[i + 1] === "<" && cmd[i + 2] !== "<" && (param || index || (sums >= 0 && depth > sums))) return null;
       // A redirection: [n]>file, >>, >|, &>, &>>, >&n, >&file, <file, <&n, <>file, <<<word, <<[-]WORD.
       // Digits right before it name the descriptor and are no word.
       if (c !== "&" && inWord && !quoted && /^\d+$/.test(word)) { word = ""; inWord = false; }
@@ -589,12 +595,14 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
         const end = arithmetic(i + 2);
         if (end === null) return null;
         if (end !== undefined) { flushCmd(); text = cmd.slice(i, end + 1); unknown = true; i = end; continue; }
+        if (sums < 0) sums = depth;
       }
       // (`NAME ()`: the name before an empty pair is a function's, whatever compound command follows as its body.)
       flushCmd(undefined, c === "(" && /^\([ \t]*\)/.test(cmd.slice(i, i + 32)));
       if (c === ")") closed = true;
       if (c === ")" && inner && depth === 0) return bad ? null : { parts: out, end: i };
       depth = Math.max(0, depth + (c === "(" ? 1 : -1));
+      if (depth <= sums) sums = -1;
       if (c === "(" && cmd[i + 1] === "(") unknown = true; // (( ... )): arithmetic, as $(( is
       continue;
     }
@@ -607,6 +615,8 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
     // Once a word is known to expand this way, its later braces say nothing more (and each look ahead costs up to its window).
     if (c === "{" && cmd[i - 1] !== "$" && !(made && cur.open && cur.rest) && braceExpands(cmd, i)) { expands(word.length, true); cur.rest = true; }
     if (c === "}" && param) param--;
+    if (c === "[" && (index || (inWord && !quoted && (word.length > 255 || /^[A-Za-z_][A-Za-z0-9_]*$/.test(word))))) index++;
+    else if (c === "]" && index) index--;
     // A glob that opens a word can expand to an option (a file named -o): not known from the text.
     // (Asked once for a word: the first test that can say no comes first, as this runs for every such character.)
     if ((c === "*" || c === "?" || c === "[") && !want && !(made && cur.open && cur.rest) && (word === "" || dashed) && !words.every((w) => CONTROL.test(w))) { expands(word.length, true); cur.rest = true; }
