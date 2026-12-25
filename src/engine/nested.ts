@@ -29,6 +29,7 @@ import { codexConfig, folderFiles, nativeRoots, OnceSet } from "./native-memory.
 import { editedPath, noteMark, type Marks } from "./instruction-marks.ts";
 
 const OPEN = '<nested-instructions path="';
+const CLOSE = "</nested-instructions>";
 const MARK = /<nested-instructions path="([^"]+)">/g;
 
 const PATH_KEYS = ["file_path", "target_file", "absolute_path", "path", "notebook_path", "dir_path", "filePath"];
@@ -85,19 +86,22 @@ export function filesFor(target: string, cwd: string, edit: boolean, inPrompt: I
   return found;
 }
 
-// Which nested files the model reads now: marked in the results after the
-// last compaction on the session's branch. Kept per session and read on from
-// where it stopped while the branch only grows; anything else reads it again.
+// Which nested files the model reads now, by the harness's own records (a
+// result's `shown.nestedInstructions`, a block a checkpoint carries), never by
+// what a tool's output says of itself: a page or a file that holds the tag
+// must not keep the real file out. Kept per session and read on from where it
+// stopped while the branch only grows; anything else reads it again.
 type Seen = { cp: string; upto: number; lastId: string | null; paths: Set<string>; loaded: Map<string, number> };
 const seen = new Map<string, Seen>();
+// A call a program made has no result of its own in the history: its file is
+// read by the model only where the program printed the block. So a block in a
+// result's text counts for a file given in this process before that result:
+// here the last event each file was given after.
+const given = new Map<string, Map<string, number>>();
 // Loaded in the step running now, before its results are stored.
 const pending = new Map<string, Set<string>>();
 
-function textsOf(e: StoredEvent): string[] {
-  if (e.kind === "tool_result") return (e.data.results ?? []).flatMap((r: ToolResultBlock) => (typeof r.content === "string" ? [r.content] : r.content.filter((b) => b.type === "text").map((b: any) => b.text)));
-  if (e.kind === "note" && e.data.model) return [e.data.text];
-  return [];
-}
+const textsOf = (r: ToolResultBlock): string[] => (typeof r.content === "string" ? [r.content] : r.content.flatMap((b) => (b.type === "text" ? [b.text] : [])));
 
 export function loadedPaths(store: Store, sessionId: string, loadedBefore?: number): Set<string> {
   const events = store.lineage(sessionId);
@@ -108,22 +112,20 @@ export function loadedPaths(store: Store, sessionId: string, loadedBefore?: numb
   if (!st || !grows) {
     st = { cp: cpId, upto: Math.max(0, cp.at >= 0 ? cp.keepFrom : 0), lastId: null, paths: new Set(), loaded: new Map() };
     // The files the checkpoint carries unchanged (src/engine/compact.ts fixedContext).
-    for (const f of cp.at >= 0 ? (events[cp.at]!.data.fixed ?? []) : []) for (const m of String(f.text).matchAll(MARK)) {
-      st.paths.add(m[1]!);
-      if (f.loaded && f.key === `nested:${m[1]}`) st.loaded.set(m[1]!, events[cp.at]!.seq);
-    }
+    for (const f of cp.at >= 0 ? (events[cp.at]!.data.fixed ?? []) : []) if (f.loaded && String(f.key).startsWith("nested:")) st.loaded.set(f.key.slice("nested:".length), events[cp.at]!.seq);
   }
   for (let i = st.upto; i < events.length; i++) {
     const e = events[i]!;
-    for (const t of textsOf(e)) if (t.includes(OPEN)) for (const m of t.matchAll(MARK)) st.paths.add(m[1]!);
     if (e.kind === "tool_result") for (const r of e.data.results ?? []) {
       for (const p of e.data.shown?.[r.tool_use_id]?.nestedInstructions ?? []) if (!st.loaded.has(p)) st.loaded.set(p, e.seq);
+      const gave = given.get(sessionId);
+      if (gave) for (const t of textsOf(r)) if (t.includes(OPEN)) for (const m of t.matchAll(MARK)) if ((gave.get(m[1]!) ?? Infinity) < e.seq && t.includes(CLOSE, m.index)) st.paths.add(m[1]!);
     }
   }
   st.upto = events.length;
   st.lastId = events.at(-1)?.id ?? null;
   seen.set(sessionId, st);
-  return loadedBefore === undefined ? new Set([...st.paths, ...(pending.get(sessionId) ?? [])])
+  return loadedBefore === undefined ? new Set([...st.loaded.keys(), ...st.paths, ...(pending.get(sessionId) ?? [])])
     : new Set([...st.loaded].filter(([, seq]) => seq < loadedBefore).map(([p]) => p));
 }
 
@@ -162,7 +164,7 @@ export function block(path: string, window?: number): string | null {
   const text = instructionFilter.file ? instructionFilter.file(path, raw) : raw;
   if (text === null || !text.trim()) return null;
   const cut = cutInstructions(path, text, instructionLimit(window), text !== raw ? null : undefined);
-  return `${OPEN}${path}">\nInstructions for the files under ${dirname(path)}, from its ${path.slice(dirname(path).length + 1)}. They add to the project's other instruction files.\n\n${cut.trimEnd()}\n</nested-instructions>`;
+  return `${OPEN}${path}">\nInstructions for the files under ${dirname(path)}, from its ${path.slice(dirname(path).length + 1)}. They add to the project's other instruction files.\n\n${cut.trimEnd()}\n${CLOSE}`;
 }
 
 // The blocks to append to one call's result; marks them loaded for this step.
@@ -184,10 +186,11 @@ export function nestedFor(store: Store, s: Session, tool: Tool, input: any, tool
       if (!b) continue;
       out.push({ path: f, text: b });
       (pending.get(s.id) ?? pending.set(s.id, new Set()).get(s.id)!).add(f);
+      (given.get(s.id) ?? given.set(s.id, new Map()).get(s.id)!).set(f, store.lineage(s.id).at(-1)?.seq ?? 0);
     }
   }
   return out;
 }
 
 export const stepStored = (sessionId: string) => void pending.delete(sessionId);
-export const forget = (sessionId: string) => { pending.delete(sessionId); seen.delete(sessionId); };
+export const forget = (sessionId: string) => { pending.delete(sessionId); seen.delete(sessionId); given.delete(sessionId); };
