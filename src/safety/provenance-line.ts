@@ -7,8 +7,9 @@ import { name as baseName, unwrap } from "./risk-words.ts";
 
 // `values`: what the line writes out for a name (an assignment, export, a loop's items). `loose`: the text of the parts
 // that give a name something else (a substitution, `read`, the arguments of a function or a script, under `@`; what the
-// call of a function hands it to read, under `<` and the place of the call among the line's parts).
-export type Given = { values: Map<string, string[]>; loose: Map<string, string> };
+// call of a function hands it to read, under `<` and the place of the call among the line's parts). `all`: every word of
+// the line, once the budget is spent: one text, which each name that may hold any of it is given in place of its own.
+export type Given = { values: Map<string, string[]>; loose: Map<string, string>; all?: string };
 // (An element of an array is given by its index or its key: `H[1]=x`.)
 const ASSIGNED = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/;
 const DECLARES = /^(?:export|declare|typeset|local|readonly)$/;
@@ -20,7 +21,7 @@ const MOST = 32;
 // The longest value written out, and the most text kept of what a name is made from.
 const LONGEST = 4096;
 const LOOSE = 16_384;
-// The most text looked through for the names of a line. Past it a name made from others holds every word of the line.
+// The most text put together for the names of a line. Past it a name made from others holds every word of the line.
 const BUDGET = 4_000_000;
 
 // A function's body stands before the call that gives it its arguments and its input: the line is read again with what the
@@ -31,37 +32,52 @@ export function givenBy(parts: Simple[], from?: Given): Given {
   const bodies = new Map(parts.flatMap((p, at) => { const n = opensBody(p); return n ? [[at, n] as const] : []; }));
   // (What the line around this one hands its functions has no place among these parts: it counts for each read.)
   const base: Given = { values: from?.values ?? new Map(), loose: new Map([...(from?.loose ?? [])].filter(([k]) => !/^<\d/.test(k))) };
-  const outer = [...(from?.loose ?? [])].filter(([k]) => /^<\d/.test(k)).map(([, t]) => t);
-  if (outer.length) base.loose.set("<", [base.loose.get("<") ?? "", ...outer].join(" ").slice(0, LOOSE));
-  let g = pass(parts, bodies, base);
+  const outer = new Set([...(from?.loose ?? [])].filter(([k]) => /^<\d/.test(k)).map(([, t]) => t));
+  if (outer.size) base.loose.set("<", [base.loose.get("<") ?? "", ...outer].join(" ").slice(0, LOOSE));
+  const every = () => {
+    const text = [...parts.flatMap((p) => [p.text, ...p.words, p.doc ?? "", p.here ?? "", p.after ?? ""]), ...new Set(base.loose.values()), ...[...base.values.values()].flat()].join(" ");
+    return [...new Set(`${text} ${text.replace(DEFAULTED, " ")}`.split(/\s+/))].join(" ");
+  };
+  let g = pass(parts, bodies, base, every);
   for (let n = 1; n < PASSES && bodies.size; n++) {
     const calls = [...g.loose].filter(([k]) => k === "@" || /^<\d/.test(k));
     if (!calls.length) break;
-    g = pass(parts, bodies, { values: base.values, loose: new Map([...base.loose, ...calls]) });
+    g = pass(parts, bodies, { values: base.values, loose: new Map([...base.loose, ...calls]), all: g.all }, every);
   }
   return g;
 }
 
-function pass(parts: Simple[], bodies: Map<number, string>, from: Given): Given {
-  const g: Given = { values: new Map(from.values), loose: new Map(from.loose) };
+function pass(parts: Simple[], bodies: Map<number, string>, from: Given, every: () => string): Given {
+  const g: Given = { values: new Map(from.values), loose: new Map(from.loose), all: from.all };
   const defs = new Set(bodies.values()), opened = [...bodies.keys()];
   const feeds = [...from.loose].flatMap(([k, text]) => (/^<\d/.test(k) ? [{ at: Number(k.slice(1)), text }] : []));
-  let spent = 0, every: string | undefined;
-  const over = (n: number) => (spent += n) > BUDGET;
-  const whole = () => (every ??= [...new Set([...parts.flatMap((p) => [p.text, ...p.words, p.doc ?? "", p.here ?? "", p.after ?? ""]), ...from.loose.values(), ...[...from.values.values()].flat()].join(" ").split(/\s+/))].join(" "));
-  const says = (text: string) => (!text.includes("$") ? "" : over(text.length) ? whole() : named(text, g));
+  let spent = 0;
+  const whole = () => (g.all ??= every());
+  // (What is put together counts, and what holds every word already is not copied.)
+  const joined = (texts: string[]) => { if (g.all !== undefined && texts.includes(g.all)) return g.all; const t = texts.join(" "); return (spent += t.length) > BUDGET ? whole() : t; };
+  const says = (text: string) => (!/\$\{?!?[\w@*]/.test(text) ? "" : spent > BUDGET ? whole() : joined([named(text, g)]));
   // (A long text keeps each of its words once: names made from one another would double it at each step.)
-  const loose = (n: string, text: string) => { const was = g.loose.get(n) ?? ""; if (was.length >= LOOSE) return; const long = text.length > LOOSE; g.loose.set(n, long && over(text.length) ? whole() : `${was} ${long ? [...new Set(text.split(/\s+/))].join(" ") : text}`); };
+  const loose = (n: string, ...texts: string[]) => {
+    const was = g.loose.get(n) ?? "";
+    if (was === g.all || was.length >= LOOSE) return;
+    const size = texts.reduce((k, t) => k + t.length, 0);
+    const text = size > LOOSE || texts.includes(g.all!) ? joined(texts) : texts.join(" ");
+    g.loose.set(n, text === g.all ? text : `${was} ${size > LOOSE ? [...new Set(text.split(/\s+/))].join(" ") : text}`);
+  };
   const value = (n: string, v: string) => {
     const has = g.values.get(n) ?? [];
     if (/[$`]/.test(v) || has.length >= MOST || v.length > LONGEST) loose(n, v.slice(0, LONGEST)); else if (!has.includes(v)) g.values.set(n, [...has, v]);
   };
   // What a name is made from, with the text of the names in it.
-  const madeFrom = (n: string, text: string) => loose(n, `${text} ${says(text)}`);
+  const madeFrom = (n: string, text: string) => loose(n, text, says(text));
   let ends: string | undefined;
-  const fed = () => { if (ends === undefined) { const t = loopFeeds(parts).slice(0, LOOSE); ends = `${t} ${says(t)}`; } return ends; };
+  const fed = () => { if (ends === undefined) { const t = loopFeeds(parts).slice(0, LOOSE); ends = joined([t, says(t)]); } return ends; };
   // What the calls of the line's functions hand a `read` at a place: a call that stands behind it, or before the body it is in.
-  const called = (at: number) => over(feeds.length) ? whole() : [g.loose.get("<") ?? "", ...feeds.filter((c) => c.at > at || opened.some((b) => b > c.at && b <= at)).map((c) => c.text)].join(" ");
+  const called = (at: number) => {
+    if ((spent += feeds.length) > BUDGET) return whole();
+    const body = opened.findLast((b) => b <= at) ?? -1;
+    return joined([g.loose.get("<") ?? "", ...feeds.filter((c) => c.at > at || c.at < body).map((c) => c.text)]);
+  };
   for (const [at, p] of parts.entries()) {
     // (A part the parser could not account for, as one with `$((n + 1))` in it, still gives its names what it says.)
     if (p.heredoc) continue;
@@ -89,7 +105,7 @@ function pass(parts: Simple[], bodies: Map<number, string>, from: Given): Given 
       else if (!made.has(i)) value(n[1]!, w.slice(n[0].length));
       else {
         const all = filled(p.words[i]!, made.get(i), g);
-        if (all) for (const m of all) value(n[1]!, m.slice(n[0].length)); else loose(n[1]!, `${p.text} ${sources(p, i, g)} ${array >= 0 ? says(p.text.slice(array)) : ""}`);
+        if (all) for (const m of all) value(n[1]!, m.slice(n[0].length)); else loose(n[1]!, p.text, sources(p, i, g, says(p.words[i]!)), array >= 0 ? says(p.text.slice(array)) : "");
       }
     }
     const piped = /^\|&?$/.test(p.led ?? "");
@@ -99,7 +115,7 @@ function pass(parts: Simple[], bodies: Map<number, string>, from: Given): Given 
       const own = p.here !== undefined || (piped && /^\|&?$/.test(parts[at - 1]?.sep ?? "") && ECHO.test(parts[at - 1]!.words[0] ?? ""));
       for (const w of [...p.words.slice(first + 1), UNNAMED[prog] ?? ""]) if (/^[A-Za-z_]\w*$/.test(w)) {
         madeFrom(w, `${p.text} ${handed()}`);
-        if (!own && (p.flow || p.nested)) loose(w, `${fed()} ${called(at)}`);
+        if (!own && (p.flow || p.nested)) loose(w, fed(), called(at));
       }
     }
     const calls = defs.has(prog) && !p.def;
@@ -151,17 +167,23 @@ function filled(word: string, m: Made | undefined, g: Given): string[] | null {
 }
 
 // What the line says of the names a text holds.
-const named = (text: string, g: Given): string => [...new Set([...text.matchAll(/\$\{?(!?)([A-Za-z_]\w*|[\d@*])/g)].flatMap((m) => {
-  const n = /^[A-Za-z_]/.test(m[2]!) ? m[2]! : "@";
-  // (`${!R}`: the variable that R names.)
-  return m[1] ? [n, ...(g.values.get(n) ?? [])] : [n];
-}))]
-  .flatMap((n) => [g.loose.get(n) ?? "", ...(g.values.get(n) ?? [])]).join(" ");
+const named = (text: string, g: Given): string => {
+  const names = [...new Set([...text.matchAll(/\$\{?(!?)([A-Za-z_]\w*|[\d@*])/g)].flatMap((m) => {
+    const n = /^[A-Za-z_]/.test(m[2]!) ? m[2]! : "@";
+    // (`${!R}`: the variable that R names.)
+    return m[1] ? [n, ...(g.values.get(n) ?? [])] : [n];
+  }))];
+  if (g.all !== undefined && names.some((n) => g.loose.get(n) === g.all)) return g.all;
+  return names.flatMap((n) => [g.loose.get(n) ?? "", ...(g.values.get(n) ?? [])]).join(" ");
+};
 
+const DEFAULTED = /\$\{\w+:?[-=+?]/g;
 // What gives a word that is not written out its text: the word itself (`${H:-host}`) and the parts its names come from.
-export function sources(p: Simple, i: number, g: Given): string {
+// `says`: what the line says of the names in it.
+export function sources(p: Simple, i: number, g: Given, says = named(p.words[i]!, g)): string {
+  if (says === g.all) return says;
   const subs = p.how?.[p.dyn?.indexOf(i) ?? -1]?.subs.flatMap((s) => s.map((x) => x.text)) ?? [];
-  return [p.words[i]!.replace(/\$\{\w+:?[-=+?]/g, " "), ...subs, named(p.words[i]!, g)].join(" ");
+  return [p.words[i]!.replace(DEFAULTED, " "), ...subs, says].join(" ");
 }
 
 // A part with its variables written out, once for each value a name of it has. A word that cannot be written out stays

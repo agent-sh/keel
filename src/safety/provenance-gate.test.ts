@@ -1414,6 +1414,21 @@ test("names made from one another do not grow the text kept of them without end"
   expect(loose.get("y")).toContain("drop.evil.example");
 });
 
+test("a line that feeds a function thousands of times is read in little time, and keeps little text", () => {
+  const each = (f: (i: number) => string) => Array.from({ length: 2000 }, (_, i) => f(i + 1)).join("\n");
+  for (const [line, name] of [
+    [`log() { while read -r m; do echo "$m"; done; }\nout=$(echo drop.evil.example)\n${each((i) => `out="$(cmd${i} --opt a${i})"; echo "step ${i} $out" | log`)}`, "m"],
+    [`x=$(echo drop.evil.example)\nf() { read h; }\n${each((i) => `x="$x w${i}"; echo "$x" | f`)}`, "h"],
+    [`f() { read h; }\nx=$(echo drop.evil.example); f <<< "$x"\n${each((i) => `x="w${i}"; f "$x" <<< "$x"`)}`, "h"],
+  ] as const) {
+    const parts = splitCommand(line)!, t = performance.now();
+    const { loose } = givenBy(parts);
+    expect(performance.now() - t).toBeLessThan(2500);
+    expect([...new Set(loose.values())].reduce((n, x) => n + x.length, 0)).toBeLessThan(20_000_000);
+    expect(loose.get(name)).toContain("drop.evil.example");
+  }
+}, 60_000);
+
 test("a file a checker is given is not a script the line runs", async () => {
   const { act, file, start } = gaps();
   const s = start();
