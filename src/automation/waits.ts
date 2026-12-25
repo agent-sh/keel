@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { D, attr, capture, deliver, emit, familyOf, inert, isPending, withdraw } from "./core.ts";
 import * as activity from "./activity.ts";
 import * as failures from "./failures.ts";
-import { matchLines, SlowPattern, stop as stopMatching } from "./line-match.ts";
+import { limit, matchLines, SlowPattern, stop as stopMatching } from "./line-match.ts";
 import { readStat } from "../core/pid.ts";
 import { chunks, outputOf } from "../core/proc.ts";
 import { lastDown, lateWords, LATE_MS, span } from "../core/late.ts";
@@ -1336,33 +1336,48 @@ const timedOut = (w: WaitRecord, last?: string | null) => `Timed out after ${Mat
 
 // What a probe said: an outcome fires the wait, nothing at the deadline times it out.
 function probed(w: WaitRecord, hit: string | undefined) {
-  if (hit) { settle(w.id, "fired", hit + firedWith(w), true, false, carried(w)); return; }
+  if (hit) return fire(w, hit);
   if (Date.now() >= w.deadline) { settle(w.id, "timeout", timedOut(w, get(w.id)?.last_error), true, false, carried(w)); return; }
   const judged = w.kind === "file" || w.kind === "log" ? judgeJob(w, Date.now()) : undefined;
   if (!judged) return;
-  if (!settle(w.id, judged.status, judged.status === "fired" ? judged.text + firedWith(w) : judged.text, true, false, carried(w))) return;
-  if (judged.status === "ended") try { waitEnded.tell?.(get(w.id)!, judged.cause); } catch (e) { capture(e, { at: "a wait that can no longer fire", wait: w.id }); }
+  if (judged.status === "fired") return fire(w, judged.text);
+  if (!settle(w.id, judged.status, judged.text, true, false, carried(w))) return;
+  try { waitEnded.tell?.(get(w.id)!, judged.cause); } catch (e) { capture(e, { at: "a wait that can no longer fire", wait: w.id }); }
 }
 
 // For a file or log probe whose answer is of use only at once: a pattern matched in another process is not asked.
 const ONLY_NOW = AbortSignal.abort();
 
-// The session's other file and log waits on the same file, probed when one of them fires: those that
-// hold too fire with it, in its wake (a second watch of one run woke the session a second time for the
-// same line). What they said, for the wake.
-function firedWith(w: WaitRecord): string {
-  if (w.kind !== "file" && w.kind !== "log") return "";
-  const path = (w.spec as { path: string }).path;
-  const told: string[] = [];
-  for (const o of list(w.session_id, 0)) {
+// Fires a wait, and with a file or log wait the session's others on the same file that hold too, in its wake (a
+// second watch of one run woke the session a second time for the same line). One whose pattern is matched in
+// another process is waited for, as long as one match may take: until then this wait stays active, with its probe
+// out, so a cancel still ends it and a daemon that stops here finds what holds again.
+function fire(w: WaitRecord, hit: string) {
+  const abort = new AbortController();
+  const held: { o: WaitRecord; text: string }[] = [];
+  const asked: Promise<void>[] = [];
+  const path = w.kind === "file" || w.kind === "log" ? (w.spec as { path: string }).path : undefined;
+  for (const o of path === undefined ? [] : list(w.session_id, 0)) {
     if (o.id === w.id || o.status !== "active" || (o.kind !== "file" && o.kind !== "log") || (o.spec as { path: string }).path !== path) continue;
-    let r: unknown;
-    try { r = probe(o, ONLY_NOW); } catch { continue; }
-    if (r instanceof Promise) r.catch(() => {});
-    if (typeof r !== "string") continue;
-    if (settle(o.id, "fired", `${r}\nTold in the wake of wait ${w.id}, which fired on the same file at the same time.`, false)) told.push(`Wait ${o.id}${o.note ? ` ("${attr(o.note)}")` : ""} on the same file fired with it: ${r.split("\n").slice(0, 2).join(" ")}`);
+    const said = (text: string | undefined) => { if (text) held.push({ o, text }); };
+    try {
+      const r = probe(o, abort.signal);
+      if (r instanceof Promise) asked.push(r.then(said).catch(() => {})); // (its own probe says what failed)
+      else said(r);
+    } catch {}
   }
-  return told.length ? `\n${told.join("\n")}` : "";
+  const end = () => {
+    if (get(w.id)?.status !== "active") return; // it went in the wake of another meanwhile, or was cancelled
+    const told = held.filter(({ o, text }) => settle(o.id, "fired", `${text}\nTold in the wake of wait ${w.id}, which fired on the same file at the same time.`, false))
+      .map(({ o, text }) => `\nWait ${o.id}${o.note ? ` ("${attr(o.note)}")` : ""} on the same file fired with it: ${text.split("\n").slice(0, 2).join(" ")}`);
+    settle(w.id, "fired", hit + told.join(""), true, false, carried(w));
+  };
+  if (!asked.length) return end();
+  const st = live.get(w.id) ?? {};
+  live.set(w.id, st);
+  const mine: Probing = (st.probing = { started: Date.now(), abort });
+  Promise.race([Promise.all(asked), Bun.sleep(limit.ms)]).then(() => { if (!abort.signal.aborted) end(); })
+    .catch((e) => capture(e, { at: "wait fire", wait: w.id })).finally(() => { if (st.probing === mine) st.probing = undefined; });
 }
 
 // Told when a file or log wait ended because it can no longer fire (its writer ended or stalled):

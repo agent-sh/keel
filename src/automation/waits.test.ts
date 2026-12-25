@@ -977,6 +977,42 @@ test("waits on the same file that hold at once fire in one wake", async () => {
   expect(told[0]).toContain(`Wait ${b.id} ("second watch") on the same file fired with it`);
 });
 
+// The match of a pattern with groups or repetition comes from another process, a moment after the wait beside it held.
+test("waits on the same file whose patterns repeat or group fire in one wake too, and a cancel meanwhile still ends the wait", async () => {
+  const on = (p: string, spec: Record<string, string>, note?: string) => waits.create(s.id, waits.normalize({ path: p, ...spec } as any, dir), { timeout_seconds: 60, note });
+  const file = { kind: "file", contains: "exit" }, some = { kind: "log", match: "^exit [0-9]+" }, either = { kind: "log", match: "^(exit|FAILED)" };
+  for (const [i, specs] of [[file, some], [some, file], [some, either], [file, some, either]].entries()) {
+    const p = log(`grouped-${i}.log`);
+    const all = specs.map((x) => on(p, x));
+    const before = sent.length;
+    appendFileSync(p, "exit 0\n");
+    for (let n = 0; n < 15; n++) { await waits.tick(); await Bun.sleep(100); }
+    expect(all.map((w) => status(w.id))).toEqual(all.map(() => "fired"));
+    expect(sent.slice(before)).toHaveLength(1);
+    for (const w of all) expect(sent.at(-1)).toContain(w.id);
+  }
+  const p = log("grouped-cancel.log");
+  const a = on(p, file), b = on(p, some);
+  const before = sent.length;
+  appendFileSync(p, "exit 0\n");
+  await waits.tick();
+  expect(waits.cancel(a.id)).toBe("cancelled");
+  await until(() => status(b.id) === "fired");
+  expect([status(a.id), status(b.id), sent.length - before]).toEqual(["cancelled", "fired", 1]);
+  // One whose match takes too long holds the wake no longer than a match may take.
+  const was = limit.ms;
+  limit.ms = 1000;
+  try {
+    const q = log("grouped-slow.log");
+    const c = on(q, file), d = on(q, { kind: "log", match: "^(\\w+\\s?)*$" });
+    appendFileSync(q, `exit ${"compiling module number of the project into the output folder ".repeat(3)}now.\n`);
+    await waits.tick();
+    await until(() => status(c.id) === "fired", 5000);
+    expect(status(c.id)).toBe("fired");
+    waits.cancel(d.id);
+  } finally { limit.ms = was; }
+}, 30_000);
+
 test("an agent's wake names its other waits; its waits on a writer it was told ended are dropped at its turn's end", async () => {
   const { startJob, waitJob } = await import("../tools/jobs.ts");
   const kid = store.createSession({ model: "m", workspace: dir, title: "kid" });
