@@ -23,6 +23,7 @@ import { RESTARTED, retryNotice, streamStep } from "./stream.ts";
 import { childDirs, childInput, isLive, spawnTask, subagentUpdate, taskLine, type AgentSeen } from "./subagents.ts";
 import { statSync } from "node:fs";
 import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -150,6 +151,12 @@ export function userContent(d: Json): Json[] {
   return out;
 }
 
+// A file:// address as the path it names (its percent encoding read); any other address as it is.
+function pathOf(uri: string): string {
+  if (!uri.startsWith("file://")) return uri;
+  try { return fileURLToPath(uri); } catch { return uri.slice("file://".length); }
+}
+
 // The editor's prompt blocks as one keel-bun message: text, resource links and
 // embedded text resources as text, images and embedded images as images, other
 // embedded files as attachments (uploaded through `upload`). A block Keel cannot
@@ -159,11 +166,11 @@ export async function promptOf(blocks: Json[], upload?: (name: string, type: str
   const images: Json[] = [];
   for (const b of blocks ?? []) {
     if (b.type === "text") parts.push(b.text);
-    else if (b.type === "resource_link") parts.push(`@${b.uri?.replace(/^file:\/\//, "") ?? b.name}`);
+    else if (b.type === "resource_link") parts.push(`@${b.uri ? pathOf(String(b.uri)) : b.name}`);
     else if (b.type === "resource" && b.resource) {
       const r = b.resource;
       const uri = String(r.uri ?? "");
-      const path = uri.replace(/^file:\/\//, "");
+      const path = pathOf(uri);
       if (typeof r.text === "string") parts.push(`<file path="${path}">\n${r.text}\n</file>`);
       else if (typeof r.blob === "string") {
         const type = String(r.mimeType ?? "application/octet-stream");
@@ -401,7 +408,7 @@ export class AcpBridge {
       this.children.delete(c);
       if (this.agentSessions.get(child.agent.id) === c) this.agentSessions.delete(child.agent.id);
     }
-    for (const x of [id, ...gone]) { this.offered.delete(x); this.texts.delete(x); this.retried.delete(x); this.planned.delete(x); }
+    for (const x of [id, ...gone]) { this.offered.delete(x); this.modes.delete(x); this.texts.delete(x); this.retried.delete(x); this.planned.delete(x); }
     this.daemon.unwatch?.([id, ...gone]);
   }
 
@@ -683,6 +690,8 @@ export class AcpBridge {
   // What the editor was last offered for a session's model and effort: a change made elsewhere
   // (the workbench, a model switch) is told to it as an update that resends the options.
   private offered = new Map<string, string>();
+  // The permission mode it was last told of, the same way.
+  private modes = new Map<string, string>();
   private static offer(s: Json) { return `${s.model ?? ""}\0${s.settings?.effort ?? ""}`; }
 
   // The reasoning levels of the session's model, as its listing gives them; none when it lists none.
@@ -704,6 +713,7 @@ export class AcpBridge {
   private async sessionSetup(s: Json, mode: string, fresh = false) {
     const models = await this.modelOptions(fresh);
     this.offered.set(s.id, AcpBridge.offer(s));
+    this.modes.set(s.id, mode);
     // The session's model is its current value also when no provider lists it
     // now (a key removed, a model retired): it is shown as what it is, an option
     // of its own that says so, and stays until the owner picks a listed one.
@@ -884,16 +894,31 @@ export class AcpBridge {
 
   // The session's model or effort changed where the editor did not ask for it: the options are sent again.
   private async optionsChanged(s: Json) {
-    const perm = await this.daemon.get(`/api/sessions/${s.id}/permissions`).catch(() => ({ perm: { mode: "ask" } }));
-    if (!this.holds.has(s.id) || this.offered.get(s.id) === AcpBridge.offer(s)) return;
-    const setup = await this.sessionSetup(s, perm.perm?.mode ?? "ask");
+    const setup = await this.sessionSetup(s, this.modes.get(s.id) ?? "ask");
     this.notify(s.id, { sessionUpdate: "config_option_update", configOptions: setup.configOptions });
   }
 
   private async setMode(sessionId: string, mode: string) {
     if (!MODES.some((m) => m.id === mode)) throw Object.assign(new Error(`unknown mode ${mode}`), { code: -32602 });
-    await this.daemon.send("PUT", `/api/sessions/${sessionId}/permissions`, { mode });
+    // (Known before it is asked for: the daemon's word of the change can come before its answer.)
+    const was = this.modes.get(sessionId);
+    this.modes.set(sessionId, mode);
+    try { await this.daemon.send("PUT", `/api/sessions/${sessionId}/permissions`, { mode }); }
+    catch (e) {
+      if (this.modes.get(sessionId) === mode) { if (was === undefined) this.modes.delete(sessionId); else this.modes.set(sessionId, was); }
+      throw e;
+    }
+    this.modes.set(sessionId, mode);
     this.notify(sessionId, { sessionUpdate: "current_mode_update", currentModeId: mode });
+  }
+
+  // The session's permission mode changed where the editor did not ask for it: told as its mode and in its options.
+  private async modeChanged(id: string, mode: string) {
+    this.modes.set(id, mode);
+    this.notify(id, { sessionUpdate: "current_mode_update", currentModeId: mode });
+    const r = await this.daemon.get(`/api/sessions/${id}`);
+    if (!this.holds.has(id) || this.modes.get(id) !== mode) return;
+    this.notify(id, { sessionUpdate: "config_option_update", configOptions: (await this.sessionSetup(r.session, mode)).configOptions });
   }
 
   // A loaded session's history: the branch shown (its head's lineage), as the
@@ -1011,7 +1036,9 @@ export class AcpBridge {
     const about = this.loading.size ? AcpBridge.about(f) : undefined;
     if (about && this.loading.has(about)) return void this.loading.get(about)!.push(f);
     if (f.t === "session" && this.offered.has(f.session?.id) && this.holds.has(f.session.id) && this.offered.get(f.session.id) !== AcpBridge.offer(f.session)) void this.optionsChanged(f.session).catch((e) => this.log(`config options of ${f.session.id}: ${(e as Error).message}`));
-    if (f.t === "delta" && this.streams(f.session_id)) {
+    if (f.t === "feature" && f.name === "perm" && this.holds.has(f.session_id) && this.modes.has(f.session_id) && this.modes.get(f.session_id) !== f.data?.mode) {
+      void this.modeChanged(f.session_id, String(f.data?.mode)).catch((e) => this.log(`mode of ${f.session_id}: ${(e as Error).message}`));
+    } else if (f.t === "delta" && this.streams(f.session_id)) {
       this.delta(f.session_id, f.kind, String(f.text ?? ""));
     } else if (f.t === "status" && f.status?.kind === "retry" && this.streams(f.session_id)) {
       this.retry(f.session_id, f.status);

@@ -130,6 +130,10 @@ test("every part of a server or a hook that decides what runs or what it gets is
     "MCP server local: sets NODE_OPTIONS=--require x",
     "MCP server local: gets SECRET from Keel's environment",
   ]);
+  // A command hook's variables too: an update that only names one more is other lines to agree to.
+  const command = (more: object) => runsOf({ Stop: [{ hooks: [{ type: "command", command: "./log.sh", ...more }] }] }, {}).map(runLine);
+  expect(command({ allowedEnvVars: ["TOKEN"] })).toEqual(["hook on Stop: ./log.sh", "hook on Stop: gets TOKEN from Keel's environment"]);
+  expect(consentKey(command({ allowedEnvVars: ["TOKEN"] }))).not.toBe(consentKey(command({})));
   // An update that changes only a variable or the helper changes what was agreed to.
   const before = { version: "1", skills: [], commands: [], agents: [], mcp: ["local"], runs: lines, notTaken: [] };
   const env2 = runsOf(hooks, { remote: server, local: { ...local, env: { NODE_OPTIONS: "--require y" } } }).map(runLine);

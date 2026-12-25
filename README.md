@@ -1267,11 +1267,11 @@ keel plugin remove review-kit
 ```
 
 The same is in Customize > Plugins. Reading a plugin runs nothing. Each hook
-command and each MCP server command or address it would run is shown line by
-line, and nothing of it runs before a yes to those lines; an update that
-changes them asks again. A copy is kept under `<config>/plugins/<id>/` by
-version, with a `data/` folder that outlives updates (`${CLAUDE_PLUGIN_DATA}`),
-and its record in `<config>/plugins.json`. Installing never writes your
+command (those in a skill's or command's own frontmatter too) and each MCP
+server command or address it would run is shown line by line, and nothing of
+it runs before a yes to those lines; an update that changes them asks again. A
+copy is kept under `<config>/plugins/<id>/` by version, with a `data/` folder
+that outlives updates (`${CLAUDE_PLUGIN_DATA}`), and its record in `<config>/plugins.json`. Installing never writes your
 `mcp.json`, `hooks.json` or skills. An MCP server keeps its name unless one of
 yours, a built-in one or another plugin's has it; then the plugin's id goes
 before it. A plugin that a repository's `.claude/settings.json` names

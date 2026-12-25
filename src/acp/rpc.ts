@@ -14,6 +14,9 @@ export type RpcFailure = Error & { code?: number; data?: unknown };
 // not a message to take: reading one holds the loop for as long as it takes to parse (about 0.04 s a MB).
 export const LINE_MAX = 4 * 1024 * 1024;
 
+// How long an agent told to end is given before it is killed.
+const KILL_MS = 3_000;
+
 // How much of a dropped line is read to learn which request it answered.
 const HEAD_CHARS = 1024;
 const SIMPLE = /\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|true|false|null)\s*/y;
@@ -60,7 +63,7 @@ export class AcpConnection {
     this.proc = Bun.spawn(argv, { cwd: opts.cwd, env: opts.pass ? scrubbedEnv(process.env, opts.pass, opts.env) : { ...process.env, ...opts.env }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     const end = begin("acp_agents");
     void this.proc.exited.then(end, end);
-    void pumpLines(this.proc.stdout as ReadableStream<Uint8Array>, (l) => this.line(l), "acp agent stdout", {
+    const read = pumpLines(this.proc.stdout as ReadableStream<Uint8Array>, (l) => this.line(l), "acp agent stdout", {
       max: LINE_MAX,
       head: HEAD_CHARS,
       over: (n, head) => {
@@ -74,10 +77,14 @@ export class AcpConnection {
         }
         this.onOversize(n);
       },
-    });
+    }).catch((e: Error) => this.log(`the agent's output could not be read: ${e.message}`));
     // The tail of what the agent wrote to stderr: said when it ends early.
     void pumpText(this.proc.stderr as ReadableStream<Uint8Array>, (t) => { this.stderr = (this.stderr + t).slice(-4000); }, "acp agent stderr");
-    this.exited = this.proc.exited.then((code) => {
+    // (What it wrote last is taken before it counts as ended. A process it left may hold its output open: not waited for long.)
+    this.exited = this.proc.exited.then(async (code) => {
+      let t: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([read, new Promise<void>((r) => { t = setTimeout(r, 500); })]);
+      clearTimeout(t);
       const why = this.stderr.trim().split("\n").slice(-3).join(" ").slice(0, 400);
       for (const p of this.pending.values()) p.reject(Object.assign(new Error(`the agent exited (code ${code})${why ? `: ${why}` : ""}`), { code: -32603 }));
       this.pending.clear();
@@ -116,6 +123,12 @@ export class AcpConnection {
     if (!l.trim()) return;
     let msg: Json;
     try { msg = JSON.parse(l); } catch { return this.log(`not JSON from the agent: ${l.slice(0, 200)}`); }
+    if (!msg || typeof msg !== "object" || Array.isArray(msg)) return this.log(`not a message from the agent: ${l.slice(0, 200)}`);
+    // (What throws here would end the reading of the agent: one bad message costs only itself.)
+    try { this.take(msg); } catch (e) { this.log(`a message from the agent could not be taken (${(e as Error).message}): ${l.slice(0, 200)}`); }
+  }
+
+  private take(msg: Json) {
     if (msg.method === undefined && msg.id !== undefined) {
       const p = this.pending.get(msg.id);
       this.pending.delete(msg.id);
@@ -139,10 +152,15 @@ export class AcpConnection {
     clearTimeout(t);
   }
 
-  // `signal`: SIGKILL for an agent that did not end on SIGTERM.
+  // The agent is told to end (SIGTERM), and is killed when it has not after KILL_MS. `signal`: that one alone.
   close(signal?: "SIGTERM" | "SIGKILL") {
     try { (this.proc.stdin as import("bun").FileSink).end(); } catch {}
     if (signal) this.proc.kill(signal);
-    else this.proc.kill();
+    else {
+      this.proc.kill();
+      const t = setTimeout(() => this.proc.kill("SIGKILL"), KILL_MS);
+      t.unref?.();
+      void this.exited.then(() => clearTimeout(t));
+    }
   }
 }

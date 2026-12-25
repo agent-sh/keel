@@ -292,6 +292,9 @@ test("an embedded file reaches the prompt or the prompt is refused", async () =>
   expect(img.images).toEqual([{ type: "image", media_type: "image/png", data: "iVBO" }, { type: "image", media_type: "image/png", data: "iVBO" }]);
   const text = await promptOf([{ type: "resource", resource: { uri: "file:///a.txt", text: "hi" } }, { type: "resource_link", uri: "file:///b.txt", name: "b" }]);
   expect(text.text).toBe('<file path="/a.txt">\nhi\n</file>\n\n@/b.txt');
+  // An address is percent-encoded; the path it names is not. One that is no path stays as it came.
+  const encoded = await promptOf([{ type: "resource", resource: { uri: "file:///w/caf%C3%A9.ts", text: "hi" } }, { type: "resource_link", uri: "file:///w/my%20notes.md", name: "n" }, { type: "resource_link", uri: "file:///w/100%.md", name: "n" }, { type: "resource_link", uri: "https://x.example/a%20b", name: "n" }]);
+  expect(encoded.text).toBe('<file path="/w/café.ts">\nhi\n</file>\n\n@/w/my notes.md\n\n@/w/100%.md\n\n@https://x.example/a%20b');
 });
 
 test("the editor's MCP servers go to the daemon with the session, the whole list each time, and one it cannot take is said by name", async () => {
@@ -662,4 +665,39 @@ test("an editor's MCP entry of a transport type Keel does not know is named as n
   expect(said).toContain("odd: the transport type");
   expect(said).toContain("oddurl: the transport type");
   expect(said).toContain("nourl: no url");
+});
+
+test("a permission mode changed in the workbench is told to the editor, once, and not one the editor set", async () => {
+  const s = { id: "s", workspace: "/w", model: "p:alpha", head: null, updated: 1 };
+  const f = fixture([s], {});
+  await call(f.bridge, f.out, "session/load", { sessionId: "s" });
+  const told = () => f.updates("s").filter((u: any) => u.sessionUpdate === "current_mode_update").map((u: any) => u.currentModeId);
+  const options = () => f.updates("s").filter((u: any) => u.sessionUpdate === "config_option_update").map((u: any) => u.configOptions.find((o: any) => o.id === "mode").currentValue);
+  const perm = async (session_id: string, mode: string) => { f.frame({ t: "feature", name: "perm", session_id, data: { mode, sandbox: "off", network: true } }); await Bun.sleep(5); };
+  await perm("s", "ask");
+  await perm("other", "full-auto");
+  expect(told()).toEqual([]);
+  await perm("s", "full-auto");
+  await perm("s", "full-auto");
+  expect(told()).toEqual(["full-auto"]);
+  expect(options()).toEqual(["full-auto"]);
+  await call(f.bridge, f.out, "session/set_mode", { sessionId: "s", modeId: "auto" });
+  await perm("s", "auto");
+  expect(told()).toEqual(["full-auto", "auto"]);
+  expect(options()).toEqual(["full-auto"]);
+});
+
+test("a mode the editor sets is told once when the daemon's word of it comes before its answer, and is not kept when it is refused", async () => {
+  const f = fixture([{ id: "s", workspace: "/w", model: "p:alpha", head: null, updated: 1 }], {});
+  await call(f.bridge, f.out, "session/load", { sessionId: "s" });
+  const told = () => f.updates("s").filter((u: any) => /^(current_mode|config_option)_update$/.test(u.sessionUpdate)).map((u: any) => u.currentModeId ?? "options");
+  const perm = async (mode: string) => { f.frame({ t: "feature", name: "perm", session_id: "s", data: { mode, sandbox: "off", network: true } }); await Bun.sleep(5); };
+  f.d.post = () => perm("auto");
+  await call(f.bridge, f.out, "session/set_mode", { sessionId: "s", modeId: "auto" });
+  await Bun.sleep(5);
+  expect(told()).toEqual(["auto"]);
+  f.d.post = () => { throw new Error("no"); };
+  expect((await call(f.bridge, f.out, "session/set_mode", { sessionId: "s", modeId: "full-auto" })).error).toBeDefined();
+  await perm("full-auto");
+  expect(told()).toEqual(["auto", "full-auto", "options"]);
 });

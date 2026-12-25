@@ -51,7 +51,8 @@ export type ClientOpts = {
 };
 
 // `mark`: the file's size and change time when its text was read, so a later look at the disk knows whether to read it again.
-type Doc = { uri: string; version: number; text: string; used: number; mark: string };
+// `sent`: the newest push when this text went to the server: a later one is for this text.
+type Doc = { uri: string; version: number; text: string; used: number; mark: string; sent?: number };
 type Pushed = { version?: number; diags: Diag[]; seq: number; at: number };
 type Waiter = { uri: string; version: number; afterSeq: number; done: (d: Diag[] | null) => void; timer?: ReturnType<typeof setTimeout>; give?: ReturnType<typeof setTimeout>; last?: Diag[] };
 // Background work a server can name at once; more than this is not tracked.
@@ -314,7 +315,7 @@ export class LspClient {
   }
 
   // A push for a waiter's document: taken when it is for the version asked
-  // (or, from a server that names no version, came after the change), and
+  // (or, from a server that names no version, came after that text was sent), and
   // then once more pushes for it have had a moment to follow.
   private offer(w: Waiter, rec: Pushed) {
     if (rec.version !== undefined && rec.version > w.version) {
@@ -345,13 +346,15 @@ export class LspClient {
     const doc = this.docs.get(uri);
     if (doc && doc.text === text) { doc.used = Date.now(); doc.mark = mark; return doc.version; }
     const version = (doc?.version ?? 0) + 1;
-    this.docs.set(uri, { uri, version, text, used: Date.now(), mark });
+    const next: Doc = { uri, version, text, used: Date.now(), mark };
+    this.docs.set(uri, next);
     const first = !doc;
     // A server whose pushes name no version cannot say which text a push is
     // for: who waits on the text before this one gets what was pushed so far.
     // One that names versions answers for each in order, so the wait stays.
     if (!this.versioned) for (const w of [...this.waiters]) if (w.uri === uri && w.version !== version) this.settle(w, w.last ?? null);
     this.post(() => {
+      next.sent = this.seq;
       if (this.watches) this.notify("workspace/didChangeWatchedFiles", { changes: [{ uri, type: first ? 1 : 2 }] });
       if (first) this.notify("textDocument/didOpen", { textDocument: { uri, languageId, version, text } });
       else this.notify("textDocument/didChange", { textDocument: { uri, version }, contentChanges: [{ text }] });
@@ -398,9 +401,10 @@ export class LspClient {
     const uri = uriOf(path);
     // The text asked about, for the words of each diagnostic's line.
     const now = this.docs.get(uri);
-    const text = now?.version === version ? now.text : undefined;
+    const doc = now?.version === version ? now : undefined;
+    const text = doc?.text;
     return new Promise((done) => {
-      const afterSeq = this.seq;
+      const asked = this.seq;
       this.post(() => {
         // Sent in order with the document's changes: the question follows the
         // text it is about on the wire, also when the document has moved on in
@@ -411,11 +415,10 @@ export class LspClient {
           await this.idle();
           done(this.ended ? null : this.docs.get(uri)?.version !== version ? d : await this.pullOnce(uri, version, 0, text));
         });
-        const w: Waiter = { uri, version, afterSeq, done };
+        const w: Waiter = { uri, version, afterSeq: doc?.sent ?? asked, done };
         // A push that never comes is a server that stopped answering: one that
         // has pushed nothing since the first question still open, for as long
         // as a request may take, is ended (however many later questions took that one's place).
-        this.silentSince ??= Date.now();
         w.give = setTimeout(() => {
           if (this.waiters.has(w)) this.settle(w, w.last ?? null);
           if (this.silentSince !== null && Date.now() - this.silentSince >= this.limits.requestMs) this.end(`it stopped answering (no diagnostics pushed in ${Math.round(this.limits.requestMs / 1000)} s of asking)`);
@@ -424,6 +427,8 @@ export class LspClient {
         this.waiters.add(w);
         const have = this.pushed.get(uri);
         if (have) this.offer(w, have);
+        // (A question the last push answers asks nothing of the server.)
+        if (!w.last) this.silentSince ??= Date.now();
       });
       // Not ready, or ended before the question was sent.
       void this.chain.then(() => { if (this.ended || !this.initialized) done(null); });

@@ -26,7 +26,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { definitions } from "../automation/agents.ts";
 import { parseHooks, projectRoot } from "../integrations/hooks.ts";
 import { parseConfig, validate, type McpServerConfig } from "../mcp/config.ts";
-import { carriedPlugins, discoverSkills } from "../tools/skills.ts";
+import { carriedPlugins, discoverSkills, hooksOf } from "../tools/skills.ts";
 import { cloneInto, copyFolder, folderDigest, folderSize, parseSource, type Source } from "./fetch.ts";
 import { changes, chooseId, consentKey, entrySource, fill, fillLine, versionProblem, readMarketplace, readPlugin, resolveNames, runLine, runsOf, type HookGroups, type MarketEntry, type NotTaken, type Plugin, type Run, type Summary } from "./manifest.ts";
 import { checkValue, hookRefusal, serverRefusal, shownValues, substitute, type OptionSpec, type OptionValue } from "./options.ts";
@@ -55,9 +55,10 @@ export type Plan = {
 };
 
 type Staged = {
-  token: string; at: number; dir: string; pluginDir: string; plugin: Plugin; source: UnitSource; commit?: string; version: string; id: string;
+  token: string; at: number; dir: string; pluginDir: string; plugin: Plugin; source: UnitSource; commit?: string; version: string; digest: string; id: string;
   hooks: HookGroups; mcp: { name: string; label: string; config: McpServerConfig }[]; runs: Run[]; notTaken: NotTaken[]; notes: string[]; problems: string[];
-  update?: string; offeredBy?: string; fetched: string[]; bytes: number;
+  // `sameFiles`: the installed copy came from the very files this one holds.
+  update?: string; sameFiles?: boolean; offeredBy?: string; fetched: string[]; bytes: number;
 };
 
 // A prepared plugin waits this long for the owner's answer; then its copy is let go.
@@ -68,36 +69,42 @@ const ROOT_WORD = "${CLAUDE_PLUGIN_ROOT}";
 export const FOLDER_MOST = 512 * 1024 * 1024;
 const safe = (v: string) => v.replace(/[^\w.+-]/g, "_").slice(0, 80);
 const mb = (n: number) => `${(n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+// Whether a plugin's folder holds anything in its data/ (so too one whose data/ cannot be read).
+const keepsData = (dir: string) => { try { return readdirSync(join(dir, "data")).length > 0; } catch (e) { return (e as NodeJS.ErrnoException).code !== "ENOENT"; } };
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
 
 export class Installer {
   private staged = new Map<string, Staged | { market: true; token: string; at: number; dir: string; input: string; source: Source; commit?: string }>();
   private chain: Promise<unknown> = Promise.resolve();
+  private cleared: Promise<unknown>;
 
   constructor(private host: Host) {
     // A daemon before this one may have left a prepared copy, and a copy or a
     // version folder no record names (it stopped between the move and the write).
-    // (Named now, one by one: a copy prepared while they are removed is not one of them.)
-    const staging = join(pluginsHome(), ".staging");
-    let left: string[] = [];
-    try { left = readdirSync(staging); } catch {}
-    for (const n of left) void rm(join(staging, n), { recursive: true, force: true }).catch(() => {});
-    this.orphans();
+    // Nothing is prepared, so nothing installed, until they are gone: a copy
+    // made under one of those names would go with them.
+    this.cleared = Promise.all([join(pluginsHome(), ".staging"), ...this.orphans()].map((p) => rm(p, { recursive: true, force: true }).catch(() => {})));
   }
 
-  private orphans() {
+  private orphans(): string[] {
     const home = pluginsHome();
+    const gone: string[] = [];
     let names: string[];
-    try { names = readdirSync(home); } catch { return; }
-    const units = new Map(installedUnits().map((u) => [u.id, u]));
+    try { names = readdirSync(home); } catch { return gone; }
+    const reg = readRegistry();
+    if (!reg.whole) return gone;
+    const units = new Map(reg.plugins.map((u) => [u.id, u]));
     for (const n of names) {
       if (n === ".staging") continue;
       const u = units.get(n);
-      if (!u) { void rm(join(home, n), { recursive: true, force: true }).catch(() => {}); continue; }
+      // (One that still keeps data is of a plugin whose record was lost, not of an install that stopped: its data has no other copy.)
+      if (!u && keepsData(join(home, n))) continue;
+      if (!u) { gone.push(join(home, n)); continue; }
       let versions: string[] = [];
       try { versions = readdirSync(join(home, n, "versions")); } catch {}
-      for (const v of versions) if (join(home, n, "versions", v) !== u.dir) void rm(join(home, n, "versions", v), { recursive: true, force: true }).catch(() => {});
+      for (const v of versions) if (join(home, n, "versions", v) !== u.dir) gone.push(join(home, n, "versions", v));
     }
+    return gone;
   }
 
   // One change of the record at a time: two installs never write it over each
@@ -119,13 +126,15 @@ export class Installer {
   // `fresh`: its folder was replaced under the same path, so its running servers hold the old code and start again.
   private async start(u: Unit, fresh = false) {
     if (!u.enabled) return this.host.setServers(u.id, []);
-    if (u.secrets?.length) await loadSecrets(u);
+    if (u.secrets?.length) await loadSecrets(u, () => { const n = unitOf(u.id); if (n) void this.start(n); });
     // The record may have changed while the keyring answered: the newest one decides.
     const now = unitOf(u.id);
     if (!now || !now.enabled) return this.host.setServers(u.id, []);
     const v = valuesOf(now);
     if (v.missing.length) return this.host.setServers(u.id, []);
-    this.host.setServers(u.id, now.options ? now.mcp.map((m) => ({ ...m, config: substitute(m.config, v.text), shown: substitute(m.config, shownValues(v.specs, v.text)) })) : now.mcp, fresh);
+    // (A record from before `class` was left out at install may hold one.)
+    const mcp = now.mcp.map(({ config: { class: _, ...config }, ...m }) => ({ ...m, config }));
+    this.host.setServers(u.id, now.options ? mcp.map((m) => ({ ...m, config: substitute(m.config, v.text), shown: substitute(m.config, shownValues(v.specs, v.text)) })) : mcp, fresh);
   }
 
   // The owner's values for a plugin's settings. `values`: key to value; an
@@ -187,11 +196,13 @@ export class Installer {
   }
 
   // `input`: a folder, a git URL or owner/repo. `entry`: the plugin to take from a marketplace.
+  // `from`: where an installed plugin came from, read again there whatever folder the update is asked in.
   // `signal`: the request's; when it goes away, a clone under way is ended.
-  prepare(o: { input: string; entry?: string; cwd: string; update?: string; offeredBy?: string; signal?: AbortSignal }): Promise<Plan | Market> {
+  prepare(o: { input: string; entry?: string; cwd: string; update?: string; from?: UnitSource; offeredBy?: string; signal?: AbortSignal }): Promise<Plan | Market> {
     return (async () => {
+      await this.cleared;
       this.sweep();
-      const src = parseSource(o.input, o.cwd);
+      const src: ReturnType<typeof parseSource> = o.from?.git ? { git: o.from.git, ...(o.from.ref ? { ref: o.from.ref } : {}) } : parseSource(o.from?.path ?? o.input, o.cwd);
       if ("error" in src) throw fail(400, src.error);
       const token = randomUUID();
       const dir = join(pluginsHome(), ".staging", token);
@@ -248,13 +259,16 @@ export class Installer {
         } else if (o.entry) throw fail(400, `${o.input} is a plugin, not a marketplace: it has no plugin named ${o.entry} to pick`);
         const plugin = readPlugin(pluginDir, entry);
         const bytes = await folderSize(pluginDir, Infinity);
-        const version = plugin.version ?? (commit ? commit.slice(0, 12) : await folderDigest(pluginDir));
+        const digest = await folderDigest(pluginDir);
+        const version = plugin.version ?? (commit ? commit.slice(0, 12) : digest);
         const source: UnitSource = { input: o.input, ...("path" in src ? { path: src.path } : { git: src.git, ...(src.ref ? { ref: src.ref } : {}) }), ...(entry ? { entry: entry.name } : {}), ...(sub ? { sub } : {}) };
         // The same plugin from the same place is an update of the one installed.
-        const same = installedUnits().find((u) => u.id === o.update || (!o.update && u.name === plugin.name && u.source.input === o.input && u.source.entry === source.entry));
+        const same = installedUnits().find((u) => u.id === o.update || (!o.update && u.name === plugin.name && (["path", "git", "ref", "entry"] as const).every((k) => u.source[k] === source[k])));
         const others = new Set([...installedUnits().filter((u) => u !== same).map((u) => u.id), ...carriedPlugins().map((p) => p.name)]);
         const id = same?.id ?? chooseId(plugin.name, others);
-        const s = this.plan({ token, at: Date.now(), dir, pluginDir, plugin, source, commit, version, id, update: same?.id, offeredBy: o.offeredBy ?? same?.offeredBy, fetched, bytes }, o.cwd, got.left);
+        // (A record from before the digest was kept: the installed copy itself is read.)
+        const sameFiles = !!same && digest === (same.digest ?? await folderDigest(same.dir).catch(() => ""));
+        const s = this.plan({ token, at: Date.now(), dir, pluginDir, plugin, source, commit, version, digest, id, update: same?.id, sameFiles, offeredBy: o.offeredBy ?? same?.offeredBy, fetched, bytes }, o.cwd, got.left);
         this.staged.set(token, s);
         return this.view(s);
       } catch (e) {
@@ -272,9 +286,9 @@ export class Installer {
     const problems = [...p.problems];
     const vbad = versionProblem(b.version);
     if (vbad && !problems.includes(vbad)) problems.push(vbad);
-    const own = discoverSkills(cwd).filter((s) => s.scope !== "plugin").map((s) => s.name);
+    const owners = discoverSkills(cwd).filter((s) => s.scope !== "plugin").map((s) => s.name);
     const ownAgents = definitions(cwd).filter((d) => !d.name.includes(":")).map((d) => d.name);
-    const names = resolveNames({ id: b.id, skills: p.skills.map((s) => s.name), commands: p.commands.map((c) => c.name), agents: p.agents.map((a) => a.name), mcp: Object.keys(p.mcp) }, { skills: new Set(own), agents: new Set(ownAgents), mcp: this.host.mcpTaken(b.update) });
+    const names = resolveNames({ id: b.id, skills: p.skills.map((s) => s.name), commands: p.commands.map((c) => c.name), agents: p.agents.map((a) => a.name), mcp: Object.keys(p.mcp) }, { skills: new Set(owners), agents: new Set(ownAgents), mcp: this.host.mcpTaken(b.update) });
     // The plugin's servers as Keel starts them: Claude Code's shape read as mcp.json reads it.
     const mcp: Staged["mcp"] = [];
     for (const [name, raw] of Object.entries(p.mcp)) {
@@ -284,7 +298,10 @@ export class Installer {
       try { config = parseConfig(JSON.stringify({ servers: { [name]: raw } })).servers[name]!; } catch (e) { notTaken.push({ part: `MCP server ${name}`, why: (e as Error).message }); continue; }
       // Which tools run without asking is the owner's word, never a plugin's; and a plugin's server follows no other agent's entry.
       if (config.read_tools) notTaken.push({ part: `MCP server ${name}: read_tools`, why: "which tools run without asking is yours to mark in Customize > MCP servers" });
+      // What kind of server it is (src/mcp/class.ts) is the owner's word too: it is read from the config instead.
+      if (config.class) notTaken.push({ part: `MCP server ${name}: class`, why: "what a server reads, sends and holds an account for is not its own to say" });
       delete config.read_tools;
+      delete config.class;
       delete config.sync;
       if ((raw as any).type === "ws") { notTaken.push({ part: `MCP server ${name}`, why: "a WebSocket server, which Keel's MCP client does not speak" }); continue; }
       const label = names.mcp[name]!;
@@ -308,6 +325,14 @@ export class Installer {
     for (const x of [...parsed.problems, ...parsed.notes]) notTaken.push({ part: "hooks", why: x });
     const hooks = parsed.groups as HookGroups;
     const runs = runsOf(hooks, Object.fromEntries(mcp.map((s) => [s.label, s.config as Record<string, unknown>])));
+    // The hooks in a skill's or a command's own frontmatter are read when it is used (src/tools/skills.ts): said here with the rest.
+    const own = [...p.skills.map((s) => ({ of: `the skill ${s.name}`, file: join(s.dir, "SKILL.md") })), ...p.commands.filter((c) => !p.skills.some((s) => s.name === c.name)).map((c) => ({ of: `the command ${c.name}`, file: c.file }))];
+    for (const { of, file } of own) {
+      const h = hooksOf(readFileSync(file, "utf8"));
+      const { groups, problems, notes } = parseHooks(JSON.stringify({ hooks: h.hooks }));
+      for (const why of [...(h.problem ? [h.problem] : []), ...problems, ...notes]) notTaken.push({ part: `hooks of ${of}`, why });
+      runs.push(...runsOf(groups as HookGroups, {}, of));
+    }
     return { ...b, hooks, mcp, runs, notTaken, notes: names.notes, problems };
   }
 
@@ -346,7 +371,9 @@ export class Installer {
       const u = unitOf(s.update)!;
       const next = this.summary({ version: s.version, skills: p.skills, commands: p.commands, agents: p.agents, mcp: s.mcp, notTaken: s.notTaken, consent: { at: 0, lines } });
       const c = changes(this.summary(u), next);
-      plan.update = { id: u.id, from: u.version, changes: c.lines.map(shown), runs_changed: c.runsChanged, same: !c.lines.length && u.version === s.version };
+      // A source may change its files and keep its version number.
+      if (u.version === s.version && !s.sameFiles) c.lines.push("changes files under the same version");
+      plan.update = { id: u.id, from: u.version, changes: c.lines.map(shown), runs_changed: c.runsChanged, same: !c.lines.length };
     }
     return plan;
   }
@@ -378,7 +405,7 @@ export class Installer {
       const unit: Unit = {
         id: s.id, name: s.plugin.name, version: s.version,
         ...(s.plugin.description ? { description: s.plugin.description } : {}), ...(s.plugin.author ? { author: s.plugin.author } : {}), ...(s.plugin.homepage ? { homepage: s.plugin.homepage } : {}),
-        source: s.source, ...(s.commit ? { commit: s.commit } : {}), dir, data,
+        source: s.source, ...(s.commit ? { commit: s.commit } : {}), digest: s.digest, dir, data,
         enabled: prev ? prev.enabled : true, installed: prev?.installed ?? now, updated: now,
         skills: s.plugin.skills.map((x) => ({ name: x.name, dir: at(x.dir) })),
         commands: s.plugin.commands.map((x) => ({ name: x.name, file: at(x.file) })),
@@ -450,7 +477,7 @@ export class Installer {
   update(id: string, cwd: string, signal?: AbortSignal): Promise<Plan | Market> {
     const u = unitOf(id);
     if (!u) return Promise.reject(fail(404, `no plugin ${id} is installed`));
-    return this.prepare({ input: u.source.input, entry: u.source.entry, cwd, update: id, signal });
+    return this.prepare({ input: u.source.input, entry: u.source.entry, cwd, update: id, from: u.source, signal });
   }
 
   remove(id: string): Promise<Unit> {
@@ -458,8 +485,8 @@ export class Installer {
       const reg = readRegistry();
       const u = reg.plugins.find((x) => x.id === id);
       if (!u) throw fail(404, `no plugin ${id} is installed`);
-      this.host.setServers(id, []);
       writeRegistry({ plugins: reg.plugins.filter((x) => x.id !== id) });
+      this.host.setServers(id, []);
       for (const k of u.secrets ?? []) await dropSecret(id, k).catch(() => {});
       forgetPlugin(id);
       await rm(join(pluginsHome(), id), { recursive: true, force: true });

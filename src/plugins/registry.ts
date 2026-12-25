@@ -27,6 +27,7 @@ export type Unit = {
   homepage?: string;
   source: UnitSource;
   commit?: string;
+  digest?: string; // of the files it was installed from
   dir: string;
   data: string;
   enabled: boolean;
@@ -50,7 +51,9 @@ export type Unit = {
   values?: Record<string, OptionValue>;
   secrets?: string[];
 };
-export type Registry = { plugins: Unit[] };
+// `whole`: the file was read and every record in it taken. One that is missing, does not parse or holds a record that
+// is none says nothing of which plugins are installed: no plugin's folder is removed for not being named in it.
+export type Registry = { plugins: Unit[]; whole?: boolean };
 
 export const pluginsHome = () => join(configDir(), "plugins");
 export const registryPath = () => join(configDir(), "plugins.json");
@@ -67,7 +70,10 @@ export function readRegistry(): Registry {
   if (mark !== "missing") {
     try {
       const v = JSON.parse(readFileSync(path, "utf8"));
-      if (v && Array.isArray(v.plugins)) reg = { plugins: v.plugins.filter((u: any) => u && typeof u.id === "string" && typeof u.dir === "string") };
+      if (v && Array.isArray(v.plugins)) {
+        const plugins = v.plugins.filter((u: any) => u && typeof u.id === "string" && typeof u.dir === "string");
+        reg = { plugins, whole: plugins.length === v.plugins.length };
+      }
     } catch { /* a file that does not parse holds no plugin: nothing of one runs */ }
   }
   kept = { path, mark, reg };
@@ -75,6 +81,8 @@ export function readRegistry(): Registry {
 }
 
 export function writeRegistry(reg: Registry) {
+  // (Written over, a file that cannot be read whole would lose the records in it.)
+  if (!readRegistry().whole && markOf(registryPath()) !== "missing") throw Object.assign(new Error(`${registryPath()} cannot be read whole, so it is not changed: repair it first`), { status: 409 });
   writeOwnFile(registryPath(), JSON.stringify({ plugins: [...reg.plugins].sort((a, b) => a.id.localeCompare(b.id)) }, null, 2) + "\n");
   kept = null;
 }
