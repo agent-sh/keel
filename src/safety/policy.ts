@@ -249,13 +249,14 @@ export function shellText(input: any): string | null {
 }
 
 // A repository's files that run, or configure what runs, later and outside
-// any sandbox: git's hooks and config, direnv, the MCP and hook files of the
+// any sandbox: git's hooks and config (a submodule's and a linked worktree's under .git too, the filters
+// info/attributes names, the folder commondir sends git to), direnv, the MCP and hook files of the
 // harnesses, an editor's tasks, the folders commands and language servers are
 // found in, and the workflow files a CI host runs with the repository's
 // secrets at the next push (GitHub, GitLab, CircleCI, Azure, Bitbucket,
 // Buildkite, Jenkins, Forgejo, Gitea, Woodpecker, Drone, Travis, Cirrus, Tekton, Cloud Build, CodeBuild and others),
 // and the hook runners' own files (pre-commit, lefthook).
-export const RUNS_LATER = /^(?:.*\/)?(?:\.git\/(?:hooks\/|config$)|\.envrc$|\.mcp\.json$|\.npmrc$|\.pypirc$|\.gitattributes$|\.gitmodules$|\.keel\/hooks\.json$|\.keel\/hooks\/|\.claude\/hooks\/|\.claude\/settings(?:\.local)?\.json$|\.codex\/config\.toml$|\.gemini\/settings\.json$|\.vscode\/(?:tasks|settings|launch)\.json$|\.husky\/|\.githooks\/|\.github\/(?:workflows|actions)\/|\.gitlab-ci\.ya?ml$|\.gitlab\/ci\/|\.circleci\/|\.buildkite\/|\.forgejo\/workflows\/|\.gitea\/workflows\/|\.woodpecker(?:\.ya?ml$|\/)|\.drone\.ya?ml$|\.travis\.yml$|azure-pipelines\.ya?ml$|\.azure-pipelines\/|bitbucket-pipelines\.yml$|Jenkinsfile(?:\.[\w.-]+)?$|\.pre-commit-config\.ya?ml$|lefthook(?:-local)?\.ya?ml$|\.lefthook\.ya?ml$|cloudbuild\.ya?ml$|buildspec\.ya?ml$|\.cirrus\.ya?ml$|\.tekton\/|appveyor\.yml$|\.semaphore\/|\.teamcity\/|node_modules\/(?:\.bin|@typescript|typescript|typescript-language-server|pyright|basedpyright)\/|\.venv\/bin\/)/;
+export const RUNS_LATER = /^(?:.*\/)?(?:\.git\/(?:(?:modules|worktrees)\/(?:.*\/)?)?(?:hooks\/|config(?:\.worktree)?$|info\/attributes$|commondir$)|\.envrc$|\.mcp\.json$|\.npmrc$|\.pypirc$|\.gitattributes$|\.gitmodules$|\.keel\/hooks\.json$|\.keel\/hooks\/|\.claude\/hooks\/|\.claude\/settings(?:\.local)?\.json$|\.codex\/config\.toml$|\.gemini\/settings\.json$|\.vscode\/(?:tasks|settings|launch)\.json$|\.husky\/|\.githooks\/|\.github\/(?:workflows|actions)\/|\.gitlab-ci\.ya?ml$|\.gitlab\/ci\/|\.circleci\/|\.buildkite\/|\.forgejo\/workflows\/|\.gitea\/workflows\/|\.woodpecker(?:\.ya?ml$|\/)|\.drone\.ya?ml$|\.travis\.yml$|azure-pipelines\.ya?ml$|\.azure-pipelines\/|bitbucket-pipelines\.yml$|Jenkinsfile(?:\.[\w.-]+)?$|\.pre-commit-config\.ya?ml$|lefthook(?:-local)?\.ya?ml$|\.lefthook\.ya?ml$|cloudbuild\.ya?ml$|buildspec\.ya?ml$|\.cirrus\.ya?ml$|\.tekton\/|appveyor\.yml$|\.semaphore\/|\.teamcity\/|node_modules\/(?:\.bin|@typescript|typescript|typescript-language-server|pyright|basedpyright)\/|\.venv\/bin\/)/;
 
 // Files whose words can name a program a language server loads or runs
 // (src/lsp/servers.ts): a plugin in a TypeScript project file, the
@@ -329,6 +330,9 @@ function ownerOnlyEdit(p: string, f: Facts, does = "changes"): OwnerOnly | null 
   const rel = relative(f.workspace, p);
   // (Also in other letter case: on a disk that does not tell cases apart it is the same file.)
   if (RUNS_LATER.test(rel) || RUNS_LATER.test(rel.toLowerCase())) return { rule: RUNS_LATER_RULE, why: `it ${does} ${rel}, which runs or configures things outside the sandbox later` };
+  // (A `.git` that is a file sends git to another repository, its hooks and config. A command that names one mostly
+  // deletes a repository, which the risk classes read.)
+  if (does !== "writes" && /(^|\/)\.git$/i.test(rel)) return { rule: RUNS_LATER_RULE, why: `it ${does} ${rel}, which says what repository, hooks and config git uses there` };
   const o = f.own?.();
   const own = (f.config ?? o?.config)?.find((c) => contains(c, p));
   if (own) return { rule: "Keel's own configuration", why: `it ${does} ${p}, which Keel runs or reads its configuration from (its hooks and their scripts, MCP servers, skills and agents), outside any sandbox` };
@@ -708,8 +712,8 @@ export function decide(c: CallClass, f: Facts): Decision {
     const program = c.names?.length ? namesProgram(c.paths, c.names) : null;
     if (program) return onlyOwner(`it writes ${program.what}, into ${relative(f.workspace, program.path)}`, "names code a language server runs");
     const editRules = f.rules.filter((r) => r.kind === "edit");
-    const covered = (p: string) => editRules.some((r) => contains(r.pattern, p));
-    // The repository's own metadata is not an in-scope edit.
+    // The repository's own metadata is not an in-scope edit, nor what a grant for a folder above it covers.
+    const covered = (p: string) => editRules.some((r) => contains(r.pattern, p) && !protectedPath(r.pattern, p));
     const open = c.paths.filter((p) => !covered(p) && !((f.mode === "auto-edits" || f.mode === "auto") && ownPath(p, f)));
     if (!open.length) return { allow: true };
     const dirs = [...new Set(open.map((p) => (contains(f.workspace, p) && !protectedPath(f.workspace, p) ? f.workspace : dirname(p))))];

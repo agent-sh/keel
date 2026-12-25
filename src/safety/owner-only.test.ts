@@ -762,3 +762,18 @@ test("a download's output options are judged as a redirect to the same path", ()
   for (const line of ["curl -s https://github.com/o/r/x", "curl -s -o /dev/null https://github.com/o/r/x", "wget -qO- https://github.com/o/r/x", "wget -O - https://github.com/o/r/x", "curl -s -d @/home/u/.bashrc https://github.com/o/r/x", "curl -b /home/u/.bashrc https://github.com/o/r/x", "wget --post-file=/home/u/.bashrc https://github.com/o/r/x", "curl -H -o https://github.com/o/r/x"])
     expect([line, verdicts(line)[3]]).not.toEqual([line, "ask-high"]);
 });
+
+test("a folder's edit grant covers no git metadata below it, and what runs code there is the owner's alone", () => {
+  const rules = (pattern: string) => [{ id: "r", kind: "edit" as const, pattern, scope: ws, lifetime: "always" as const, created: 0 }];
+  const edit = (path: string, mode: Mode, pattern = ws) => how(decide({ kind: "edit", paths: [join(ws, path)] }, facts(mode, { rules: rules(pattern) })));
+  for (const mode of ["ask", "auto-edits"] as Mode[]) {
+    for (const path of [".git/hooks/x", ".git/config", ".git/config.worktree", ".git/info/attributes", ".git/commondir", "vendor/.git", ".git/modules/lib/hooks/post-checkout", ".git/modules/lib/config", ".git/modules/a/b/config.worktree", ".git/worktrees/w/hooks/x", ".git/worktrees/w/config.worktree"])
+      expect([mode, path, edit(path, mode)]).toEqual([mode, path, "owner"]);
+    expect([mode, edit(".git/info/exclude", mode), edit(".git/info/exclude", mode, join(ws, ".git/info")), edit("src/a.ts", mode), edit(".github/CODEOWNERS", mode)]).toEqual([mode, "ask-low", "allow", "allow", "allow"]);
+  }
+  // Commands that work with a submodule or drop a repository are asked about for no new reason.
+  for (const command of ["git submodule update --init", "git -C vendor/lib fetch", "cat .git/modules/lib/config", "ls .git/worktrees"])
+    expect([command, how(decide({ kind: "shell", command, cwd: ws }, facts("ask")))]).not.toEqual([command, "owner"]);
+  expect(how(decide({ kind: "shell", command: "rm -rf vendor/.git", cwd: ws }, facts("ask")))).not.toBe("owner");
+  expect(how(decide({ kind: "shell", command: "cp hook .git/modules/lib/hooks/post-checkout", cwd: ws }, facts("ask")))).toBe("owner");
+});

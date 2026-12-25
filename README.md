@@ -1187,8 +1187,9 @@ nothing there. The sandbox still confines whatever a hook allowed. A
 Some changes are yours alone, one card each, whatever a hook, a grant, the
 sandbox, the reviewer or the judge says:
 
-- a file a repository runs later: git hooks, `.envrc`, the project's hook and
-  MCP files, the hook scripts under `.keel/hooks/` and `.claude/hooks/`;
+- a file a repository runs later: git's hooks and config (a submodule's and a
+  worktree's too, and a `.git` file), `.envrc`, the project's hook and MCP
+  files, the hook scripts under `.keel/hooks/` and `.claude/hooks/`;
 - any file in Keel's own config folder: your hooks file there runs with no
   pin, as do its MCP servers, skills and agents;
 - a script your hooks, or a pinned repository's hooks, run by its path;
