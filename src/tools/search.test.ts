@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ripgrep, type RgOpts } from "./files.ts";
@@ -87,3 +87,14 @@ test.skipIf(!rgHere)("a search that matches most lines of a big file asks about 
   // (About 20 ms alone, and a second when the whole output was gone through at the end.)
   expect(gap).toBeLessThan(400);
 }, 30_000);
+
+test.skipIf(!rgHere)("a glob with folders in it is read from the searched folder, as Glob reads it", async () => {
+  put("mono/pkg/app/src/x.ts", "hit\n"); put("mono/pkg/app/lib/y.ts", "hit\n");
+  const at = join(root, "mono/pkg/app");
+  expect((await search({ path: at, glob: "src/**/*.ts" })).text).toBe("mono/pkg/app/src/x.ts");
+  const said = await geminiTools.find((t) => t.name === "grep_search")!.run({ pattern: "hit", dir_path: "mono/pkg/app", include_pattern: "src/**" }, ctx());
+  expect(said.content).toBe("mono/pkg/app/src/x.ts:1:hit");
+  // The session's own folder, reached through a link.
+  symlinkSync(at, join(root, "linked"));
+  expect((await search({ path: undefined, glob: "src/**/*.ts" }, ctx({ cwd: join(root, "linked") }))).text).toBe("src/x.ts");
+});

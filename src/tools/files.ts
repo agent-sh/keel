@@ -1102,7 +1102,7 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   if (o.perFile) args.push("--max-count", String(o.perFile));
   if (o.glob) for (const g of o.glob.split(/[\s,]+(?![^{]*})/).filter(Boolean)) args.push("--glob", g);
   if (o.type) args.push("--type", o.type);
-  const target = o.path ? abs(o.path, ctx) : ctx.cwd;
+  const here = realOf(ctx.cwd), target = o.path ? abs(o.path, ctx) : here;
   // A folder is searched without what holds credentials in it: the home's stores are not walked (after the
   // model's own globs, so they win), and a file a credential by its name is left out of what is shown. Each path
   // is printed with a NUL after it, so it is read whole whatever its name holds.
@@ -1114,8 +1114,9 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
     for (const s of storesUnder(target, realOf(homeOf()))) args.push(`--glob=!**/${s.slice(target.length + 1).replace(/[\\*?[\]{}!]/g, "\\$&")}`);
   }
   args.push("--", o.pattern, target);
-  const proc = Bun.spawn(ctx.wrapSpawn ? ctx.wrapSpawn(args) : args, { cwd: ctx.cwd, stdout: "pipe", stderr: "pipe", signal: ctx.signal });
-  const rel = (l: string) => (l.startsWith(ctx.cwd + "/") ? l.slice(ctx.cwd.length + 1) : l);
+  // (ripgrep reads a glob with a slash in it from the folder it runs in: the searched one.)
+  const proc = Bun.spawn(ctx.wrapSpawn ? ctx.wrapSpawn(args) : args, { cwd: folder && o.glob ? target : ctx.cwd, stdout: "pipe", stderr: "pipe", signal: ctx.signal });
+  const rel = (l: string) => (l.startsWith(here + "/") ? l.slice(here.length + 1) : l);
   const skipped = new Set<string>();
   const kept = (path: string) => { if (!credential(path)) return true; skipped.add(rel(path)); return false; };
   const offset = o.offset ?? 0, limit = o.headLimit ?? 250;
