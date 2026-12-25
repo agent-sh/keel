@@ -79,7 +79,10 @@ const ROWS: [unknown, { status?: unknown; errorType?: unknown } | undefined, str
   [{ code: "invalid_request_error", message: "model x-throttle not found" }, { status: 404 }, "invalid"],
   [tooLarge, undefined, "invalid"],
   [{ code: "rate_limit_exceeded", message: "Request too large for model `x` on tokens per minute (TPM): Limit 6000, Requested 9921" }, { status: 413 }, "invalid"],
+  [{ code: 413, message: "Request too large", metadata: { error_type: "rate_limit_exceeded" } }, undefined, "invalid"],
+  [{ message: "Request too large" }, { status: 413, errorType: "rate_limit_exceeded" }, "invalid"],
   [{ code: "rate_limit_exceeded", message: "boom" }, { status: 400 }, "rate"],
+  [{ code: 400, message: "boom", metadata: { error_type: "rate_limit_exceeded" } }, undefined, "rate"],
   // An overflow's phrases about a minute, or a rate limit's own "exceeded", are a throttle's.
   [{ code: 400, message: "Rate limit: this exceeds the maximum number of tokens per minute" }, undefined, "rate"],
   [{ code: 400, message: "Rate limit exceeded: token limit 6000" }, undefined, "rate"],

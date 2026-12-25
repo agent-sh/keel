@@ -51,13 +51,14 @@ export function streamFailure(error: unknown, at: { status?: unknown; errorType?
     return k === "server" || /^invalid_request/i.test(String(x)) ? spoken() ?? k : k;
   };
   const decide = (): ErrorKind => {
-    const typed = byName(type);
+    // (A rate's name is not believed under a status no throttle comes under, as in an HTTP answer.)
+    const believed = (k?: ErrorKind) => (k === "rate" && OWN_STATUS.includes(status!) ? undefined : k);
+    const typed = believed(byName(type));
     if (typed) return typed;
     // Gateways put `server_error` in place of a code they hide: a 4xx beside it says more.
     const hidden = named(e.code) === "server" && status !== undefined && status < 500;
-    const code = hidden ? undefined : byName(e.code);
-    // (A rate's name is not believed under a status no throttle comes under, as in an HTTP answer.)
-    if (code && !(code === "rate" && OWN_STATUS.includes(status!))) return code;
+    const code = hidden ? undefined : believed(byName(e.code));
+    if (code) return code;
     if (status) return status === 429 || throttled ? "rate" : status === 408 || status === 409 ? "server" : statusKind(status, low, true);
     const kind = byName(e.type);
     if (kind && kind !== "server") return kind;
