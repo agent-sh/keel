@@ -212,6 +212,45 @@ test("a call between two requests finishes on the old client when its server's c
   }
 }, 20_000);
 
+test("a reviewed call the server has begun finishes when its server's config or listing changes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keel-mcp-tasks-"));
+  for (const change of ["config", "listing"]) {
+    const s = taskServer({ looks: 3 });
+    const m = new McpManager({ capture() {} } as any, join(dir, change), "/", join(dir, `${change}.json`));
+    try {
+      m.add("x", { url: s.url });
+      const client = await m.ensure("x");
+      let answer!: (v: unknown) => void;
+      const question = new Promise((res) => (answer = res));
+      let asked = false, allowed = true;
+      (m as any).input = () => (asked = true, question);
+      const call = (tool: string) => m.call("x", tool, {}, { sessionId: "s1", cwd: "/", signal: new AbortController().signal, spillDir: dir, authorizationError: () => (allowed ? undefined : "Permission changed") } as any);
+      const task = call("job"), rounds = call("ask");
+      while (!s.n["tasks/get"] || !asked) await Bun.sleep(10);
+      if (change === "config") m.add("x", { url: s.url, tool_timeout_secs: 9 });
+      else {
+        const was = (m as any).entries.get("x").tools;
+        client.onListChanged!();
+        while ((m as any).entries.get("x").tools === was) await Bun.sleep(5);
+      }
+      expect((await task).content).toBe("done");
+      answer({ action: "accept", content: {} });
+      expect((await rounds).content).toBe("done");
+      expect([s.n["tools/call"], s.n["tasks/cancel"]]).toEqual([3, undefined]);
+      // The permission itself still holds for what a call goes on to send.
+      s.n["tasks/get"] = 0;
+      const refused = call("job");
+      while (!s.n["tasks/get"]) await Bun.sleep(10);
+      allowed = false;
+      expect((await refused).content).toContain("Permission changed");
+    } finally {
+      m.dispose();
+      s.stop();
+    }
+  }
+  rmSync(dir, { recursive: true, force: true });
+}, 20_000);
+
 test("a task followed again after a restart waits for a server that is not reachable yet, as long as its wait lasts", async () => {
   const dir = mkdtempSync(join(tmpdir(), "keel-mcp-tasks-"));
   let s = taskServer({ looks: 1 });

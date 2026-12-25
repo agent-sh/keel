@@ -1676,8 +1676,9 @@ export class McpManager {
     const def = tools?.find((t) => t.name === tool);
     // Keep the same entry and listing across connection setup and (for HTTP)
     // header preparation. Those awaits are still before the request is sent.
-    const authorize = ctx.authorizationError ? () => ctx.authorizationError!() ??
-      (!e || this.entries.get(name) !== e || e.client !== client || e.config !== config || e.tools !== tools
+    // Once the server has begun the call (its task, its next round), a change of its config or listing is the next call's.
+    const authorize = ctx.authorizationError ? (begun?: boolean) => ctx.authorizationError!() ??
+      (begun ? undefined : !e || this.entries.get(name) !== e || e.client !== client || e.config !== config || e.tools !== tools
         ? "Refused: the MCP server or tool changed before invocation. Look up the tool again." : undefined) : undefined;
     // A call a program made has no card of its own: its questions get no answer.
     const card = ctx.callId && !ctx.nestedIn ? `${ctx.sessionId}:${ctx.callId}` : undefined;

@@ -906,7 +906,7 @@ export class McpClient {
   // `ceilingMs` bounds the request whatever it reports (lifecycle: Timeouts
   // lets progress reset the clock, and a client should always enforce a
   // maximum); the owner's stop ends it at any time.
-  async rpc(method: string, params: any = {}, opt: { signal?: AbortSignal; timeoutMs?: number; timeoutText?: string; modern?: boolean; authorize?: () => string | undefined; input?: CallInput; progress?: () => void; ceilingMs?: number; ceilingText?: string } = {}): Promise<any> {
+  async rpc(method: string, params: any = {}, opt: { signal?: AbortSignal; timeoutMs?: number; timeoutText?: string; modern?: boolean; authorize?: (begun?: boolean) => string | undefined; input?: CallInput; progress?: () => void; ceilingMs?: number; ceilingText?: string } = {}): Promise<any> {
     const deny = opt.authorize?.();
     if (deny) throw new McpAuthorizationError(deny);
     if (this.closed) throw new Error("the connection is closed");
@@ -1045,7 +1045,7 @@ export class McpClient {
   getPrompt(name: string, args: Record<string, string> = {}, signal?: AbortSignal) { return this.whole(() => this.rounds("prompts/get", { name, arguments: args }, { signal })); }
   // `ceilingMs`: the call's longest time however it reports progress (TOOL_CEILING_MS by default).
   // `taskSupport`: the tool's `execution.taskSupport` as it was listed.
-  callTool(name: string, args: unknown, signal?: AbortSignal, timeoutMs?: number, meta?: Record<string, unknown>, authorize?: () => string | undefined, input?: CallInput, ceilingMs = TOOL_CEILING_MS, taskSupport?: unknown): Promise<McpCallResult> {
+  callTool(name: string, args: unknown, signal?: AbortSignal, timeoutMs?: number, meta?: Record<string, unknown>, authorize?: (begun?: boolean) => string | undefined, input?: CallInput, ceilingMs = TOOL_CEILING_MS, taskSupport?: unknown): Promise<McpCallResult> {
     // 2025-11-25 tasks, Tool-Level Negotiation: a tool that requires a task is
     // called as one on a server that takes task-augmented calls. One that
     // only allows it is called plainly: Keel waits for the result either way,
@@ -1062,8 +1062,11 @@ export class McpClient {
   // came (2026-07-28 basic/patterns/mrtr). A legacy server sends its
   // questions as requests of its own while the call is open (serverRequest).
   // `asTask`: the request asked a legacy server for a task (callTool).
+  // `authorize` is told when the server has answered the call once: what is sent after that goes on with work it began.
   private async rounds(method: string, params: Record<string, unknown>, opt: NonNullable<Parameters<McpClient["rpc"]>[2]>, asTask = false): Promise<any> {
-    let next = params;
+    let next = params, begun = false;
+    const check = opt.authorize;
+    if (check) opt = { ...opt, authorize: () => check(begun) };
     // One timeout for the whole call, however many rounds it takes: the time
     // the server works counts, the time the owner takes to answer does not.
     const whole = opt.timeoutMs ?? this.timeoutMs;
@@ -1078,6 +1081,7 @@ export class McpClient {
       // A progress report gives the call its whole time again, from the report on, up to its ceiling.
       const progress = opt.progress && (() => { began = Date.now(); left = whole; opt.progress!(); });
       const r = await this.rpc(method, next, { ...opt, progress, timeoutMs: left, ...(ceiling !== undefined ? { ceilingMs: ceiling, ceilingText: `${method} ran past its longest time, ${Math.round(opt.ceilingMs! / 1000)}s, while it reported progress` } : {}), ...(round > 1 ? { timeoutText: `${method} timed out after ${Math.round(whole / 1000)}s, in round ${round} of the call` } : {}) });
+      begun = true;
       left -= Date.now() - began;
       if (ceiling !== undefined) ceiling -= Date.now() - start;
       // A task in place of the result: a modern server's CreateTaskResult is
