@@ -350,7 +350,7 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
     return r.end;
   };
   // $ at j outside single quotes: the word it is in is made by an expansion
-  // from `at` on. ${name}, ${#name}, the forms that default, trim or replace,
+  // from `at` on. ${name}, ${1}, ${@}, ${#name}, the forms that default, trim or replace,
   // an element or a slice named by a number (${a[0]}, ${a[@]}, ${x:0:5}) are
   // followed; the rest index, slice or evaluate (${a[i]}, ${x:i}, ${!x},
   // ${x@P}, $[...]) and can run what a value holds.
@@ -361,12 +361,12 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
     else if (n === "{") {
       const here = cmd.slice(j, j + 200);
       const plain = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}/.exec(here);
-      // "${a[@]}" is one word for each element, quoted or not.
-      expands(at, !inDouble || /^\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]/.test(here));
+      // "${a[@]}" and "${@}" are one word for each element, quoted or not.
+      expands(at, !inDouble || /^\$\{(?:[A-Za-z_][A-Za-z0-9_]*\[)?[@*]/.test(here));
       if (plain) cur.vars.push({ name: plain[1]!, at, len: plain[0].length });
       else cur.rest = true;
       if (!inDouble) param++;
-      if (!/^\$\{#?[A-Za-z_][A-Za-z0-9_]*(\}|:?[-=?+]|[#%\/^,]|\[(\d+|[@*])\]\}|:\d+(:\d+)?\})/.test(here)) unknown = true;
+      if (!/^\$\{#?(?:[A-Za-z_][A-Za-z0-9_]*|\d+|[@*])(\}|:?[-=?+]|[#%\/^,]|\[(\d+|[@*])\]\}|:\d+(:\d+)?\})/.test(here)) unknown = true;
       // ${x:=y} and ${x=y} assign: from here on a variable may not hold what it was given.
       const given = /^\$\{([A-Za-z_][A-Za-z0-9_]*):?=/.exec(here)?.[1];
       if (given !== undefined) { flow = odd = true; if (!PLAIN.test(given) || KEPT.test(given)) unknown = true; }

@@ -50,6 +50,14 @@ test("the body of a loop, a function or a coprocess is read as commands in every
   expect(splitCommand("coproc N { rm \"$i\"; }")!.map((p) => [p.words, p.dyn, p.quotes])).toEqual([[["coproc", "rm", "$i"], [2], [2]]]);
 });
 
+// A positional in braces is what it is without them: its words are read, and it is no more known.
+test("a positional parameter in braces is read as one without them", () => {
+  const seen = (line: string) => splitCommand(line)!.map((p) => [p.unknown ?? false, p.dyn, p.splits ?? false, p.how?.map((m) => [m.one, m.rest])]);
+  for (const [a, b] of [["rm \"${1}\"", "rm \"$1\""], ["rm ${1}", "rm $1"], ["rm \"${@}\"", "rm \"$@\""], ["rm \"${*}\"", "rm \"$*\""], ["${1} x", "$1 x"]]) expect([a, seen(a!)]).toEqual([a, seen(b!)]);
+  for (const line of ["rm ${1:-x}", "rm ${1:?usage}", "rm ${10}", "rm ${1%/}", "rm \"${@:2}\""]) expect([line, splitCommand(line)![0]!.unknown ?? false]).toEqual([line, false]);
+  for (const line of ["rm ${!1}", "rm ${1@P}", "rm ${@@P}", "rm ${@:i}"]) expect([line, splitCommand(line)![0]!.unknown]).toEqual([line, true]);
+});
+
 // The parentheses of a definition end the word and are dropped: the name is marked, whatever compound command its body is.
 test("a function's name before its () is marked as one", () => {
   const defs = (line: string) => splitCommand(line)!.filter((p) => p.def).map((p) => p.words.join(" "));

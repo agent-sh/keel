@@ -39,7 +39,8 @@ function pass(parts: Simple[], defs: Set<string>, from?: Given): Given {
   let ends: string | undefined;
   const fed = () => { if (ends === undefined) { const t = loopFeeds(parts).slice(0, LOOSE); ends = `${t} ${named(t, g)}`; } return ends; };
   for (const [at, p] of parts.entries()) {
-    if (p.heredoc || p.unknown) continue;
+    // (A part the parser could not account for, as one with `$((n + 1))` in it, still gives its names what it says.)
+    if (p.heredoc) continue;
     for (const item of p.loop?.items ?? []) {
       // (A loop over a list the line writes out takes each of its words.)
       const list = WHOLE.exec(item), has = list && !g.loose.has(list[1]!) ? g.values.get(list[1]!) : undefined;
