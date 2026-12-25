@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownEnv, tempTree } from "../../test/env.ts";
 import { McpManager } from "../mcp/manager.ts";
@@ -46,6 +46,21 @@ test("a marketplace entry whose folder is a link out of what was fetched says so
 
 const dir = tempTree("keel-plugin-update-");
 ownEnv({ KEEL_CONFIG_DIR: join(dir, "config") });
+
+test("a plugin prepared as the daemon starts keeps its copy while the copies left before are removed", async () => {
+  const src = join(dir, "early"), staging = join(dir, "config", "plugins", ".staging");
+  mkdirSync(join(src, ".claude-plugin"), { recursive: true });
+  writeFileSync(join(src, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "early", version: "1.0.0" }));
+  // (Many starts: which of the two is first is the disk's.)
+  for (let i = 0; i < 40; i++) {
+    const old = join(staging, `old-${i}`);
+    mkdirSync(join(old, "source"), { recursive: true });
+    const inst = new Installer({ mcpTaken: () => new Set(), setServers: () => {} });
+    const plan = (await inst.prepare({ input: src, cwd: dir })) as Plan;
+    for (let n = 0; n < 200 && existsSync(old); n++) await Bun.sleep(5);
+    expect([existsSync(old), existsSync(join(staging, plan.token, "source"))]).toEqual([false, true]);
+  }
+});
 
 // The install folder is named by the version: an equal one is replaced under the same path, so nothing in a server's
 // config says that its code is another now.

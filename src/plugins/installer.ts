@@ -77,7 +77,11 @@ export class Installer {
   constructor(private host: Host) {
     // A daemon before this one may have left a prepared copy, and a copy or a
     // version folder no record names (it stopped between the move and the write).
-    void rm(join(pluginsHome(), ".staging"), { recursive: true, force: true }).catch(() => {});
+    // (Named now, one by one: a copy prepared while they are removed is not one of them.)
+    const staging = join(pluginsHome(), ".staging");
+    let left: string[] = [];
+    try { left = readdirSync(staging); } catch {}
+    for (const n of left) void rm(join(staging, n), { recursive: true, force: true }).catch(() => {});
     this.orphans();
   }
 
