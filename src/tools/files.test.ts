@@ -474,3 +474,21 @@ test("a write that fails part-way leaves the file as it was", async () => {
   expect(readFileSync(join(root, "b.txt"), "utf8")).toBe("short");
   rmSync(root, { recursive: true });
 });
+
+test("a missed edit of many repeated lines is answered at once", () => {
+  const file = "  0,\n".repeat(100_000), old = "  0,\n".repeat(3000);
+  const t = performance.now();
+  expect("error" in applyEdit(file, `${old}  1,\n`, "x")).toBe(true);
+  expect("error" in applyEdit(file, `${old}  1,\n${old}`, "x")).toBe(true);
+  expect(performance.now() - t).toBeLessThan(500); // it was seconds for each
+});
+
+test("a missed edit's hint counts repeated lines, and trailing whitespace is ignored where the text's start repeats", () => {
+  const block = (n: number) => `if (a${n}) {\n  b();\n}\n`;
+  const file = Array.from({ length: 5000 }, (_, i) => block(i)).join("");
+  const want = Array.from({ length: 300 }, (_, i) => block(1000 + i)).join("").replace("a1200)", "zz)");
+  expect((applyEdit(file, want, "x") as { error: string }).error).toContain("lines 3001-3901 of the file, where 2 of 901 lines differ");
+  // `a a b` is found though an `a` more stands before it, and two that share lines are two.
+  expect(applyEdit("a \na \na \nb \nc\n", "a\na\nb\n", "x\n")).toEqual({ text: "a \nx\nc\n", count: 1, note: "matched ignoring trailing whitespace" });
+  expect("error" in applyEdit("a \nb \na \nb \na \n", "a\nb\na\n", "x\n")).toBe(true);
+});

@@ -700,9 +700,30 @@ async function writeOver(fh: FileHandle, bytes: Uint8Array) {
 const CURLY: Record<string, string> = { "‘": "'", "’": "'", "“": '"', "”": '"' };
 const straighten = (s: string) => s.replace(/[‘’“”]/g, (c) => CURLY[c]!);
 
+// Where `want` stands in `hay`, two texts or two lists of lines. Each item of `hay` is looked at once, however much of
+// it repeats: after one that differs, the search goes on from the longest start of `want` that what came before ends
+// with (`back`: that, for each length matched). `overlap`: also those that share items with the one before.
+function places(hay: ArrayLike<string>, want: ArrayLike<string>, overlap: boolean): number[] {
+  const at: number[] = [], back = [0];
+  for (let i = 1, k = 0; i < want.length; i++) {
+    while (k && want[i] !== want[k]) k = back[k - 1]!;
+    back.push(want[i] === want[k] ? ++k : 0);
+  }
+  for (let i = 0, k = 0; i < hay.length; i++) {
+    while (k && hay[i] !== want[k]) k = back[k - 1]!;
+    if (hay[i] === want[k]) k++;
+    if (k < want.length) continue;
+    at.push(i + 1 - k);
+    k = overlap ? back[k - 1]! : 0;
+  }
+  return at;
+}
+
 function count(hay: string, needle: string): number[] {
   const at: number[] = [];
   if (!needle) return at;
+  // (indexOf compares a long text anew at every place that starts like it.)
+  if (needle.length > 1000) return places(hay, needle, false);
   for (let i = hay.indexOf(needle); i !== -1; i = hay.indexOf(needle, i + needle.length)) at.push(i);
   return at;
 }
@@ -781,16 +802,9 @@ function looseMatch(text: string, old: string): { at: number; len: number } | nu
   if (want.length && want[want.length - 1] === "" && old.endsWith("\n")) want.pop();
   if (!want.some((l) => l.trim())) return null;
   const lines = text.split("\n").map((l) => l.trimEnd());
+  const [found, more] = places(lines, want, true);
+  if (found === undefined || more !== undefined) return null;
   const starts = lineStarts(text);
-  let found = -1;
-  for (let i = 0; i + want.length <= lines.length; i++) {
-    let k = 0;
-    while (k < want.length && lines[i + k] === want[k]) k++;
-    if (k < want.length) continue;
-    if (found !== -1) return null;
-    found = i;
-  }
-  if (found === -1) return null;
   const end = found + want.length;
   const stop = end < starts.length ? starts[end]! - (old.endsWith("\n") ? 0 : 1) : text.length;
   return { at: starts[found]!, len: stop - starts[found]! };
@@ -798,16 +812,20 @@ function looseMatch(text: string, old: string): { at: number; len: number } | nu
 
 // Where old_string almost matches: the window of the file that shares the
 // most lines with it and the first line that differs, so the model can fix
-// its text without reading the file again.
+// its text without reading the file again. A line the file has in more places than a long old_string can be compared
+// at tells nothing of where it is, and has no vote.
+const VOTES = 200_000;
 export function nearMiss(text: string, old: string): string {
   const want = old.split("\n");
   const lines = text.split("\n");
   const at = new Map<string, number[]>();
   lines.forEach((l, i) => { const k = l.trim(); if (k) (at.get(k) ?? at.set(k, []).get(k)!).push(i); });
   const votes = new Map<number, number>();
-  want.forEach((l, k) => { for (const i of at.get(l.trim()) ?? []) votes.set(i - k, (votes.get(i - k) ?? 0) + 1); });
+  const most = Math.max(20, VOTES / want.length);
+  want.forEach((l, k) => { const on = at.get(l.trim()) ?? []; if (on.length <= most) for (const i of on) votes.set(i - k, (votes.get(i - k) ?? 0) + 1); });
   let best = -1, score = 0;
   for (const [s, v] of votes) if (v > score || (v === score && s < best)) { best = s; score = v; }
+  if (best >= 0) score = want.filter((l, k) => l.trim() && lines[best + k]?.trim() === l.trim()).length;
   if (best < 0 || score < Math.max(1, Math.ceil(want.length / 2))) {
     return " No part of the file is close to it. Read the file again and copy the text exactly, including indentation.";
   }
