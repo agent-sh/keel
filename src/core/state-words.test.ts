@@ -31,6 +31,7 @@ test("a state says what it is with: what it needs, what it waits for, how it fai
   expect(stateWords(st("fail", { cls: "quota" })).phrase).toBe("Failed: billing");
   expect(stateWords(st("fail", { cls: "other" })).phrase).toBe("Failed");
   expect(stateWords(st("stop", { why: "max_steps" })).phrase).toBe("Stopped at the step budget");
+  expect(stateWords(st("stop", { why: "looping" })).phrase).toBe("Stopped: repeating itself");
 });
 
 test("a command left in the background and a request on its way are work, never waiting", () => {
@@ -107,7 +108,9 @@ test("an agent's word is its session's, so every surface agrees", () => {
   // One that did not finish reads as its session does: declined, failed at the output limit, stopped at its budget.
   expect(stateWords(agentState({ status: "incomplete", end_reason: "refusal" }, undefined)).word).toBe("Declined");
   expect(stateWords(agentState({ status: "incomplete", end_reason: "max_tokens" }, undefined)).phrase).toBe("Failed: output limit");
+  expect(stateWords(agentState({ status: "incomplete", end_reason: "no_answer" }, undefined)).phrase).toBe("Failed: no answer");
   expect(stateWords(agentState({ status: "incomplete", end_reason: "max_steps" }, undefined)).phrase).toBe("Stopped at the step budget");
+  expect(stateWords(agentState({ status: "incomplete", end_reason: "looping" }, undefined)).phrase).toBe("Stopped: repeating itself");
 });
 
 test("a summary counts every agent once, so its numbers add up, and hides no state", () => {

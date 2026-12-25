@@ -613,7 +613,7 @@ export class AcpBridge {
     const open = prompts.filter((p) => this.take(sessionId, p));
     if (!open.length) return;
     const stopReason = reason === "interrupted" || reason === "restart" ? "cancelled"
-      : reason === "max_tokens" ? "max_tokens" : reason === "refusal" ? "refusal" : reason === "max_steps" ? "max_turn_requests" : "end_turn";
+      : reason === "max_tokens" ? "max_tokens" : reason === "refusal" ? "refusal" : reason === "max_steps" || reason === "looping" ? "max_turn_requests" : "end_turn";
     const answer = () => {
       for (const p of open) {
         if (reason === "error" && !p.cancelled) p.reject(Object.assign(new Error(error ?? "the turn failed"), { code: -32603 }));
@@ -1017,6 +1017,9 @@ export class AcpBridge {
       if (l.prompts.some((p) => p.after === null && !p.queueId)) l.ends.push({ seq: e.seq, reason, error });
       // The end of a turn that ran before a prompt was stored is not that prompt's.
       this.settle(sessionId, l.prompts.filter((p) => p.after !== null && e.seq > p.after), reason, error);
+    } else if (e.kind === "note" && e.data.kind === "no_answer" && !replay) {
+      // No stop reason of the protocol says it: the words do, and the prompt ends as a turn that is over.
+      this.say(sessionId, "error", "The model gave no answer", String(e.data.text ?? ""), `\n\nKeel: ${e.data.text}`);
     } else if (e.kind === "error" && !replay) {
       const t = this.live.get(sessionId);
       if (t) t.error = String(e.data.message ?? "the turn failed");

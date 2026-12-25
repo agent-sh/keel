@@ -89,7 +89,7 @@ function loopsDue(): string | undefined {
   const n = D().store.db.query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM loops WHERE enabled = 1 AND next_ms IS NOT NULL AND next_ms <= ?").get(Date.now() + LOOP_HORIZON)?.n ?? 0;
   return n ? `${n} loop${n > 1 ? "s" : ""} due within 15 minutes` : undefined;
 }
-const TURN_WORDS: Record<string, string> = { budget: "stopped at its dollar cap", end_turn: "finished", error: "failed", interrupted: "stopped", max_tokens: "cut off at the output limit", refusal: "declined by the model", restart: "parked for a daemon stop" };
+const TURN_WORDS: Record<string, string> = { budget: "stopped at its dollar cap", end_turn: "finished", error: "failed", interrupted: "stopped", max_tokens: "cut off at the output limit", no_answer: "ended with no answer", looping: "ended for repeating the same steps", refusal: "declined by the model", restart: "parked for a daemon stop" };
 const QUESTION_TOOLS = new Set(["AskUserQuestion", "request_user_input", "ask_user"]);
 
 function init(deps: Deps) {
@@ -213,6 +213,7 @@ function init(deps: Deps) {
     // It stays: what was kept back goes (flush drops it for one that is gone or archived).
     closingOver: (id) => flush(id),
     turnStart: (s) => agents.onTurnStart(s.id),
+    goesOn: (s) => agents.goesOn(s.id),
     loopRetryInput: (s) => loops.retryInputSeq(s.id),
     // An agent whose budget is spent writes its report in one more step (src/automation/budget.ts).
     // Another session's message to a top session at its reached cap waits for a raise, as a loop run does.

@@ -243,3 +243,12 @@ test("every build of the binary in scripts/build.ts is noted, so the sources sta
   }
   expect(unnoted).toEqual([]);
 });
+
+// A reason a table of end reasons does not know reads as a turn that finished.
+test("every file that tells one turn end reason from another knows each of them", () => {
+  // These name one reason for a rule of its own, or list the ends that count as failures (a turn ended for repeating itself is a stop).
+  const own = new Set(["admin/telemetry-report.ts", "admin/trace.ts", "automation/activity.ts", "core/lens.ts", "engine/no-answer.ts", "helper/sweep-recall.ts", "server/routes/hooks.ts"].map((f) => join(ROOT, "src", f)));
+  const readers = [...product, ...files(join(ROOT, "ui/src"), /\.tsx?$/).filter((f) => !f.includes(".test."))].filter((f) => /["']no_answer["']|\bno_answer:/.test(textOf(f)) && !own.has(f));
+  expect(readers.length).toBeGreaterThan(15);
+  expect(readers.filter((f) => !/\blooping\b/.test(textOf(f))).map((f) => relative(ROOT, f))).toEqual([]);
+});

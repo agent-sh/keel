@@ -654,6 +654,8 @@ export class ScriptedProvider implements Provider {
         }
         // An agent's budget is spent: it writes its report in words, as a model told so does.
         if (lastText.includes("[harness] Your budget for this task is spent")) return reply(`Report at the budget: ${done} of ${calls.length} steps taken.`);
+        // The turn is ending for repeating itself: it says so in words, and calls nothing.
+        if (lastText.includes("[harness] This turn is ending because it kept repeating")) return reply(`Report at the end: ${done} of ${calls.length} steps taken, and nothing changed.`);
         // `script:then-batch` on a later line: once a result said the reads could go as parallel calls in one
         // step (src/engine/read-run.ts), the calls left go in one reply, as a model that follows it does.
         if (/\nscript:then-batch\b/.test(owner)) {
@@ -841,6 +843,12 @@ export class ScriptedProvider implements Provider {
         this.paused.set(req.sessionKey ?? "", JSON.stringify(msgs));
         return reply("Paused at a server tool.", "pause_turn");
       }
+      case "no-answer":
+        // An empty reply, then the answer once the harness asks again.
+        return textOf(last!).includes("[harness] Your last reply was empty") ? reply("Answered when asked again.") : { ...(await reply("")), blocks: [] };
+      case "text-call":
+        // The call of a server whose parser left it in the text, every time.
+        return reply(`I will look first.\n<tool_call>\n<function=${req.tools[0]?.name}>\n<parameter=command>\nls\n</parameter>\n</function>\n</tool_call>`);
       case "refuse-unless-fresh":
         if (msgs.some((m) => textOf(m).includes("The current loop run is being retried from a capsule"))) {
           return reply(msgs.some((m) => textOf(m).includes("Scripted refusal text.")) ? "The declined reply was carried." : "Finished the loop in a fresh context.");

@@ -5,9 +5,9 @@ import { timed } from "../admin/stall.ts";
 import { pace, yieldLoop } from "./pace.ts";
 import { heldFile } from "../core/store-files.ts";
 import { keptFolder, savePlain } from "../core/plain-file.ts";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { rootOf } from "../safety/trust.ts";
+import { rootOf, unloadable } from "../safety/trust.ts";
 import { crossing, crossingIn, routeOf, RouteRefused, sayCrossing } from "../safety/content-routes.ts";
 import { allowedOnly, type RoutePurpose } from "../safety/route-rule.ts";
 import { DeltaJoin } from "./deltas.ts";
@@ -40,7 +40,7 @@ import { shutWords } from "../providers/account.ts";
 import { EFFORT_LADDER, type Family, type ModelInfo, type Price, type Provider, type ProviderRequest, type ProviderResult } from "../providers/types.ts";
 import { asksOwner, registerPinnedDeferred, sessionToolsKey, sharedTool, toolsFor } from "../tools/registry.ts";
 import { allPendingQuestions } from "../tools/interact.ts";
-import { AGENT_BUDGET_SPENT, APPROVAL_CUT, CAP_SPENT, BUDGET_SPENT, CUT_CALL, QUESTION_CUT, RESTART_CUT, SLOT_STEERED, stopKind, stoppedBefore, stoppedWhile } from "../core/stops.ts";
+import { AGENT_BUDGET_SPENT, APPROVAL_CUT, CAP_SPENT, BUDGET_SPENT, CUT_CALL, LOOP_SPENT, QUESTION_CUT, RESTART_CUT, SLOT_STEERED, stopKind, stoppedBefore, stoppedWhile } from "../core/stops.ts";
 import { holds, ownerStop, stopSays } from "../core/stoppers.ts";
 import { dropCallEnv, moveToBackground, steerWaiting, stopReleased } from "../tools/jobs.ts";
 import { pool as heavyPool } from "../tools/heavy.ts";
@@ -72,7 +72,7 @@ import { askedLife, cacheLives } from "../providers/wires/common.ts";
 import { CachePlans, cacheOf, marginOf } from "./cache-plans.ts";
 import { cacheState, capsuleText, decideFollowUp, freshStartText, isWay, missingFrom, rereadBytes, storyOf, taskShape, type FollowUpPlan, type Way } from "./follow-up.ts";
 import { anchorsOf, TRAIL_BYTES } from "./trail.ts";
-import { cachePlanOn, compactLimit, readThrough, readerTierModel } from "./agent-defaults.ts";
+import { askAgain, cachePlanOn, compactLimit, readThrough, readerTierModel } from "./agent-defaults.ts";
 import { readAim, readNamed } from "./read-aim.ts";
 import { priceCompaction, residual, type PriceAsk, type PriceVerdict, type Residual } from "./price-compact.ts";
 import { meaningHeld, openedByRestart, swapAt } from "./owner-compact.ts";
@@ -84,6 +84,7 @@ import { oldestResultsForSize, shortenResults } from "./size-fit.ts";
 import { imageLimits, imageRefusal, requestTooLarge } from "../providers/image-limits.ts";
 import { resolveAttachments } from "./attachments.ts";
 import { GATHER_MAX_MS, gatherWait } from "./steer-gather.ts";
+import { MAX_RECOVERIES, endWords, missedInRow, missedReply, nudge, owesAnswer } from "./no-answer.ts";
 import { RETRY, RETRY_WAIT_MAX_MS, RetryTooLong, backoffMs, errorText, movesToFallback, overloaded, overloadedGroup, retriesLeft, retryAfterMs, retryable, sleep, type MoveWhy } from "./retry.ts";
 import { OUTAGE } from "../providers/outage.ts";
 import { settings as ownerSettings } from "../admin/settings.ts";
@@ -152,14 +153,15 @@ export function followUpMark(line: readonly StoredEvent[]): { way: "carry" | "su
 // call of that part lies in that part too: nothing before the checkpoint is
 // read, and a turn's start costs what its context holds, not what the
 // session ever held.
-export function unanswered(line: readonly StoredEvent[]): ToolUseBlock[] {
-  const from = checkpointAt(line).keepFrom;
+// `from`: where to look from instead.
+export function unanswered(line: readonly StoredEvent[], from = checkpointAt(line).keepFrom): ToolUseBlock[] {
   const done = new Set<string>();
   const calls: ToolUseBlock[] = [];
   for (let i = from; i < line.length; i++) {
     const e = line[i]!;
     if (e.kind === "tool_result") for (const r of e.data.results) done.add(r.tool_use_id);
-    else if (e.kind === "assistant") for (const b of e.data.blocks) if (b.type === "tool_use") calls.push(b);
+    // (A declined reply is discarded, its calls with it: toMessages.)
+    else if (e.kind === "assistant" && e.data.stop !== "refusal") for (const b of e.data.blocks) if (b.type === "tool_use") calls.push(b);
   }
   return calls.filter((b) => !done.has(b.id));
 }
@@ -358,6 +360,9 @@ export function instructionPaths(cwd: string, marks?: Marks, o: { covered?: bool
 // the line as text: what they would import is not under their trust pin.
 // `seen` holds the real paths already in the prompt: a file two others import
 // comes in once, and the later line stays as the reference it is.
+// A line that names no regular file, or one of more than IMPORT_MAX bytes (well past what a prompt carries
+// of one file, instructionLimit), stays too.
+const IMPORT_MAX = 1_000_000;
 export function expandImports(text: string, from: string, depth = 0, seen = new Set([real(from)]), marks?: Marks): string {
   return expandMapped(text, from, depth, seen, marks).text;
 }
@@ -381,10 +386,11 @@ export function expandMapped(text: string, from: string, depth = 0, seen = new S
     const m = /^@(\S+)[ \t]*$/.exec(cr ? line.slice(0, -1) : line);
     const ref = m?.[1];
     const p = ref ? (ref.startsWith("~/") ? join(homeDir(), ref.slice(2)) : resolve(dirname(from), ref)) : "";
-    if (ref && !seen.has(real(p)) && !rootOf(dirname(p)) && !heldFile(p)) {
+    if (ref && !seen.has(real(p)) && !rootOf(dirname(p)) && !unloadable(p)) {
       noteMark(marks, p);
       let t: string | undefined;
-      try { t = readFileSync(p, "utf8"); } catch {}
+      // (A pipe or a device could be read without end, and the loop with it.)
+      try { const st = statSync(p); if (st.isFile() && st.size <= IMPORT_MAX) t = readFileSync(p, "utf8"); } catch {}
       if (t !== undefined) {
         seen.add(real(p));
         const r = expandMapped(t, p, depth + 1, seen, marks);
@@ -527,8 +533,8 @@ function madeChain(cwd: string, window: number | undefined, marks: Marks | undef
     }
     let read: string;
     try {
-      const held = heldFile(p);
-      if (held) throw new Error(held);
+      const no = unloadable(p, scope === "owner");
+      if (no) throw new Error(no);
       read = readFileSync(p, "utf8");
       if (p === own) read = withoutPorted(read, ported);
     } catch (e) {
@@ -741,6 +747,8 @@ const parseJsonObject = (s: string): Record<string, unknown> | undefined => {
 
 // A turn that waits for the spend window looks again this often (the owner's steer into it is read then).
 const SPEND_RECHECK_MS = 3_000;
+// What a call made in a turn's last step gets, by what ends the turn.
+const CLOSING_SPENT = { budget: AGENT_BUDGET_SPENT, cap: CAP_SPENT, looping: LOOP_SPENT };
 const abortError = () => Object.assign(new Error("interrupted"), { name: "AbortError" });
 
 // What became of an input: stored as the session's prompt (`event`), kept in
@@ -914,6 +922,8 @@ export class Engine {
     store.migrate("CREATE TABLE IF NOT EXISTS idle_facts (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, head TEXT, model TEXT NOT NULL, wire TEXT NOT NULL, used INTEGER NOT NULL, warm INTEGER NOT NULL, sure INTEGER NOT NULL, max INTEGER NOT NULL)");
     store.migrate("CREATE TABLE IF NOT EXISTS queue_holds (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE)");
     if (!store.columnExists("queue_holds", "by")) store.migrate("ALTER TABLE queue_holds ADD COLUMN by TEXT");
+    // The turn the stop ended, by its turn_start event: a session can be held while a turn nobody stopped runs in it.
+    if (!store.columnExists("queue_holds", "turn")) store.migrate("ALTER TABLE queue_holds ADD COLUMN turn TEXT");
     this.held = new Map(store.db.query<{ session_id: string; by: string | null }, []>("SELECT session_id, by FROM queue_holds").all().map((r) => [r.session_id, r.by]));
     store.migrate("CREATE TABLE IF NOT EXISTS queue_owed (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE)");
     this.owed = new Set(store.db.query<{ session_id: string }, []>("SELECT session_id FROM queue_owed").all().map((r) => r.session_id));
@@ -958,6 +968,13 @@ export class Engine {
     if (by) return by;
     const end = this.lineage(id).findLast((e) => e.kind === "turn_end");
     return end?.data.reason === "interrupted" && typeof end.data.stopped_by === "string" ? end.data.stopped_by : undefined;
+  }
+
+  // Who stopped this turn (its turn_start), when the stop held the queue: kept with the hold, so a
+  // daemon that went down before the turn's end was stored does not lose the stop.
+  private turnStopper(id: string, turn: string | undefined): string | undefined {
+    const r = turn && this.held.has(id) ? this.store.db.query<{ by: string | null }, [string, string]>("SELECT by FROM queue_holds WHERE session_id = ? AND turn = ?").get(id, turn) : undefined;
+    return r ? r.by ?? "owner" : undefined;
   }
 
   // A stop of a session with no turn running (an agent stopped while it waits):
@@ -1285,7 +1302,7 @@ export class Engine {
     if (!r) return { life: 0, at: 0 };
     const line = this.lineage(id);
     const sent = this.sentAts.get(id);
-    const at = sent && sent.model === r.info.id ? sent.at : Math.max(lastWarm(line, r.info.id), this.cachePlans.warmedAt(id, r.info.id));
+    const at = sent && sent.model === r.info.id ? sent.at : Math.max(lastWarm(line, r.info.id), this.cachePlans.warmedAt(id, r.info.id, line));
     return { life: cacheOf({ provider: r.provider, info: r.info }, line).life, at };
   }
   // When each session's last turn request that read or wrote a cache was sent, on which model.
@@ -1342,7 +1359,11 @@ export class Engine {
     // is aborted whatever becomes of those.
     // (Each is owed with its record: a restart of the daemon keeps the stop: Store.orLater.)
     const owed = (write: () => void) => { try { write(); } catch (e) { this.errors.capture("server", e, { session: id, at: "interrupt" }); } };
-    if (holds(by)) owed(() => this.hold(id, by));
+    if (holds(by)) {
+      owed(() => this.hold(id, by));
+      const turn = this.turns.get(id);
+      if (turn) owed(() => void this.store.sqlOrLater("hold_turn", [turn, id], "the turn a stop ended"));
+    }
     // Stopped while its provider and system prompt are still set up: the turn
     // is closed as stopped here, at once and in one write, not when the setup
     // settles. A daemon killed in between then finds a stopped turn with its
@@ -1633,9 +1654,11 @@ export class Engine {
       return this.store.atomic(id, () => (this.claim(id, key) ? this.send(id, text, rest) : { duplicate: true }));
     }
     const mode = opts.mode ?? "send";
+    // (While the owner's message takes the turn's place, input waits as it does for a running turn: replace.)
+    const busy = this.running.has(id) || this.replacing.has(id);
     // A queue request must not start a held session, even if nothing else is queued.
-    if (this.running.has(id) || (mode === "queue" && (this.held.has(id) || this.store.queue(id).length)) || this.inputHeld(id, opts.meta)) {
-      const q = this.store.enqueue(id, text, mode !== "queue" && this.running.has(id), opts.images, opts.meta);
+    if (busy || (mode === "queue" && (this.held.has(id) || this.nextRow(id))) || this.inputHeld(id, opts.meta)) {
+      const q = this.store.enqueue(id, text, mode !== "queue" && busy, opts.images, opts.meta);
       this.emitQueue(id);
       if (q.steer && ownersMeta(opts.meta)) queueMicrotask(() => this.steerSlotWait(id));
       if (q.steer && ownersMeta(opts.meta) && movesFor(text)) this.steerWaits(id, q.id);
@@ -1693,6 +1716,12 @@ export class Engine {
     const s = this.store.session(id);
     if (!s) return false;
     return allHooks().some((h) => { try { return !!h.holdsInput?.(s, meta); } catch (e) { this.errors.capture("server", e, { hook: "holdsInput", session: id }); return false; } });
+  }
+
+  // The row the queue goes on with: the first that no hook keeps back (a peer's message at a reached cap waits
+  // where it is, and the rows behind it do not wait for it).
+  private nextRow(id: string): QueueItem | undefined {
+    return this.queued(id).find((q) => !this.inputHeld(id, q.meta));
   }
 
   // What a hook kept back is let go (a raised cap): the queue's next prompt starts if nothing else holds it.
@@ -1760,6 +1789,7 @@ export class Engine {
         this.owe(id);
         return wait(true);
       }
+      if (this.replacing.has(id)) return wait(true);
       const earlier = this.store.queue(id).filter((q) => q.meta?.kind === meta.kind && !this.offBranch(q));
       if (earlier.length) {
         for (const q of earlier) if (!q.steer) this.store.updateQueueItem(q.id, { steer: true });
@@ -1798,14 +1828,17 @@ export class Engine {
     // The running turn ends for the owner's new version of the prompt: their act, and not a Stop.
     return this.replace(id, async () => {
       await this.interrupt(id, "edit");
-      this.release(id);
       let after: (() => void) | undefined;
       if (opts.files) {
         const session = this.store.session(id);
         for (const h of allHooks()) if (session && !after) after = await h.restoreFiles?.(session, old, { stopShells: !!opts.stopShells });
       }
+      // (Another edit made in that time started its turn: this one, the later act, takes its place.)
+      while (this.running.has(id)) await this.interrupt(id, "edit");
       // An edited steer is a new turn from the same place, not a live steer: it says what it was.
       const ev = this.accept(id, { text, images: old.data.images, ...(old.data.origin === "steer" ? { edited_from: "steer" } : {}) }, old.parent);
+      // (Only now: an edit that is refused leaves a stopped session stopped.)
+      this.release(id);
       after?.();
       // A new version of the first prompt is a new task: the title is its words
       // until the next reply makes one again. A title the owner gave stays.
@@ -1823,8 +1856,8 @@ export class Engine {
   }
 
   // While the owner's message takes the running turn's place: nothing else starts a turn in the
-  // session between the old turn's end and the new one's start (next, and what the automation
-  // delivers: startsNext). What was kept back goes if no turn started after all.
+  // session between the old turn's end and the new one's start (next, send, message, and what the
+  // automation delivers: startsNext). What was kept back goes if no turn started after all.
   private async replace<T>(id: string, work: () => Promise<T>): Promise<T> {
     this.replacing.set(id, (this.replacing.get(id) ?? 0) + 1);
     const stops = this.running.has(id);
@@ -1841,7 +1874,7 @@ export class Engine {
         // replace is stopped: nothing else starts in its place. The queue waits for the owner, who sees why.
         if (failed && stops && !this.running.has(id)) { this.hold(id, "owner"); this.emitQueue(id); }
         else if (!this.running.has(id)) {
-          this.next(id);
+          this.nextOrLater(id);
           for (const h of allHooks()) try { h.closingOver?.(id); } catch (e) { this.errors.capture("server", e, { hook: "closingOver", session: id }); }
         }
       }
@@ -1917,7 +1950,7 @@ export class Engine {
   // `here`: the next prompt goes on the branch shown now even when it was
   // queued on another one.
   resumeQueue(id: string, here = false) {
-    const first = this.queued(id)[0];
+    const first = this.nextRow(id);
     if (first && this.offBranch(first)) {
       if (!here) throw this.offBranchError();
       this.store.updateQueueItem(first.id, { anchor: this.store.session(id)?.head ?? null });
@@ -1932,19 +1965,20 @@ export class Engine {
   // a prompt they type does. A prompt queued on another branch still waits for
   // them to say where it goes.
   ownerResumes(id: string) {
-    const first = this.queued(id)[0];
+    const first = this.nextRow(id);
     if (this.held.has(id) && !(first && this.offBranch(first))) this.resumeQueue(id);
   }
 
   // Continue a session whose last turn was stopped, failed or was cut.
   resume(id: string) {
-    if (this.running.has(id)) throw Object.assign(new Error("a turn is running"), { status: 409 });
+    if (this.running.has(id) || this.replacing.has(id)) throw Object.assign(new Error("a turn is running"), { status: 409 });
     this.release(id);
     // A turn that sent nothing has nothing to continue from: its prompt is asked again as it stands.
     // Otherwise said as what happened: a turn that failed was not stopped.
-    const failed = this.lineage(id).findLast((e) => e.kind === "turn_end")?.data.reason === "error";
+    const was = this.lineage(id).findLast((e) => e.kind === "turn_end")?.data.reason;
+    const said = was === "error" ? "failed before it finished. Try again, and continue where it left off." : was === "no_answer" ? "ended with no answer. Continue where it left off, and give your answer in words." : was === "looping" ? "was ended because it kept repeating the same steps. Go on with the task in another way." : "was stopped before it finished. Continue where it left off.";
     // Pressed before a cut turn was continued: the restart message is what continues it.
-    if (!this.acceptRestart(id) && !this.unanswered(id)) this.accept(id, { text: failed ? "[harness] The previous turn failed before it finished. Try again, and continue where it left off." : "[harness] The previous turn was stopped before it finished. Continue where it left off.", origin: "harness" });
+    if (!this.acceptRestart(id) && !this.unanswered(id)) this.accept(id, { text: `[harness] The previous turn ${said}`, origin: "harness" });
     this.start(id);
     this.emitQueue(id);
   }
@@ -1983,10 +2017,8 @@ export class Engine {
     if (!s || s.archived) return;
     // A Send now that is waiting for its turn to stop starts the next turn itself.
     if (this.sending.size && this.store.queue(id).some((x) => this.sending.has(x.id))) return;
-    const q = this.store.queue(id)[0];
+    const q = this.nextRow(id);
     if (!q) return;
-    // Another session's message that a hook keeps back (a reached cap): it waits where it is.
-    if (q.meta?.kind === "peer" && this.inputHeld(id, q.meta)) return;
     // Written on another branch: it waits for the owner to say where it goes.
     if (this.offBranch(q)) { this.hold(id); this.emitQueue(id); return; }
     // Its turn starts where a restart cut one that was not continued: the model is told of the cut first.
@@ -1995,6 +2027,12 @@ export class Engine {
     this.settleOwed(id);
     this.start(id);
     this.emitQueue(id);
+  }
+
+  // The same where nobody is told that it failed: a store that takes no writes is owed the start, and it is
+  // given when the store takes writes again.
+  private nextOrLater(id: string) {
+    if (this.store.queue(id).length) this.store.orLater("the start of a queued prompt", () => this.next(id));
   }
 
   // Whether a dev hot reload put another engine in charge of this process while this one drains.
@@ -2014,7 +2052,7 @@ export class Engine {
 
   // A turn that failed because the provider asked for a long wait continues
   // by itself when the wait is over, without the owner remembering: at `at`,
-  // if the failure `after` is still the last thing in the session (nothing was
+  // if nothing came after the failure `after` in the session but notes (nothing was
   // sent since) and the owner did not call it off. Kept with the session, so a
   // restart meanwhile loses nothing (rearmContinues).
   private continues = new Map<string, ReturnType<typeof setTimeout>>();
@@ -2036,9 +2074,11 @@ export class Engine {
     if (c.at > Date.now()) return this.armContinue(id, c.at);
     // Stopping: the next daemon continues it.
     if (this.draining) return;
+    // The owner's message is about to be the next turn: looked at again in case it is refused.
+    if (this.replacing.has(id)) return this.armContinue(id, Date.now() + 1000);
     this.store.mergeSettings(id, { continue_at: null });
     this.emitSession(id);
-    if (s.archived || this.running.has(id) || this.held.has(id) || this.lineage(id).at(-1)?.id !== c.after) return;
+    if (s.archived || this.running.has(id) || this.held.has(id) || this.lineage(id).findLast((e) => e.kind !== "note")?.id !== c.after) return;
     this.accept(id, { text: "[harness] The wait the provider asked for is over. Continue where the previous turn left off.", origin: "harness", continued: (c.round ?? 0) + 1 });
     this.start(id);
     this.emitQueue(id);
@@ -2170,7 +2210,7 @@ export class Engine {
           this.store.phaseOwed(id, "idle");
           this.emitSession(id);
         }
-        try { this.next(id); } catch (e) { if (!refusedWrite(e)) throw e; }
+        this.nextOrLater(id);
       });
     this.running.set(id, { abort, done });
   }
@@ -2710,7 +2750,8 @@ export class Engine {
     if (!fb || fb === st.info.id || st.info.id !== session.model) return undefined;
     if (this.fallbackCrosses(id, fb)) return undefined;
     const now = Date.now();
-    const cachedAt = Math.max(lastWarm(this.lineage(id), st.info.id), this.cachePlans.warmedAt(id, st.info.id));
+    const line = this.lineage(id);
+    const cachedAt = Math.max(lastWarm(line, st.info.id), this.cachePlans.warmedAt(id, st.info.id, line));
     const why = movesToFallback({ ...f, cacheMs: req.cacheMs, cachedAt, now });
     if (!why) return undefined;
     // A fallback whose route its last answer shut (out of credit, signed out) would refuse the turn at
@@ -3476,16 +3517,22 @@ export class Engine {
     // What this step runs on, and the notes about an inline skill's choice already said this turn.
     let want: { model: string; effort?: string } = { model: session.model, effort: session.settings.effort };
     const told = new Set<string>();
-    let compactedForFit = false;
-    let summaryFailed = false;
+    // The turn compacted because a request did not fit, or its summary at the line failed: not done again on the
+    // same context. Each holds the checkpoint it stood on, and is over once a later one has carried a step.
+    let compactedForFit: string | undefined;
+    let summaryFailed: string | undefined;
+    const checkpointId = (line: readonly StoredEvent[]) => line.findLast((e) => e.kind === "compaction")?.id ?? "none";
     // The code of the error that ended the turn (context_over_window, summary_truncated), kept on its turn_end.
     let failed: string | undefined;
     let steps = 0;
+    // Of `steps`, the requests that ended with no reply and were taken again.
+    let unreplied = 0;
+    // The message that says the step budget's last step has come, by its event.
+    let lastStepSaid: string | undefined;
     // A budget a hook keeps for the session (an agent's) is spent: this step is its last, a report in
-    // words with no call run, and the turn ends "budget" after it.
-    let closing = false;
-    // The closing step is a dollar cap's, and the cap's note was told in this turn.
-    let closingCap = false;
+    // words with no call run, and the turn ends "budget" after it. So does one that keeps repeating its steps, "looping".
+    let closing: "budget" | "cap" | "looping" | undefined;
+    // The dollar cap's note was told in this turn.
     let capNoted = false;
     // The spend window's note was told in this turn.
     let windowNoted = false;
@@ -3581,12 +3628,24 @@ export class Engine {
         try {
         // (What a step writes waits for a long hold of the store's write lock to be over: Store.clear.)
         if (this.store.pacing?.()) await this.store.clear(signal);
+        // The owner's step budget for one turn (none by default). Asked before a steer is taken: one sent
+        // during the last step stays queued, and starts the next turn.
+        // (A request no reply came for, taken again after a compaction or on another model, spends none of it.)
+        const maxSteps = this.store.session(id)!.settings.max_steps ?? 0;
+        const budget = maxSteps > 0 ? maxSteps + unreplied : 0;
+        if (budget > 0 && steps >= budget && !signal.aborted) {
+          this.append(id, "note", { kind: "max_steps", text: `Stopped after ${steps - unreplied} model steps: the step budget of this session. Resume to go on.` });
+          reason = "max_steps";
+          break;
+        }
         // Steers sent while the last step ran join here, after its tool results.
         // The owner's own words (a steer with no meta) release a held queue, as
         // a prompt typed while idle does: the turn they joined may be one a wait
         // or a loop started in a session the owner had stopped.
         // While the owner types the next steer in this session's box, the step that would take his steer waits for it.
         await this.gatherSteers(id, st, signal);
+        // (Stopped meanwhile: the steers stay queued behind the Stop's hold, which taking one would release.)
+        if (signal.aborted) throw abortError();
         this.takeSteers(id);
         // Tool, approval and provider waits can outlive the bodies. Read
         // them again once any owner steer has joined this step.
@@ -3601,13 +3660,6 @@ export class Engine {
         if (chosen) { ownModel = session.model; movedOn = false; }
         want = await this.turnWant(id, session, fellBack || movedOn, told);
         if ((want.model !== st.info.id && (chosen || !movedOn)) || effectiveEffort(st.info, want.effort) !== st.effort) st = await this.step(session, movedOn ? st.info.id : want.model, want.effort);
-        // The owner's step budget for one turn (none by default).
-        const budget = session.settings.max_steps ?? 0;
-        if (budget > 0 && steps >= budget) {
-          this.append(id, "note", { kind: "max_steps", text: `Stopped after ${steps} model steps: the step budget of this session. Resume to go on.` });
-          reason = "max_steps";
-          break;
-        }
         // A drain stops the turn here, between its steps: its results are stored and its next request is
         // not sent yet, so the park that follows loses nothing (src/engine/drain-wait.ts).
         if (this.draining && !signal.aborted) await this.atBoundary(id, signal);
@@ -3628,15 +3680,25 @@ export class Engine {
             if (!capNoted) { capNoted = true; this.append(id, "user", { text: o.text, origin: "harness" }); }
             continue;
           }
-          closing = true;
-          closingCap = !!o.cap;
+          closing = o.cap ? "cap" : "budget";
           this.append(id, "user", { text: o.text, origin: "harness" });
           break;
         }
+        // Steps that keep repeating (src/engine/cycle.ts): the model is told once, or the turn gets its last step.
+        // (`closing` is set once the words are stored: a step taken again after a refused write asks again.)
+        const said = closing ? undefined : this.repeating(session);
+        if (said && "stop" in said) {
+          this.append(id, "user", { text: said.stop, origin: "harness" });
+          closing = "looping";
+        } else if (said) this.append(id, "note", { kind: "repeat", model: true, system: true, period: said.period, rounds: said.rounds, short: said.short, text: said.note });
         steps++;
         // The last step of the budget answers in words: the request keeps its
         // tools (the cached prefix), and calls it still makes are not run.
-        if (budget > 0 && steps === budget) this.append(id, "user", { text: `[harness] This is the last model step this turn may take (the session's step budget is ${budget}). Do not call tools: reply with where the work stands and what is left to do.`, origin: "harness", system: true });
+        // (Said again to a step taken again only when a compaction took the message away.)
+        if (budget > 0 && steps === budget && !closing) {
+          const line = this.lineage(id);
+          if (!lastStepSaid || !line.slice(checkpointAt(line).keepFrom).some((e) => e.id === lastStepSaid)) lastStepSaid = this.append(id, "user", { text: `[harness] This is the last model step this turn may take (the session's step budget is ${maxSteps}). Do not call tools: reply with where the work stands and what is left to do.`, origin: "harness", system: true }).id;
+        }
         // (A history not counted yet is counted here in slices: the counts below then read what is kept.)
         const toCount = this.lineage(id);
         await this.warmContext(id, toCount, "step");
@@ -3662,7 +3724,7 @@ export class Engine {
           // compactNow says so at once, with no request, and the turn says it once.)
           if (!this.applyPrepared(id, events, undefined, st, false)) await this.compactNow(id, { auto: true, trigger: "threshold", signal, step: st }).catch((e) => {
             if (signal.aborted || over) throw e;
-            summaryFailed = true;
+            summaryFailed = checkpointId(events);
             const rec = this.errors.capture("provider", e, { session: id, at: "threshold compaction" });
             this.append(id, "note", { kind: "compaction_failed", text: `The context was not compacted (${rec.message}); this turn goes on with it whole.` });
           });
@@ -3747,6 +3809,7 @@ export class Engine {
             const change = { why: e.why, from: fromName, to: `${st.info.name} (${st.info.provider})`, ms: e.ms, ...(e.extra ? { extra: e.extra } : {}), ...(wasEffort !== settings.effort ? { effort: { from: wasEffort, to: settings.effort } } : {}) };
             this.append(id, "note", { kind: "fallback", route_change: true, why: e.why, from, to: st.info.id, waited_ms: e.ms, text: routeNote(change) });
             this.measure(id, (h) => h.routeChanged?.(session, { ...change, fromModel: from, toModel: st.info.id }));
+            unreplied++;
             continue;
           }
           if (e instanceof MovedToFallback && (signal.aborted || movedOn)) throw e.cause;
@@ -3757,6 +3820,7 @@ export class Engine {
             const span = e.overloadedMs < 60_000 ? `${Math.max(1, Math.round(e.overloadedMs / 1000))} s` : `${Math.round(e.overloadedMs / 60_000)} min`;
             const said = e.why === "asked" ? `${from} is overloaded and asked for a wait longer than a turn waits` : `${from} has answered that it is overloaded for ${span}`;
             this.append(id, "note", { kind: "fallback", overloaded: true, why: e.why, from: session.model, to: st.info.id, waited_ms: e.overloadedMs, text: `${said}. This turn continues on ${st.info.name}; the next turn tries ${from} first.` });
+            unreplied++;
             continue;
           }
           // Counted over the window before it was sent: the provider said nothing about its own count.
@@ -3767,8 +3831,9 @@ export class Engine {
           // (A context that is a fresh summary, or only the prompts that opened
           // the turn, has nothing left to compact: the provider's error stands.)
           if (!signal.aborted && (e as any)?.kind === "context" && !compactedForFit && worthSummarizing(summarizable(events))) {
-            compactedForFit = true;
+            compactedForFit = checkpointId(events);
             await this.compactNow(id, { auto: true, trigger: unsent ? "threshold" : "overflow", signal, step: st });
+            unreplied++;
             continue;
           }
           if (signal.aborted) {
@@ -3822,14 +3887,21 @@ export class Engine {
         // At the output limit the last tool call may be cut, even when its input
         // parses: it is kept (its id stays paired) but never run.
         const cut = res.stop === "max_tokens" && blocks.at(-1)?.type === "tool_use" ? (blocks.at(-1) as ToolUseBlock) : undefined;
+        // A reply that ends the turn and answers nothing (src/engine/no-answer.ts), kept with it. Not where the owner's
+        // steer is the next input, and not where silence is right: nothing is owed, or what is out starts the next turn.
+        let missed = closing ? undefined : missedReply(res, st.tools);
+        if (missed && (this.liveSteers(id).length || (missed.kind !== "text_call" && (!owesAnswer(this.lineage(id)) || this.goesOn(session))))) missed = undefined;
         // One commit for the step: what the reply cost and the reply. The frames go out once it is stored, in the order they did.
         const stored = this.store.atomic(id, () => {
           this.store.addUsage(id, u);
-          return this.store.append(id, "assistant", { blocks, model: st.info.id, usage: u, stop: res.stop });
+          return this.store.append(id, "assistant", { blocks, model: st.info.id, usage: u, stop: res.stop, ...(missed ? { missed } : {}) });
         });
         this.emitSession(id);
         this.emitEvent(stored);
         replies++;
+        const stands = checkpointId(events);
+        if (compactedForFit !== stands) compactedForFit = undefined;
+        if (summaryFailed !== stands) summaryFailed = undefined;
 
         if (res.stop === "model_context_window_exceeded") {
           await this.compactNow(id, { auto: true, trigger: "overflow", signal, step: st });
@@ -3850,15 +3922,15 @@ export class Engine {
           // reply that can write (a command, an edit): a reply that runs a command and then reads the file it
           // makes means that order, and the read otherwise found nothing (src/engine/step-order.ts).
           const behind = new StepOrder(st.tools, signal);
-          await batch(uses.map((u, index) => (spent ? Promise.resolve<ToolResultBlock>({ type: "tool_result", tool_use_id: u.id, is_error: true, content: closing ? (closingCap ? CAP_SPENT : AGENT_BUDGET_SPENT) : BUDGET_SPENT }) : behind.run(u, (ordered) => this.tracked(id, u, this.runTool(session, st.tools, u, { ...ctx, reply: { seq: stored.seq, index }, ordered })))).then(settle(u))));
+          await batch(uses.map((u, index) => (spent ? Promise.resolve<ToolResultBlock>({ type: "tool_result", tool_use_id: u.id, is_error: true, content: closing ? CLOSING_SPENT[closing] : BUDGET_SPENT }) : behind.run(u, (ordered) => this.tracked(id, u, this.runTool(session, st.tools, u, { ...ctx, reply: { seq: stored.seq, index }, ordered })))).then(settle(u))));
           } finally { planned?.(); }
           if (cut) await settleNow(cut)({ type: "tool_result", tool_use_id: cut.id, is_error: true, content: CUT_CALL });
           this.status(id, { kind: "idle" });
           for (const h of allHooks()) await (async () => h.stepDone?.(session))().catch((e) => this.errors.capture("server", e, { hook: "stepDone", session: id }));
           if (signal.aborted) { reason = this.parking.has(id) ? "restart" : "interrupted"; break; }
         }
-        // The budget's report is written: the turn ends here, whatever the reply asked for.
-        if (closing && res.stop !== "pause_turn") { reason = "budget"; break; }
+        // The report is written: the turn ends here, whatever the reply asked for.
+        if (closing && res.stop !== "pause_turn") { reason = closing === "looping" ? "looping" : "budget"; break; }
         if (res.stop === "max_tokens") {
           if (++cuts > MAX_CONTINUATIONS) { reason = "max_tokens"; break; }
           this.append(id, "user", { text: `[harness] Your last reply was cut off at the output limit (${st.info.output} tokens). Continue exactly where it stopped.`, origin: "harness" });
@@ -3867,8 +3939,19 @@ export class Engine {
         cuts = 0;
         if (res.stop === "pause_turn") continue; // a server tool paused; the same request goes on
         if (res.stop === "tool_use" && uses.length) continue;
-        // The model is done, but a steer arrived during its last reply: go on.
-        if (this.liveSteers(id).length) continue;
+        // The model is done, but a steer arrived during its last reply: go on
+        // (in the next turn when the step budget is spent).
+        if (this.liveSteers(id).length && (budget <= 0 || steps < budget)) continue;
+        if (missed) {
+          const tries = missedInRow(this.lineage(id));
+          if (askAgain() && tries <= MAX_RECOVERIES && (budget <= 0 || steps < budget)) {
+            this.append(id, "user", { text: nudge(missed), origin: "harness", system: true, nudge: missed.kind });
+            continue;
+          }
+          this.append(id, "note", { kind: "no_answer", text: endWords(missed, st.info.name, st.info.provider, tries) });
+          reason = "no_answer";
+          break;
+        }
         reason = res.stop;
         break;
         } catch (e) {
@@ -3909,6 +3992,25 @@ export class Engine {
       if (!this.parking.has(id)) try { this.retitle(id); } catch (e) { this.errors.capture("server", e, { session: id, at: "title" }); }
       for (const h of allHooks()) await (async () => h.turnEnd?.(session, reason))().catch((e) => this.errors.capture("server", e, { hook: "turnEnd", session: id }));
     }
+  }
+
+  // Whether a hook knows of something that starts the session's next turn by itself.
+  private goesOn(s: Session): boolean {
+    return allHooks().some((h) => { try { return h.goesOn?.(s) === true; } catch (e) { this.errors.capture("server", e, { hook: "goesOn", session: s.id }); return false; } });
+  }
+
+  // What a hook says of the steps the turn just took (the looping hook), asked with whether an input joined since their results.
+  private repeating(s: Session): ReturnType<NonNullable<TurnHooks["looping"]>> {
+    const line = this.lineage(s.id);
+    // (Only as far back as this turn: a body from before it may not be in memory.)
+    const last = line.findLastIndex((e) => e.kind === "tool_result" || e.kind === "turn_start");
+    if (line[last]?.kind !== "tool_result") return undefined;
+    const since = line.slice(last + 1);
+    const news = since.some((e) => e.kind === "user" && e.data.origin !== "harness");
+    let said: ReturnType<NonNullable<TurnHooks["looping"]>>;
+    for (const h of allHooks()) try { said ??= h.looping?.(s, news); } catch (e) { this.errors.capture("server", e, { hook: "looping", session: s.id }); }
+    // (A step whose request got no reply is taken again: it was told.)
+    return said && "note" in said && since.some((e) => e.kind === "note" && e.data.kind === "repeat") ? undefined : said;
   }
 
   // The calls of a turn whose results were owed when the store took no writes: what each was, and whether it was stopped.
@@ -4358,7 +4460,7 @@ export class Engine {
   private preparedMs(id: string, events: readonly StoredEvent[], st: Step): number {
     const row = this.store.db.query<{ covered: string; data: string }, [string]>("SELECT covered, data FROM prepared_summaries WHERE session_id = ?").get(id);
     const prepared = row && events.some((e) => e.id === row.covered) ? preparedWarm(JSON.parse(row.data), st.info.id) : 0;
-    return Math.max(prepared, this.cachePlans.warmedAt(id, st.info.id));
+    return Math.max(prepared, this.cachePlans.warmedAt(id, st.info.id, events));
   }
 
   // The cache of this context has surely expired: no request of this model
@@ -5338,13 +5440,16 @@ export class Engine {
     }
   }
 
-  // The second half: the turns still running are parked.
+  // The second half: the turns still running are parked. One that was stopped already is waited for and
+  // ends as stopped: the next daemon does not go on with it.
   async park() {
     // The outages stay as they are for the next daemon: a parked turn has not stopped waiting.
     this.providers.outages?.stop();
     await Promise.all([...this.running.entries()].map(async ([id, r]) => {
-      this.parking.add(id);
-      for (const h of allHooks()) try { h.turnParking?.(id); } catch (e) { this.errors.capture("server", e, { hook: "turnParking", session: id }); }
+      if (!this.stoppedBy.has(id)) {
+        this.parking.add(id);
+        for (const h of allHooks()) try { h.turnParking?.(id); } catch (e) { this.errors.capture("server", e, { hook: "turnParking", session: id }); }
+      }
       r.abort.abort();
       await r.done;
     }));
@@ -5509,9 +5614,9 @@ export class Engine {
           const line = this.lineage(id);
           const start = line.findLastIndex((e) => e.kind === "turn_start");
           const end = line.findLastIndex((e) => e.kind === "turn_end");
-          return start > end ? line[start]!.seq : undefined;
+          return start > end ? line[workStart(line, start)]!.seq : undefined;
         }, false, "startup cut bounds");
-        // Only the unfinished turn needs its bodies to be read. With no
+        // Only the unfinished turn (with the cut ones it continues) needs its bodies to be read. With no
         // unfinished turn the branch's kinds tell whether a prompt is owed.
         if (from !== undefined) await this.store.warmBodies(id, from);
         const now = this.store.session(id);
@@ -5536,19 +5641,21 @@ export class Engine {
       // Closed in the write that takes the working mark off the session: a
       // daemon killed here closes it at its next start, once.
       const closing: StoredEvent[] = [];
+      // Stopped, and the daemon went down before the turn's end was stored: it ends as stopped, and nothing goes on with it.
+      const by = lastStart > lastEnd ? this.turnStopper(id, line[lastStart]!.id) : undefined;
       this.store.atomic(id, () => {
         if (lastStart > lastEnd) {
-          const results = new Set(line.slice(lastStart).flatMap((e) => (e.kind === "tool_result" ? e.data.results.map((r: any) => r.tool_use_id) : [])));
-          // A call whose card is still open is left for the continued turn (owedCalls).
-          const cut = line.slice(lastStart).flatMap((e) => (e.kind === "assistant" ? e.data.blocks.filter((b: any) => b.type === "tool_use" && !results.has(b.id) && !waitsOnOwner(id, b)) : []));
-          if (cut.length) closing.push(this.store.append(id, "tool_result", { results: cut.map((u: any) => ({ type: "tool_result", tool_use_id: u.id, ...cutResult(id, u, this.cutReading) })) }));
+          // A call whose card is still open is left for the continued turn (owedCalls); a stopped turn has none.
+          // (A call an earlier cut left on its card, allowed in this turn, was running too: looked for from the work's start.)
+          const cut = unanswered(line, workStart(line, lastStart)).filter((u) => by || !waitsOnOwner(id, u));
+          if (cut.length) closing.push(this.store.append(id, "tool_result", { results: cut.map((u) => ({ type: "tool_result", tool_use_id: u.id, ...cutResult(id, u, this.cutReading) })) }));
           // It ran until the daemon went down (its last sign of life, or the
           // turn's own last event when that is later), not until this start.
           const down = Math.min(Date.now(), Math.max(this.wentDown ?? 0, line.at(-1)!.ts));
           const waiting = !cut.length ? this.providers.outages?.carriedWait(id) : undefined;
           const duration = Math.max(0, down - line[lastStart]!.ts);
           const waitMs = waiting === undefined ? 0 : Math.max(0, down - Math.max(waiting.at, line[lastStart]!.ts));
-          closing.push(this.store.append(id, "turn_end", { reason: "restart", usage: emptyUsage(), ms: duration - waitMs, crashed: true, down_ms: down,
+          closing.push(this.store.append(id, "turn_end", { ...(by ? { reason: "interrupted", stopped_by: by } : { reason: "restart" }), usage: emptyUsage(), ms: duration - waitMs, crashed: true, down_ms: down,
             ...(waiting === undefined ? {} : { provider_waiting: true, provider_wait_ms: waitMs, provider_retry: waiting.retry }),
           }));
         } else if (owedTurn(line.slice(lastEnd + 1))) {
@@ -5558,7 +5665,7 @@ export class Engine {
         this.store.bootSettled(id);
       });
       const end = closing.at(-1);
-      if (end) this.cutAtBoot.set(id, cutOf(id, this.lineage(id), end));
+      if (end && !by) this.cutAtBoot.set(id, cutOf(id, this.lineage(id), end));
       for (const e of closing) this.emitEvent(e);
       this.emitSession(id);
     }
@@ -5591,6 +5698,9 @@ export class Engine {
         for (const h of allHooks()) try { h.cutTurnHeld?.(s, text); } catch (e) { this.errors.capture("server", e, { hook: "cutTurnHeld", session: s.id }); }
         this.tellCut(s, cut, "held", text);
       };
+      // Stopped as the daemon was already parking the turn: the stop stands.
+      const by = this.turnStopper(s.id, cut.turn_event);
+      if (by) return held(`This turn was ${stopSays(by)} as the daemon went down, so it was not resumed.`);
       const verdict = allHooks().map((h) => h.cutTurn?.(s, { stalled })).find(Boolean);
       if (verdict !== "continue" && (verdict || stalled >= STALLED_MAX)) return held(verdict ? verdict.hold : `This turn was resumed after a daemon restart ${stalled} times in a row, and each time the daemon went down again before a tool call finished, so it was not resumed again. Resume when you want it to go on.`);
       try {
@@ -5858,6 +5968,20 @@ export class Engine {
 }
 
 
+// Where the work of the turn that starts at `start` began: a turn that continues one a restart cut is the same work.
+function workStart(line: readonly StoredEvent[], start: number): number {
+  let first = start;
+  for (;;) {
+    const before = line.findLastIndex((e, i) => i < first && e.kind === "turn_end");
+    if (before < 0 || line[before]!.data.reason !== "restart") return first;
+    // Another prompt between the two (the owner's, a report): a turn of its own, not the cut one going on.
+    if (line.slice(before + 1, first).some((e) => e.kind === "user" && e.data.origin !== "restart")) return first;
+    const began = line.findLastIndex((e, i) => i < before && e.kind === "turn_start");
+    if (began < 0) return first;
+    first = began;
+  }
+}
+
 // A cut turn as the record tells it, read off the branch it ends: the step it
 // was on, the calls that were running (their results say a restart cut them)
 // and the ones that wait on the owner (an approval, a question or a plan
@@ -5870,16 +5994,7 @@ export function cutOf(session: string, line: readonly StoredEvent[], end: Stored
   const at = line.findIndex((e) => e.id === end.id);
   const upto = at < 0 ? line.length : at;
   const startAt = line.findLastIndex((e, i) => i < upto && e.kind === "turn_start");
-  let first = Math.max(startAt, 0);
-  for (;;) {
-    const before = line.findLastIndex((e, i) => i < first && e.kind === "turn_end");
-    if (before < 0 || line[before]!.data.reason !== "restart") break;
-    // Another prompt between the two (the owner's, a report): a turn of its own, not the cut one going on.
-    if (line.slice(before + 1, first).some((e) => e.kind === "user" && e.data.origin !== "restart")) break;
-    const began = line.findLastIndex((e, i) => i < before && e.kind === "turn_start");
-    if (began < 0) break;
-    first = began;
-  }
+  const first = workStart(line, Math.max(startAt, 0));
   const turn = line.slice(Math.max(startAt, 0), upto);
   const whole = line.slice(first, upto);
   const calls = new Map<string, string>(whole.flatMap((e) => (e.kind === "assistant" ? e.data.blocks.filter((b: any) => b.type === "tool_use").map((b: any) => [b.id, b.name] as [string, string]) : [])));

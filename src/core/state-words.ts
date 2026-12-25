@@ -86,7 +86,7 @@ const commandWhat = (st: Stated) => (st.stuck ? COMMAND_RUNNING_LONG : COMMAND_I
 // the failure itself (other) has none.
 export const FAIL_WORD: Record<string, string> = {
   rate_limit: "rate limit", overloaded: "overloaded", server: "server error", stream_drop: "stream dropped", unreachable: "provider unreachable", context_overflow: "context full",
-  auth: "sign-in", quota: "billing", refusal: "declined", image: "image refused", invalid_request: "invalid request", max_tokens: "output limit",
+  auth: "sign-in", quota: "billing", refusal: "declined", image: "image refused", invalid_request: "invalid request", max_tokens: "output limit", no_answer: "no answer",
 };
 export const failWord = (cls: string | undefined) => (cls ? FAIL_WORD[cls] ?? "" : "");
 // A turn that failed on a limit of the provider's, by the limit's class: a rate limit is not a usage limit.
@@ -140,7 +140,7 @@ export function stateWords(st: Stated): Said {
   if (w === "wait") { const on = st.why === "wait" ? st.on : st.why; return out(on ? `for ${waitsFor(on)}` : "", " "); }
   if (w === "resume") return out("to resume", " ");
   if (w === "fail") return out(failWord(st.cls));
-  if (w === "stop") return out(st.why === "max_steps" ? "at the step budget" : st.why === "budget" ? "at its budget" : "", " ");
+  if (w === "stop") return out(st.why === "max_steps" ? "at the step budget" : st.why === "budget" ? "at its budget" : st.why === "looping" ? "repeating itself" : "", st.why === "looping" ? ": " : " ");
   return out("");
 }
 
@@ -247,8 +247,8 @@ export function agentState(a: AgentLike, told?: SessionState): SessionState {
   if (a.status === "failed") return told?.watch === "fail" ? told : { ...base, watch: "fail" };
   if (a.status === "incomplete") {
     if (a.end_reason === "refusal") return { ...base, watch: "declined", why: "refusal" };
-    if (a.end_reason === "max_tokens") return { ...base, watch: "fail", why: "max_tokens", cls: "max_tokens" };
-    return { ...base, watch: "stop", ...(a.end_reason === "max_steps" || a.end_reason === "budget" ? { why: a.end_reason } : {}) };
+    if (a.end_reason === "max_tokens" || a.end_reason === "no_answer") return { ...base, watch: "fail", why: a.end_reason, cls: a.end_reason };
+    return { ...base, watch: "stop", ...(a.end_reason === "max_steps" || a.end_reason === "budget" || a.end_reason === "looping" ? { why: a.end_reason } : {}) };
   }
   return { ...base, watch: "stop" };
 }
@@ -261,8 +261,8 @@ const STOPPED_BY: Record<string, string> = {
   handoff: "Its turn was stopped to move its session", unknown: "Its turn was stopped",
 };
 const PARTIAL: Record<string, string> = {
-  refusal: "The model declined; the report is partial", max_tokens: "Output limit reached; the report is partial", max_steps: "Step budget spent; the report is partial",
-  budget: "Out of its budget; the report is partial, and a message continues it",
+  refusal: "The model declined; the report is partial", max_tokens: "Output limit reached; the report is partial", no_answer: "The model gave no answer; the report is partial", max_steps: "Step budget spent; the report is partial",
+  budget: "Out of its budget; the report is partial, and a message continues it", looping: "Ended for repeating the same steps; the report is partial, and a message continues it",
 };
 export const agentWhy = (a: AgentLike) =>
   a.status === "stopped" ? (a.stopped_by ? STOPPED_BY[a.stopped_by] : undefined) : a.status === "incomplete" ? (a.end_reason ? PARTIAL[a.end_reason] : undefined) : undefined;

@@ -436,7 +436,9 @@ export async function afterTurn(sessionId: string, reason: string, opts: { judge
     } else if (facts.tools) g!.idle_turns = 0;
   }
   if (reason === "restart") return void save(g!);
-  if (reason === "error" || reason === "max_tokens") return void done({ ...g!, status: "paused", status_reason: reason === "error" ? "a turn failed: fix it, then resume" : "a reply hit the output limit" });
+  // (A check of a turn with no answer would only start another one on the same server.)
+  const failed = ({ error: "a turn failed: fix it, then resume", max_tokens: "a reply hit the output limit", no_answer: "the model gave no answer", looping: "the turn kept repeating the same steps: change the goal or the approach, then resume" } as Record<string, string>)[reason];
+  if (failed) return void done({ ...g!, status: "paused", status_reason: failed });
   // The session's dollar cap is reached: a goal does not go on to spend past it (src/automation/caps.ts).
   if (reason === "budget" || caps.held(sessionId)) return void done({ ...g!, status: "paused", status_reason: "the session's dollar cap is reached: raise it, then resume" });
   if (reason === "interrupted") {

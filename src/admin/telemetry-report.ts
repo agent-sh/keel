@@ -233,6 +233,23 @@ function toolGroups(db: Database, wh: Where, key: string): Map<Key, ToolAgg> {
 }
 const toolStatsOf = (g: ToolAgg | undefined) => ({ tool_calls: g?.tool_calls ?? 0, tool_errors: g?.tool_errors ?? 0, tool_error_rate: g?.tool_calls ? g.tool_errors / g.tool_calls : 0 });
 
+// Replies to a turn that held no answer (src/engine/no-answer.ts), of each model that gave one: its turn requests that
+// were answered, the replies by kind, and its turns that went on after one or ended with none.
+type MissedStats = { turn_calls: number; missed: Record<string, number>; recovered_turns: number; no_answer_turns: number };
+function missedIn(db: Database, where: string, args: (string | number)[]): Map<string, MissedStats> {
+  const kinds = db.query<{ model: string; kind: string; n: number }, any[]>(
+    `SELECT model, missed AS kind, COUNT(*) AS n FROM telemetry_calls WHERE ${where} AND missed IS NOT NULL GROUP BY model, missed ORDER BY n DESC, kind`).all(...args);
+  if (!kinds.length) return new Map();
+  const calls = new Map(db.query<{ model: string; n: number }, any[]>(
+    `SELECT model, COUNT(*) AS n FROM telemetry_calls WHERE ${where} AND COALESCE(purpose, 'turn') = 'turn' AND outcome = 'ok' GROUP BY model`).all(...args).map((r) => [r.model, r.n]));
+  // (The table of turns is the outcomes' own, src/admin/outcomes.ts.)
+  const turns = new Map(!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'telemetry_turns'").get() ? [] : db.query<{ model: string; recovered: number; none: number }, any[]>(
+    `SELECT model, SUM(recoveries > 0 AND reason != 'no_answer') AS recovered, SUM(reason = 'no_answer') AS none FROM telemetry_turns WHERE ${where} AND model IS NOT NULL GROUP BY model`).all(...args).map((r) => [r.model, r]));
+  return new Map([...group(kinds, (r) => r.model)].map(([model, list]) => [model, {
+    turn_calls: calls.get(model) ?? 0, missed: Object.fromEntries(list.map((r) => [r.kind, r.n])), recovered_turns: turns.get(model)?.recovered ?? 0, no_answer_turns: turns.get(model)?.none ?? 0,
+  }]));
+}
+
 export function reportOf(db: Database, q: Filter, limits: Limits) {
   const { since, until, bucket, where, args } = scope(db, q);
   const wh = { w: where, args };
@@ -261,6 +278,8 @@ export function reportOf(db: Database, q: Filter, limits: Limits) {
   const badArgs = group(db.query<{ model: string; kind: string; n: number }, any[]>(
     `SELECT model, args_json AS kind, COUNT(*) AS n FROM telemetry_tools WHERE ${where} AND args_json IS NOT NULL AND model IS NOT NULL GROUP BY model, args_json ORDER BY n DESC, kind`).all(...args), (r) => r.model);
 
+  const missed = missedIn(db, where, args);
+
   const breakRows = db.query<{ cause: string; n: number; last_ms: number; uncached: number }, any[]>(
     `SELECT cache_break AS cause, COUNT(*) AS n, MAX(ts) AS last_ms, SUM(input + cache_write) AS uncached FROM telemetry_calls WHERE ${where} AND cache_break IN (SELECT value FROM json_each(?)) GROUP BY cache_break`)
     .all(...args, JSON.stringify(BREAK_CAUSES));
@@ -278,7 +297,7 @@ export function reportOf(db: Database, q: Filter, limits: Limits) {
     total: { ...allTotal, ...toolStatsOf(allTools) },
     // `last_ms`: when the bucket's newest request or tool call was (a bucket starts on the clock's grid, which may be the day before).
     series: keys.map((k) => ({ t_ms: Number(k), last_ms: Math.max(perBucket.aggs.get(k)?.last_ms ?? 0, bucketTools.get(k)?.last_ms ?? 0), ...(perBucket.stats.get(k) ?? empty), ...toolStatsOf(bucketTools.get(k)), classes: bucketClasses.get(k) ?? {} })),
-    by_model: models.map((m) => ({ model: m.k, ...perModel.stats.get(m.k)!, ...(badArgs.has(m.k) ? { bad_args: Object.fromEntries(badArgs.get(m.k)!.map((r) => [r.kind, r.n])) } : {}) })).sort((a, b) => b.calls - a.calls),
+    by_model: models.map((m) => ({ model: m.k, ...perModel.stats.get(m.k)!, ...(badArgs.has(m.k) ? { bad_args: Object.fromEntries(badArgs.get(m.k)!.map((r) => [r.kind, r.n])) } : {}), ...missed.get(m.k) })).sort((a, b) => b.calls - a.calls),
     // total_ms sums the timed calls only (`timed` of `tool_calls`); null when none was timed.
     tools: [...perTool.values()].map((g) => {
       // `failed_in`: the sessions its failures happened in, the most first (ten of them; `failed_in_more` counts the rest).

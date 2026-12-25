@@ -591,11 +591,11 @@ export class Tracer {
     for (const [key, id] of this.waits) {
       if (key.startsWith("approval:") && this.store.db.query("SELECT 1 FROM spans WHERE span_id = ? AND parent_id = ?").get(id, span)) this.endWait(key, undefined, "interrupted");
     }
-    // A turn the model declined did not do its work: failed, as its declined request is.
-    const declined = reason === "refusal";
-    const status: SpanStatus = reason === "error" || declined ? "error" : reason === "interrupted" || reason === "restart" ? "interrupted" : "ok";
+    // A turn the model declined, or gave no answer in, did not do its work: failed.
+    const undone = reason === "refusal" || reason === "no_answer" ? reason : null;
+    const status: SpanStatus = reason === "error" || undone ? "error" : reason === "interrupted" || reason === "restart" ? "interrupted" : "ok";
     const fail = status === "error" ? this.store.db.query<{ error: string; error_type: string }, [string, string]>(TURN_FAILURE_SQL).get(trace, span) : null;
-    this.finish(span, { status, error: fail?.error ?? (declined ? "refusal" : null), error_type: fail?.error_type ?? (declined ? "refusal" : status === "error" ? "error" : null), attrs: { reason } });
+    this.finish(span, { status, error: fail?.error ?? undone, error_type: fail?.error_type ?? undone ?? (status === "error" ? "error" : null), attrs: { reason } });
   }
 
   span(id: string): Span | undefined {

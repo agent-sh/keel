@@ -703,7 +703,7 @@ function Working({ since, sessionId }: { since?: number; sessionId: string }) {
 
 // How a turn ended, in the words of the one state vocabulary: Stopped (by whom), Failed (its
 // class), Declined. A turn Keel goes on with by itself is not a failure: it waits.
-const REASONS: Record<string, string> = { interrupted: STATE_WORD.stop, max_tokens: `${STATE_WORD.fail}: ${FAIL_WORD.max_tokens}`, refusal: STATE_WORD.declined, error: STATE_WORD.fail, restart: CUT_BY_RESTART };
+const REASONS: Record<string, string> = { interrupted: STATE_WORD.stop, looping: stateWords({ watch: "stop", why: "looping" }).phrase, max_tokens: `${STATE_WORD.fail}: ${FAIL_WORD.max_tokens}`, no_answer: `${STATE_WORD.fail}: ${FAIL_WORD.no_answer}`, refusal: STATE_WORD.declined, error: STATE_WORD.fail, restart: CUT_BY_RESTART };
 // The tools that ask the owner for something: what the turn needs while one of them is out.
 const ASKS: Record<string, string> = { present_plan: NEEDS.plan!, ExitPlanMode: NEEDS.plan!, exit_plan_mode: NEEDS.plan!, request_secret: NEEDS.secret! };
 
@@ -755,7 +755,7 @@ function TurnFooter({ e, reply, prompt, sid, notes, boxed = false, times = 1, pa
       <span className="k-turn-end ml-2 flex gap-3 text-micro tabular-nums text-faint select-none" data-testid="turn-end">
         {REASONS[e.data.reason] && !settled && (waits
           ? <span className="k-turn-reason text-muted" data-testid="turn-reason">{waits}</span>
-          : <span className={cn("k-turn-reason", e.data.reason === "error" || e.data.reason === "max_tokens" ? "text-st-fail" : "text-warn")} data-testid="turn-reason">{REASONS[e.data.reason]}{STOP_BY[e.data.stopped_by] ?? ""}{times > 1 ? `, ${times} times` : ""}</span>)}
+          : <span className={cn("k-turn-reason", ["error", "max_tokens", "no_answer"].includes(e.data.reason) ? "text-st-fail" : "text-warn")} data-testid="turn-reason">{REASONS[e.data.reason]}{STOP_BY[e.data.stopped_by] ?? ""}{times > 1 ? `, ${times} times` : ""}</span>)}
         {goOn > 0 && <span className="text-muted" data-testid="agents-go-on">{goOn === 1 ? "its agent goes on" : `its ${goOn} agents go on`}</span>}
         {/* At the desk every figure is in the row; on a phone the row keeps one line: the cost (the
             time when it has none), and the other figures a tap away on it. */}

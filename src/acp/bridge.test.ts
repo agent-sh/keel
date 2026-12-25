@@ -143,7 +143,7 @@ test("a prompt's live reply: missed text sent, the turn's end said as it was", a
     expect(r.text).toBe("Build finished. Tests failed.");
     expect(r.answer.result.stopReason).toBe("end_turn");
   }
-  expect((await turn([end("max_steps")])).answer.result.stopReason).toBe("max_turn_requests");
+  for (const reason of ["max_steps", "looping"]) expect((await turn([end(reason)])).answer.result.stopReason).toBe("max_turn_requests");
   expect((await turn([end("interrupted")])).answer.result.stopReason).toBe("cancelled");
   const failed = await turn([{ t: "event", event: { session_id: "s", kind: "error", data: { message: "fixture provider unavailable" } } }, end("error")]);
   expect(failed.text).toContain("fixture provider unavailable");
@@ -223,6 +223,16 @@ test("overlapping prompts each end once, at the end of the turn that took them",
   stored[3]!({ queued: { id: "q2" }, steer: true });
   await four;
   expect(answers(4)).toEqual(["fixture provider unavailable"]);
+  // A turn with no answer has no stop reason of its own there: its words are sent, and it ends.
+  const five = prompt(5, "fifth");
+  await Bun.sleep(0);
+  stored[4]!({ event: { id: "u5", seq: 30 } });
+  await Bun.sleep(0);
+  event(31, "note", { kind: "no_answer", text: "M gave no answer in 3 tries." });
+  event(32, "turn_end", { reason: "no_answer" });
+  await five;
+  expect(answers(5)).toEqual(["end_turn"]);
+  expect(JSON.stringify(f.out)).toContain("M gave no answer in 3 tries.");
 });
 
 test("a queued prompt the editor cancels or the workbench removes ends as cancelled", async () => {

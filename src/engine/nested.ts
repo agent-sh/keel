@@ -15,7 +15,6 @@
 // earlier copy is in what the model reads. A compaction carries each loaded
 // file unchanged; a rewind to before it lets the next call there load it again.
 // The text goes through the same trust filter as the prompt's files.
-import { heldFile } from "../core/store-files.ts";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { contains } from "../core/paths.ts";
@@ -24,7 +23,7 @@ import type { Session, StoredEvent, ToolResultBlock } from "../core/types.ts";
 import type { Tool } from "../tools/types.ts";
 import { checkpointAt } from "./compact.ts";
 import { cutInstructions, instructionFilter, instructionLimit, instructionPaths } from "./turn.ts";
-import { rootOf } from "../safety/trust.ts";
+import { rootOf, unloadable } from "../safety/trust.ts";
 import { codexConfig, folderFiles, nativeRoots, OnceSet } from "./native-memory.ts";
 import { editedPath, noteMark, type Marks } from "./instruction-marks.ts";
 
@@ -156,7 +155,7 @@ export function chainOf(cwd: string): Chain {
 export function block(path: string, window?: number): string | null {
   let raw: string;
   try {
-    if (heldFile(path)) return null;
+    if (unloadable(path)) return null;
     raw = readFileSync(path, "utf8");
   } catch {
     return null;

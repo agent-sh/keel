@@ -21,6 +21,7 @@ import type { ProviderRequest } from "../providers/types.ts";
 import { toolClass } from "../automation/lessons-mine.ts";
 import { errorClass } from "./classes.ts";
 import { causeOf } from "./tool-cause.ts";
+import { missedReply } from "../engine/no-answer.ts";
 import { armOf, experimentTables } from "./experiments.ts";
 import { registerSettings, settings } from "./settings.ts";
 import { readsOf } from "../server/reads.ts";
@@ -187,6 +188,8 @@ export class Telemetry {
       ["telemetry_tools", "outcome", "TEXT"], ["telemetry_tools", "event_id", "TEXT"], ["telemetry_tools", "model", "TEXT"],
       // What shaped the call: its experiment and arm, the tool names offered, the speed and effort.
       ["telemetry_calls", "exp_id", "TEXT"], ["telemetry_calls", "arm", "TEXT"], ["telemetry_calls", "toolset", "TEXT"], ["telemetry_calls", "speed", "TEXT"], ["telemetry_calls", "effort", "TEXT"],
+      // A turn's reply that held no answer, by its kind (src/engine/no-answer.ts), the ones where silence was right too.
+      ["telemetry_calls", "missed", "TEXT"],
       ["telemetry_tools", "turn_event", "TEXT"], ["telemetry_tools", "exp_id", "TEXT"], ["telemetry_tools", "arm", "TEXT"],
       // The class of a failed call (lessons-mine toolClass of its kept line): a ranking by class is one query.
       ["telemetry_tools", "error_class", "TEXT"],
@@ -249,7 +252,7 @@ export class Telemetry {
         const p = this.take(req);
         if (!p) return;
         const cls = res.stop === "refusal" ? "refusal" : res.stop === "model_context_window_exceeded" ? "context_overflow" : null;
-        const brk = this.callEnd(p, { outcome: "ok", usage: res.usage, stop: res.stop, cls });
+        const brk = this.callEnd(p, { outcome: "ok", usage: res.usage, stop: res.stop, cls, missed: p.purpose === "turn" ? missedReply(res, req.tools)?.kind : undefined });
         if (p.purpose === "turn") cacheBreaks.set(res, brk?.cause ?? "none");
       },
       requestWaitEnded: (_s, req, ms) => {
@@ -356,7 +359,7 @@ export class Telemetry {
     return this.store.db.query<{ id: string; model: string | null }, [string, number, string, string]>(CALL_EVENT_NEWEST).get(sessionId, CALL_STEPS, callId, callId) ?? undefined;
   }
 
-  private callEnd(p: Pending, r: { outcome: string; usage?: any; stop?: string; error?: string; cls?: string | null }) {
+  private callEnd(p: Pending, r: { outcome: string; usage?: any; stop?: string; error?: string; cls?: string | null; missed?: string }) {
     const now = Date.now();
     const u = r.usage ?? {};
     const prompt = (u.input ?? 0) + (u.cache_read ?? 0) + (u.cache_write ?? 0);
@@ -370,15 +373,15 @@ export class Telemetry {
         p.purpose, r.cls ?? null, p.turn, z?.tools ?? null, z?.system ?? null, z?.history ?? null, z?.tail ?? null,
         p.attempt, now - p.step0, p.text === undefined ? null : p.text - p.t0, p.compaction,
         x?.tools ?? null, x?.system ?? null, x?.n ?? null, x?.msgs ?? null, x?.kept ?? null, brk?.detail ?? null, p.cacheMs,
-        tag?.exp_id ?? null, tag?.arm ?? null, p.toolset, u.speed ?? u.speed_asked ?? null, p.effort];
+        tag?.exp_id ?? null, tag?.arm ?? null, p.toolset, u.speed ?? u.speed_asked ?? null, p.effort, r.missed ?? null];
     // A row of the ledger, written with the next commit (src/core/side.ts), and never later than the
     // event the request's reply is stored as: a kill does not lose what a stored reply cost.
     this.store.side.later("a model request's ledger row", () => {
       const id = Number(this.store.db
       .query(`INSERT INTO telemetry_calls (session_id, ts, model, latency_ms, ttft_ms, input, output, cache_read, cache_write, cost, unpriced, outcome, stop, error, cache_break,
                 purpose, error_class, turn_event, z_tools, z_system, z_history, z_tail, attempt, step_ms, text_ms, compaction_event,
-                h_tools, h_system, n_msgs, h_msgs, h_kept, break_detail, cache_ms, exp_id, arm, toolset, speed, effort)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                h_tools, h_system, n_msgs, h_msgs, h_kept, break_detail, cache_ms, exp_id, arm, toolset, speed, effort, missed)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(...(row as any[])).lastInsertRowid);
       // The ledger's newest row is this one, and the running total knows it as its own when it
       // follows the last one it knew. A row between the two is another connection's, written while

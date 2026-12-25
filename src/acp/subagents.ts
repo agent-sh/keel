@@ -28,7 +28,7 @@ export type AgentSeen = {
 export const isLive = (a: Pick<AgentSeen, "status">) => a.status === "running" || a.status === "waiting";
 
 // Keel's turn-end words as ACP stop reasons.
-const STOP: Record<string, string> = { max_tokens: "max_tokens", refusal: "refusal", max_steps: "max_turn_requests", budget: "max_turn_requests" };
+const STOP: Record<string, string> = { max_tokens: "max_tokens", refusal: "refusal", max_steps: "max_turn_requests", budget: "max_turn_requests", looping: "max_turn_requests" };
 
 // The child's foreground state. `asking`: one of its calls waits on the owner's answer.
 // An agent that waits on a wait of its own (a timer, its own agents) has no

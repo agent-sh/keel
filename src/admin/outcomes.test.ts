@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
+import { noteText, refusalText } from "../engine/cycle.ts";
 import { allHooks } from "../engine/hooks.ts";
 import { Outcomes } from "./outcomes.ts";
 import { Telemetry } from "./telemetry.ts";
@@ -91,6 +92,30 @@ test("rows from before the ids were recorded are counted once, in the last turn 
     expect(rows[c]).toMatchObject({ requests: 1, input: 300, cost: 2, tool_calls: 0 });
     const total = Object.values(rows).reduce((n: number, r: any) => n + r.requests, 0);
     expect(total).toBe(2);
+  } finally { close(); }
+});
+
+test("a turn's row says how often its steps were told as repeats and refused, and rows from before keep none", () => {
+  const { store, close } = fixture();
+  try {
+    // A ledger from before these columns, with one turn in it.
+    const before = allHooks().length;
+    new Outcomes(store);
+    allHooks().splice(before);
+    for (const c of ["repeat_notes", "repeat_refusals", "repeat_period"]) store.db.exec(`ALTER TABLE telemetry_turns DROP COLUMN ${c}`);
+    store.db.exec(`INSERT INTO telemetry_turns (session_id, turn_event, ts, reason, outcome) VALUES ('old', 'old', ${T}, 'end_turn', 'ok')`);
+    const outcomes = new Outcomes(store);
+    const s = store.createSession({ model: "p:m", workspace: "/" });
+    const cycle = { period: 2, rounds: 3 };
+    const start = store.append(s.id, "turn_start", { model: "p:m" });
+    store.append(s.id, "note", { kind: "repeat", ...cycle, text: noteText(cycle, "") });
+    store.append(s.id, "tool_result", { results: [{ type: "tool_result", tool_use_id: "c", is_error: true, content: refusalText(2) }] });
+    store.append(s.id, "turn_end", { reason: "looping", usage: {} });
+    outcomes.recordTurn(store.session(s.id)!, "looping");
+    store.side.flush();
+    const rows = turnRows(store);
+    expect(rows[start.id]).toMatchObject({ reason: "looping", outcome: "budget", repeat_notes: 1, repeat_refusals: 1, repeat_period: 2 });
+    expect(rows.old).toMatchObject({ repeat_notes: null, repeat_refusals: null, repeat_period: null });
   } finally { close(); }
 });
 

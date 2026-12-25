@@ -523,7 +523,7 @@ export class PrWatcher {
     const r = this.bySession(sessionId);
     if (!r || r.state !== "running") return;
     if (reason === "restart") return; // parked for a daemon stop: the next daemon continues the turn
-    if (reason === "interrupted" || reason === "error" || reason === "refusal" || reason === "max_tokens")
+    if (reason === "interrupted" || reason === "error" || reason === "refusal" || reason === "max_tokens" || reason === "no_answer" || reason === "looping")
       return this.fail(r, reason === "interrupted" ? "the reviewer's turn was stopped" : `the reviewer's turn ended: ${reason}`);
     let text = "";
     for (let below = Number.MAX_SAFE_INTEGER; !text; ) {

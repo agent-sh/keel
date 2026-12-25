@@ -231,9 +231,9 @@ to capitals. State words are in sentence case.
 | A restart cut the turn and Keel goes on with it | Waiting | to resume |
 | A message you sent that its session has not taken yet | Queued | held until its current step ends, until its turn ends, or until it is resumed |
 | Its last turn ended | Done | |
-| Its last turn failed | Failed | one class: rate limit, overloaded, server error, stream dropped, provider unreachable, context full, sign-in, billing, image refused, invalid request, output limit |
+| Its last turn failed | Failed | one class: rate limit, overloaded, server error, stream dropped, provider unreachable, context full, sign-in, billing, image refused, invalid request, output limit, no answer (its replies were empty, only thinking, or a tool call written as text; Keel asks again twice first, Settings > Models) |
 | The model refused the turn | Declined | |
-| You or its parent stopped it, its step budget ran out, or a restart cut a turn that is not resumed | Stopped | at the step budget, by a restart |
+| You or its parent stopped it, its step budget ran out, it was ended for repeating itself, or a restart cut a turn that is not resumed | Stopped | at the step budget, repeating itself, by a restart |
 | No turn yet | Not started | |
 | Its machine does not answer | Offline | as of the time it last told |
 
@@ -1001,7 +1001,7 @@ These fire, most used first:
 | `PostToolUseFailure` | A call's result is an error, or its tool threw | tool name | `tool_name`, `tool_input`, `tool_use_id`, `error`, `is_interrupt`, `duration_ms` | Add context to the result |
 | `UserPromptExpansion` | You run a slash command, before its prompt is stored | command name | `expansion_type`, `command_name`, `command_args`, `command_source`, `prompt` | Block the command, add context |
 | `PreToolUse` | Before a call, before the permission gate | tool name | `tool_name`, `tool_input`, `tool_use_id` | Block, ask, allow, change the input, add context (see below) |
-| `StopFailure` | A turn ends in an error, or at the output limit | error type: `rate_limit`, `authentication_failed`, `billing_error`, `server_error`, `invalid_request`, `max_output_tokens`, `unknown` | `error`, `error_details`, `last_assistant_message` | Told only |
+| `StopFailure` | A turn ends in an error, at the output limit, or with no answer | error type: `rate_limit`, `authentication_failed`, `billing_error`, `server_error`, `invalid_request`, `max_output_tokens`, `unknown` | `error`, `error_details`, `last_assistant_message` | Told only |
 | `SubagentStop` | A subagent's turn ends by itself | agent type | `stop_hook_active`, `agent_transcript_path` (`null`), `last_assistant_message` | Told only: the agent's report is already on its way to its parent |
 | `SessionEnd` | A session is archived or deleted, once | `reason`: `other` | `reason`, `keel_reason` (`archived`, `deleted`) | Told only. 1.5 s unless the hook names a timeout, 60 s at most |
 | `PermissionRequest` | An approval card is about to open | tool name | `tool_name`, `tool_input`, `keel_risk`, `keel_reason`, `keel_rule` (the class of a high-risk command, in its few words) | `decision.behavior` `deny` refuses the call. `allow` answers the card where a `PreToolUse` allow would (see below). An allow that carries `updatedInput` or `updatedPermissions` is not taken. Exit code 2 does nothing here |
@@ -1747,6 +1747,29 @@ and a successful one always counts as changed.
 
 A failed command whose output was cut names its log and asks the model to
 search it before running the command again.
+
+A model can also go round: two calls in turn, or an edit and the test it does
+not mend. When the same one to five steps (a step is every call of one reply)
+come back a third time with the same results, the model is told once that they
+repeat, and the transcript shows it. Times, process ids and temporary names in
+a result do not count as a change here; every other number does, and so does
+another edit. A new message, an agent's report and a compaction start this count
+and the one for a single call again.
+
+By default that is all. With "End a turn that keeps repeating itself" (Settings >
+Models, `sessions.repeats`: `"note"` or `"stop"`) the sixth round is refused before
+it runs, and after three such steps in a row, or three the rule for a single
+call refused, the model writes one last reply and the turn ends as Stopped:
+repeating itself, with an alert. Your next message goes on from there. A goal
+is paused, and an agent reports as incomplete. Some steps are never refused: a
+shell command that only waits; a call that succeeds with only its times changed (a poll);
+and a tool whose answer does not show what it did, such as a browser click,
+unless it fails. A call you or a rule denied is asked again each time, but it
+does count towards the end.
+
+Before you turn it on, `bun scripts/bench/repeat-replay.ts COPY/keel.db --spill
+COPY/spill` shows what it would have done in your own sessions. It reads a copy
+of the store read-only and prints counts and event ids, no session text.
 
 ## Failures in a session's own work
 

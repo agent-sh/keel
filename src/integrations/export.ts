@@ -53,6 +53,8 @@ const ENDING: Record<string, string> = {
   max_steps: "Stopped at the session's step budget.",
   budget: "Stopped at the agent's budget.",
   max_tokens: "Cut at the output limit.",
+  no_answer: "The model gave no answer.",
+  looping: "Ended because the model kept repeating the same steps.",
 };
 
 // What a prompt carried that a text file does not.

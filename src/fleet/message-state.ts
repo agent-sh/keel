@@ -27,7 +27,7 @@ export type PeerMessageRow = {
 };
 
 const TEXT = 280;
-const END_WORDS: Record<string, string> = { error: "the turn that read it failed", interrupted: "the turn that read it was stopped", max_tokens: "the turn that read it was cut off at the output limit", refusal: "the model declined the turn that read it" };
+const END_WORDS: Record<string, string> = { error: "the turn that read it failed", interrupted: "the turn that read it was stopped", max_tokens: "the turn that read it was cut off at the output limit", no_answer: "the model gave no answer in the turn that read it", looping: "the turn that read it kept repeating the same steps and was ended", refusal: "the model declined the turn that read it" };
 const DROP_WORDS: Record<string, string> = { deleted: "its session was deleted before it was read", archived: "its session was archived before it was read", removed: "the owner removed it from that session's queue" };
 // How long after a row leaves a queue it is looked for in the history before it is called dropped.
 const DROP_CHECK_MS = 1500;

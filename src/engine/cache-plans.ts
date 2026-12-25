@@ -128,15 +128,16 @@ export class CachePlans {
   }
 
   // When a warm request last read this context's cache on `model` (0: none).
-  warmedAt(id: string, model: string): number {
+  // With `line`, the session's branch: one from before its last compaction or clear read a context that is gone.
+  warmedAt(id: string, model: string, line?: readonly StoredEvent[]): number {
     const r = this.d.store.db.query<{ model: string; ts: number }, [string]>("SELECT model, ts FROM cache_warm WHERE session_id = ?").get(id);
-    return r && r.model === model ? r.ts : 0;
+    return r && r.model === model && r.ts > (line?.findLast((e) => e.kind === "compaction")?.ts ?? 0) ? r.ts : 0;
   }
 
   // A session parked on a wait: its plan. `summary`: what preparing its summary
   // would cost and save, when that is allowed (the idle compaction's rules).
   park(session: Session, st: PlanStep, events: readonly StoredEvent[], shape: WaitShape, o: { tokens: number; step: () => Promise<PlanStep>; messages: () => Message[]; summaryTokens?: { out: number; after: number } }): Plan | undefined {
-    const touched = Math.max(lastWarm(events, st.info.id), this.warmedAt(session.id, st.info.id));
+    const touched = Math.max(lastWarm(events, st.info.id), this.warmedAt(session.id, st.info.id, events));
     if (!touched) return undefined;
     const last = events.findLast((e) => e.kind === "assistant");
     const extra = Math.ceil((utf8Bytes(WARM_TEXT) + (last ? replyBytes(last.data.blocks ?? []) : 0)) / bytesPerToken(st.info.id));
@@ -159,7 +160,7 @@ export class CachePlans {
   // it keeps is the last request's: the history before that request's reply, at the context it used.
   // `before`: the history before an event, as the session's requests project it.
   held(id: string, st: PlanStep, events: readonly StoredEvent[], shape: WaitShape, tokens: number, before: (seq: number) => Message[]): () => void {
-    const touched = Math.max(lastWarm(events, st.info.id), this.warmedAt(id, st.info.id));
+    const touched = Math.max(lastWarm(events, st.info.id), this.warmedAt(id, st.info.id, events));
     const reply = events.findLast((e) => e.kind === "assistant");
     if (!touched || !reply || tokens <= 0) return () => {};
     const extra = Math.ceil(utf8Bytes(WARM_TEXT) / bytesPerToken(st.info.id));

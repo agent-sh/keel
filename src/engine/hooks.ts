@@ -131,6 +131,9 @@ export type TurnHooks = {
   // A provider refused one tool's input schema: the request was sent again
   // with that tool declared without its parameters, as it is from here.
   toolSchemaRefused?: (s: Session, tool: string, message: string) => void;
+  // Whether something starts the session's next turn by itself (a wait, an agent, a command left running, an input
+  // on its way). Asked only of a reply that is empty or thinking alone: that turn is where the answer comes.
+  goesOn?: (s: Session) => boolean;
   // Each streamed piece of the answer, side answers too (they never reach the bus).
   requestDelta?: (s: Session, req: ProviderRequest, d: { kind: string; text: string }) => void;
   afterResponse?: (s: Session, res: ProviderResult, messages: Message[]) => void | Promise<void>;
@@ -167,6 +170,10 @@ export type TurnHooks = {
   // carries once (a cap that is reached while the owner's own message runs the turn). `byOwner`: the
   // turn was started or steered by the owner's own words (asked only when it matters).
   budget?: (s: Session, byOwner: () => boolean) => string | { text: string; cap?: boolean; note?: boolean } | undefined;
+  // Before each model step: what the rule for repeated steps says of the ones just taken (src/engine/cycle.ts). `note`: words
+  // for the model, stored at the tail. `stop`: the words of the turn's last request; that step's calls are not run and the
+  // turn ends "looping" after it. `news`: an input joined the turn since its last results. Asked again when the step is taken again.
+  looping?: (s: Session, news: boolean) => { note: string; short: string; period: number; rounds: number } | { stop: string } | undefined;
   // Before each model step: the daemon's spend cap over a rolling window (src/automation/window-cap.ts). `note`
   // alone: the step goes on and the turn carries the note once (the owner's own turn past the cap). `wait`
   // too: the step does not start until the wait settles, and `why` says why in the turn's status.

@@ -38,6 +38,8 @@ export const OWED_FILE_MAX = 4 * 1024 * 1024;
 const SQL_V1 = {
   // A stop holds the session's queue (Engine.hold).
   hold: "INSERT INTO queue_holds (session_id, by) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET by = excluded.by",
+  // The turn that stop ended (Engine.interrupt): its turn_start, session.
+  hold_turn: "UPDATE queue_holds SET turn = ? WHERE session_id = ?",
   // After a stop no queued prompt is a steer any more.
   unsteer: "UPDATE queue SET steer = 0 WHERE session_id = ? AND steer = 1",
   // A card as it stands after its answer (Gate.save): id, session, state, record.
@@ -89,6 +91,7 @@ export function owedRefusal(r: OwedLine, facts: OwedFacts): string | "made" | un
   const p = r.params as unknown[];
   const session = (v: unknown) => (str(v) && facts.session(v) ? undefined : "its session is gone");
   if (r.name === "hold") return p.length === 2 && (p[1] === null || str(p[1])) ? session(p[0]) : "it is not a hold";
+  if (r.name === "hold_turn") return p.length === 2 && str(p[0]) && ID.test(p[0]) ? session(p[1]) : "it is not a hold's turn";
   if (r.name === "unsteer") return p.length === 1 ? session(p[0]) : "it is not a queue's change";
   if (r.name === "placeholder") return p.length === 4 && str(p[0]) && /^[\w:.-]{1,80}$/.test(p[0]) && str(p[1]) && (p[2] === null || str(p[2])) && num(p[3]) ? undefined : "it is not a placeholder";
   // A card's answer: the card is in the store, of that session, and waits (or already stands as the line says).
