@@ -357,3 +357,43 @@ test("the name of a file with no lines to show is read: a binary one, an empty o
     expect((await held("git commit -m x && git push", dir, deps({ terms: ["none"] }), "s"))).toBeNull();
   }
 });
+
+test("a file git shows no lines of is read when it is text: one an attribute marks, and UTF-16", async () => {
+  const dir = await repo("Fix", ".gitattributes", "*.lock -diff\n*.gen binary\n");
+  await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  const utf16 = (s: string, big = false) => { const b = Buffer.from(s, "utf16le"); return big ? b.swap16() : b; };
+  const hits = async (c = "git push origin main", d = deps()) => { const h = await held(c, dir, d, "s"); return h && [h.found.map((f) => `${f.where.replace(/^commit \w+/, "commit")}:${f.line}`), h.unread]; };
+  const line = "git add -A && git commit -m x && git push origin main";
+  const all: [string, Buffer][] = [["x.lock", Buffer.from("one\non buildbox\n")], ["ü y.gen", Buffer.from("one\non buildbox\n")], ["le.txt", utf16("one\non buildbox\n")], ["be.txt", utf16("one\non buildbox\n", true)], ["bom.txt", utf16("\ufeffone\non buildbox\n")]];
+  for (const [name, body] of all) {
+    // (Not tracked yet, tracked and changed, and committed.)
+    writeFileSync(join(dir, name), body);
+    expect([name, await hits(line)]).toEqual([name, [[`working tree:${name}:2`], []]]);
+    writeFileSync(join(dir, name), name.includes(".txt") ? utf16("one\n") : "one\n");
+    await sh(dir, "add", "-A");
+    await sh(dir, "commit", "-q", "-m", "Add");
+    expect([name, await hits()]).toEqual([name, null]);
+    writeFileSync(join(dir, name), body);
+    expect([name, await hits("git commit -am x && git push origin main")]).toEqual([name, [[`working tree:${name}:2`], []]]);
+    await sh(dir, "commit", "-q", "-am", "More");
+    expect([name, await hits()]).toEqual([name, [[`commit:${name}:2`], []]]);
+    await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  }
+  // What the file said before is not new, a deleted one says nothing, and neither does a picture.
+  writeFileSync(join(dir, "x.lock"), "one\non buildbox\ntwo\n");
+  writeFileSync(join(dir, "p.png"), Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n\0\0\0\rbuildbox"), Buffer.alloc(3000, 7)]));
+  await sh(dir, "add", "-A");
+  await sh(dir, "commit", "-q", "-m", "More");
+  await sh(dir, "rm", "-q", "x.lock");
+  await sh(dir, "commit", "-q", "-m", "Less");
+  expect(await hits()).toBeNull();
+  // A large one: said when an attribute hides it, not when it is a picture.
+  writeFileSync(join(dir, "big.png"), Buffer.alloc(5_000_000));
+  await sh(dir, "add", "-A");
+  await sh(dir, "commit", "-q", "-m", "Big");
+  expect(await hits()).toBeNull();
+  writeFileSync(join(dir, "big.lock"), "a\n".repeat(2_500_000));
+  await sh(dir, "add", "-A");
+  await sh(dir, "commit", "-q", "-m", "Big");
+  expect(await hits()).toEqual([[], [expect.stringContaining("big.lock is over 4 MB")]]);
+});

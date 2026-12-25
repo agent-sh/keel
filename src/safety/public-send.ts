@@ -9,7 +9,7 @@
 // What is private is learned, not listed here: the owner's own sentences of the session, his machines and ssh hosts,
 // the folders he works in, his home folder, the secrets the vault holds, and the words he adds under Settings > private.
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { hostname, userInfo } from "node:os";
 import { basename, isAbsolute, resolve } from "node:path";
 import { settings } from "../admin/settings.ts";
@@ -57,6 +57,8 @@ const LOG_MS = 20_000;
 // One piece of text is read in slices of this size with a turn of the loop between, and no more than UNIT_MAX of it.
 const SLICE = 200_000;
 const UNIT_MAX = 4_000_000;
+// Files git shows no lines for are read this much at a time.
+const BLOBS = 16_000_000;
 const FILE_MAX = 1_000_000;
 const TREE_FILES = 2_000;
 
@@ -663,17 +665,92 @@ type Read = { units: Unit[]; unread: string[] };
 // a file with no lines to show: an empty one, a binary one, a change of mode.)
 const headed = (line: string) => { const n = line.slice(11 + (line.length - 10) / 2); return (n.startsWith('"') ? n.slice(1, -1) : n).replace(/^b\//, ""); };
 // The added lines of a diff, each run with the line it starts at, and the names of the files it touches.
-function diffUnits(d: string, label: string, units: Unit[], base?: Base) {
-  let file = "", at = 0, buf: string[] = [], first = 0;
+// `unshown`: the files it says differ and shows no lines of.
+type Unshown = { file: string; where: string; was: string; now: string };
+function diffUnits(d: string, label: string, units: Unit[], unshown: Unshown[], base?: Base) {
+  let file = "", ids = ["", ""], at = 0, buf: string[] = [], first = 0;
   const names: string[] = [];
   const flush = () => { if (buf.length && file) units.push({ where: `${label}:${file}`, first, text: buf.join("\n") }); buf = []; };
   for (const line of d.split("\n")) {
     if (line.startsWith("diff --git ")) { flush(); names.push((file = headed(line))); at = 0; continue; }
+    if (at === 0 && line.startsWith("index ")) { ids = line.slice(6).split(" ")[0]!.split(".."); continue; }
+    if (at === 0 && line.startsWith("Binary files ")) { unshown.push({ file, where: `${label}:${file}`, was: ids[0]!, now: ids[1]! }); continue; }
     if (line.startsWith("@@")) { flush(); const m = /^@@ -\S+ \+(\d+)/.exec(line); at = m ? Number(m[1]) : 1; first = at; continue; }
     if (at > 0 && line.startsWith("+")) buf.push(line.slice(1));
   }
   flush();
   if (names.length) units.push({ where: `${label} file names`, first: 1, text: [...new Set(names)].join("\n"), known: base?.file });
+}
+
+// The text of a file git calls binary: one a .gitattributes marks so (`-diff`, `binary`), or UTF-16, by its mark or by the
+// zero that is every second byte of plain words in it. Null for what is no text (a picture, a program).
+function textIn(b: Uint8Array): Maybe {
+  if (!b.subarray(0, 8_000).includes(0)) return new TextDecoder().decode(b);
+  const head = b.subarray(0, 1_000), zeros = [0, 0];
+  head.forEach((x, i) => { if (!x) zeros[i % 2]!++; });
+  const most = head.length * 0.35, few = head.length * 0.02;
+  if ((b[0] === 0xff && b[1] === 0xfe) || (zeros[1]! > most && zeros[0]! <= few)) return new TextDecoder("utf-16le").decode(b);
+  if ((b[0] === 0xfe && b[1] === 0xff) || (zeros[0]! > most && zeros[1]! <= few)) return new TextDecoder("utf-16be").decode(b);
+  return null;
+}
+// What the files a diff shows no lines of say that they did not say before. One that is no text has its name read only.
+// `disk`: the folder their new text is in, where it is no commit's yet.
+async function unshownUnits(dir: string, all: Unshown[], budget: Budget, disk?: string): Promise<Read> {
+  const units: Unit[] = [], unread: string[] = [];
+  const files = all.filter((f) => /[1-9a-f]/.test(f.now)); // (all zeros: it is deleted)
+  if (!files.length) return { units, unread };
+  const missed = (what: string, r: { code: number; err: string }) => { if (!notRepo(r)) unread.push(`git push: ${why(what, r)}`); };
+  const sizes = new Map<string, number>();
+  const ids = [...new Set(files.flatMap((f) => [f.was, ...(disk === undefined ? [f.now] : [])]))].filter((x) => /[1-9a-f]/.test(x));
+  if (ids.length) {
+    const r = await git(dir, ["cat-file", "--batch-check=%(objectname) %(objectsize)"], { input: ids.join("\n") + "\n", read: true, timeout: LOG_MS });
+    if (r.code !== 0) missed("reading the files a diff does not show", r);
+    for (const l of r.out.split("\n")) { const [id, n] = l.split(" "); if (id && /^\d+$/.test(n ?? "")) sizes.set(id, Number(n)); }
+  }
+  const large: string[] = [];
+  let set: Unshown[] = [], sum = 0;
+  const flush = async () => {
+    const texts = new Map<string, Maybe>(), ids = [...new Set(set.flatMap((f) => [f.was, f.now]))].filter((x) => (sizes.get(x) ?? Infinity) <= UNIT_MAX);
+    if (ids.length) {
+      const r = await git(dir, ["cat-file", "--batch"], { input: ids.join("\n") + "\n", raw: true, read: true, timeout: LOG_MS }), b = r.bytes ?? new Uint8Array();
+      if (r.code !== 0) missed("reading the files a diff does not show", r);
+      // (Each is a line with its id, kind and size, then its bytes and a line end.)
+      for (let at = 0; at < b.length; ) {
+        const nl = b.indexOf(10, at);
+        if (nl < 0) break;
+        const [id, , n] = new TextDecoder().decode(b.subarray(at, nl)).split(" ");
+        const end = nl + 1 + Number(n);
+        if (!(end <= b.length)) break;
+        texts.set(id!, textIn(b.subarray(nl + 1, end)));
+        at = end + 1;
+      }
+    }
+    for (const f of set) {
+      const now = disk !== undefined ? await readFile(resolve(disk, f.file)).then(textIn, () => undefined) : texts.get(f.now);
+      if (now === undefined) unread.push(`${f.where} could not be read`);
+      if (!now) continue;
+      const old = new Set(texts.get(f.was)?.split("\n"));
+      const text = now.split("\n").map((l) => (old.has(l) ? "" : l)).join("\n");
+      if (text.trim()) units.push({ where: f.where, first: 1, text });
+      budget.left -= now.length;
+      if (budget.left <= 0) { budget.cut = true; break; }
+    }
+    set = []; sum = 0;
+  };
+  for (const f of files) {
+    if (budget.cut) break;
+    const size = disk !== undefined ? await stat(resolve(disk, f.file)).then((s) => s.size, () => 0) : sizes.get(f.now) ?? 0;
+    if (size > UNIT_MAX) { large.push(f.file); continue; }
+    if (sum + size > BLOBS) await flush();
+    set.push(f); sum += size + Math.min(UNIT_MAX, sizes.get(f.was) ?? 0);
+  }
+  if (set.length && !budget.cut) await flush();
+  // (A large one is not read. It is text by all that is known when an attribute hides its lines, not its content.)
+  if (large.length) {
+    const r = await git(dir, ["check-attr", "--stdin", "-z", "diff"], { input: large.join("\0") + "\0", read: true, timeout: 10_000 }), l = r.out.split("\0");
+    for (let i = 0; i + 2 < l.length; i += 3) if (l[i + 2] === "unset") unread.push(`${l[i]} is over ${UNIT_MAX / 1_000_000} MB, its lines are not shown by git (.gitattributes), and it was not read`);
+  }
+  return { units, unread };
 }
 
 // A folder that is no repository sends nothing (the push itself fails there): no read of it is missing.
@@ -761,7 +838,8 @@ async function pushUnits(dir: string, t: Sent, budget: Budget, base: Base, moves
   }
   const shown = [...new Set(names.filter((n) => n !== "HEAD"))];
   if (shown.length) units.push({ where: "git push branch names", first: 1, text: shown.join("\n"), known: base.branch });
-  const log = ["log", "--no-color", "--no-textconv", "--no-ext-diff", "--no-renames", "-p", "-U0", "--format=%x00H%h%x00%B%x00P%an <%ae>%n%cn <%ce>%x00D"];
+  const unshown: Unshown[] = [];
+  const log = ["-c", "core.quotePath=false", "log", "--no-color", "--no-textconv", "--no-ext-diff", "--no-renames", "--full-index", "-p", "-U0", "--format=%x00H%h%x00%B%x00P%an <%ae>%n%cn <%ce>%x00D"];
   let hash = "", stage: "head" | "message" | "people" | "diff" = "head";
   // (A commit that is copied is sent alone, not with those before it.)
   for (const args of [[...revs, ...(t.fresh ? [] : ["--not", t.remote ? `--remotes=${t.remote}` : "--remotes"])], ...(moved.pick.length ? [["--no-walk", ...moved.pick]] : [])]) {
@@ -773,13 +851,14 @@ async function pushUnits(dir: string, t: Sent, budget: Budget, base: Base, moves
         if (stage === "message") { units.push({ where: `commit ${hash} message`, first: 1, text: e }); budget.left -= e.length; stage = "people"; continue; }
         if (stage === "people") { units.push({ where: `commit ${hash} author and committer`, first: 1, text: e.slice(1) }); stage = "diff"; continue; }
         // (The diff of a commit runs to the next commit's header.)
-        if (e.startsWith("D")) { diffUnits(e.slice(1), `commit ${hash}`, units, base); budget.left -= e.length; stage = "head"; }
+        if (e.startsWith("D")) { diffUnits(e.slice(1), `commit ${hash}`, units, unshown, base); budget.left -= e.length; stage = "head"; }
         if (budget.left <= 0) { budget.cut = true; return false; }
       }
       return true;
     });
     if (r.code !== 0 && !r.stopped && !notRepo(r)) unread.push(`git push: ${why("reading the commits", r)}`);
   }
+  if (!budget.cut) { const r = await unshownUnits(dir, unshown, budget); units.push(...r.units); unread.push(...r.unread); }
   if (budget.cut) unread.push(`git push: the commits past the first ${Math.round(READ_MAX / 1_000_000)} MB of text were not read`);
   // An annotated tag says something of its own.
   const tags = t.wide.includes("--tags") ? ["refs/tags"] : shown.map((n) => `refs/tags/${n}`);
@@ -820,7 +899,8 @@ function baseOf(dir: string, t: Sent): Base {
 // when the line adds).
 async function treeUnits(dir: string, adds: string[][], budget: Budget, there?: Base): Promise<Read> {
   const units: Unit[] = [], unread: string[] = [];
-  const base = ["diff", "--no-color", "--no-textconv", "--no-ext-diff", "--no-renames", "-U0"];
+  const unshown: Unshown[] = [];
+  const base = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-textconv", "--no-ext-diff", "--no-renames", "--full-index", "-U0"];
   let text = "";
   const take = (e: string[]) => { text += e.join("\0"); return text.length < budget.left; };
   let r = await gitEach(dir, [...base, "HEAD", "--"], { read: true, timeout: LOG_MS }, take);
@@ -828,7 +908,8 @@ async function treeUnits(dir: string, adds: string[][], budget: Budget, there?: 
   if (r.code !== 0 && !r.stopped && !notRepo(r)) unread.push(`the commit made on this line: ${why("reading its changes", r)}`);
   if (r.stopped) { budget.cut = true; unread.push("the commit made on this line: its changes past the limit were not read"); }
   budget.left -= text.length;
-  diffUnits(text, "working tree", units, there);
+  diffUnits(text, "working tree", units, unshown, there);
+  if (unshown.length && !budget.cut) { const r = await unshownUnits(dir, unshown, budget, locate(dir)?.top ?? dir); units.push(...r.units); unread.push(...r.unread); }
   if (adds.length) {
     const listed = new Set<string>();
     for (const what of new Map(adds.map((a) => [a.join("\0"), a])).values()) {
@@ -842,9 +923,10 @@ async function treeUnits(dir: string, adds: string[][], budget: Budget, there?: 
       const names: string[] = [];
       for (const f of files.slice(0, TREE_FILES)) {
         names.push(f);
-        const body = await textOf(resolve(dir, f));
-        if (body === null) { unread.push(`new file ${f} could not be read`); continue; }
-        if (body.includes("\0")) continue;
+        const raw = await readFile(resolve(dir, f)).catch(() => null);
+        if (!raw || raw.length > FILE_MAX) { unread.push(`new file ${f} could not be read`); continue; }
+        const body = textIn(raw);
+        if (body === null) continue;
         units.push({ where: `working tree:${f}`, first: 1, text: body });
         budget.left -= body.length;
       }
