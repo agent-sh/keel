@@ -46,9 +46,9 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { du } from "../core/du.ts";
 import { gitSync, gitViewsDir, locate } from "../core/git.ts";
 import { contains, realOf, homeDir } from "../core/paths.ts";
-import { outputOf } from "../core/proc.ts";
 import { configDir } from "../providers/config.ts";
 import { sandboxRoot, sandboxScope, SCOPE_ORIGIN, scopeDir } from "./sandbox-scope.ts";
 import { HIDDEN } from "./credentials.ts";
@@ -346,15 +346,10 @@ export async function tendSandboxes(all = false): Promise<void> {
     if (gone.length) await remove(gone);
   }
 }
-// How much the sandboxes hold on disk, in bytes (du, off the loop).
+// How much the sandboxes hold on disk, in bytes: nothing before the first one is made, and an error when it cannot be measured.
 export async function sandboxBytes(): Promise<number> {
-  try {
-    const p = Bun.spawn(["du", "-sb", sandboxRoot()], { stdout: "pipe", stderr: "ignore" });
-    const { out } = await outputOf(p, { where: "du" });
-    return Number(out.split(/\s/)[0]) || 0;
-  } catch {
-    return 0;
-  }
+  const root = sandboxRoot();
+  return existsSync(root) ? (await du(["-s"], [root])).get(root) ?? 0 : 0;
 }
 
 // ---- the toolchains of a home ----

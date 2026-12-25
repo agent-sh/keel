@@ -45,6 +45,23 @@ export let presence: Presence | undefined;
 // A mode that asks less than another (a remote device needs the owner's passkey to loosen one).
 export { asksLess };
 
+// The sandboxes' size on disk as last measured: null while it is not known, and when the last measure failed.
+export function sandboxSizer(failed: (e: unknown) => void) {
+  const size = {
+    bytes: null as number | null, at: 0, busy: false,
+    async measure() {
+      size.bytes = await sandboxBytes().catch((e) => { failed(e); return null; });
+      size.at = Date.now();
+    },
+    due() {
+      if (size.busy || Date.now() - size.at < 60_000) return;
+      size.busy = true;
+      void size.measure().finally(() => { size.busy = false; });
+    },
+  };
+  return size;
+}
+
 export const permissionRoutes: RouteModule = (deps: Deps) => {
   const { store } = deps;
   const g = (gate = new Gate(store, deps.bus, (_s, p) => p.sandbox !== "off" && sandboxStatus().available));
@@ -143,12 +160,7 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
     return { ...sandboxConfig(), scopes, shown: toolchainPaths().map(short), hidden_settings: hiddenSettings(), config_refused: refusedConfigs().map(refusedSentence), bytes: sandboxSize.bytes, available: sandboxStatus().available };
   };
   // What the sandboxes hold on disk (their cache layers and temp files): measured off the loop, at most once a minute.
-  const sandboxSize = { bytes: 0, at: 0, busy: false };
-  const measure = () => {
-    if (sandboxSize.busy || Date.now() - sandboxSize.at < 60_000) return;
-    sandboxSize.busy = true;
-    void sandboxBytes().then((n) => { sandboxSize.bytes = n; sandboxSize.at = Date.now(); }).finally(() => { sandboxSize.busy = false; });
-  };
+  const sandboxSize = sandboxSizer((e) => deps.errors.capture("server", e, { at: "sandbox size" }));
 
   return {
     "/api/permissions/settings": {
@@ -179,7 +191,7 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
     // of the home every sandbox shows, so the owner sees it. `scopes`: the
     // repositories and folders the sessions work in.
     "/api/permissions/sandbox": {
-      GET: () => { measure(); return json(sandboxSettings()); },
+      GET: () => { sandboxSize.due(); return json(sandboxSettings()); },
       PUT: async (req: any) => {
         // (Every change here lets commands read more: it is the owner's.)
         const guard = needs(req, "settings");
@@ -194,8 +206,7 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
     "/api/permissions/sandbox/clear": {
       POST: async () => {
         await tendSandboxes(true);
-        sandboxSize.bytes = await sandboxBytes();
-        sandboxSize.at = Date.now();
+        await sandboxSize.measure();
         return json(sandboxSettings());
       },
     },

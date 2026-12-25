@@ -151,7 +151,7 @@ function JudgePrecisionCard() {
 
 type SandboxReads = {
   read: string[]; env: string[]; workspaces: Record<string, { read?: string[]; ssh_agent?: boolean }>; scopes: string[]; shown: string[];
-  hidden_settings: { path: string; note?: string }[]; config_refused?: string[]; bytes: number; available: boolean;
+  hidden_settings: { path: string; note?: string }[]; config_refused?: string[]; bytes: number | null; available: boolean;
 };
 
 // What a sandboxed command may read. The card says what every sandbox
@@ -174,7 +174,7 @@ function SandboxReadsCard() {
     .then(() => { setErr(""); return true; }, (e) => { setErr(failed(e, { at: "SafetySettings" })); return false; });
   if (!v) return null;
   const own = (scope && v.workspaces[scope]) || {};
-  const mb = v.bytes >= 1024 * 1024 * 1024 ? `${(v.bytes / 1024 / 1024 / 1024).toFixed(1)} GB` : `${Math.round(v.bytes / 1024 / 1024)} MB`;
+  const mb = v.bytes === null ? "not measured" : v.bytes >= 1024 * 1024 * 1024 ? `${(v.bytes / 1024 / 1024 / 1024).toFixed(1)} GB` : `${Math.round(v.bytes / 1024 / 1024)} MB`;
   return (
     <>
       {(v.config_refused ?? []).map((line) => <Notice key={line} tone="broken" testid="config-refused"><span className="break-words text-danger">{line}</span></Notice>)}
