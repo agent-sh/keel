@@ -21,6 +21,30 @@ test.afterEach(async ({ request }) => {
   modeBefore = undefined;
 });
 
+// Each press changes the list the save before it left: two tools marked or let go in one answer's time are both kept.
+test("two tools' read marks changed before the first save answers are both kept", async ({ page, request }) => {
+  await request.delete("/api/mcp/servers/echo").catch(() => {});
+  expect((await request.post("/api/mcp/servers", { data: { name: "echo", config: { command: "bun", args: [FIXTURE] } } })).ok()).toBe(true);
+  const reads = async () => ((await (await request.get("/api/mcp/servers")).json()).servers as any[]).find((s) => s.name === "echo").read_tools as string[];
+  let open = () => {};
+  let gate = Promise.resolve();
+  await page.route("**/api/mcp/servers/echo/reads", async (r) => { await gate; await r.continue(); });
+  await page.goto("/");
+  await page.getByTestId("composer").fill("/mcp");
+  await page.keyboard.press("Enter");
+  const panel = page.getByTestId("mcp-panel");
+  await panel.locator('[data-testid="mcp-entry"]').filter({ hasText: "echo" }).first().click();
+  const tool = (n: string) => panel.locator(`[data-testid="mcp-server"][data-name="echo"] [data-testid="mcp-tool-read"][data-tool="${n}"]`);
+  await expect(tool("echo")).toBeVisible({ timeout: 20_000 });
+  for (const [pressed, left] of [["true", ["add", "echo"]], ["false", []]] as const) {
+    gate = new Promise((r) => (open = r));
+    for (const n of ["echo", "add"]) await tool(n).click();
+    open();
+    for (const n of ["echo", "add"]) await expect(tool(n)).toHaveAttribute("aria-pressed", pressed);
+    expect((await reads()).sort()).toEqual([...left]);
+  }
+});
+
 test("mcp servers", async ({ page, request }) => {
   await request.delete("/api/mcp/servers/echo").catch(() => {});
   const errorCounts = async () => {
