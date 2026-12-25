@@ -26,7 +26,8 @@ export function SelectBar() {
   // The sessions that did not take the last message, and why.
   const [missed, setMissed] = useState("");
   // The send ids of a message some sessions did not take: sent to them again it goes under the same ones, so one
-  // that has it (its answer was lost) does not get it twice.
+  // that has it (its answer was lost) does not get it twice. They go with the field: the same words written anew
+  // are another message.
   const kept = useRef({ body: "", ids: new Map<string, string>() });
   // A session that left (deleted) is no longer marked.
   useEffect(() => { keepSelected((id) => !!getState().sessions[id]); }, [sessions]);
@@ -43,7 +44,7 @@ export function SelectBar() {
     return () => removeEventListener("keydown", key);
   }, [picked.size, text]);
   useEffect(() => { if (!picked.size) setText(null); }, [picked.size]);
-  useEffect(() => { if (text === "") field.current?.focus(); if (text === null) setMissed(""); }, [text]);
+  useEffect(() => { if (text === "") field.current?.focus(); if (text === null) { setMissed(""); kept.current = { body: "", ids: new Map() }; } }, [text]);
   if (!list.length) return null;
 
   const n = list.length;

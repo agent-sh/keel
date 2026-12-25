@@ -171,3 +171,31 @@ test("a message to all that one session did not take is sent again to that one o
   await expect(page.getByTestId("sel-bar")).toBeHidden();
   for (const id of ids) expect(await copies(id)).toBe(1);
 });
+
+// The same words written anew, after the field was closed on a message one session did not answer for, are another
+// message: every session takes it, the one that had stored the first included.
+test("the same words sent to all again later reach every session", async ({ page, request }) => {
+  test.skip(!(await (await request.get("/api/models")).json()).models.some((m: any) => m.id === MODEL), "requires the scripted provider");
+  const ids: string[] = [];
+  for (const title of ["Send anew one", "Send anew two"]) ids.push((await (await request.post("/api/sessions", { data: { model: MODEL, title } })).json()).session.id);
+  const words = `Continue ${Date.now().toString(36)}`;
+  const copies = (id: string) => expect.poll(async () => { const d = await (await request.get(`/api/sessions/${id}`)).json(); return [...d.queue, ...d.events.filter((e: any) => e.kind === "user")].filter((x: any) => JSON.stringify(x).includes(words)).length; });
+  await page.route(`**/api/sessions/${ids[1]}/messages`, async (r) => { await r.fetch(); await r.fulfill({ status: 502, json: { error: "its machine does not answer" } }); }, { times: 1 });
+  await page.goto("/");
+  const send = async () => {
+    for (const id of ids) await page.getByTestId("session-list").locator(`[data-testid="session-row"][data-session="${id}"]`).click({ modifiers: ["Control"] });
+    await expect(page.getByTestId("sel-count")).toHaveText("2 selected");
+    await page.getByTestId("sel-send").click();
+    await page.getByTestId("sel-field").fill(words);
+    await page.keyboard.press("Enter");
+  };
+  await send();
+  await expect(page.getByTestId("sel-missed")).toBeVisible();
+  for (const id of ids) await copies(id).toBe(1);
+  await page.getByTestId("sel-field").press("Escape");
+  await page.getByTestId("sel-clear").click();
+  await expect(page.getByTestId("sel-bar")).toBeHidden();
+  await send();
+  await expect(page.getByTestId("sel-bar")).toBeHidden();
+  for (const id of ids) await copies(id).toBe(2);
+});
