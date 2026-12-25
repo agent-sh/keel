@@ -711,6 +711,10 @@ export class Store {
   private waiting: (() => void)[] = [];
   private untaken: (() => void)[] = [];
   get owes(): number { return this.later.length; }
+  // Whether the end of the session's turn is among what is owed.
+  owesEnd(session: string): boolean {
+    return this.later.some((o) => o.records.some((r) => r.op === "event" && r.session === session && r.kind === "turn_end"));
+  }
   // `f` with no wait for a lock at all: what it cannot have at once it does not get.
   // The last thing the daemon does with its store, as its process exits: the log is read to its end
   // and closed with a number written into the store, so the process that starts next can follow it

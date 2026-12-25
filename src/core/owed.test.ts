@@ -442,6 +442,53 @@ test("a daemon whose recovery waits for room answers its routes, and holds them 
   expect(said).toEqual([[true, 200, 2, 200, true], [503, ["working"]], [200, ["idle", "restart"]], [200]]);
 }, 60_000);
 
+// Stops asked over HTTP while the recovery waits, and the turns started after it.
+const STOPS = `
+    const starts = [];
+    engine.start = (s) => { starts.push(s); };
+    engine.providers.resolve = async () => ({ provider: {}, info: { id: "p:m" } });
+    const stopTurn = (s, by) => fetch(url + "/api/sessions/" + s + "/interrupt", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(by ? { by } : {}) }).then((r) => r.status);
+    const kinds = (s) => store.events(s).map((e) => [e.kind, e.data.reason, e.data.stopped_by].filter(Boolean).join(":"));`;
+
+test("a turn the owner stops while the recovery waits for room is closed as stopped and does not go on", async () => {
+  const { said } = await fullDaemon(`${STOPS}
+    say(await stopTurn(cut, "owner"), await stopTurn(cut, "owner"), await stopTurn(id, "owner"));
+    say(store.refusing, engine.isHeld(cut), store.session(cut).phase);
+    room();
+    await until(() => !store.refusing);
+    await Bun.sleep(1_500);
+    say(kinds(cut), kinds(id), engine.isHeld(cut), engine.heldBy(cut), store.session(cut).phase, starts.length);`);
+  expect(said).toEqual([[200, 200, 200], [true, true, "idle"],
+    [["user", "turn_start", "turn_end:interrupted:owner"], ["user", "turn_start", "turn_end:interrupted"], true, "owner", "idle", 0]]);
+}, 60_000);
+
+test("a stop that names nobody while the recovery waits for room ends the turn and holds nothing", async () => {
+  const { said } = await fullDaemon(`${STOPS}
+    await stopTurn(cut);
+    room();
+    await until(() => !store.refusing);
+    await Bun.sleep(1_500);
+    say(kinds(cut), engine.isHeld(cut), starts.length);`);
+  expect(said).toEqual([[["user", "turn_start", "turn_end:interrupted:api"], false, 0]]);
+}, 60_000);
+
+test("a turn stopped while the recovery waits for room stays stopped when the daemon ends before there is any", async () => {
+  const { said, state } = await fullDaemon(`${STOPS}
+    say(await stopTurn(cut, "owner"), cut);
+    await stop();`);
+  const cut = said[0][1];
+  const next = new Store(state);
+  expect(next.owedAtStart?.failed).toEqual([]);
+  expect(next.events(cut).map((e) => [e.kind, e.data.reason])).toEqual([["user", undefined], ["turn_start", undefined], ["turn_end", "interrupted"]]);
+  expect(next.db.query("SELECT by FROM queue_holds WHERE session_id = ?").get(cut)).toEqual({ by: "owner" });
+  const { Engine } = await import("../engine/turn.ts");
+  const { Bus } = await import("./bus.ts");
+  const engine = new Engine(next, new Bus(), { models: async () => [], current: () => [] } as any, { capture: (_s: string, e: unknown) => ({ message: String(e) }) } as any, join(state, "spill"));
+  await engine.closeCut(next.bootWorking);
+  expect([next.session(cut)!.phase, next.events(cut).length, next.cutSessions().length]).toEqual(["idle", 3, 0]);
+  next.db.close();
+}, 60_000);
+
 test("a daemon whose recovery waits for room takes a drain", async () => {
   const { said } = await fullDaemon(`
     const r = await fetch(url + "/api/drain", { method: "POST", body: JSON.stringify({ timeout_seconds: 0 }), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(6_000) }).then((r) => r.status, (e) => e.name);
@@ -480,5 +527,31 @@ test("a session whose cut turn the store refuses to close is closed when it take
   store.refuse(false);
   await closed;
   expect([w.a, w.b].map((s) => [store.session(s)!.phase, w.facts(store).kinds(s)])).toEqual([1, 2].map(() => ["idle", ["user", "turn_start", "turn_end"]]));
+  store.db.close();
+});
+
+test("a call the daemon went down under is answered when its turn is stopped before the store takes writes, once", async () => {
+  const w = left();
+  const { Engine } = await import("../engine/turn.ts");
+  const { Bus } = await import("./bus.ts");
+  const store = new Store(w.dir);
+  store.append(w.a, "assistant", { blocks: [{ type: "tool_use", id: "call-1", name: "Bash", input: { command: "true" } }] });
+  store.updateSession(w.a, { phase: "working" });
+  store.bootWorking = [w.a];
+  const bus = new Bus(), told: string[] = [];
+  bus.on((f) => { if (f.t === "event") told.push(f.event.kind); });
+  const engine = new Engine(store, bus, { models: async () => [], current: () => [] } as any, { capture: (_s: string, e: unknown) => ({ message: String(e) }) } as any, join(w.dir, "spill"));
+  store.db.exec("PRAGMA query_only = ON");
+  store.refuse(true);
+  const closed = engine.closeCut([w.a]);
+  await engine.interrupt(w.a, "api");
+  await engine.interrupt(w.a, "owner");
+  expect([told, store.owesEnd(w.a), engine.heldBy(w.a)]).toEqual([[], true, "owner"]);
+  store.db.exec("PRAGMA query_only = OFF");
+  store.refuse(false);
+  await closed;
+  const events = store.events(w.a).slice(2);
+  expect(events.map((e) => e.kind)).toEqual(["assistant", "tool_result", "turn_end"]);
+  expect([events[1]!.data.results[0].tool_use_id, events[2]!.data.reason, told]).toEqual(["call-1", "interrupted", ["tool_result", "turn_end"]]);
   store.db.close();
 });
