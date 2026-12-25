@@ -1,7 +1,7 @@
 // What the reviewer of a pull request is told: the base's instruction files, never the ones the head brings.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GitHubStandin, TOKEN } from "../../test/e2e/fixtures/github-standin.ts";
 import { ownEnv, tempTree } from "../../test/env.ts";
@@ -58,6 +58,17 @@ test.skipIf(!sandboxStatus().available)("a review's prompt holds the base's inst
   expect(prompts).toHaveLength(1);
   expect(prompts[0]).toContain("BASE-RULE");
   expect(prompts[0]).not.toContain("HEAD-");
+  // A newer head's review begins while this one's reviewer works: this one's checkout stays until its turn ends.
+  commit({ "a.py": "x = 2\n" });
+  g(work, "push", "-q", bare, "HEAD:refs/pull/3/head");
+  const next = w.claim({ ...pull, head: g(work, "rev-parse", "HEAD"), repo: "acme/widgets" } as any, "updated").review;
+  for (let i = 0; i < 400 && w.review(next.id)!.state !== "failed" && prompts.length < 2; i++) await Bun.sleep(25);
+  const folder = (id: string) => store.session(w.review(id)!.session_id!)!.workspace;
+  await Bun.sleep(200);
+  expect([existsSync(folder(review.id)), existsSync(folder(next.id))]).toEqual([true, true]);
+  await w.turnEnded(w.review(review.id)!.session_id!, "interrupted");
+  for (let i = 0; i < 200 && existsSync(folder(review.id)); i++) await Bun.sleep(25);
+  expect([existsSync(folder(review.id)), existsSync(folder(next.id))]).toEqual([false, true]);
   // The owner is asked nothing about it: no chip offers to trust the head under review.
   expect(headsRef!.view(w.review(review.id)!.session_id!)).toBeNull();
   w.stop();
@@ -125,4 +136,38 @@ test("a later page that fails loses nothing of the earlier ones: the next poll r
   await poll();
   expect(gh.log.slice(before).map((l) => l.status)).toEqual([304, 304, 304]);
   expect(store.db.query("SELECT error FROM pr_watch").get()).toEqual({ error: null });
+});
+
+test("a running review keeps its checkout when a newer head's begins, its pull request closes or the watch ends, until its turn ends", async () => {
+  const { w, store, poll, pull, list } = await polled();
+  const run = (number: number, h: string, state = "running") => {
+    const { review } = w.claim({ ...pull(number, h), base: "main", url: "", author: "a", clone_url: "", repo: "acme/widgets" } as any, "opened");
+    const wt = (w as any).wtDir(review) as string;
+    mkdirSync(wt, { recursive: true });
+    const s = store.createSession({ model: "m", workspace: wt, title: "r" });
+    (w as any).save({ ...review, state, session_id: s.id });
+    return { id: review.id, s: s.id, wt };
+  };
+  const gone = async (wt: string) => { for (let i = 0; i < 200 && existsSync(wt); i++) await Bun.sleep(10); return !existsSync(wt); };
+  const settle = () => Bun.sleep(100);
+  list(pull(1, "a"), pull(2, "b"), pull(3, "c"));
+  await poll();
+  const closed = run(1, "a"), read = run(2, "b", "draft"), older = run(3, "c");
+  await Bun.sleep(2);
+  const newer = run(3, "d");
+  list(pull(3, "d"));
+  await poll();
+  expect(await gone(read.wt)).toBe(true); // a finished one's goes at once
+  await settle();
+  expect([closed.wt, older.wt, newer.wt].map(existsSync)).toEqual([true, true, true]);
+  store.append(older.s, "assistant", { blocks: [{ type: "text", text: '{"findings":[],"overall_explanation":"fine","overall_correctness":"patch is correct"}' }] });
+  await w.turnEnded(older.s, "end_turn");
+  expect(w.review(older.id)!.state).toBe("draft");
+  await w.turnEnded(closed.s, "interrupted");
+  expect([await gone(older.wt), await gone(closed.wt)]).toEqual([true, true]);
+  w.unwatch("acme/widgets");
+  await settle();
+  expect(existsSync(newer.wt)).toBe(true);
+  await w.turnEnded(newer.s, "interrupted");
+  expect(await gone(newer.wt)).toBe(true);
 });

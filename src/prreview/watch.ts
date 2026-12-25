@@ -153,7 +153,7 @@ export class PrWatcher {
   unwatch(repo: string): boolean {
     const w = this.get(repo);
     if (!w) return false;
-    for (const r of this.reviews({ repo: w.repo, limit: 100_000 })) void this.dropWorktree(r);
+    for (const r of this.reviews({ repo: w.repo, limit: 100_000 })) this.letGo(r);
     this.db.transaction(() => {
       this.db.query("DELETE FROM pr_watch WHERE repo = ?").run(w.repo);
       this.db.query("DELETE FROM pr_etags WHERE repo = ?").run(w.repo);
@@ -377,7 +377,7 @@ export class PrWatcher {
     for (const p of todo) this.claim({ ...p, repo: w.repo }, seen.has(p.number) ? "updated" : "opened");
     // The checkouts of pull requests that are not open any more go (closed, merged).
     const open = new Set(pulls.map((p) => p.number));
-    for (const r of this.reviews({ repo: w.repo, limit: 100_000 })) if (!open.has(r.number)) void this.dropWorktree(r);
+    for (const r of this.reviews({ repo: w.repo, limit: 100_000 })) if (!open.has(r.number)) this.letGo(r);
   }
 
   private sawComment(w: WatchRow, c: NonNullable<ReturnType<typeof readComment>>) {
@@ -462,7 +462,7 @@ export class PrWatcher {
       await headsRef.hold({ sessionId: s.id, path: wt, top: mirror, number: r.number, author: r.author, commit: r.head, base: { ref: r.base, commit: mb }, git: own });
       r = this.save({ ...r, state: "running", session_id: s.id, model: info.id, files: files.length, cut }, commentable(diff));
       // The review of an earlier head of this pull request keeps its session, not its checkout.
-      for (const o of this.reviews({ repo: r.repo, limit: 100_000 })) if (o.number === r.number && o.head !== r.head) void this.dropWorktree(o);
+      for (const o of this.reviews({ repo: r.repo, limit: 100_000 })) if (o.number === r.number && o.head !== r.head) this.letGo(o);
       this.d.bus.emit({ t: "session", session: this.d.store.session(s.id)! });
       this.d.engine.send(s.id, task, { meta: { kind: "pr_review", review_id: r.id } });
     } catch (e) {
@@ -480,8 +480,20 @@ export class PrWatcher {
   private fail(r: PrReview, error: string) {
     const out = this.save({ ...r, state: "failed", error: error.slice(0, 500), ended: Date.now() });
     // A checkout no session works in goes; a reviewer's stays with its session, for the owner to look.
-    if (!out.session_id) void this.dropWorktree(out);
+    if (!out.session_id || this.passed(out)) void this.dropWorktree(out);
     alertHook.raise?.("review", out.session_id, `Review failed: ${out.repo}#${out.number}`, out.error ?? "", { pr_review: out.id });
+  }
+
+  // The checkout of a review a newer one or a closed pull request left behind. One whose reviewer still works stays under
+  // it until its turn ends (turnEnded and fail ask `passed`).
+  private letGo(r: PrReview) {
+    if (r.state !== "queued" && r.state !== "running") void this.dropWorktree(r);
+  }
+  // Whether the pull request closed (or is watched no more), or the review of another head of it began after this one.
+  private passed(r: PrReview): boolean {
+    if (!this.db.query("SELECT 1 FROM pr_heads WHERE repo = ? AND number = ?").get(r.repo, r.number)) return true;
+    const began = (x: PrReview) => (x.session_id && this.d.store.session(x.session_id)?.created) || 0;
+    return this.reviews({ repo: r.repo, limit: 100_000 }).some((o) => o.number === r.number && o.head !== r.head && began(o) > began(r));
   }
 
   private async dropWorktree(r: PrReview) {
@@ -525,6 +537,7 @@ export class PrWatcher {
     try { a = parseAnswer(text); } catch (e) { return this.fail(r, (e as Error).message); }
     // The checkout stays while this is the newest review of the pull request: its session can still be asked about the code.
     const done = this.save({ ...r, findings: a.findings, summary: a.summary, verdict: a.verdict, state: "draft", ended: Date.now() });
+    if (this.passed(done)) void this.dropWorktree(done);
     const n = done.findings.length;
     const what = `${n ? `${n} finding${n === 1 ? "" : "s"}` : "No findings"}${done.verdict === "incorrect" ? ", has problems" : done.verdict === "correct" ? ", looks correct" : ""}`;
     if (this.get(done.repo)?.post) {
