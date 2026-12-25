@@ -99,3 +99,30 @@ test("a draft marked ready with no push is reviewed; one that was open when the 
     expect(await poll()).toEqual([[2, "c", "opened"], ...(auto === "push" ? [[2, "d", "updated"]] : [])] as any);
   }
 });
+
+test("a later page that fails loses nothing of the earlier ones: the next poll reads their new heads and comments", async () => {
+  const { gh, poll, pull, list, store } = await polled();
+  gh.pageSize = 1;
+  list(pull(1, "a"), pull(2, "b"));
+  await poll();
+  // Page 1 (the newest pull request) has a new head while page 2 fails.
+  list(pull(1, "a"), pull(2, "c"));
+  gh.fail = /\/pulls\?.*&page=2/;
+  expect(await poll()).toEqual([]);
+  gh.fail = undefined;
+  expect(await poll()).toEqual([[2, "c", "updated"]]);
+  // The comments the same: the newest page holds one that asks nothing, the one that asks is on the page that fails.
+  const says = (id: number, body: string) => ({ id, pr: 1, body, association: "OWNER" });
+  gh.comments.set("acme/widgets", [says(1, "old")]);
+  await poll();
+  gh.comments.set("acme/widgets", [says(1, "old"), says(2, "@keel review"), says(3, "thanks")]);
+  gh.fail = /\/comments\?.*&page=2/;
+  expect(await poll()).toHaveLength(1);
+  gh.fail = undefined;
+  expect(await poll()).toEqual([[2, "c", "updated"], [1, "a", "asked"]]);
+  // Nothing new: every request is a 304.
+  const before = gh.log.length;
+  await poll();
+  expect(gh.log.slice(before).map((l) => l.status)).toEqual([304, 304, 304]);
+  expect(store.db.query("SELECT error FROM pr_watch").get()).toEqual({ error: null });
+});

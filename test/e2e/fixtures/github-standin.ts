@@ -24,6 +24,8 @@ export class GitHubStandin {
   interval = 1;
   // Pull requests a page (GitHub's per_page, unless set): a small page makes a list of several pages, each with its own ETag.
   pageSize?: number;
+  // The requests whose path matches answer 502.
+  fail?: RegExp;
   private server: Server | null = null;
   url = "";
 
@@ -36,6 +38,7 @@ export class GitHubStandin {
         res.end(body === undefined ? "" : JSON.stringify(body));
       };
       if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { message: "Bad credentials" });
+      if (this.fail?.test(u.pathname + u.search)) return send(502, { message: "Server Error" });
       const list = (body: unknown, more: Record<string, string> = {}) => {
         const etag = `"${createHash("sha1").update(JSON.stringify(body)).digest("hex")}"`;
         if (req.headers["if-none-match"] === etag) return send(304, undefined, { etag, ...more });
@@ -58,10 +61,15 @@ export class GitHubStandin {
         })), page * size < all.length ? { link: `<${next}>; rel="next"` } : {});
       }
       if (m[3] === "issues/comments" && req.method === "GET") {
-        return list([...this.comments.get(repo)!].sort((a, b) => b.id - a.id).slice(0, Number(u.searchParams.get("per_page")) || 30).map((c) => ({
+        const size = this.pageSize ?? (Number(u.searchParams.get("per_page")) || 30);
+        const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
+        const all = [...this.comments.get(repo)!].sort((a, b) => b.id - a.id);
+        const next = new URL(`${this.url}${u.pathname}${u.search}`);
+        next.searchParams.set("page", String(page + 1));
+        return list(all.slice((page - 1) * size, page * size).map((c) => ({
           id: c.id, body: c.body, author_association: c.association, user: { login: c.user ?? "someone" },
           issue_url: `http://x/repos/${repo}/issues/${c.pr}`, html_url: `https://github.example/${repo}/pull/${c.pr}#issuecomment-${c.id}`,
-        })));
+        })), page * size < all.length ? { link: `<${next}>; rel="next"` } : {});
       }
       if (m[4] && req.method === "POST") {
         let raw = "";

@@ -96,7 +96,7 @@ export function shutFilters(mirror: string) {
 }
 const PAGES = 10; // pages of 100 read in one poll at most (a thousand open pull requests)
 
-type Got = { status: number; headers: Headers; body: any; next: string | null };
+type Got = { status: number; headers: Headers; body: any; next: string | null; done?: () => void };
 type WatchRow = { repo: string; post: number; auto: string; trigger: string; created: number; primed: number; comment_after: number; next_ms: number | null; backoff: number; last_poll: number | null; requests: number; unchanged: number; error: string | null; interval_s: number | null };
 const toWatched = (r: WatchRow): Watched => ({
   repo: r.repo, post: !!r.post, auto: (["push", "open", "comment"].includes(r.auto) ? r.auto : "push") as Auto, trigger: r.trigger, created: r.created, primed: !!r.primed,
@@ -267,15 +267,18 @@ export class PrWatcher {
   // `keep`: what of a 200 page is kept with its ETag, given back as `kept` when
   // the page answers 304 (a list of several pages is whole only with them all).
   // A 304 with nothing kept is read again without its ETag.
+  // The ETag is stored by `done`, called once what the page held was dealt with: when a later page fails, the next
+  // poll is given this one again, not a 304 that says nothing is new.
   private async get304(w: WatchRow, url: string, keep?: (body: any) => unknown): Promise<Got & { kept?: any }> {
     const row = this.db.query<{ etag: string; next: string | null; kept: string | null }, [string]>("SELECT etag, next, kept FROM pr_etags WHERE url = ?").get(url);
     const usable = row && (!keep || row.kept !== null) ? row : undefined;
     const a = await request("GET", url, { etag: usable?.etag });
     this.db.query("UPDATE pr_watch SET requests = requests + 1, unchanged = unchanged + ? WHERE repo = ?").run(a.status === 304 ? 1 : 0, w.repo);
     const next = a.status === 304 ? usable?.next ?? null : nextLink(a.headers.get("link"));
-    if (a.status === 200 && a.etag) this.db.query("INSERT INTO pr_etags (url, repo, etag, next, kept) VALUES (?, ?, ?, ?, ?) ON CONFLICT(url) DO UPDATE SET etag = excluded.etag, next = excluded.next, kept = excluded.kept")
-      .run(url, w.repo, a.etag, next, keep ? JSON.stringify(keep(a.body)) : null);
-    return { status: a.status, headers: a.headers, body: a.body, next, ...(a.status === 304 && usable?.kept ? { kept: JSON.parse(usable.kept) } : {}) };
+    const etag = a.status === 200 ? a.etag : undefined;
+    const done = etag ? () => void this.db.query("INSERT INTO pr_etags (url, repo, etag, next, kept) VALUES (?, ?, ?, ?, ?) ON CONFLICT(url) DO UPDATE SET etag = excluded.etag, next = excluded.next, kept = excluded.kept")
+      .run(url, w.repo, etag, next, keep ? JSON.stringify(keep(a.body)) : null) : undefined;
+    return { status: a.status, headers: a.headers, body: a.body, next, done, ...(a.status === 304 && usable?.kept ? { kept: JSON.parse(usable.kept) } : {}) };
   }
 
   private async poll(w: WatchRow) {
@@ -294,6 +297,7 @@ export class PrWatcher {
 
     // 1. The open pull requests, every page, each with its own ETag.
     let url: string | null = `${base}/pulls?state=open&per_page=100`;
+    const dealt: (() => void)[] = [];
     let changed = false;
     const pulls: Pull[] = [];
     let failed = false;
@@ -305,16 +309,18 @@ export class PrWatcher {
       if (a.status === 304) { pulls.push(...((a.kept ?? []) as Pull[])); url = a.next; continue; }
       if (a.status !== 200) { failed = true; break; }
       changed = true;
+      if (a.done) dealt.push(a.done);
       pulls.push(...readPulls(a.body));
       url = a.next;
     }
-    if (!failed && changed) this.sawPulls(w, pulls);
+    if (!failed && changed) { this.sawPulls(w, pulls); for (const f of dealt) f(); }
 
     // 2. The newest comments, newest first, back to the newest one handled.
     if (!failed) {
       let curl: string | null = `${base}/issues/comments?sort=created&direction=desc&per_page=100`;
       let first = true;
       let newest = w.comment_after;
+      let done: Got["done"];
       const fresh: ReturnType<typeof readComment>[] = [];
       for (let i = 0; curl && i < PAGES; i++) {
         // Only the first page is kept with an ETag: a later one is read only when the first had new comments.
@@ -323,6 +329,7 @@ export class PrWatcher {
         if (a.status === 304) break;
         if (a.status !== 200) { failed = true; break; }
         const list = (Array.isArray(a.body) ? a.body : []).map(readComment).filter((c: any): c is NonNullable<ReturnType<typeof readComment>> => !!c);
+        if (first) done = a.done;
         if (first && list.length) newest = Math.max(newest, list[0]!.id);
         if (!w.primed) break; // the comments before the watch began are not read
         const f = freshComments(list, w.comment_after);
@@ -334,6 +341,7 @@ export class PrWatcher {
       if (!failed) {
         this.db.query("UPDATE pr_watch SET comment_after = ? WHERE repo = ?").run(newest, w.repo);
         if (w.primed) for (const c of fresh.reverse()) if (c) this.sawComment(w, c);
+        done?.();
       }
     }
 
