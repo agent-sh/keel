@@ -5,7 +5,7 @@ import { ArrowUp } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Tier } from "../../../src/engine/tiers.ts";
 import type { DraftRow } from "../../../src/engine/tiers-import.ts";
-import { moveUp, without } from "../lib/in-turn.ts";
+import { adding, moveUp, without } from "../lib/in-turn.ts";
 import { api, reportError, useModels } from "../lib/store.ts";
 import { cn } from "../lib/utils.ts";
 import { ModelMenu } from "./ModelMenu.tsx";
@@ -96,7 +96,7 @@ export function AgentTiers() {
   const add = () => {
     if (missing) return;
     const use = uses.split(",").map((u) => u.trim()).filter(Boolean);
-    save((now) => [...now, { name: name.trim(), model, ...(effort ? { effort } : {}), ...(use.length ? { use } : {}) }]).then(() => { setName(""); setModel(""); setEffort(""); setUses(""); });
+    save((now) => adding(now, { name: name.trim(), model, ...(effort ? { effort } : {}), ...(use.length ? { use } : {}) })).then(() => { setName(""); setModel(""); setEffort(""); setUses(""); });
   };
   return (
     <Group

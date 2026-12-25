@@ -122,7 +122,7 @@ test("a push beyond the owner's namespaces is his to allow, in every mode", asyn
 });
 
 // Each press changes the list the save before it left: two presses in one answer's time are both kept.
-test("two accounts taken or removed before the first save answers are both kept", async ({ page, request }) => {
+test("two accounts taken or removed before the first save answers are both kept, and a double press is one", async ({ page, request }) => {
   const names = async () => (await (await request.get("/api/settings")).json()).settings.accounts.namespaces as string[];
   const before = await names();
   try {
@@ -137,7 +137,7 @@ test("two accounts taken or removed before the first save answers are both kept"
     const card = page.getByTestId("accounts-card");
     await card.getByTestId("accounts-look").click();
     hold();
-    for (const n of two) await card.locator(`[data-testid="accounts-take"][data-namespace="${n}"]`).click();
+    for (const n of two) await card.locator(`[data-testid="accounts-take"][data-namespace="${n}"]`).dblclick();
     open();
     await expect(card.getByTestId("accounts-take")).toHaveCount(0);
     expect(await names()).toEqual(two);

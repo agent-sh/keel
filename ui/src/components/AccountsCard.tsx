@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { adding } from "../lib/in-turn.ts";
 import { composing } from "../lib/keys.ts";
 import { api, failed, reportError } from "../lib/store.ts";
 import { Empty, Group, SettingRow } from "./settings/kit.tsx";
@@ -25,7 +26,7 @@ export function AccountsCard() {
   }).catch(reportError);
   if (!settings) return null;
   const list = names(settings);
-  const add = async (ns: string) => { if (ns.trim() && await save((now) => [...now, ns.trim()])) { setTyped(""); setFound((f) => f && f.filter((c) => c.namespace !== ns)); } };
+  const add = async (ns: string) => { if (ns.trim() && await save((now) => adding(now, ns.trim()))) { setTyped(""); setFound((f) => f && f.filter((c) => c.namespace !== ns)); } };
   return (
     <Group title="Your accounts" testid="accounts-card">
         <SettingRow

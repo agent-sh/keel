@@ -4,7 +4,7 @@
 import { ArrowRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Rule } from "../../../src/engine/route-change.ts";
-import { without } from "../lib/in-turn.ts";
+import { adding, without } from "../lib/in-turn.ts";
 import { actions, reportError, useModels, useStore } from "../lib/store.ts";
 import { cn } from "../lib/utils.ts";
 import { ModelMenu } from "./ModelMenu.tsx";
@@ -38,7 +38,7 @@ export function RouteChange() {
   const problem = !to ? "Choose the model the agents resume on." : !(n > 0) ? "Minutes must be above 0." : from && from === toProvider ? "The model must be on another provider than the one it leaves." : "";
   const add = () => {
     if (problem) return;
-    save((now) => [...now, { role: role.trim(), minutes: n, to, ...(from ? { from } : {}) }]).then(() => { setRole(""); setFrom(""); setTo(""); });
+    save((now) => adding(now, { role: role.trim(), minutes: n, to, ...(from ? { from } : {}) })).then(() => { setRole(""); setFrom(""); setTo(""); });
   };
   return (
     <Group

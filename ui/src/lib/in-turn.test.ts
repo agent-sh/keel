@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { inTurn, moveUp, without } from "./in-turn.ts";
+import { adding, inTurn, moveUp, without } from "./in-turn.ts";
 
 test("a save waits for the one before it, and goes on after a refused one", async () => {
   const turn = inTurn();
@@ -20,6 +20,8 @@ test("a row's item is found again in a list that changed", () => {
   const list = [rule("a"), rule("b"), rule("b"), rule("c")];
   expect(without(list, rule("b"))).toEqual([rule("a"), rule("b"), rule("c")]);
   expect(without(list, rule("gone"))).toEqual(list);
+  expect(adding(list, rule("d"))).toEqual([...list, rule("d")]);
+  expect(adding(list, rule("c"))).toEqual(list);
   expect(moveUp(list, rule("c"))).toEqual([rule("a"), rule("b"), rule("c"), rule("b")]);
   expect(moveUp(list, rule("a"))).toEqual(list);
   expect(moveUp(list, rule("gone"))).toEqual(list);

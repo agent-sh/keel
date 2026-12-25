@@ -1,6 +1,6 @@
 import { copyOrSay } from "../lib/copy.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { inTurn } from "../lib/in-turn.ts";
+import { adding, inTurn } from "../lib/in-turn.ts";
 import { safety, useSafety } from "../lib/safety.ts";
 import { api, reportError, failed } from "../lib/store.ts";
 import type { WorktreeStatus } from "../lib/worktree.ts";
@@ -236,7 +236,7 @@ function PathList({ paths, onChange, testid, placeholder = "~/folder or /path", 
   const commit = async () => {
     const t = add.trim();
     if (!t || paths.includes(t)) return;
-    if (await onChange((now) => [...now, t])) setAdd((x) => (x.trim() === t ? "" : x));
+    if (await onChange((now) => adding(now, t))) setAdd((x) => (x.trim() === t ? "" : x));
   };
   return (
     <div className="flex flex-col gap-1.5" data-testid={testid}>

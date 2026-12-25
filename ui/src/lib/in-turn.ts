@@ -12,5 +12,7 @@ export function inTurn() {
 
 // The item of a row, found again in a list that may have changed since the row was drawn.
 const at = <T,>(list: T[], item: T) => list.findIndex((x) => JSON.stringify(x) === JSON.stringify(item));
+// (A second press while the first save is out finds its item there already.)
+export const adding = <T,>(list: T[], item: T): T[] => (at(list, item) < 0 ? [...list, item] : list);
 export const without = <T,>(list: T[], item: T): T[] => { const i = at(list, item); return list.filter((_, k) => k !== i); };
 export const moveUp = <T,>(list: T[], item: T): T[] => { const i = at(list, item); return i < 1 ? list : [...list.slice(0, i - 1), item, list[i - 1]!, ...list.slice(i + 1)]; };

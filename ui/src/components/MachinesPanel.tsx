@@ -5,7 +5,7 @@
 import { ArrowUp, Cpu, Link2, Plus, RefreshCw, Server, Terminal, Trash2, Unlink, Wand2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { fleet, useFleet, type Machine, type Rule } from "../lib/fleet.ts";
-import { moveUp, without } from "../lib/in-turn.ts";
+import { adding, moveUp, without } from "../lib/in-turn.ts";
 import { reportError, failed } from "../lib/store.ts";
 import { ago, cn, when } from "../lib/utils.ts";
 import { confirmAction } from "./Confirm.tsx";
@@ -289,7 +289,7 @@ function Placement({ machines }: { machines: Machine[] }) {
             e.preventDefault();
             if (!target) return setErr("pick the machine the rule sends work to");
             const when: Rule["when"] = { ...(kind ? { kind: kind as Rule["when"]["kind"] } : {}), ...Object.fromEntries(Object.entries(cond).filter(([, v]) => v).map(([k]) => [k, true])) };
-            save((now) => [...now, { when, machine: target, note: note.trim() || undefined }]).then(() => { setCond({}); setNote(""); setKind(""); });
+            save((now) => adding(now, { when, machine: target, note: note.trim() || undefined })).then(() => { setCond({}); setNote(""); setKind(""); });
           }}
         >
           <Wand2 className="size-3.5 text-faint" />

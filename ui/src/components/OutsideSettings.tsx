@@ -8,6 +8,7 @@ import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { OutsideSettings as Values } from "../../../src/integrations/outside/settings.ts";
 import type { OutsideStatus } from "../../../src/integrations/outside/service.ts";
+import { adding } from "../lib/in-turn.ts";
 import { openImport } from "../lib/integrations-ui.ts";
 import { composing } from "../lib/keys.ts";
 import { api, failed, reportError } from "../lib/store.ts";
@@ -40,7 +41,7 @@ export function OutsideSettings() {
   const add = async () => {
     const p = folder.trim().replace(/\/+$/, "");
     if (!p || v.exclude.includes(p)) return setFolder("");
-    if (await save((now) => ({ exclude: [...now.exclude, p] }))) setFolder("");
+    if (await save((now) => ({ exclude: adding(now.exclude, p) }))) setFolder("");
   };
   return (
     <section className="flex flex-col gap-2" data-testid="outside-settings">
