@@ -985,7 +985,7 @@ export function streamImage(dir: string, info: DbInfo, sink: (b: Buffer) => void
 // be looked at and removed.
 export function materialize(dir: string, info: DbInfo, dest: string, sync = true) {
   const proof = prover(info);
-  const fd = openSync(dest, "w", 0o644);
+  const fd = openSync(dest, "w", 0o600);
   try {
     try {
       streamImage(dir, info, (b) => { proof.take(b); writeAll(fd, b); });

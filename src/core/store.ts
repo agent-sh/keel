@@ -3,7 +3,7 @@ import { anchorOf } from "./tree.ts";
 import { keyShaped, keyShapedDeep } from "./conceal.ts";
 import { BARE_INDEX_SQL, bareBy, hasBareIndex, INDEX_NOW_ROWS } from "./bare-index.ts";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, renameSync, rmSync } from "node:fs";
 import { constants } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -17,6 +17,7 @@ import { labelled } from "./statement-label.ts";
 import { encodeOwed, OWED_FILE, OWED_FILE_MAX, OWED_V, owedLineKey, owedRefusal, owedSql, readOwed, type OwedLine, type OwedRead, type OwedRecord, type OwedSql } from "./owed.ts";
 import { fileFacts, openedLog, restLog, sealLog } from "./log-pages.ts";
 import { logHolders, logStartLine } from "./log-holders.ts";
+import { ownStateDir } from "./claim.ts";
 import { holdStore, logBytes, logPaths, storePath } from "./store-files.ts";
 import { Side } from "./side.ts";
 import { cardHead, egressHead, eventHead, link as sealed, ZERO } from "./seal.ts";
@@ -842,7 +843,7 @@ export class Store {
   }
 
   constructor(readonly stateDir: string) {
-    mkdirSync(stateDir, { recursive: true });
+    ownStateDir(stateDir);
     // From here this process holds locks on the store's files: nothing but SQLite opens them (store-files.ts).
     holdStore(stateDir);
     // A long log left by a daemon that did not stop cleanly is read whole by this open, before the
