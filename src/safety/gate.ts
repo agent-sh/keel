@@ -2681,9 +2681,10 @@ function sentAs(c: CallClass, fresh: Map<string, string> | undefined): CallClass
   return to.length ? { kind: "send", to, shown: sendShown(to), because } : c;
 }
 
-// A refused call as judged: its tool on that source in that shape, and its input.
+// A refused call as judged: its tool on that source in that shape, and all it does. For a command that is its line,
+// where it starts and what reads it (its other words, a description, may change); for any other call its input.
 const keyOf = (name: string, target: { source?: string; shape?: string } | null, cls: CallClass, call: ToolCall, summary: string) =>
-  new Bun.CryptoHasher("sha256").update(JSON.stringify([name, target?.source ?? null, target?.shape ?? null, cls.kind === "other" ? JSON.stringify(call.input ?? {}) : summary])).digest("hex").slice(0, 32);
+  new Bun.CryptoHasher("sha256").update(JSON.stringify([name, target?.source ?? null, target?.shape ?? null, ...(cls.kind === "shell" ? [summary, cls.cwd ?? null, cls.interpreter ?? null] : [JSON.stringify(call.input ?? {})])])).digest("hex").slice(0, 32);
 
 const reasonOf = (r: string) => r.replace(/[.\s]+$/, "");
 

@@ -1035,3 +1035,29 @@ test("a card open when the sandbox is turned on says the command leaves it, and 
   expect(g.resolve(id, "s1", { choice: "once", seen: "whole" })).toEqual({ ok: true });
   expect(await asked).toBeUndefined();
 });
+
+test("a retry the owner lets through is of that refused call: another text for the same file is reviewed", async () => {
+  const { g, session, call } = scratchGate();
+  g.setPerm("s1", { mode: "reviewer", sandbox: "off" });
+  let judged = 0;
+  g.judge = async () => (judged++, { allow: false, risk: "low", reason: "not needed", model: "m" }) as any;
+  const run = async (tool: Tool, input: object) => {
+    const r = await g.beforeTool(session, call(tool, input));
+    return r && "deny" in r ? "deny" : "allow";
+  };
+  const write: Tool = { ...bash, name: "Write", kind: "edit", input_schema: { type: "object", properties: { file_path: {}, content: {} } } };
+  const at = (content: string) => ({ file_path: join(session.workspace, "a.ts"), content });
+  expect(await run(write, at("one"))).toBe("deny");
+  g.allowRetry("s1", g.blocked("s1")[0]!.id);
+  expect(await run(write, at("two"))).toBe("deny");
+  expect(judged).toBe(2);
+  expect(await run(write, at("one"))).toBe("allow");
+  expect(await run(write, at("one"))).toBe("deny");
+  // A command: the same line in another folder is another call.
+  const shell: Tool = { ...bash, cwdOf: (_c, input: any) => input.workdir };
+  const line = (workdir: string, description: string) => ({ command: "npm install left-pad", workdir, description });
+  expect(await run(shell, line("/tmp/a", "x"))).toBe("deny");
+  g.allowRetry("s1", g.blocked("s1")[0]!.id);
+  expect(await run(shell, line("/tmp/b", "x"))).toBe("deny");
+  expect(await run(shell, line("/tmp/a", "said otherwise"))).toBe("allow");
+});
