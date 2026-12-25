@@ -90,7 +90,7 @@ export function readPull(p: any): Pull | null {
 // The heads to review in one listing of open pull requests: a pull request
 // whose head is not the one seen before. A draft is not reviewed by itself
 // (Claude Code Review and Bugbot skip drafts too); a comment asks for one.
-// `seen`: number -> the head seen last. `first`: the listing right after the
+// `seen`: number -> the head seen last while it was ready. `first`: the listing right after the
 // repository was added, whose heads are only remembered: what was open before
 // the owner asked is not reviewed unless asked for.
 export function newHeads(pulls: Pull[], seen: Map<number, string>, first: boolean): Pull[] {

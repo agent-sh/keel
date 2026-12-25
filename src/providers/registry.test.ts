@@ -340,3 +340,35 @@ test("a request's own output limit is sent when it is under the model's", async 
     expect(sent).toEqual([1024, 64_000, 64_000]);
   } finally { r.shutdown(); }
 });
+
+// The catalog's output limit goes with the catalog's window: a server that runs the model in a smaller
+// one refuses every request that asks for a reply as large as that.
+test("a catalog's output limit leaves room for the prompt in the window the server runs", async () => {
+  const f = fake("lab");
+  let sent: number | undefined;
+  f.p.stream = async (req) => { sent = req.maxTokens; return { blocks: [], usage: { input: 0, output: 0, cache_read: 0, cache_write: 0 }, stop: "end_turn", model: req.model } as any; };
+  const r = make(dir(), [f.p]);
+  const byId = (r.catalog as any).byId;
+  byId.set("big", { id: "big", name: "Big", context: 131_072, output: 65_536 });
+  byId.set("near", { id: "near", name: "Near", context: 131_072, output: 32_000 });
+  byId.set("same", { id: "same", name: "Same", context: 8192, output: 8192 });
+  byId.set("wide", { id: "wide", name: "Wide", context: 200_000, output: 128_000 });
+  const a = r.refresh("lab");
+  await Bun.sleep(0);
+  const rows: [ListedModel, number][] = [
+    [{ model: "big", context: 32_768 }, 8192], [{ model: "near", context: 32_768 }, 8192], [{ model: "same" }, 2048],
+    // Kept: the catalog's own pair, a limit with room beside it, and what the listing itself says.
+    [{ model: "wide" }, 128_000], [{ model: "near", context: 100_000 }, 32_000], [{ model: "big", context: 32_768, output: 30_000 }, 30_000],
+  ];
+  f.calls[0]!.resolve([]);
+  await a;
+  for (const [row, want] of rows) {
+    const again = r.refresh("lab");
+    await Bun.sleep(0);
+    f.calls.at(-1)!.resolve([row]);
+    await again;
+    const { provider, info } = await r.resolve(`lab:${row.model}`);
+    await provider.stream({ model: row.model, system: "", messages: [], tools: [], maxTokens: info.output, signal: new AbortController().signal }, () => {});
+    expect({ model: row.model, sent }).toEqual({ model: row.model, sent: want });
+  }
+});

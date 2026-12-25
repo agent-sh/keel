@@ -185,7 +185,7 @@ export class LanePlans {
     const map = await repoMap(repo, tip);
     const preds = clean.map((l) => predict(l, map, { roots: [...new Set([top, repo, s.workspace])] }));
     const ms = meetings(preds, map.hubs);
-    const proposal = propose(preds, ms);
+    const proposal = propose(preds.map((x, i) => ({ files: x.files, type: clean[i]!.type })), ms);
     const id = newId();
     this.store.db.transaction(() => {
       this.store.db.query("INSERT INTO lane_plans (id, session_id, repo, top, base, base_tip, created, by, meetings, proposal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -205,6 +205,18 @@ export class LanePlans {
     if (!this.lanes(id).length) this.store.db.query("DELETE FROM lane_plans WHERE id = ?").run(id);
     this.d.changed(p.session_id, id);
     return true;
+  }
+
+  // An agent's lost context hands its plans to its successor: the lanes still owed start as the successor's agents.
+  moveTo(from: string, to: string) {
+    const ids = this.store.db.query<{ id: string }, [string]>("SELECT id FROM lane_plans WHERE session_id = ?").all(from);
+    if (!ids.length) return;
+    this.store.db.query("UPDATE lane_plans SET session_id = ? WHERE session_id = ?").run(to, from);
+    this.planSessions.add(to);
+    this.planSessions.delete(from);
+    this.lastHeld.delete(from);
+    for (const { id } of ids) this.d.changed(to, id);
+    this.nudge();
   }
 
   // ---- reading
@@ -287,8 +299,8 @@ export class LanePlans {
         const waits = u.after.flatMap((x) => proposal.units[x]?.lanes ?? []);
         if (u.wave === 0 || !waits.length) await this.launch(p, ls, out, tell);
         else {
-          for (const r of ls) this.store.db.query("UPDATE plan_lanes SET state = 'waiting', waits_on = ?, why = NULL, blocked = NULL WHERE plan_id = ? AND idx = ?").run(JSON.stringify(waits), id, r.idx);
-          out.waiting.push(...ls.map((r) => r.idx));
+          // (A lane started while an earlier unit's start awaited keeps its agent.)
+          for (const r of ls) if (this.store.db.query("UPDATE plan_lanes SET state = 'waiting', waits_on = ?, why = NULL, blocked = NULL WHERE plan_id = ? AND idx = ? AND state IN ('planned', 'failed')").run(JSON.stringify(waits), id, r.idx).changes) out.waiting.push(r.idx);
         }
       }
     } else {
@@ -304,17 +316,18 @@ export class LanePlans {
   // One agent for the lanes of a unit (one lane, or lanes proposed as one).
   // A start that fails is captured, the lanes marked failed with its reason, and (`tell`) the plan's
   // session told once.
-  private async launch(p: PlanRow, ls: LaneRow[], out: { started: number[]; failed: { idx: number; why: string }[] }, tell: boolean) {
+  private async launch(p: PlanRow, asked: LaneRow[], out: { started: number[]; failed: { idx: number; why: string }[] }, tell: boolean) {
     const all = this.lanes(p.id);
-    const first = ls[0]!;
-    // (Claimed before the spawn awaits: a second press does not start it twice.)
-    const claimed = this.store.db.query("UPDATE plan_lanes SET state = 'started', started = ?, why = NULL, blocked = NULL WHERE plan_id = ? AND idx IN (SELECT value FROM json_each(?)) AND state != 'started'").run(Date.now(), p.id, JSON.stringify(ls.map((r) => r.idx)));
-    if (!claimed.changes) return;
+    // (Claimed before the spawn awaits: a second press does not start it twice. Of a unit, the lanes no other press has.)
+    const claimed = this.store.db.query<{ idx: number }, [number, string, string]>("UPDATE plan_lanes SET state = 'started', started = ?, why = NULL, blocked = NULL WHERE plan_id = ? AND idx IN (SELECT value FROM json_each(?)) AND state != 'started' RETURNING idx").all(Date.now(), p.id, JSON.stringify(asked.map((r) => r.idx)));
+    const ls = asked.filter((r) => claimed.some((c) => c.idx === r.idx));
+    const first = ls[0];
+    if (!first) return;
     let done!: () => void;
     const known = new Promise<void>((r) => (done = r));
     this.inflight.add(known);
     try {
-      const a = await this.ag.spawn(p.session_id, { title: ls.length > 1 ? ls.map((r) => r.title).join(" + ").slice(0, 120) : first.title, prompt: briefOf(ls, all), type: first.type ?? undefined, background: true });
+      const a = await this.ag.spawn(p.session_id, { title: ls.length > 1 ? ls.map((r) => r.title).join(" + ").slice(0, 120) : first.title, prompt: briefOf(ls, all), type: first.type ?? undefined, base: p.base, background: true });
       for (const r of ls) {
         this.store.db.query("UPDATE plan_lanes SET agent_id = ?, session_id = ? WHERE plan_id = ? AND idx = ?").run(a.id, a.session_id, p.id, r.idx);
         this.bySession.set(a.session_id, { plan: p.id, idx: first.idx });
@@ -359,7 +372,7 @@ export class LanePlans {
     const plans = this.store.db.query<{ plan_id: string }, []>("SELECT DISTINCT plan_id FROM plan_lanes WHERE state = 'waiting'").all();
     const heldNow = new Set<string>();
     for (const { plan_id } of plans) {
-      const p = this.planRow(plan_id);
+      let p = this.planRow(plan_id);
       if (!p) continue;
       const s = this.store.session(p.session_id);
       if (!s || s.archived) continue;
@@ -368,7 +381,7 @@ export class LanePlans {
       const baseTip = await this.baseTip(p);
       if (!baseTip) continue;
       const stands = new Map<number, Stand>();
-      const standOf = async (i: number) => stands.get(i) ?? stands.set(i, await this.stand(p, rows.find((x) => x.idx === i), baseTip)).get(i)!;
+      const standOf = async (i: number) => stands.get(i) ?? stands.set(i, await this.stand(p!, rows.find((x) => x.idx === i), baseTip)).get(i)!;
       // The units that wait, each as its lanes.
       const units = new Map<string, LaneRow[]>();
       const proposal = parse<Proposal>(p.proposal, { units: [], waves: 0 });
@@ -386,6 +399,8 @@ export class LanePlans {
           ready = false;
           if (st !== "pending" && !blocker) blocker = { lane: i, ...st };
         }
+        // (Its session can have changed while git was read: moveTo.)
+        p = this.planRow(plan_id) ?? p;
         if (ready) {
           // (A hold made while this pass awaited git: nothing starts under it, the lanes keep waiting.)
           if (this.held(p.session_id)) { heldNow.add(p.session_id); break; }

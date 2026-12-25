@@ -165,6 +165,8 @@ export const placesRoutes: RouteModule = ({ store, bus, engine, workspace, provi
     // (The owner's switch for compaction by price is his choice for that session, with its numbers since: the copy starts without it.)
     const { pinned_ms: _p, done_ms: _d, repairs: _r, owner_compact_by_price: _o, owner_compact_by_price_on_ms: _on, owner_compact_by_price_off_ms: _off, ...settings } = s.settings; // (its repairs are recorded as its own)
     const c = store.createSession({ title, model: s.model, workspace: cwd, settings });
+    // Its folder is a folder of the machine the source's tools run on: the copy's tools run there too.
+    if (s.machine) store.db.query("UPDATE sessions SET machine = ? WHERE id = ?").run(s.machine, c.id);
     try {
       if (b.worktree) {
         const { wt, cwd: wcwd } = await wts.create(c.id, cwd, b.worktree.name || title, b.worktree.base);
@@ -260,6 +262,7 @@ export const placesRoutes: RouteModule = ({ store, bus, engine, workspace, provi
         // Another harness's session goes on in Keel through its continue (a copy from its source, kept up to date).
         if (s.outside) return bad(outsideRefusal(s), 409);
         const b = ((await req.json().catch(() => null)) ?? {}) as any;
+        if (s.machine && (b.cwd || b.worktree)) return bad("this session works on another machine: its clone can take no folder or worktree here", 409);
         try {
           return json(await clone(s, b), 201);
         } catch (e) {

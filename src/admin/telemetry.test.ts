@@ -10,6 +10,7 @@ import { allHooks, cacheBreaks } from "../engine/hooks.ts";
 import { changedBlocks } from "../engine/prompt-store.ts";
 import { PromptStore } from "../engine/prompt-store.ts";
 import { breakCause, prefixDiff, prefixOf, Telemetry } from "./telemetry.ts";
+import { Outcomes } from "./outcomes.ts";
 import { loadSettings } from "./settings.ts";
 
 // These tests write a database of their own to disk (tens of thousands of
@@ -351,6 +352,51 @@ test("a failed call is kept with its class and cause, old rows get theirs once, 
   expect(await again.report({}, true).then((r) => r.tool_failure_causes.map((c) => [c.tool, c.cause, c.count, c.shapes.map((x) => x.shape)] as const).sort((a, b) => b[2] - a[2] || a[0].localeCompare(b[0])))).toEqual(await ranked());
   expect(store.db.query("SELECT COUNT(*) AS n FROM telemetry_tools WHERE error_class IS NOT NULL").get()).toEqual({ n: 3 });
   expect((await t.examples({ tool: "Edit" }))[0]).toMatchObject({ error_class: "The old_string was not found in the file.", cause: "bad_input" });
+}));
+
+test("a call whose arguments were not JSON is counted by its fault, under the model that wrote it", () => withStore(async (store) => {
+  const s = store.createSession({ model: "p:main", workspace: store.stateDir });
+  new PromptStore(store);
+  const t = new Telemetry(store, new Bus());
+  const hooks = allHooks().at(-1)!;
+  const raw = '{"command":"grep "x" a"}';
+  store.append(s.id, "assistant", { model: "p:main", stop: "tool_use", blocks: [{ type: "tool_use", id: "a", name: "Bash", input: {}, json: { raw, bad: "quote" } }, { type: "tool_use", id: "b", name: "Bash", input: { command: "ls" } }] });
+  const req = { model: "main", system: "s", messages: [], tools: [] } as any;
+  hooks.requestSent!(s, req);
+  hooks.requestDone!(s, req, { blocks: [], usage: { input: 1, output: 1, cache_read: 0, cache_write: 0 }, stop: "tool_use" } as any);
+  const ran = (id: string, json: unknown, outcome: string) => hooks.toolRan!(store.session(s.id)!, { id, tool: { name: "Bash" }, input: {}, json } as any,
+    { type: "tool_result", tool_use_id: id, is_error: outcome === "error", content: "said" } as any, { ms: 0, outcome } as any);
+  ran("a", { raw, bad: "quote" }, "error");
+  ran("b", undefined, "ok");
+  expect(store.db.query("SELECT call_id, args_json FROM telemetry_tools ORDER BY call_id").all()).toEqual([{ call_id: "a", args_json: "quote" }, { call_id: "b", args_json: null }]);
+  expect((await t.report({}, true)).by_model.map((m) => [m.model, m.bad_args])).toEqual([["p:main", { quote: 1 }]]);
+}));
+
+test("replies with no answer in them are counted by kind under their model, with what became of their turns", () => withStore(async (store) => {
+  const s = store.createSession({ model: "p:main", workspace: store.stateDir });
+  new PromptStore(store);
+  const t = new Telemetry(store, new Bus());
+  const hooks = allHooks().at(-1)!;
+  const outcomes = new Outcomes(store);
+  const put = (kind: any, data: any) => store.append(s.id, kind, data);
+  const turn = (replies: { blocks: any[]; missed?: string }[], reason: string) => {
+    put("user", { text: "go" });
+    put("turn_start", { model: "p:main" });
+    for (const r of replies) {
+      const req = { model: "main", system: "s", messages: [], tools: [{ name: "Read" }], purpose: "turn", sessionKey: s.id } as any;
+      hooks.requestSent!(store.session(s.id)!, req);
+      hooks.requestDone!(store.session(s.id)!, req, { blocks: r.blocks, stop: "end_turn", usage: { input: 10, output: 1, cache_read: 0, cache_write: 0 } } as any);
+      put("assistant", { blocks: r.blocks, stop: "end_turn", ...(r.missed ? { missed: { kind: r.missed } } : {}) });
+    }
+    put("turn_end", { reason, usage: {} });
+    return outcomes.recordTurn(store.session(s.id)!, reason)!.recoveries;
+  };
+  const empty = { blocks: [], missed: "empty" }, call = { blocks: [{ type: "text", text: "<function=Read>" }], missed: "text_call" }, answer = { blocks: [{ type: "text", text: "Done." }] };
+  expect(turn([answer], "end_turn")).toBe(0);
+  expect((await t.report({}, true)).by_model[0]).not.toHaveProperty("missed");
+  expect(turn([empty, answer], "end_turn")).toBe(1);
+  expect(turn([empty, call, call], "no_answer")).toBe(2);
+  expect((await t.report({}, true)).by_model).toMatchObject([{ model: "p:main", turn_calls: 6, missed: { empty: 2, text_call: 2 }, recovered_turns: 1, no_answer_turns: 1 }]);
 }));
 
 // The report on a ledger that takes long to read is answered from what is kept, and the kept numbers are the full

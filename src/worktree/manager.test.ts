@@ -3,7 +3,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Store } from "../core/store.ts";
+import { tempTree } from "../../test/env.ts";
 import { summarizeChecks, Worktrees } from "./manager.ts";
+import { setupHook } from "./setup.ts";
 
 // Each test here runs git a dozen times or more, and on a busy disk one git
 // command takes half a second: the 5 s default was passed in whole-suite runs.
@@ -192,4 +194,134 @@ test("a worktree whose .worktreeinclude copy fails is removed with its branch", 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// A repository with one commit and its worktrees, for the cases below.
+function scratch(name: string) {
+  const root = tempTree(`keel-wt-${name}-`);
+  const repo = join(root, "repo");
+  mkdirSync(repo, { recursive: true });
+  const g = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8" }).trim();
+  g(repo, "init", "-q", "-b", "main");
+  writeFileSync(join(repo, "a"), "a\n");
+  writeFileSync(join(repo, "b"), "b\n");
+  g(repo, "add", "-A");
+  g(repo, "commit", "-qm", "init");
+  const store = new Store(join(root, "state"));
+  const wts = new Worktrees(store, join(root, "wts"));
+  const made = async (title: string) => {
+    const s = store.createSession({ workspace: repo, model: "m", title });
+    const { wt, cwd } = await wts.create(s.id, repo, title);
+    wts.adopt(s.id, wt);
+    return { s: store.updateSession(s.id, { workspace: cwd })!, w: () => wts.get(s.id)! };
+  };
+  const commit = (dir: string, file: string) => { writeFileSync(join(dir, file), `${file}\n`); g(dir, "add", "-A"); g(dir, "commit", "-qm", file); return g(dir, "rev-parse", "HEAD"); };
+  // The refs, and the worktrees' HEADs, that hold a commit.
+  const heldBy = (sha: string) => [...g(repo, "for-each-ref", "--contains", sha, "--format=%(refname)").split("\n").filter(Boolean),
+    ...g(repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("HEAD ")).map((l) => l.slice(5)).filter((h) => g(repo, "rev-list", h).split("\n").includes(sha))];
+  return { root, repo, g, store, wts, made, commit, heldBy };
+}
+
+test("removing a worktree whose HEAD left its branch keeps the branch's commits", async () => {
+  const t = scratch("off-branch");
+  const x = await t.made("off");
+  const sha = t.commit(x.w().path, "work");
+  t.g(x.w().path, "checkout", "-q", "--detach", "main");
+  expect((await t.wts.status(x.w())).commits_ahead).toBe(1);
+  expect(await t.wts.remove(x.w(), false)).toMatchObject({ removed: false, branch_deleted: false });
+  expect(await t.wts.remove(x.w(), true)).toMatchObject({ removed: true, branch_deleted: false });
+  expect(t.heldBy(sha)).toEqual([`refs/heads/${x.w().branch}`]);
+});
+
+test("commits made on a detached HEAD outlive the worktree's removal, its park and its restore", async () => {
+  const t = scratch("detached");
+  for (const how of ["remove", "park"] as const) {
+    const x = await t.made(how);
+    t.g(x.w().path, "checkout", "-q", "--detach");
+    const sha = t.commit(x.w().path, how);
+    writeFileSync(join(x.w().path, "loose"), "not committed\n");
+    if (how === "remove") expect((await t.wts.remove(x.w(), true)).snapshot_ref).toBeTruthy(); else await t.wts.park(x.w());
+    expect(t.heldBy(sha)).toHaveLength(1);
+    await t.wts.restore(x.w());
+    expect(t.g(x.w().path, "rev-parse", "HEAD")).toBe(sha);
+    expect(t.g(x.w().path, "status", "--porcelain")).toBe("?? loose");
+  }
+  // With nothing uncommitted there is a snapshot too.
+  const y = await t.made("clean");
+  t.g(y.w().path, "checkout", "-q", "--detach");
+  const sha = t.commit(y.w().path, "clean");
+  expect((await t.wts.remove(y.w(), true)).snapshot_ref).toBeTruthy();
+  expect(t.heldBy(sha)).toHaveLength(1);
+});
+
+test("a handoff to the main checkout is refused while a detached HEAD holds commits no branch has", async () => {
+  const t = scratch("to-main");
+  const x = await t.made("back");
+  t.g(x.w().path, "checkout", "-q", "--detach");
+  t.commit(x.w().path, "work");
+  await expect(t.wts.toMain(x.w(), x.s)).rejects.toThrow("holds 1 commit that no branch has");
+  expect(existsSync(join(x.w().path, "work"))).toBe(true);
+  t.g(x.w().path, "checkout", "-q", "-B", x.w().branch);
+  await t.wts.toMain(x.w(), x.s);
+  expect(existsSync(join(t.repo, "work"))).toBe(true);
+});
+
+test("a move to a worktree leaves alone what changes in the main checkout meanwhile, and its setup runs after it", async () => {
+  const t = scratch("to-worktree");
+  mkdirSync(join(t.repo, ".keel"));
+  writeFileSync(join(t.repo, ".keel", "worktree.json"), JSON.stringify({ setup: ["echo ran > marker"] }));
+  t.commit(t.repo, "c");
+  expect(t.wts.setupPins.pin(t.repo, t.wts.setupPins.show(t.repo).sha256!)).toBeNull();
+  writeFileSync(join(t.repo, "a"), "a edited\n");
+  writeFileSync(join(t.repo, "b"), "b edited\n");
+  writeFileSync(join(t.repo, "new*"), "new\n");
+  rmSync(join(t.repo, "c"));
+  const create = t.wts.create.bind(t.wts);
+  t.wts.create = async (...a) => { const r = await create(...a); writeFileSync(join(t.repo, "late"), "late\n"); writeFileSync(join(t.repo, "b"), "b edited late\n"); return r; };
+  const s = t.store.createSession({ workspace: t.repo, model: "m", title: "move" });
+  const confine = setupHook.confine;
+  setupHook.confine = () => ({});
+  try {
+    const r = await t.wts.toWorktree(s);
+    expect(r.late).toEqual(["b", "late"]);
+    expect(t.g(t.repo, "status", "--porcelain").split("\n").map((l) => l.trim())).toEqual(["M b", "?? late"]);
+    expect(readFileSync(join(t.repo, "b"), "utf8")).toBe("b edited late\n");
+    expect(["a", "b", "new*"].map((f) => readFileSync(join(r.wt.path, f), "utf8"))).toEqual(["a edited\n", "b edited\n", "new\n"]);
+    expect([existsSync(join(r.wt.path, "c")), existsSync(join(t.repo, "c"))]).toEqual([false, true]);
+    // Nothing slow stands between the saved state and the cleared checkout.
+    expect(existsSync(join(r.wt.path, "marker"))).toBe(false);
+    t.wts.adopt(s.id, r.wt);
+    expect((await t.wts.settleSetup(s.id))?.setup).toMatchObject({ state: "ok" });
+    expect(existsSync(join(r.wt.path, "marker"))).toBe(true);
+  } finally { setupHook.confine = confine; }
+});
+
+test("the .worktreeinclude copy writes nothing through links the checkout holds, nor over its files", async () => {
+  const t = scratch("carry");
+  const out = join(t.root, "out");
+  mkdirSync(out);
+  writeFileSync(join(out, "file"), "ORIGINAL\n");
+  // The head of another person: links where the owner's ignored files go, and a file of its own.
+  t.g(t.repo, "checkout", "-q", "-b", "head");
+  symlinkSync(join(out, "file"), join(t.repo, ".env"));
+  symlinkSync(out, join(t.repo, "conf"));
+  writeFileSync(join(t.repo, "own.key"), "theirs\n");
+  t.g(t.repo, "add", "-A");
+  t.g(t.repo, "commit", "-qm", "head");
+  t.g(t.repo, "checkout", "-q", "main");
+  writeFileSync(join(t.repo, ".worktreeinclude"), ".env\nconf/\nkeys/\n*.key\n");
+  mkdirSync(join(t.repo, "conf"));
+  mkdirSync(join(t.repo, "keys", "deep"), { recursive: true });
+  for (const f of [".env", "conf/key", "own.key", "keys/deep/k"]) writeFileSync(join(t.repo, f), "SECRET\n");
+  const said: string[][] = [];
+  setupHook.notCopied = (_id, files) => said.push(files);
+  try {
+    const { wt } = await t.wts.create("s1", t.repo, "at head", "head");
+    t.wts.adopt("s1", wt);
+    expect(readdirSync(out)).toEqual(["file"]);
+    expect(readFileSync(join(out, "file"), "utf8")).toBe("ORIGINAL\n");
+    expect(readFileSync(join(wt.path, "own.key"), "utf8")).toBe("theirs\n");
+    expect(readFileSync(join(wt.path, "keys/deep/k"), "utf8")).toBe("SECRET\n");
+    expect(said).toEqual([[".env", "conf/key", "own.key"]]);
+  } finally { setupHook.notCopied = undefined; }
 });

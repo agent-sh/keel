@@ -181,7 +181,7 @@ export async function readQwen(f: Found): Promise<Read> {
   const { chain, off, gap } = chainOf(lines.records.filter(isRecord));
   const calls = new Set<string>();
   let open: { id: string; name: string }[] = [];
-  const flush = (ts: number) => { for (const c of open) b.result({ tool_use_id: c.id, content: NO_RESULT, is_error: true }, ts); open = []; };
+  const flush = (ts: number) => { for (const c of open) b.result({ tool_use_id: c.id, content: NO_RESULT, is_error: true, open: true }, ts); open = []; };
   const models = new Set<string>();
   const unread = new Set<string>();
   let sidechain = 0, skipped = 0, bootstrapped = 0, orphans = 0;

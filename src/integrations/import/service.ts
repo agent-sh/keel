@@ -15,7 +15,7 @@ import { agyHome, agySessions, readAgy } from "./agy.ts";
 import { hermesDb, hermesPending, hermesSessions, readHermes } from "./hermes.ts";
 import { opencodeDb, opencodePending, opencodeSessions, readOpencode } from "./opencode.ts";
 import { geminiHome, geminiPending, geminiSessions, readGemini } from "./gemini.ts";
-import { inDatabase, sourceMachine, storedData, type Found, type Harness, type ImportedEvent, type Read } from "./types.ts";
+import { inDatabase, sourceMachine, itemsOf, lastHeld, settledPart, splitHeld, storedData, type Found, type Harness, type ImportedEvent, type Read } from "./types.ts";
 import { hasAttachmentsRoot, saveAttachment } from "../../engine/attachments.ts";
 import { haystack, keyHash, kindsOf, offered, order, pageLimit, readCursor, select, wordsOf, writeCursor, type ListQuery } from "./offer.ts";
 import * as perm from "../../server/routes/permissions.ts";
@@ -64,7 +64,7 @@ const COPIED = "NOT EXISTS (SELECT 1 FROM import_links l WHERE l.harness = impor
 // A row of the index as a listing orders it, before it is decoded.
 type IndexKey = { rowid: number; path: string; harness: Harness; id: string; updated_ms: number; size_bytes: number; title: string };
 
-export type Link = { session_id: string; harness: Harness; source_id: string; source_path: string; items: number; source_size: number; source_mtime: number; imported_ms: number; synced_ms: number; digest: string | null; owner: number; through: number | null };
+export type Link = { session_id: string; harness: Harness; source_id: string; source_path: string; items: number; source_size: number; source_mtime: number; imported_ms: number; synced_ms: number; digest: string | null; owner: number; through: number | null; last: string | null };
 
 export { sourceMachine };
 
@@ -109,7 +109,14 @@ export function ownStore(f: Pick<Found, "harness" | "path">): boolean {
 }
 
 const sourceStat = (f: Found) => {
-  try { const s = statSync(inDatabase(f.harness) ? f.path.split("#")[0]! : f.path); return { size: s.size, mtime: Math.round(s.mtimeMs) }; } catch { return null; }
+  const db = inDatabase(f.harness);
+  const path = db ? f.path.split("#")[0]! : f.path;
+  try {
+    const s = statSync(path);
+    // What a database does not hold yet is in its write-ahead log (an empty one is only a reader's).
+    const w = db ? statSync(`${path}-wal`, { throwIfNoEntry: false }) : undefined;
+    return { size: s.size + (w?.size ?? 0), mtime: Math.round(Math.max(s.mtimeMs, w?.size ? w.mtimeMs : 0)) };
+  } catch { return null; }
 };
 
 // The last seq of a copy made before its link kept one, found once: a copy is a run of events at the session's start
@@ -171,6 +178,8 @@ export class Imports {
     // The last seq the copy wrote: every event up to it is the import's, whatever its date (src/safety/imported.ts).
     if (!store.columnExists("import_links", "through")) store.db.exec("ALTER TABLE import_links ADD COLUMN through INTEGER");
     throughOfOld(store);
+    // What the copy's last event held (lastHeld): a source copied while it wrote a reply may add to it.
+    if (!store.columnExists("import_links", "last")) store.db.exec("ALTER TABLE import_links ADD COLUMN last TEXT");
     if (!store.columnExists("import_index", "v")) store.db.exec("ALTER TABLE import_index ADD COLUMN v INTEGER NOT NULL DEFAULT 0");
     for (const c of COLUMNS) if (!store.columnExists("import_index", c.split(" ")[0]!)) store.db.exec(`ALTER TABLE import_index ADD COLUMN ${c}`);
     store.db.exec("CREATE INDEX IF NOT EXISTS import_index_sid ON import_index(harness, sid)");
@@ -685,33 +694,47 @@ export class Imports {
   // the conversation.
   // `before`: the source's events an earlier import copied (an update), which
   // a compaction's kept events may reach back into.
+  // `grown`: the first event is what came to the last of `before` since it was copied, so it stands in its place.
   // `owner`: the prompts of the owner's own (ownerWords): one its reader found typed keeps `typed` in its stored
   // data. Every event is dated no later than now, so each is before the link's `synced_ms` and read as the import's.
-  private copy(sessionId: string, events: Read["events"], before: Read["events"] = [], owner: Set<string> = new Set()) {
+  private copy(sessionId: string, events: Read["events"], before: Read["events"] = [], owner: Set<string> = new Set(), grown = false) {
     let last: number | undefined;
     const ids: string[] = [];
     let prior: (string | undefined)[] | undefined;
     const now = Date.now();
     events.forEach((e, j) => {
       if (Number.isFinite(e.ts) && e.ts > 0) last = Math.min(e.ts, now);
-      const stored = filesStored(storedData(e, (n) => (j - n >= 0 ? ids[j - n] : (prior ??= this.copied(sessionId, before))[before.length + j - n])));
+      const place = before.length + j - (grown ? 1 : 0);
+      // The source kept everything before its summary, back to the first event: the summary stands for nothing here,
+      // so it is a note the model reads after them all (a checkpoint would hide them).
+      if (e.kind === "compaction" && place > 0 && e.data.tail >= place) {
+        ids.push(this.store.append(sessionId, "note", { text: e.data.summary, model: true, imported: true }, undefined, last).id);
+        return;
+      }
+      const stored = filesStored(storedData(e, (n) => (j - n >= 0 ? ids[j - n] : (prior ??= this.copied(sessionId, before, ids.length))[place - n])));
       const data = typedPrompt(e) && owner.has(String(e.data.text)) ? { ...stored, typed: true } : stored;
       ids.push(this.store.append(sessionId, e.kind, data, undefined, last).id);
     });
   }
 
   // The stored ids of the events an earlier import copied, by their place in
-  // `before`: the copy's branch read back from its head, matched by kind; the
+  // `before`: the copy's branch read back from its head (less the `added` events this copy wrote), matched by kind; the
   // import's own receipt in between is passed over. Where they part (something
   // else was written), the earlier ones stay unknown and a compaction that
   // reaches them keeps only its summary.
-  private copied(sessionId: string, before: Read["events"]): (string | undefined)[] {
+  private copied(sessionId: string, before: Read["events"], added: number): (string | undefined)[] {
     const out: (string | undefined)[] = new Array(before.length);
     const line = this.store.lineage(sessionId);
-    let k = before.length - 1;
-    for (let i = line.length - 1; i >= 0 && k >= 0; i--) {
+    let k = before.length - 1, items = 0;
+    for (let i = line.length - 1 - added; i >= 0 && k >= 0; i--) {
       const e = line[i]!, want = before[k]!;
-      if (e.kind === want.kind && (e.kind !== "note" || e.data?.text === want.data?.text)) out[k--] = e.id;
+      // (A summary stored as a note: see copy.)
+      const as = want.kind === "compaction" && e.kind === "note" ? { kind: "note", text: want.data?.summary } : { kind: want.kind, text: want.data?.text };
+      if (e.kind === as.kind && (e.kind !== "note" || e.data?.text === as.text)) {
+        // (One that grew after it was copied is stored in parts: it is named by its last.)
+        out[k] ??= e.id;
+        if ((items += itemsOf(e) ?? 1) >= (itemsOf(want) ?? 1)) { k--; items = 0; }
+      }
       else if (e.kind !== "note" || !e.data?.imported) break;
     }
     return out;
@@ -742,6 +765,7 @@ export class Imports {
     // Of those, the ones no model sent through Keel's drive (src/drive/sent.ts), checked off the loop: of the events
     // an update would add (from what the copy held before its read; an event outside that keeps no mark).
     const owner = own ? await this.ownerWords(r.events.slice(prior && o.mode === "update" ? prior.items : 0)) : new Set<string>();
+    const events = settledPart(r.events);
     // From here to the return nothing waits: what was true before the read
     // (the copies, a copy's head and link) is looked at again, and the events
     // and the link are written as one transaction or not at all.
@@ -751,17 +775,22 @@ export class Imports {
       if (!s || !link) throw refuse("the copy was removed while its original was read");
       // A turn that started while the original was read: its later turns would land after the copy's own.
       if (this.wentOn(s.id)) throw Object.assign(refuse(WENT_ON), { session_id: s.id, reason: "went_on" });
+      const older = r.older && link.digest === digestOf(r.older.events.slice(0, link.items)) ? r.older : undefined;
+      const { items, last } = older?.to?.[link.items - 1] ?? link;
+      const [held, since] = events[items - 1] ? splitHeld(events[items - 1]!, last) : [];
+      const before = held ? [...events.slice(0, items - 1), held] : events.slice(0, items);
       // Only a source that kept what was copied and went on is updated; one
       // that rewound or switched branch would splice two conversations.
       if (!link.digest) throw Object.assign(refuse("this copy was made before Keel kept a record of what it copied, so an update cannot be checked: open the copy, or make a new one"), { session_id: s.id });
-      if (link.digest !== digestOf(r.events.slice(0, link.items)))
+      // (A copy made before open calls were left without a result holds the source's events as they are read.)
+      if (!older && link.digest !== digestOf(before) && link.digest !== digestOf(r.events.slice(0, link.items)))
         throw Object.assign(refuse("the original changed what was copied before (it rewound or went on another branch), so its later turns are not appended: open the copy, or make a new one"), { session_id: s.id });
       // Nothing new, also when another update took the same events while this one read.
-      if (r.events.length <= link.items) return { action: "opened", session: s, imported_events: 0, read: r };
-      const more = r.events.slice(link.items);
+      const more = [...(since ? [since] : []), ...events.slice(items)];
+      if (!more.length) return { action: "opened", session: s, imported_events: 0, read: r };
       this.store.atomic(s.id, () => {
-        this.copy(s.id, more, r.events.slice(0, link.items), owner);
-        this.store.db.query("UPDATE import_links SET items = ?, digest = ?, source_size = ?, source_mtime = ?, synced_ms = ?, through = ? WHERE session_id = ?").run(r.events.length, digestOf(r.events), st.size, st.mtime, Date.now(), this.store.lastSeq(s.id), s.id);
+        this.copy(s.id, more, before, owner, !!since);
+        this.store.db.query("UPDATE import_links SET items = ?, digest = ?, last = ?, source_size = ?, source_mtime = ?, synced_ms = ?, through = ? WHERE session_id = ?").run(events.length, digestOf(events), lastHeld(events.at(-1)), st.size, st.mtime, Date.now(), this.store.lastSeq(s.id), s.id);
       });
       return { action: "updated", session: this.store.session(s.id)!, imported_events: more.length, read: r };
     }
@@ -774,14 +803,14 @@ export class Imports {
     const id = this.store.db.transaction(() => {
       const s = this.store.createSession({ title: o.title ?? found.title, model: o.model, workspace: o.workspace });
       if (o.from) this.store.db.query("UPDATE sessions SET machine = ? WHERE id = ?").run(o.from.machine, s.id);
-      this.copy(s.id, r.events, [], owner);
+      this.copy(s.id, events, [], owner);
       const counts = r.counts;
       const summary = `Imported from ${label}${o.from ? " on another machine" : ""} (${f.id}): ${counts.prompts} prompts, ${counts.assistant_messages} replies, ${counts.tool_calls} tool calls. The original is unchanged.`;
       this.store.append(s.id, "note", { text: [summary, ...r.notes].join(" "), imported: true });
       const now = Date.now();
       this.store.db
-        .query("INSERT INTO import_links (session_id, harness, source_id, source_path, items, digest, source_size, source_mtime, imported_ms, synced_ms, owner, through) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .run(s.id, f.harness, f.id, o.from ? `${o.from.machine}:${f.path}` : f.path, r.events.length, digestOf(r.events), st.size, st.mtime, now, now, o.owner === true ? 1 : 0, this.store.lastSeq(s.id));
+        .query("INSERT INTO import_links (session_id, harness, source_id, source_path, items, digest, source_size, source_mtime, imported_ms, synced_ms, owner, through, last) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(s.id, f.harness, f.id, o.from ? `${o.from.machine}:${f.path}` : f.path, events.length, digestOf(events), st.size, st.mtime, now, now, o.owner === true ? 1 : 0, this.store.lastSeq(s.id), lastHeld(events.at(-1)));
       // It goes on in the permission mode it ran in at the source (high-risk commands still ask in every mode).
       // Last, so nothing is told of a session that is then undone.
       if (found.perm_mode) perm.gate?.setPerm(s.id, { mode: found.perm_mode });
@@ -791,6 +820,6 @@ export class Imports {
     // What it does is its own: a failure there never fails the import (the callback says it).
     try { this.created?.(id); } catch { /* said by the callback */ }
     if (!o.from) for (const fn of this.copyListeners.values()) { try { fn(f.harness, f.id); } catch { /* the listener's own */ } }
-    return { action: "created", session: this.store.session(id)!, imported_events: r.events.length, read: r };
+    return { action: "created", session: this.store.session(id)!, imported_events: events.length, read: r };
   }
 }

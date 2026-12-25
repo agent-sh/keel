@@ -2,7 +2,7 @@
 // repository on its own branch, be parked (its working state saved to a ref,
 // the directory removed) and restored, open a pull request from its branch,
 // and show the branch's diff for review.
-import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import type { Store } from "../core/store.ts";
 import type { Session } from "../core/types.ts";
@@ -26,7 +26,12 @@ export type Worktree = {
   updated: number;
   // What the repository's setup for new worktrees came to (src/worktree/setup.ts); none when it names none.
   setup?: SetupOutcome | null;
+  // Said once when it is adopted, not kept: the files .worktreeinclude names that were not copied (see carry).
+  not_copied?: string[];
 };
+// `head_from`: the held pull request head it was made from (headHeld.from) and the commit it starts at; not kept in the row. The
+// folder is held as soon as it is made, under the key it was made with, and `adopt` puts its session's id there.
+type Made = Omit<Worktree, "session_id"> & { head_from?: { path: string; apart?: string; commit: string } };
 // exists: the folder is on disk; branch_missing: the branch ref is gone;
 // unknown: git could not say what the branch holds (then nothing is removed);
 // inner: the repositories inside it (a submodule, a nested clone) that hold
@@ -156,6 +161,20 @@ export function summarizeChecks(rows: any[]) {
 // A branch name from the first words of the title.
 const slug = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 4).join("-").slice(0, 28).replace(/-$/, "") || "session";
 
+// Copies the ignored files a repository carries into a new checkout of it, and gives back the ones left out. The
+// checkout can be another person's tree (a pull request's head): a file it tracks at that name stays as it is, and
+// nothing is written through a link it has in the way.
+function carry(from: string, to: string, files: string[]): string[] {
+  const left: string[] = [];
+  for (const f of files) {
+    const dirs = f.split("/").slice(0, -1).map((_, i, all) => lstatSync(join(to, ...all.slice(0, i + 1)), { throwIfNoEntry: false }));
+    if (dirs.some((d) => d && !d.isDirectory()) || lstatSync(join(to, f), { throwIfNoEntry: false })) { left.push(f); continue; }
+    mkdirSync(dirname(join(to, f)), { recursive: true });
+    copyFileSync(join(from, f), join(to, f), constants.COPYFILE_EXCL);
+  }
+  return left;
+}
+
 // The branches Keel makes for its worktrees start with this.
 export const BRANCH_PREFIX = "keel/";
 
@@ -209,7 +228,7 @@ export class Worktrees {
   // `madeFor`: the session whose reach bounds what the fill may fetch in a
   // partial clone (an agent's parent; GitOpts.fetch in src/core/git.ts); the
   // key itself when that is a session.
-  async create(sessionKey: string, workspace: string, title: string, base?: string, madeFor: string = sessionKey, o: { setup?: boolean } = {}): Promise<{ wt: Omit<Worktree, "session_id">; cwd: string }> {
+  async create(sessionKey: string, workspace: string, title: string, base?: string, madeFor: string = sessionKey, o: { setup?: boolean } = {}): Promise<{ wt: Made; cwd: string }> {
     const repo = await this.repoOf(workspace);
     if (!repo) throw new GitError(`not a git repository: ${workspace}`, 400);
     const ref = base?.trim() || (await git(repo.top, ["symbolic-ref", "--quiet", "--short", "HEAD"], { ok: true })).trim() || "HEAD";
@@ -223,29 +242,30 @@ export class Worktrees {
     // Ignored files the repository asks to carry (.worktreeinclude, as Claude Code reads it): .env and the like.
     // The checkout and the branch exist now and no caller has recorded them: a step that throws removes both, so
     // nothing is left that no row names.
+    let left: string[] = [];
     try {
       if (existsSync(join(repo.top, ".worktreeinclude"))) {
         const list = (await git(repo.top, ["ls-files", "-z", "--others", "--ignored", "--exclude-from=.worktreeinclude"], { ok: true })).split("\0").filter(Boolean);
-        for (const f of list) {
-          mkdirSync(dirname(join(path, f)), { recursive: true });
-          copyFileSync(join(repo.top, f), join(path, f));
-        }
+        left = carry(repo.top, path, list);
       }
     } catch (e) {
-      const left: string[] = [];
-      try { await git(repo.root, ["worktree", "remove", "--force", path]); } catch (f) { left.push(`the checkout ${path} (${(f as Error).message})`); }
-      try { await git(repo.root, ["branch", "-D", branch]); } catch (f) { left.push(`the branch ${branch} (${(f as Error).message})`); }
+      const kept: string[] = [];
+      try { await git(repo.root, ["worktree", "remove", "--force", path]); } catch (f) { kept.push(`the checkout ${path} (${(f as Error).message})`); }
+      try { await git(repo.root, ["branch", "-D", branch]); } catch (f) { kept.push(`the branch ${branch} (${(f as Error).message})`); }
       const was = (e as Error).message ?? String(e);
-      throw new GitError(left.length ? `${was}; the new worktree could not be removed, left: ${left.join(", ")}` : `${was}; the new worktree and its branch ${branch} were removed`, (e as GitError).status ?? 500);
+      throw new GitError(kept.length ? `${was}; the new worktree could not be removed, left: ${kept.join(", ")}` : `${was}; the new worktree and its branch ${branch} were removed`, (e as GitError).status ?? 500);
     }
     // The repository's own setup (.keel/worktree.json), as the session that asked for the worktree is allowed to run commands.
     // `o.setup` false: the caller runs it itself (settleSetup) once it has decided whose files these are (a pull request's head).
-    const setup = o.setup === false
+    // Made from a head that is held, it waits for the owner's trust as that one's does.
+    const from = await headHeld.from?.(workspace, baseCommit);
+    if (from) headHeld.carry?.(from, { path, sessionId: sessionKey, commit: baseCommit });
+    const setup = o.setup === false || from
       ? (hasSetup(path) ? { state: "held", ms: 0, steps: 0, pending: true, note: "waiting for the owner to trust the head of the pull request before its setup runs" } as SetupOutcome : null)
       : await runSetup({ path, dir: setupDir(this.root, path), madeFor, pins: this.pins }).catch((e): SetupOutcome => ({ state: "failed", ms: 0, steps: 0, note: `the setup could not start: ${(e as Error).message}` }));
     const now = Date.now();
     return {
-      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(setup ? { setup } : {}) },
+      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(setup ? { setup } : {}), ...(left.length ? { not_copied: left } : {}), ...(from ? { head_from: { ...from, commit: baseCommit } } : {}) },
       cwd: join(path, relative(repo.top, workspace)),
     };
   }
@@ -254,7 +274,7 @@ export class Worktrees {
   // its head is fetched by name into a ref of Keel's own, the worktree is made on a new branch at that
   // commit (pr-N in its name), and the ref is let go (the branch holds the commits). The fetch asks for
   // nothing: no terminal, askpass or ssh prompt. The ref is the host's (src/worktree/pr-head.ts).
-  async atPr(sessionKey: string, workspace: string, pr: string | number, madeFor: string = sessionKey): Promise<{ wt: Omit<Worktree, "session_id">; cwd: string; number: number; commit: string; host: Host; origin: string; top: string }> {
+  async atPr(sessionKey: string, workspace: string, pr: string | number, madeFor: string = sessionKey): Promise<{ wt: Made; cwd: string; number: number; commit: string; host: Host; origin: string; top: string }> {
     const repo = await this.repoOf(workspace);
     if (!repo) throw new GitError(`not a git repository: ${workspace}`, 400);
     const origin = (await git(repo.top, ["config", "--get", "remote.origin.url"], { ok: true })).trim();
@@ -317,7 +337,7 @@ export class Worktrees {
 
   // A worktree of its own for an existing branch, which no checkout has out (an agent that takes over
   // the branch of one that is gone). Its base is what the workspace has out, as for a new branch.
-  async attach(sessionKey: string, workspace: string, branch: string, madeFor: string = sessionKey): Promise<{ wt: Omit<Worktree, "session_id">; cwd: string }> {
+  async attach(sessionKey: string, workspace: string, branch: string, madeFor: string = sessionKey): Promise<{ wt: Made; cwd: string }> {
     const repo = await this.repoOf(workspace);
     if (!repo) throw new GitError(`not a git repository: ${workspace}`, 400);
     if (!/^[\w./@-]+$/.test(branch) || branch.includes("..")) throw new GitError(`not a branch name: ${branch}`, 400);
@@ -339,21 +359,27 @@ export class Worktrees {
       mkdirSync(this.root, { recursive: true });
       await git(repo.root, ["worktree", "add", "-q", path, branch], { fetch: gitReach(madeFor) });
     }
+    // (A folder taken over that is held stays so, whatever is trusted elsewhere: it may hold more than its commits.)
+    const from = (out && await headHeld.from?.(out, tip)) || await headHeld.from?.(workspace, tip);
+    if (from) headHeld.carry?.(from, { path, sessionId: sessionKey, commit: tip });
     const now = Date.now();
     return {
-      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now },
+      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(from ? { head_from: { ...from, commit: tip } } : {}) },
       cwd: join(path, relative(repo.top, workspace)),
     };
   }
 
-  adopt(sessionId: string, wt: Omit<Worktree, "session_id">) {
+  adopt(sessionId: string, { head_from, ...wt }: Made) {
     this.put({ ...wt, session_id: sessionId });
+    if (wt.not_copied?.length) try { setupHook.notCopied?.(sessionId, wt.not_copied); } catch {}
+    if (head_from) headHeld.carry?.(head_from, { path: wt.path, sessionId, commit: head_from.commit });
     // A setup that did not run well is told on the session (what the owner and its model need to know first).
     if (wt.setup && wt.setup.state !== "ok" && !wt.setup.pending) try { setupHook.told?.(sessionId, wt.setup, wt.branch); } catch {}
   }
 
-  // The setup of a worktree made without it (a pull request's head), once the head's trust is decided: it runs unless the head is
-  // still held, and again when the owner trusts the head (setupHook.headTrusted). Nothing for any other worktree.
+  // The setup of a worktree made without it: one a session's work was moved to (toWorktree), or a pull request's head once
+  // its trust is decided. It runs unless the head is still held, and again when the owner trusts the head
+  // (setupHook.headTrusted). Nothing for any other worktree.
   // A second call while one runs gets the first one's answer: the setup runs once.
   private settling = new Map<string, Promise<Worktree | undefined>>();
   settleSetup(sessionId: string): Promise<Worktree | undefined> {
@@ -371,11 +397,30 @@ export class Worktrees {
     if (held) {
       setup = { ...w.setup, note: `${HEAD_HELD}: its setup runs then` };
       if (setup.note === w.setup.note) return w;
-    } else setup = await runSetup({ path: w.path, dir: setupDir(this.root, w.path), madeFor: w.session_id, pins: this.pins }).catch((e): SetupOutcome => ({ state: "failed", ms: 0, steps: 0, note: `the setup could not start: ${(e as Error).message}` })) ?? { state: "ok", ms: 0, steps: 0, note: "the file names no command" };
-    const next = { ...w, setup };
+    } else {
+      // Kept while it runs: a start of the daemon that finds it knows the setup was cut short (cutSetups).
+      this.put({ ...w, setup: { ...w.setup, state: "running", note: "the repository's setup runs in the new worktree" } });
+      setup = await runSetup({ path: w.path, dir: setupDir(this.root, w.path), madeFor: w.session_id, pins: this.pins }).catch((e): SetupOutcome => ({ state: "failed", ms: 0, steps: 0, note: `the setup could not start: ${(e as Error).message}` })) ?? { state: "ok", ms: 0, steps: 0, note: "the file names no command" };
+    }
+    // (Parked or removed while the setup ran: that stands.)
+    const now = this.get(sessionId);
+    if (now?.state !== "active" || now.path !== w.path) return now;
+    const next = { ...now, setup };
     this.put(next);
     if (setup.state !== "ok") try { setupHook.told?.(sessionId, setup, w.branch); } catch {}
     return next;
+  }
+
+  // At the daemon's start: the setups the last one stopped in the middle of. They are told, not run again: a step of
+  // one may still run, and its commands were written to run once in a new folder. Returns their sessions.
+  cutSetups(): string[] {
+    const cut = this.all().filter((w) => w.state === "active" && w.setup?.state === "running");
+    for (const w of cut) {
+      const setup: SetupOutcome = { state: "failed", ms: 0, steps: 0, note: "the daemon stopped while it ran, so it may be half done. Park and restore the worktree to run it again in a new folder" };
+      this.put({ ...w, setup });
+      if (this.store.session(w.session_id)) try { setupHook.told?.(w.session_id, setup, w.branch); } catch {}
+    }
+    return cut.map((w) => w.session_id);
   }
 
   async status(w: Worktree): Promise<WorktreeStatus> {
@@ -393,9 +438,10 @@ export class Worktrees {
       }
     }
     try {
+      // Its branch's commits count with HEAD's: HEAD may have been moved off the branch.
       const [work, ahead] = await Promise.all([
         workIn(w.path),
-        git(w.path, ["rev-list", "--count", `${w.base_commit}..HEAD`]),
+        git(w.path, ["rev-list", "--count", "--ignore-missing", "HEAD", `refs/heads/${w.branch}`, "--not", w.base_commit, "--"]),
       ]);
       return {
         ...w, exists, dirty: work.dirty, commits_ahead: Number(ahead.trim()) || 0,
@@ -406,6 +452,11 @@ export class Worktrees {
     }
   }
 
+  // How many commits a folder's HEAD holds that no branch or tag does (made on a detached HEAD): they go with the folder.
+  private async loose(dir: string): Promise<number> {
+    return Number((await git(dir, ["rev-list", "--count", "HEAD", "--not", "--branches", "--tags", "--remotes"])).trim()) || 0;
+  }
+
   // Save the working state (uncommitted and untracked files) as a commit on a
   // private ref, so nothing is lost when the directory goes.
   private async snapshot(w: Worktree): Promise<string> {
@@ -413,6 +464,13 @@ export class Worktrees {
   }
 
   private async saveState(dir: string, ref: string, message: string): Promise<string> {
+    const commit = (await ownCommit(dir, ["commit-tree", await this.treeNow(dir), "-p", "HEAD", "-m", message])).trim();
+    await git(dir, ["update-ref", ref, commit]);
+    return ref;
+  }
+
+  // The folder's files as they are now, untracked ones included, as a tree.
+  private async treeNow(dir: string): Promise<string> {
     const gitDir = (await git(dir, ["rev-parse", "--absolute-git-dir"])).trim();
     const index = join(gitDir, `keel-park-${crypto.randomUUID()}`);
     try {
@@ -420,10 +478,7 @@ export class Worktrees {
       await git(dir, ["read-tree", "HEAD"], { env });
       // (Without git running inside a submodule or a nested repository: see addAll.)
       await addAll(dir, (args, input) => git(dir, args, { env, input }));
-      const tree = (await git(dir, ["write-tree"], { env })).trim();
-      const commit = (await ownCommit(dir, ["commit-tree", tree, "-p", "HEAD", "-m", message])).trim();
-      await git(dir, ["update-ref", ref, commit]);
-      return ref;
+      return (await git(dir, ["write-tree"], { env })).trim();
     } finally {
       rmSync(index, { force: true });
     }
@@ -439,14 +494,22 @@ export class Worktrees {
     await git(dir, ["reset", "-q"]);
   }
 
-  // Take the working state out of `dir`: tracked files back to HEAD, new files removed.
-  private async clearState(dir: string) {
-    const added = (await git(dir, ["diff", "--cached", "--name-only", "-z", "--diff-filter=A", "HEAD", "--"])).split("\0").filter(Boolean);
-    if (added.length) await git(dir, ["rm", "-q", "--cached", "--", ...added]);
-    await git(dir, ["checkout", "HEAD", "--", "."], { ok: true });
+  // Take the working state saved at `ref` out of `dir`: tracked files back to HEAD, new files removed. A path that
+  // changed since it was saved is in no snapshot: it stays as it is, and is given back.
+  private async clearState(dir: string, ref: string): Promise<string[]> {
+    const late = (await git(dir, ["diff", "--name-only", "--no-renames", "-z", ref, await this.treeNow(dir), "--"])).split("\0").filter(Boolean);
+    const stays = (p: string) => late.some((l) => l === p || l.startsWith(`${p}/`) || p.startsWith(`${l}/`));
+    const saved = (await git(dir, ["diff", "--name-status", "--no-renames", "-z", "HEAD", ref, "--"])).split("\0");
+    const back: string[] = [];
+    for (let i = 0; i + 1 < saved.length; i += 2) {
+      const p = saved[i + 1]!;
+      if (stays(p)) continue;
+      if (saved[i] === "A") rmSync(join(dir, p), { force: true });
+      else back.push(p);
+    }
+    if (back.length) await git(dir, ["checkout", "HEAD", "--pathspec-from-file=-", "--pathspec-file-nul"], { ok: true, input: back.join("\0"), env: { GIT_LITERAL_PATHSPECS: "1" } });
     await git(dir, ["reset", "-q"]);
-    const untracked = (await git(dir, ["ls-files", "-z", "--others", "--exclude-standard"])).split("\0").filter(Boolean);
-    for (const f of [...untracked, ...added]) rmSync(join(dir, f), { force: true });
+    return late;
   }
 
   // The uncommitted work of a folder, for a move. One it cannot read stops the move.
@@ -459,8 +522,11 @@ export class Worktrees {
   // Handoff: a session in the main checkout moves to a new worktree on its own
   // branch, its uncommitted work with it (the main checkout is left at HEAD;
   // the work is also kept on refs/keel/worktree-handoff/<session>).
+  // The repository's setup has not run there yet: it can take minutes, and the
+  // work moves first (the caller adopts the worktree, then calls settleSetup).
   // `stayed`: the submodules whose own changes were left in the main checkout.
-  async toWorktree(s: Session): Promise<{ wt: Omit<Worktree, "session_id">; cwd: string; moved: number; stayed?: string[] }> {
+  // `late`: the files changed there while the work moved, left there as they are.
+  async toWorktree(s: Session): Promise<{ wt: Made; cwd: string; moved: number; stayed?: string[]; late?: string[] }> {
     const cur = this.get(s.id);
     if (cur && cur.state === "active") throw new GitError("the session already works in a worktree");
     const repo = await this.repoOf(s.workspace);
@@ -475,12 +541,14 @@ export class Worktrees {
     const ref = `refs/keel/worktree-handoff/${s.id}`;
     if (moved) await this.saveState(repo.top, ref, `keel: work moved to a worktree from ${s.workspace}`);
     // A fresh key: an earlier handoff's branch may still exist.
-    const made = await this.create(cur ? `${s.id}${Date.now().toString(36)}` : s.id, s.workspace, s.title, undefined, s.id);
+    const made = await this.create(cur ? `${s.id}${Date.now().toString(36)}` : s.id, s.workspace, s.title, undefined, s.id, { setup: false });
+    if (made.wt.setup) made.wt.setup.note = "its setup runs once the work is here";
+    let late: string[] = [];
     if (moved) {
       await this.applyState(made.wt.path, ref, s.id);
-      await this.clearState(repo.top);
+      late = await this.clearState(repo.top, ref);
     }
-    return { ...made, moved, ...(work.held.length ? { stayed: work.held } : {}) };
+    return { ...made, moved, ...(late.length ? { late } : {}), ...(work.held.length ? { stayed: work.held } : {}) };
   }
 
   // Handoff back: the main checkout switches to the worktree's branch and gets
@@ -493,6 +561,8 @@ export class Worktrees {
     // The worktree's folder goes: what a snapshot does not keep would go with it.
     const work = await this.work(w.path);
     if (work.inner.length) throw new GitError(`${w.path}: ${notKept(work.inner, work.unpushed)}`);
+    const loose = await this.loose(w.path);
+    if (loose) throw new GitError(`${w.path}: its HEAD is detached and holds ${loose} commit${loose === 1 ? "" : "s"} that no branch has: put ${loose === 1 ? "it" : "them"} on ${w.branch} or a branch of ${loose === 1 ? "its" : "their"} own first`);
     const moved = work.dirty;
     const ref = `refs/keel/worktree-handoff/${s.id}`;
     if (moved) await this.saveState(w.path, ref, `keel: work moved to the main checkout from ${w.branch}`);
@@ -536,11 +606,17 @@ export class Worktrees {
     return next;
   }
 
-  async restore(w: Worktree): Promise<Worktree> {
+  // `off`: the commit the folder came back at when that is not its branch's: its HEAD is detached there.
+  async restore(w: Worktree): Promise<Worktree & { off?: string }> {
     if (w.state === "active") throw new GitError("the worktree is active");
     if (!w.snapshot_ref && w.state === "removed") throw new GitError("the worktree was removed without a snapshot", 400);
     await git(w.repo_root, ["worktree", "prune"], { ok: true });
-    await git(w.repo_root, ["worktree", "add", "-q", w.path, w.branch], { fetch: gitReach(w.session_id) });
+    // The commit the work was saved on, when the branch does not hold it (HEAD was detached or on another
+    // branch, or the branch was rewritten since): the folder comes back there, and its HEAD keeps the commits
+    // once the snapshot's ref is gone.
+    const on = w.snapshot_ref ? (await git(w.repo_root, ["rev-parse", "--verify", "--quiet", `${w.snapshot_ref}^`], { ok: true })).trim() : "";
+    const off = !!on && (await gitCall(w.repo_root, ["merge-base", "--is-ancestor", on, `refs/heads/${w.branch}`])).code === 1;
+    await git(w.repo_root, ["worktree", "add", "-q", ...(off ? ["--detach", w.path, on] : [w.path, w.branch])], { fetch: gitReach(w.session_id) });
     if (w.snapshot_ref) {
       await this.applyState(w.path, w.snapshot_ref, w.session_id); // the saved work comes back uncommitted, as it was
       await git(w.repo_root, ["update-ref", "-d", w.snapshot_ref], { ok: true });
@@ -550,12 +626,12 @@ export class Worktrees {
     const next = { ...w, state: "active" as const, snapshot_ref: null, setup: setup ?? null };
     this.put(next);
     if (setup && setup.state !== "ok") try { setupHook.told?.(w.session_id, setup, w.branch); } catch {}
-    return next;
+    return off ? { ...next, off: on } : next;
   }
 
   // Remove the directory. Work in it (changes or commits) keeps it unless
   // `snapshot`, which saves the working state first; the branch goes only when
-  // it carries nothing.
+  // it carries nothing. The snapshot also keeps the commits a detached HEAD holds.
   async remove(w: Worktree, snapshot: boolean): Promise<{ removed: boolean; reason?: string; snapshot_ref?: string | null; branch_deleted: boolean }> {
     const st = await this.status(w);
     if (st.unknown) return { removed: false, reason: `git cannot read the worktree's state: ${st.unknown}`, branch_deleted: false };
@@ -565,7 +641,7 @@ export class Worktrees {
     if (st.exists && st.inner?.length) return { removed: false, reason: notKept(st.inner, st.inner_unpushed), branch_deleted: false };
     let ref = w.snapshot_ref;
     if (st.exists) {
-      if (st.dirty) ref = await this.snapshot(w);
+      if (st.dirty || (await this.loose(w.path))) ref = await this.snapshot(w);
       await git(w.repo_root, ["worktree", "remove", "--force", w.path]);
     }
     let branchDeleted = false;

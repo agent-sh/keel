@@ -1,7 +1,7 @@
 // The phone: pairing and the device list for the workbench (/api/mobile), the
 // Hermes Mobile API the phone app calls (/v1), and phone push as an alert channel.
 import { renderSVG } from "uqr";
-import { atDesk, liveWait, get as alertOf, opensErrors, registerChannel, settings as alertSettings, type Alert } from "../../automation/alerts.ts";
+import { atDesk, liveWait, get as alertOf, opensErrors, registerChannel, resumeDelivery, settings as alertSettings, waits, type Alert } from "../../automation/alerts.ts";
 import { costLine, costs } from "../../core/wait-rank.ts";
 import { digestOf, needsOf, PushBudget, WINDOW_MS, type Held } from "../../integrations/mobile/budget.ts";
 import { holdThenSend, screenUnlocked } from "../../integrations/mobile/hold.ts";
@@ -12,7 +12,7 @@ import { mobileApi, pairLink } from "../../integrations/mobile/v1.ts";
 import { typedShown } from "../../integrations/mobile/typed-code.ts";
 import type { Deps, RouteModule } from "../app.ts";
 import { addAllowedHosts } from "../admission.ts";
-import { allPendingQuestions, pendingQuestions } from "../../tools/interact.ts";
+import { allPendingQuestions } from "../../tools/interact.ts";
 import { openAnswer, openPush, openRefusal } from "../../integrations/mobile/open.ts";
 import { liveData, LiveTicker, readLive, type LiveStatus } from "../../integrations/mobile/live.ts";
 import { agentCounts } from "../../automation/state.ts";
@@ -135,33 +135,34 @@ export const mobileRoutes: RouteModule = (deps: Deps) => {
   // The budget of interruptions (src/integrations/mobile/budget.ts): an alert that is due goes through it,
   // told alone, inside the digest of the hour, or held until a slot opens.
   type Due = Held & { alert: Alert; open: () => boolean };
+  // A push no phone took is a failed delivery (a throw: the alert says so, and can be sent again).
+  const sendDue = async (msg: push.PushMessage, about: Record<string, unknown>) => {
+    const recs = await push.send(mobile, mobile.globalSeq(), msg);
+    if (recs.length) changed();
+    if (recs.length && !recs.some((r) => r.ok)) throw new Error(`phone push failed: ${recs[0]!.error}`);
+    for (const r of recs) if (!r.ok) errors.capture("server", new Error(`phone push failed: ${r.error}`), { ...about, device: r.device_id });
+    return recs.length > 0;
+  };
   const sendAlone = async (a: Alert) => {
     const msg = pushOf(a);
-    const recs = await push.send(mobile, mobile.globalSeq(), msg);
-    if (recs.some((r) => r.ok)) shown.pushed(msg);
-    for (const r of recs) if (!r.ok) errors.capture("server", new Error(`phone push failed: ${r.error}`), { alert: a.id, device: r.device_id });
-    if (recs.length) changed();
+    if (await sendDue(msg, { alert: a.id })) shown.pushed(msg);
   };
   // A digest is an agent's word with no session: its tap opens the app, where the inbox has each of them.
   const sendDigest = async (items: Due[]) => {
     const d = digestOf(items);
-    const recs = await push.send(mobile, mobile.globalSeq(), {
+    await sendDue({
       kind: "agent", session_id: null, high: d.need + d.failed > 0,
       data: { title: d.title, body: d.body, ek: "digest", pri: d.need + d.failed > 0 ? "high" : "normal", reply: "0" },
-    });
-    for (const r of recs) if (!r.ok) errors.capture("server", new Error(`phone push failed: ${r.error}`), { digest: items.length, device: r.device_id });
-    if (recs.length) changed();
+    }, { digest: items.length });
   };
   // What needs the owner when the hour has no slot left: the one alone, several in one push of their own.
   const sendOver = async (items: Due[]) => {
     if (items.length === 1) return sendAlone(items[0]!.alert);
     const d = needsOf(items);
-    const recs = await push.send(mobile, mobile.globalSeq(), {
+    await sendDue({
       kind: "agent", session_id: null, high: true,
       data: { title: d.title, body: d.body, ek: "digest", pri: "high", reply: "0" },
-    });
-    for (const r of recs) if (!r.ok) errors.capture("server", new Error(`phone push failed: ${r.error}`), { needs: items.length, device: r.device_id });
-    if (recs.length) changed();
+    }, { needs: items.length });
   };
   // What an earlier run of the daemon pushed in the last hour: the device that got the most of it.
   const pushedBefore = () => {
@@ -185,19 +186,9 @@ export const mobileRoutes: RouteModule = (deps: Deps) => {
     paired: () => mobile.devices().some((d) => !d.revoked),
     async deliver(a, opts) {
       const read = () => !!store.db.query<{ read: number }, [string]>("SELECT read FROM alerts WHERE id = ?").get(a.id)?.read;
-      const stillOpen = () => {
-        if (read()) return false;
-        // Another daemon's session: its daemon says when the request is answered, and the alert is read then.
-        if (a.data?.far) return true;
-        if (a.kind === "approval") return gate?.approval(a.data?.approval_id)?.state === "pending";
-        // The question is the asking session's (a child's, when a subagent asks),
-        // while the alert sits on the parent where it is answered.
-        if (a.kind === "question") {
-          const asker = a.data?.open_session ?? a.session_id;
-          return !!asker && pendingQuestions(asker).includes(a.data?.call_id);
-        }
-        return true;
-      };
+      // What waits on the owner is still open as the inbox reads it: an approval, a question, a plan, a secret.
+      const needsAnswer = a.kind === "approval" || a.kind === "question";
+      const stillOpen = () => !read() && (!needsAnswer || waits(a));
       // A reminder is sent while the owner is away by the digest's rule, which the reminder's own look settled:
       // no wait of its own, no look at the desk. It still goes through the hour's budget.
       if (opts?.reminder) {
@@ -205,7 +196,7 @@ export const mobileRoutes: RouteModule = (deps: Deps) => {
         return;
       }
       await holdThenSend({
-        needsAnswer: a.kind === "approval" || a.kind === "question",
+        needsAnswer,
         stillOpen,
         atDesk: async () => atDesk() || (await screenUnlocked()),
         sleep: (ms) => Bun.sleep(ms),
@@ -228,12 +219,14 @@ export const mobileRoutes: RouteModule = (deps: Deps) => {
       await takeDown(msg, { withdraw: a.id });
     },
   });
+  // What the last run of the daemon still held for a slot.
+  resumeDelivery("push", Date.now() - WINDOW_MS);
 
   return {
     ...mobileApi({ ...deps, mobile, gate: () => gate, changed, checkpoints: () => checkpoints, fleetMachines: () => fleetMachines?.() ?? Promise.resolve([]), startFleetSession: (b) => (startFleetSession ? startFleetSession(b) : Promise.resolve(Response.json({ error: "this daemon has no machines to start a session on" }, { status: 409 }))),
       landings: landings({ store, board: workBoard, landing: () => landing, rootOf: rootSession, report: agentReport,
         sendBack: (id, text, key) => sendToAgent(id, text, false, key, undefined, undefined, "owner_back") }),
-      live: nowLive, helper: () => helperNow?.() ?? null, away: () => awayNow?.() ?? null, awaySeen: () => awaySeen?.(), ownerSeen: (ms) => void ownerSeen(ms),
+      live: nowLive, phoneLeft: () => live.left(), helper: () => helperNow?.() ?? null, away: () => awayNow?.() ?? null, awaySeen: () => awaySeen?.(), ownerSeen: (ms) => void ownerSeen(ms),
       search: (r) => (searchSessions ? searchSessions(r) : Promise.resolve(Response.json({ error: "the search is not loaded" }, { status: 409 }))) }),
 
     // The budget of interruptions as it stands: the limit, the pushes of the last hour, what is held, when the next slot opens.

@@ -298,7 +298,7 @@ export async function readOpencode(f: Found, path = opencodeDb()): Promise<Read>
               const content = Array.isArray(s.content) && s.content.length ? partsOf(s.content, blob) : "";
               if (s.status === "error") results.push({ tool_use_id: it.id, content: content || failure(s.error), is_error: true });
               else if (s.status === "completed") results.push({ tool_use_id: it.id, content: content || "Done." });
-              else results.push({ tool_use_id: it.id, content: "OpenCode recorded no result for this call.", is_error: true });
+              else results.push({ tool_use_id: it.id, content: "OpenCode recorded no result for this call.", is_error: true, open: true });
             } else if (it?.type) skip(`assistant items of a kind Keel does not import (${it.type})`);
           }
           flush({ stop: m.error && !m.finish ? "interrupted" : undefined });
@@ -357,7 +357,7 @@ export async function readOpencode(f: Found, path = opencodeDb()): Promise<Read>
             blocks.push({ type: "tool_use", id: p.callID, name: String(p.tool ?? "tool"), input: s.input ?? {} });
             if (s.status === "error") results.push({ tool_use_id: p.callID, content: failure(s.error), is_error: true });
             else if (s.status === "completed") results.push({ tool_use_id: p.callID, content: typeof s.output === "string" && s.output ? s.output : "Done." });
-            else results.push({ tool_use_id: p.callID, content: "OpenCode recorded no result for this call.", is_error: true });
+            else results.push({ tool_use_id: p.callID, content: "OpenCode recorded no result for this call.", is_error: true, open: true });
           } else if (!["step-start", "step-finish", "snapshot", "patch", "compaction"].includes(p.type)) skip(`parts of a kind Keel does not import (${p.type ?? "untyped"})`);
         }
         flush({ stop: m.error && !m.finish ? "interrupted" : undefined });

@@ -53,8 +53,8 @@ object Hub {
     @Volatile private var dirty = false
     private var saver: Job? = null
 
-    /** The kept last sync, shown at once on a cold start; the stream then opens from its cursor. */
-    fun restore() {
+    /** The kept last sync, shown at once on a cold start; the stream then opens from its cursor, so a second caller waits for the read. */
+    @Synchronized fun restore() {
         if (restored || !Prefs.paired) return
         restored = true
         levelAt.value = Prefs.levelAt
@@ -91,6 +91,16 @@ object Hub {
         note.value = ""; conn.value = Conn.OFF
     }
 
+    /**
+     * Pairs with a link. What was held of the daemon paired before goes with it, its stream too; a pairing that fails
+     * leaves both. Paired again at the same address, the words and files not sent yet stay.
+     */
+    suspend fun pair(link: Wire.PairLink) {
+        val again = Prefs.base == link.base
+        Api.pair(link); reset()
+        if (!again) Attach.reset()
+    }
+
     // The stream opens from the cursor and brings what was missed with it
     // (`hello` with `sync`), so there is no second request to race the live
     // frames. When it ends, for any reason, the next one starts from the cursor.
@@ -102,7 +112,7 @@ object Hub {
             try {
                 stream { wait = 500L }
             } catch (e: CancellationException) { throw e } catch (e: ApiError) {
-                if (e.code == 401) { conn.value = Conn.REVOKED; note.value = "This phone is no longer paired with the daemon."; return }
+                if (revoked(e.code, errorOf(e.body))) { conn.value = Conn.REVOKED; note.value = "This phone is no longer paired with the daemon."; return }
                 note.value = e.message ?: "The daemon refused the request"
             } catch (e: Exception) {
                 note.value = broke ?: reach(e)
@@ -121,8 +131,10 @@ object Hub {
         val held = feed.held()?.let { "&held=$it" }.orEmpty()
         val req = Api.request("/v1/events?since=${feed.cursor}$held").header("Accept", "text/event-stream").build()
         val src = EventSources.createFactory(Api.sse).newEventSource(req, object : EventSourceListener() {
-            override fun onOpen(eventSource: EventSource, response: Response) { conn.value = Conn.LIVE; opened() }
+            override fun onOpen(eventSource: EventSource, response: Response) { if (k.isActive) { conn.value = Conn.LIVE; opened() } }
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+                // (A frame read as the stream was closed here is of what was let go.)
+                if (!k.isActive) return
                 when (val step = feed.take(data)) {
                     is Took.Applied -> { if (step.synced) { note.value = ""; readAway(); readErrors() }; changed() }
                     is Took.CatchUp -> catchUp(eventSource)
@@ -132,12 +144,15 @@ object Hub {
             }
             override fun onClosed(eventSource: EventSource) { if (k.isActive) k.resume(Unit) }
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                val e = if (response != null && !response.isSuccessful) ApiError(response.code, "The event stream was refused (HTTP ${response.code})") else t ?: Exception("The event stream closed")
+                val e = if (response != null && !response.isSuccessful) refused(response.code, runCatching { response.body.string() }.getOrDefault("")) else t ?: Exception("The event stream closed")
                 if (k.isActive) k.resumeWithException(e)
             }
         })
         k.invokeOnCancellation { src.cancel() }
     }
+
+    private fun refused(code: Int, body: String) = ApiError(code,
+        if (errorOf(body) == "bad signature") "The daemon refused this phone's signature. Check that the clocks of the phone and the computer are right." else "The event stream was refused (HTTP $code)", body)
 
     // A daemon that sends no catch-up with its stream: fetch it. The feed holds
     // the live frames until it is in, then applies them on top. A catch-up that

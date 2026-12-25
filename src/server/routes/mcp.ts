@@ -252,6 +252,11 @@ export const mcpRoutes: RouteModule = (deps) => {
       if (st?.state !== "ready") return;
       for (const sid of sessions) if (deps.store.session(sid)) (back.owed.get(sid) ?? back.owed.set(sid, new Set()).get(sid)!).add(name);
     },
+    // The page of this `state` is used up (refused, or its exchange failed): the next press gets a new one, or `retry`,
+    // the page the sign-in went on to. The sessions that wait still do.
+    used(state: string | null, retry = "") {
+      for (const open of back.signing.values()) if (open.url && new URL(open.url).searchParams.get("state") === state) open.url = retry;
+    },
     // A sign-in begun from a conversation finished: the server connects with its new sign-in, then each waiting session is told.
     signedIn(name: string) {
       const open = back.signing.get(name);
@@ -531,9 +536,11 @@ export const mcpRoutes: RouteModule = (deps) => {
         // second press while it is open gets the same page (one login, not two).
         if (sid) {
           const open = back.signing.get(s.name);
-          if (open && Date.now() - open.at < SIGN_IN_OPEN_MS) { open.sessions.add(sid); return json({ url: open.url }); }
+          const waiting = open && Date.now() - open.at < SIGN_IN_OPEN_MS ? open.sessions : new Set<string>();
+          waiting.add(sid);
+          if (open?.url && open.sessions === waiting) return json({ url: open.url });
           const url = await m.signIn(s.name, `${origin}/api/mcp/oauth/callback`);
-          back.signing.set(s.name, { url, at: Date.now(), sessions: new Set([sid]) });
+          back.signing.set(s.name, { url, at: Date.now(), sessions: waiting });
           return json({ url });
         }
         return json({ url: await m.signIn(s.name, `${origin}/api/mcp/oauth/callback`) });
@@ -550,12 +557,14 @@ export const mcpRoutes: RouteModule = (deps) => {
     },
     "/api/mcp/oauth/callback": {
       GET: async (req: Request) => {
+        const q = new URL(req.url).searchParams;
         try {
-          const done = await m.finishSignIn(new URL(req.url).searchParams);
-          if (done.retry) return retryPage(done.line ?? "", done.retry);
+          const done = await m.finishSignIn(q);
+          if (done.retry) { back.used(q.get("state"), done.retry); return retryPage(done.line ?? "", done.retry); }
           back.signedIn(done.server);
           return page("Signed in", `${escape(done.server)} is connected. You can close this tab.`);
         } catch (e) {
+          back.used(q.get("state"));
           deps.errors.capture("server", e, { at: "mcp oauth callback" });
           return page("Sign-in failed", escape((e as Error).message));
         }
@@ -569,9 +578,11 @@ export const mcpRoutes: RouteModule = (deps) => {
         if (!q.get("state")) return bad("the redirect carries no state");
         try {
           const done = await m.finishSignIn(q);
-          if (!done.retry) back.signedIn(done.server);
+          if (done.retry) back.used(q.get("state"), done.retry);
+          else back.signedIn(done.server);
           return json({ server: done.server, ...(done.retry ? { retry: done.retry, line: done.line } : {}), servers: m.list() });
         } catch (e) {
+          back.used(q.get("state"));
           return bad((e as Error).message);
         }
       },
@@ -797,6 +808,7 @@ export const mcpRoutes: RouteModule = (deps) => {
       POST: async (req: any) => {
         const s = deps.store.session(req.params.id);
         if (!s) return bad("no such session", 404);
+        if (s.archived) return bad("the session is archived", 409);
         const b = await body(req);
         const server = String(b.server ?? ""), name = String(b.prompt ?? "");
         const k = known(server);
@@ -814,6 +826,8 @@ export const mcpRoutes: RouteModule = (deps) => {
           const missing = params.filter((a) => a.required && !args[a.name]).map((a) => a.name);
           if (missing.length) return json({ error: `/${server}:${name} needs ${missing.map((x) => `<${x}>`).join(" ")}`, usage: true }, 400);
           const text = await m.getPrompt(server, name, args, req.signal);
+          // (It may have been archived while the server answered.)
+          if (deps.store.session(s.id)?.archived ?? true) return bad("the session is archived", 409);
           const note = deps.store.append(s.id, "note", { text: `<mcp-prompt server="${server}" name="${name}">\n${text}\n</mcp-prompt>`, model: true, mcp_prompt: `${server}:${name}` });
           deps.bus.emit({ t: "event", event: note });
           const ev = deps.engine.send(s.id, `/${server}:${name}${words.length ? ` ${words.join(" ")}` : ""}`);

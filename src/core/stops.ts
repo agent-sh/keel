@@ -74,8 +74,10 @@ export const BUDGET_SPENT = "Not run: the step budget of this turn is spent.";
 export const AGENT_BUDGET_SPENT = "Not run: the agent's budget is spent; this step is for its report.";
 // A call of the step a session's reached dollar cap leaves for its report (src/automation/caps.ts).
 export const CAP_SPENT = "Not run: the dollar cap is reached; this step is for the report.";
+// A call of the last step of a turn that kept repeating itself (src/engine/cycle.ts).
+export const LOOP_SPENT = "Not run: the turn is ending because it kept repeating the same steps; this step is for the report.";
 export const SLOT_STEERED = "Not run: a message arrived while this command was waiting for a heavy-command slot.";
-const NOT_RUN: Record<string, string> = { [CUT_CALL]: "cut at the output limit", [BUDGET_SPENT]: "the step budget was spent", [AGENT_BUDGET_SPENT]: "the agent's budget was spent", [CAP_SPENT]: "the dollar cap was reached", [SLOT_STEERED]: "a message arrived during the slot wait" };
+const NOT_RUN: Record<string, string> = { [CUT_CALL]: "cut at the output limit", [BUDGET_SPENT]: "the step budget was spent", [AGENT_BUDGET_SPENT]: "the agent's budget was spent", [CAP_SPENT]: "the dollar cap was reached", [LOOP_SPENT]: "the turn was ending for repeating itself", [SLOT_STEERED]: "a message arrived during the slot wait" };
 // Why the call was not run, in a few words, or nothing when it is not such a call.
 export const notRun = (content: unknown): string | undefined =>
   typeof content === "string" ? NOT_RUN[content] ?? (content.startsWith(`${SLOT_STEERED}\n`) ? NOT_RUN[SLOT_STEERED] : undefined) : undefined;

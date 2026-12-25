@@ -52,6 +52,18 @@ test("two agents' questions are two decisions; a redelivery replaces its own row
   expect(left.map((x) => x.data.child_title)).toEqual(["Docs"]);
 });
 
+test("a question, a plan and two secrets asked for in one session are four alerts; one raised again replaces its own", () => {
+  const { session } = scratch();
+  const a = session("A");
+  const secret = (id: string) => alerts.raise("question", a, `Secret ${id}`, "", { secret_id: id, open_session: a });
+  alerts.raise("question", a, "Question", "Which?", { call_id: "q1", open_session: a });
+  secret("s1");
+  secret("s2");
+  alerts.raise("question", a, "Plan", "", { plan_id: "p1", open_session: a });
+  secret("s1");
+  expect(alerts.list({ unread: true }).map((x) => x.title).sort()).toEqual(["Plan", "Question", "Secret s1", "Secret s2"]);
+});
+
 // A question put back after a restart is not raised again; the same call id in another session is another question.
 test("an alert raised for a call is known by its session", () => {
   const { session } = scratch();
@@ -197,6 +209,25 @@ test("an ask or a failure in a watched session stays unread; its notification wa
   answer(a, "q1", {});
 });
 
+test("a notification held back while the owner attended waits for the end of a global snooze", async () => {
+  const { session } = scratch();
+  const a = session("A");
+  const got: string[] = [];
+  alerts.registerChannel({ id: "rec4", label: "rec4", available: () => true, deliver: (x) => void got.push(x.kind) });
+  alerts.saveSettings({ routes: { failed: ["rec4"] } as any });
+  alerts.setPresence(a, true, "desk", [], 1000);
+  alerts.raise("failed", a, "Failed: A", "HTTP 500");
+  snooze.setGlobal(Date.now() + 3600_000);
+  alerts.setPresence(null, false, "desk");
+  alerts.tickWithheld(Date.now() + 100_000);
+  await settle();
+  expect(got).toEqual([]);
+  snooze.end(snooze.GLOBAL_ID, "ended by the owner");
+  alerts.tickWithheld(Date.now() + 200_000);
+  await settle();
+  expect(got).toEqual(["failed"]);
+});
+
 test("an ask the owner looked at is still open until it is answered; an answered one held back is never sent", async () => {
   const { session } = scratch();
   const a = session("A");
@@ -296,6 +327,33 @@ test("an approval the owner looked at, told of again while it waits, is one row"
   // Another approval of the same session is another decision.
   alerts.raise("approval", s, "Approval: Rotate the certificates", "Bash: touch other.txt", { approval_id: "ap2", open_session: s, risk: "low" });
   expect(alerts.unreadCounts().sessions[s]).toBe(1);
+});
+
+// A turn with no answer is a failure like any other. A loop run reports its own end.
+test("a turn with no answer is told as failed, with the reason", () => {
+  const { store, session } = scratch();
+  const s = session("Read the logs");
+  store.append(s, "turn_start", {});
+  store.append(s, "note", { kind: "no_answer", text: "M gave no answer in 3 tries." });
+  const before = alerts.list({}).length;
+  alerts.onTurnEnd(s, "no_answer", { subagent: false, loopRun: true, more: false });
+  expect(alerts.list({}).length).toBe(before);
+  alerts.onTurnEnd(s, "no_answer", { subagent: false, loopRun: false, more: false });
+  const a = alerts.list({})[0]!;
+  expect([a.kind, a.title, a.body]).toEqual(["failed", "No answer: Read the logs", "M gave no answer in 3 tries."]);
+});
+
+test("a turn ended for repeating itself is told as failed, with its closing words, and not for a loop run", () => {
+  const { store, session } = scratch();
+  const s = session("Fix the build");
+  store.append(s, "turn_start", {});
+  const closing = store.append(s, "assistant", { blocks: [{ type: "text", text: "The linker is missing." }], stop: "end_turn" });
+  const before = alerts.list({}).length;
+  alerts.onTurnEnd(s, "looping", { subagent: false, loopRun: true, more: false });
+  expect(alerts.list({}).length).toBe(before);
+  alerts.onTurnEnd(s, "looping", { subagent: false, loopRun: false, more: false });
+  const a = alerts.list({})[0]!;
+  expect([a.kind, a.title, a.body, a.data?.event_id]).toEqual(["failed", "Stopped repeating itself: Fix the build", "The linker is missing.", closing.id]);
 });
 
 // A declined turn has an alert kind of its own, and every channel reads its title.

@@ -254,3 +254,14 @@ export async function scrollsSideways(root: Locator): Promise<string[]> {
     return (o === "auto" || o === "scroll") && e.scrollWidth > e.clientWidth + 1;
   }).map((e) => `${e.tagName.toLowerCase()}.${e.className}`));
 }
+
+// Answers the page's asks for a word from the daemon (ui/src/lib/heartbeat.ts) inside the page. For a test that runs
+// the page's clock: seconds pass there in a few real milliseconds, an answer over the wire comes too late by that
+// clock, and the page would take the daemon for gone and give up its reads. Called before the page is opened.
+export const answerBeats = (page: Page) => page.addInitScript(() => {
+  const send = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (data) {
+    if (data !== '{"op":"ping"}') return send.call(this, data);
+    queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: '{"t":"pong"}' })));
+  };
+});

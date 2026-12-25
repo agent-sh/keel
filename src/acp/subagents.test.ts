@@ -17,6 +17,7 @@ test("an agent's record is its child session's label, state and cancel", () => {
   const ended = (status: string, end_reason?: string) => subagentUpdate({ ...agent, status, end_reason });
   expect(ended("completed")).toMatchObject({ capabilities: {}, state: { state: "idle", stopReason: "end_turn" } });
   expect(ended("stopped").state).toEqual({ state: "idle", stopReason: "cancelled" });
+  expect(ended("incomplete", "looping").state).toEqual({ state: "idle", stopReason: "max_turn_requests" });
   expect(ended("incomplete", "max_steps").state).toEqual({ state: "idle", stopReason: "max_turn_requests" });
   expect(ended("incomplete", "refusal").state).toEqual({ state: "idle", stopReason: "refusal" });
   expect(ended("failed").state).toMatchObject({ state: "idle", stopReason: "error", error: { code: -32603 } });

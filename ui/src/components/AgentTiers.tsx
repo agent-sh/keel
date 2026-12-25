@@ -5,6 +5,7 @@ import { ArrowUp } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Tier } from "../../../src/engine/tiers.ts";
 import type { DraftRow } from "../../../src/engine/tiers-import.ts";
+import { adding, moveUp, without } from "../lib/in-turn.ts";
 import { api, reportError, useModels } from "../lib/store.ts";
 import { cn } from "../lib/utils.ts";
 import { ModelMenu } from "./ModelMenu.tsx";
@@ -86,17 +87,17 @@ export function AgentTiers() {
   const [uses, setUses] = useState("");
   const [problem, setProblem] = useState("");
   if (!settings) return null;
-  const tiers: Tier[] = settings.agents?.tiers ?? [];
-  const save = (next: Tier[]) => patch({ agents: { tiers: next } }).then(() => setProblem("")).catch((e: Error) => setProblem(e.message));
+  const tiersOf = (s: Record<string, any>): Tier[] => s.agents?.tiers ?? [];
+  const tiers = tiersOf(settings);
+  const save = (next: (now: Tier[]) => Tier[]) => patch((s) => ({ agents: { tiers: next(tiersOf(s)) } })).then(() => setProblem("")).catch((e: Error) => setProblem(e.message));
   const info = (id: string) => models.find((m) => m.id === id);
   const efforts = info(model)?.efforts ?? [];
   const missing = !name.trim() ? "Name the tier." : tiers.some((t) => t.name.toLowerCase() === name.trim().toLowerCase()) ? "A tier of that name is in the table." : !model ? "Choose its model." : "";
   const add = () => {
     if (missing) return;
     const use = uses.split(",").map((u) => u.trim()).filter(Boolean);
-    save([...tiers, { name: name.trim(), model, ...(effort ? { effort } : {}), ...(use.length ? { use } : {}) }]).then(() => { setName(""); setModel(""); setEffort(""); setUses(""); });
+    save((now) => adding(now, { name: name.trim(), model, ...(effort ? { effort } : {}), ...(use.length ? { use } : {}) })).then(() => { setName(""); setModel(""); setEffort(""); setUses(""); });
   };
-  const move = (i: number) => save(tiers.map((t, k) => (k === i - 1 ? tiers[i]! : k === i ? tiers[i - 1]! : t)));
   return (
     <Group
       testid="agent-tiers" title="Agent tiers" count={tiers.length || undefined} pad
@@ -114,8 +115,8 @@ export function AgentTiers() {
                 <Cell col={COLS[3]!}>{usesText(t.use)}</Cell>
                 <Cell col={COLS[4]!}>
                   <span className="inline-flex items-center gap-1">
-                    {i > 0 && <button type="button" className="k-btn" data-quiet="" aria-label={`Move ${t.name} up`} title="Move up: a tier gives way to the one below it" onClick={() => move(i)}><ArrowUp className="size-3.5" aria-hidden /></button>}
-                    <button type="button" className="k-btn" data-quiet="" aria-label={`Remove the tier ${t.name}`} onClick={() => save(tiers.filter((_, k) => k !== i))}>Remove</button>
+                    {i > 0 && <button type="button" className="k-btn" data-quiet="" aria-label={`Move ${t.name} up`} title="Move up: a tier gives way to the one below it" onClick={() => save((now) => moveUp(now, t))}><ArrowUp className="size-3.5" aria-hidden /></button>}
+                    <button type="button" className="k-btn" data-quiet="" aria-label={`Remove the tier ${t.name}`} onClick={() => save((now) => without(now, t))}>Remove</button>
                   </span>
                 </Cell>
               </Row>

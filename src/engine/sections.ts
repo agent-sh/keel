@@ -14,7 +14,8 @@
 // it, to the next heading of its level or above, is: a new rule keeps its headings. A run of sections
 // shorter than the line that would replace it is kept: leaving it out would cost more than it saves.
 
-export const norm = (t: string): string => t.replace(/\r\n/g, "\n").replace(/[ \t]+$/gm, "").trim();
+// (A run of spaces is tried from its first alone: from each, a long run inside a line takes the square of its length.)
+export const norm = (t: string): string => t.replace(/\r\n/g, "\n").replace(/(?<![ \t])[ \t]+$/gm, "").trim();
 
 // `key`: the section's own text; `under`: the headings above it in its file, outermost first, one a
 // line ("" for none); `near`: the nearest of them; `scoped`: under and key together, what tells a

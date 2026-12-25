@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { instructionFiles } from "../engine/turn.ts";
 import { jobPids } from "../tools/jobs.ts";
 import { skillFilter } from "../tools/skills.ts";
-import { handsBusy, handsRoutes } from "./hands-routes.ts";
+import { handsBusy, handsRoutes, handsRun } from "./hands-routes.ts";
 import { sessionRoutes } from "./hands-sessions.ts";
 
 const arg = (k: string) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
@@ -50,7 +50,7 @@ const server = Bun.serve({
   async fetch(req) {
     last = Date.now();
     const path = new URL(req.url).pathname;
-    if (path === "/ping") return Response.json({ version: HANDS_VERSION, pid: process.pid });
+    if (path === "/ping") return Response.json({ version: HANDS_VERSION, pid: process.pid, run: handsRun });
     const h = (routes as Record<string, Record<string, (r: Request) => Promise<Response>>>)[path]?.[req.method];
     return h ? h(req) : Response.json({ error: `no ${req.method} ${path} here` }, { status: 404 });
   },

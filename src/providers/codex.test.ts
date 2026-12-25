@@ -6,6 +6,9 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexProvider, newerVersion } from "./codex.ts";
+import { accountState } from "../admin/classes.ts";
+import { configDir } from "./config.ts";
+import { XaiProvider } from "./xai.ts";
 
 test("newer of two versions compares numbers, not text", () => {
   expect(newerVersion("0.9.0", "0.10.0")).toBe("0.10.0");
@@ -186,5 +189,80 @@ test("a request over the socket's message limit goes over HTTP once with its cac
   } finally {
     srv.stop(true);
     for (const [k, v] of [["CODEX_HOME", env.home], ["KEEL_CODEX_BASE_URL", env.base], ["KEEL_PROVIDER_ENV_FILE", env.broker]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+});
+
+const jwt = (msLeft: number, n = "") => `h.${Buffer.from(JSON.stringify({ exp: Math.floor((Date.now() + msLeft) / 1000), n })).toString("base64url")}.s`;
+
+// The sign-in server's own fault says nothing of the sign-in: the token in hand is used while it lasts.
+test("a sign-in server that fails for now does not end the ChatGPT or Grok sign-in", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keel-renew-"));
+  const env = { CODEX_HOME: process.env.CODEX_HOME, KEEL_CONFIG_DIR: process.env.KEEL_CONFIG_DIR };
+  process.env.CODEX_HOME = process.env.KEEL_CONFIG_DIR = dir;
+  const real = globalThis.fetch;
+  let answer = { status: 503, error: "unavailable" };
+  globalThis.fetch = (async () => Response.json({ error: answer.error }, { status: answer.status })) as unknown as typeof fetch;
+  const codex = (left: number) => {
+    const token = jwt(left);
+    writeFileSync(join(dir, "auth.json"), JSON.stringify({ tokens: { access_token: token, refresh_token: "fixture-refresh" } }));
+    return { token, ask: (force = false) => new CodexProvider().signIn(force).then((s) => s.token) };
+  };
+  const grok = (left: number) => {
+    writeFileSync(join(configDir(), "xai-auth.json"), JSON.stringify({ access_token: "fixture-grok", refresh_token: "fixture-refresh", expires_at_ms: Date.now() + left, obtained_at_ms: 1, surface: "api" }));
+    return { token: "fixture-grok", ask: (force = false): Promise<string> => (new XaiProvider() as any).fresh(force).then((g: any) => g.access_token) };
+  };
+  try {
+    for (const make of [codex, grok]) {
+      for (const [status, kind] of [[503, "server"], [429, "rate"]] as const) {
+        answer = { status, error: "unavailable" };
+        const live = make(4 * 60_000);
+        expect(await live.ask()).toBe(live.token);
+        // The backend refused the token, or it has expired: the renewal is tried again, not given up.
+        for (const e of [await live.ask(true).catch((x) => x), await make(-1000).ask().catch((x) => x)]) {
+          expect(e).toMatchObject({ kind, status, retryable: true });
+          expect(accountState(e)).toBeUndefined();
+        }
+      }
+      answer = { status: 400, error: "invalid_grant" };
+      const e = await make(4 * 60_000).ask().catch((x) => x);
+      expect(e).toMatchObject({ kind: "auth", retryable: false });
+      expect(accountState(e)).toBe("auth");
+    }
+  } finally {
+    globalThis.fetch = real;
+    for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+});
+
+// A socket is authenticated once, at its handshake: another account's requests never go over it.
+test("a session that goes on after a sign-in to another account opens a socket for that account", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keel-codex-"));
+  const signIn = (account_id: string) => writeFileSync(join(dir, "auth.json"), JSON.stringify({ tokens: { access_token: `fixture-${account_id}`, refresh_token: "fixture-refresh", account_id } }));
+  const accounts: (string | null)[] = [];
+  const srv = Bun.serve({
+    port: 0,
+    fetch(req, s) { return s.upgrade(req, { data: { account: req.headers.get("chatgpt-account-id") } }) ? undefined : new Response("no", { status: 400 }); },
+    websocket: {
+      data: {} as { account: string | null },
+      message(ws) {
+        accounts.push(ws.data.account);
+        ws.send(JSON.stringify({ type: "response.completed", response: { id: "r", status: "completed", output: [], usage: { input_tokens: 5, output_tokens: 1 } } }));
+      },
+    },
+  });
+  const env = { CODEX_HOME: process.env.CODEX_HOME, KEEL_CODEX_BASE_URL: process.env.KEEL_CODEX_BASE_URL, KEEL_PROVIDER_ENV_FILE: process.env.KEEL_PROVIDER_ENV_FILE };
+  process.env.CODEX_HOME = dir;
+  process.env.KEEL_CODEX_BASE_URL = `http://127.0.0.1:${srv.port}`;
+  delete process.env.KEEL_PROVIDER_ENV_FILE;
+  try {
+    const p = new CodexProvider();
+    for (const account of ["acct-A", "acct-A", "acct-B"]) {
+      signIn(account);
+      await p.stream({ model: "gpt-test", system: "be brief", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools: [], signal: new AbortController().signal, sessionKey: "s1" }, () => {});
+    }
+    expect(accounts).toEqual(["acct-A", "acct-A", "acct-B"]);
+  } finally {
+    srv.stop(true);
+    for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
   }
 });

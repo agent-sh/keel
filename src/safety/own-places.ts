@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { contains } from "../core/paths.ts";
 import { gitCall, located, type Look } from "./autonomy.ts";
-import type { RiskRule } from "./risk-words.ts";
+import { switchForced, type RiskRule } from "./risk-words.ts";
 import { isReadOnly, type Simple } from "./shell.ts";
 
 export type PlaceFrom = "folder" | "worktree" | "scratch" | "parent" | "owner" | "writes" | "made";
@@ -189,7 +189,7 @@ export function settleOwn(a: { parts: Simple[]; risks: PartRisk[]; cwd: string; 
     const text = part.s.text.slice(0, 120);
     // A checkout or restore of some paths meets only the changes under them: the repository's count says nothing
     // lost when it is 0, and is not what is lost when it is more (the judge reads it then).
-    const whole = !(g.sub === "checkout" || g.sub === "restore") || g.args.some((x) => x === "." || x === ":/" || x === "./" || /^(-f|--force|--discard-changes)$/.test(x));
+    const whole = !(g.sub === "checkout" || g.sub === "restore") || g.args.some((x) => x === "." || x === ":/" || x === "./") || (g.sub === "checkout" && switchForced(g.args));
     if (tracked + untracked > 0 && !whole) return null;
     // A worktree the session added itself holds its own work: what it discards is the judge's to weigh, with the counts.
     if (tracked + untracked > 0 && place.from === "made") return null;

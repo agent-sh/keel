@@ -52,6 +52,17 @@ test("first run", async ({ page, request }) => {
   await page.getByTestId("starter").first().click();
   await expect(page.getByTestId("composer")).toHaveValue(/Explain how this project is laid out/);
   await shoot(page, "onboard-03-starters");
+  // Another starter takes the place of one left as it was; words the owner added to it are set aside.
+  const box = page.getByTestId("composer"), first = await box.inputValue();
+  await page.getByTestId("starter").nth(1).click();
+  await expect(box).not.toHaveValue(first);
+  await expect(page.getByTestId("saved-draft")).toHaveCount(0);
+  await box.press("End");
+  await box.pressSequentially(" And the tests.");
+  await page.getByTestId("starter").first().click();
+  await expect(box).toHaveValue(first);
+  await expect(page.getByTestId("saved-draft")).toHaveCount(1);
+  await expect(page.getByTestId("saved-draft")).toContainText("And the tests.");
 
   // With real sessions, none of it shows (one of this test's own: the daemon may hold no other).
   expect((await request.post("/api/sessions", { data: { title: "A session there already" } })).status()).toBe(201);

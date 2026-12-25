@@ -62,7 +62,7 @@ if [ "${1:-}" != "__inside" ]; then
     session=(/usr/bin/perl -MPOSIX -e 'POSIX::setsid() >= 0 or die "setsid: $!"; exec @ARGV or die "exec: $!"' --)
     browsers="$HOME/Library/Caches/ms-playwright"
   fi
-  [ "$install" = 0 ] || (cd "$TOP" && bun install --silent)
+  [ "$install" = 0 ] || (cd "$TOP" && bun scripts/packages.ts)
   # Named as the specs know a scratch folder (several run only against paths that hold keel-work).
   # A pictures run (KEEL_PICTURES_FIXED, src/pictures/run.ts) gives each side a folder of its own as TMPDIR, the same
   # path on every side: the run's folder is then named the same each time, and so is every path the page shows.
@@ -79,7 +79,7 @@ if [ "${1:-}" != "__inside" ]; then
   if [ -n "${KEEL_PICTURES_FIXED:-}" ]; then at="@$((KEEL_PICTURES_FIXED / 1000)) +0000"; dated=(GIT_AUTHOR_DATE="$at" GIT_COMMITTER_DATE="$at"); fi
   clean=(env -i
     PATH="$path" HOME="$root/home" TMPDIR="$root/tmp" LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}"
-    KEEL_SMOKE_ROOT="$root" KEEL_BIN="$bin"
+    KEEL_SMOKE_ROOT="$root" KEEL_BIN="$bin" KEEL_DEV_INSTALLED=1
     # No keyring and no credential helper, whatever this machine has.
     KEEL_SYSTEM_KEYRING=off KEEL_KEYRING_SERVICE=keel-scratch-empty KEEL_CRED_GET="$(PATH=/usr/bin:/bin type -P false)"
     DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus XDG_RUNTIME_DIR="$root/home/run"

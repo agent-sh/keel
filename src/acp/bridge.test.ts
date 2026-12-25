@@ -143,7 +143,7 @@ test("a prompt's live reply: missed text sent, the turn's end said as it was", a
     expect(r.text).toBe("Build finished. Tests failed.");
     expect(r.answer.result.stopReason).toBe("end_turn");
   }
-  expect((await turn([end("max_steps")])).answer.result.stopReason).toBe("max_turn_requests");
+  for (const reason of ["max_steps", "looping"]) expect((await turn([end(reason)])).answer.result.stopReason).toBe("max_turn_requests");
   expect((await turn([end("interrupted")])).answer.result.stopReason).toBe("cancelled");
   const failed = await turn([{ t: "event", event: { session_id: "s", kind: "error", data: { message: "fixture provider unavailable" } } }, end("error")]);
   expect(failed.text).toContain("fixture provider unavailable");
@@ -180,6 +180,27 @@ test("a card's request carries the whole text when the form cannot be read, and 
   const after = f.updates("s").slice(before);
   expect(after.filter((u: any) => u.sessionUpdate === "tool_call_update").map((u: any) => u.status)).toEqual(["in_progress", "pending"]);
   expect(after.find((u: any) => u.sessionUpdate === "agent_message_chunk").content.text).toBe("Keel did not take that answer: Open the request to read it first: it is 12 lines long. The request still waits: answer it in the workbench.\n\n");
+});
+
+test("a card that says more after a change of the settings takes its request back and is asked again", async () => {
+  const f = fixture([{ id: "s", workspace: "/w", model: "p:alpha", head: null, updated: 1 }], {});
+  void call(f.bridge, f.out, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] });
+  await Bun.sleep(0);
+  const card = { id: "a1", session_id: "s", call_id: "c1", tool: "Bash", kind: "shell", state: "pending", summary: "npm test", input: { command: "npm test" }, risk: "low", suggest: [] };
+  const show = async (more: object) => { f.frame({ t: "feature", name: "approval", data: { ...card, ...more } }); await Bun.sleep(5); };
+  const requests = () => f.out.filter((m) => m.method === "session/request_permission");
+  await show({});
+  await show({}); // the same card again asks nothing new
+  expect(requests().length).toBe(1);
+  await show({ risk: "high", why: "the command asks to run outside the sandbox" });
+  expect(f.out.filter((m) => m.method === "$/cancel_request").map((m) => m.params.requestId)).toEqual([requests()[0]!.id]);
+  expect(requests().length).toBe(2);
+  expect(JSON.stringify(requests()[1]!.params)).toContain("outside the sandbox");
+  // An answer to the request taken back answers nothing.
+  const sent = f.d.sent.length;
+  await f.bridge.handle({ jsonrpc: "2.0", id: requests()[0]!.id, result: { outcome: { outcome: "selected", optionId: "once" } } });
+  await Bun.sleep(5);
+  expect(f.d.sent.length).toBe(sent);
 });
 
 test("overlapping prompts each end once, at the end of the turn that took them", async () => {
@@ -223,6 +244,16 @@ test("overlapping prompts each end once, at the end of the turn that took them",
   stored[3]!({ queued: { id: "q2" }, steer: true });
   await four;
   expect(answers(4)).toEqual(["fixture provider unavailable"]);
+  // A turn with no answer has no stop reason of its own there: its words are sent, and it ends.
+  const five = prompt(5, "fifth");
+  await Bun.sleep(0);
+  stored[4]!({ event: { id: "u5", seq: 30 } });
+  await Bun.sleep(0);
+  event(31, "note", { kind: "no_answer", text: "M gave no answer in 3 tries." });
+  event(32, "turn_end", { reason: "no_answer" });
+  await five;
+  expect(answers(5)).toEqual(["end_turn"]);
+  expect(JSON.stringify(f.out)).toContain("M gave no answer in 3 tries.");
 });
 
 test("a queued prompt the editor cancels or the workbench removes ends as cancelled", async () => {
@@ -292,6 +323,9 @@ test("an embedded file reaches the prompt or the prompt is refused", async () =>
   expect(img.images).toEqual([{ type: "image", media_type: "image/png", data: "iVBO" }, { type: "image", media_type: "image/png", data: "iVBO" }]);
   const text = await promptOf([{ type: "resource", resource: { uri: "file:///a.txt", text: "hi" } }, { type: "resource_link", uri: "file:///b.txt", name: "b" }]);
   expect(text.text).toBe('<file path="/a.txt">\nhi\n</file>\n\n@/b.txt');
+  // An address is percent-encoded; the path it names is not. One that is no path stays as it came.
+  const encoded = await promptOf([{ type: "resource", resource: { uri: "file:///w/caf%C3%A9.ts", text: "hi" } }, { type: "resource_link", uri: "file:///w/my%20notes.md", name: "n" }, { type: "resource_link", uri: "file:///w/100%.md", name: "n" }, { type: "resource_link", uri: "https://x.example/a%20b", name: "n" }]);
+  expect(encoded.text).toBe('<file path="/w/café.ts">\nhi\n</file>\n\n@/w/my notes.md\n\n@/w/100%.md\n\n@https://x.example/a%20b');
 });
 
 test("the editor's MCP servers go to the daemon with the session, the whole list each time, and one it cannot take is said by name", async () => {
@@ -662,4 +696,39 @@ test("an editor's MCP entry of a transport type Keel does not know is named as n
   expect(said).toContain("odd: the transport type");
   expect(said).toContain("oddurl: the transport type");
   expect(said).toContain("nourl: no url");
+});
+
+test("a permission mode changed in the workbench is told to the editor, once, and not one the editor set", async () => {
+  const s = { id: "s", workspace: "/w", model: "p:alpha", head: null, updated: 1 };
+  const f = fixture([s], {});
+  await call(f.bridge, f.out, "session/load", { sessionId: "s" });
+  const told = () => f.updates("s").filter((u: any) => u.sessionUpdate === "current_mode_update").map((u: any) => u.currentModeId);
+  const options = () => f.updates("s").filter((u: any) => u.sessionUpdate === "config_option_update").map((u: any) => u.configOptions.find((o: any) => o.id === "mode").currentValue);
+  const perm = async (session_id: string, mode: string) => { f.frame({ t: "feature", name: "perm", session_id, data: { mode, sandbox: "off", network: true } }); await Bun.sleep(5); };
+  await perm("s", "ask");
+  await perm("other", "full-auto");
+  expect(told()).toEqual([]);
+  await perm("s", "full-auto");
+  await perm("s", "full-auto");
+  expect(told()).toEqual(["full-auto"]);
+  expect(options()).toEqual(["full-auto"]);
+  await call(f.bridge, f.out, "session/set_mode", { sessionId: "s", modeId: "auto" });
+  await perm("s", "auto");
+  expect(told()).toEqual(["full-auto", "auto"]);
+  expect(options()).toEqual(["full-auto"]);
+});
+
+test("a mode the editor sets is told once when the daemon's word of it comes before its answer, and is not kept when it is refused", async () => {
+  const f = fixture([{ id: "s", workspace: "/w", model: "p:alpha", head: null, updated: 1 }], {});
+  await call(f.bridge, f.out, "session/load", { sessionId: "s" });
+  const told = () => f.updates("s").filter((u: any) => /^(current_mode|config_option)_update$/.test(u.sessionUpdate)).map((u: any) => u.currentModeId ?? "options");
+  const perm = async (mode: string) => { f.frame({ t: "feature", name: "perm", session_id: "s", data: { mode, sandbox: "off", network: true } }); await Bun.sleep(5); };
+  f.d.post = () => perm("auto");
+  await call(f.bridge, f.out, "session/set_mode", { sessionId: "s", modeId: "auto" });
+  await Bun.sleep(5);
+  expect(told()).toEqual(["auto"]);
+  f.d.post = () => { throw new Error("no"); };
+  expect((await call(f.bridge, f.out, "session/set_mode", { sessionId: "s", modeId: "full-auto" })).error).toBeDefined();
+  await perm("full-auto");
+  expect(told()).toEqual(["auto", "full-auto", "options"]);
 });

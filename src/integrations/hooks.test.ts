@@ -132,7 +132,7 @@ test("the owner's hooks file is read once and again when it changes", async () =
 // file's text, then each covered file's path, link target and content.
 const referenceDigest = (root: string) => {
   const text = readFileSync(join(root, ".keel/hooks.json"), "utf8");
-  const files = coveredFiles(root, parseHooks(text).groups);
+  const { files } = coveredFiles(root, parseHooks(text).groups);
   // (A file's bytes as they are: a script that is not text is no lossy decode of itself.)
   const sha = (t: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(t).digest("hex");
   if (!files.length) return sha(text);
@@ -330,4 +330,132 @@ test("no hook runs for an outside session, a session of Keel's beside it is told
   } finally {
     if (before === undefined) delete process.env.KEEL_HOOKS; else process.env.KEEL_HOOKS = before;
   }
+});
+
+test("a hook group with matcher * runs on every tool, and a matcher that is no expression is named", async () => {
+  const repo = scratch("keel-hooks-star-");
+  mkdirSync(join(repo, ".keel"));
+  const group = (matcher: string) => ({ matcher, hooks: [{ type: "command", command: "echo no >&2; exit 2" }] });
+  const text = JSON.stringify({ hooks: { PreToolUse: [group("*")] } });
+  expect(parseHooks(text)).toMatchObject({ problems: [], groups: { PreToolUse: [{ matcher: "*" }] } });
+  expect(parseHooks(JSON.stringify({ hooks: { PreToolUse: [group("*x")] } }))).toMatchObject({ problems: ["PreToolUse: matcher *x is not a regular expression"], groups: {} });
+  writeFileSync(join(repo, ".keel/hooks.json"), text);
+  const h = new Hooks(new Store(scratch("keel-hooks-state-")));
+  expect(h.pin(repo, h.sources(repo).find((s) => s.scope === "project")!.sha256)).toBeNull();
+  const r = await h.run("PreToolUse", { id: "s", workspace: repo, model: "x:y" } as any, { tool_name: "Bash", tool_input: {} }, ["Bash"]);
+  expect(r.block).toContain("no");
+});
+
+test("a hook that ended gave its answer, whatever program it left holding its output; one still running at its limit did not", async () => {
+  const repo = scratch("keel-hooks-left-");
+  mkdirSync(join(repo, ".keel"));
+  const run = async (command: string, timeout: number) => {
+    writeFileSync(join(repo, ".keel/hooks.json"), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command, timeout }] }] } }));
+    const h = new Hooks(new Store(scratch("keel-hooks-state-")));
+    expect(h.pin(repo, h.sources(repo).find((s) => s.scope === "project")!.sha256)).toBeNull();
+    return h.run("PreToolUse", { id: "s", workspace: repo, model: "x:y" } as any, { tool_name: "Bash", tool_input: {} }, ["Bash"]);
+  };
+  const t0 = performance.now();
+  expect((await run("sleep 12 & echo no >&2; exit 2", 60)).block).toContain("no");
+  expect(performance.now() - t0).toBeLessThan(10_000);
+  // The limit passes while the output is still held: the exit code is known by then.
+  expect((await run("sleep 12 & echo no >&2; exit 2", 0.5)).block).toContain("no");
+  const late = await run("echo no >&2; sleep 12", 0.3);
+  expect(late.block).toBeUndefined();
+  expect(late.failed?.[0]).toContain("timed out");
+});
+
+test("links that lead back up a hook's folder are walked once, and a link that is pointed elsewhere unpins", () => {
+  const repo = scratch("keel-hooks-loop-");
+  mkdirSync(join(repo, ".keel/x/one"), { recursive: true });
+  mkdirSync(join(repo, ".keel/x/two"));
+  writeFileSync(join(repo, ".keel/hooks.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "run-parts .keel/x" }] }] } }));
+  writeFileSync(join(repo, ".keel/x/real.sh"), "true\n");
+  writeFileSync(join(repo, ".keel/x/one/lib.sh"), "true\n");
+  writeFileSync(join(repo, ".keel/x/two/lib.sh"), "false\n");
+  for (const n of ["a", "b"]) symlinkSync(".", join(repo, ".keel/x", n));
+  symlinkSync("one", join(repo, ".keel/x/use"));
+  const h = new Hooks(new Store(scratch("keel-hooks-state-")));
+  const project = () => h.sources(repo).find((s) => s.scope === "project")!;
+  const t0 = performance.now();
+  expect(project().covers).toEqual([".keel/x/a", ".keel/x/b", ".keel/x/one/lib.sh", ".keel/x/real.sh", ".keel/x/two/lib.sh", ".keel/x/use"]);
+  // A folder of nothing but such links (no file ends the walk).
+  mkdirSync(join(repo, ".keel/y"));
+  for (const n of ["a", "b"]) symlinkSync(".", join(repo, ".keel/y", n));
+  expect(coveredFiles(repo, parseHooks(readFileSync(join(repo, ".keel/hooks.json"), "utf8").replace(".keel/x", ".keel/y")).groups).files).toHaveLength(2);
+  expect(performance.now() - t0).toBeLessThan(1_000);
+  expect(h.pin(repo, project().sha256)).toBeNull();
+  expect(project().active).toBe(true);
+  rmSync(join(repo, ".keel/x/use"));
+  symlinkSync("two", join(repo, ".keel/x/use"));
+  expect(project().active).toBe(false);
+});
+
+test("a hook whose folder holds more files than a pin covers does not run and is not pinned", () => {
+  const repo = scratch("keel-hooks-many-");
+  mkdirSync(join(repo, ".keel/h"), { recursive: true });
+  writeFileSync(join(repo, ".keel/hooks.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "sh .keel/h/a.sh" }] }] } }));
+  writeFileSync(join(repo, ".keel/h/a.sh"), "true\n");
+  for (let i = 1; i < 500; i++) writeFileSync(join(repo, `.keel/h/m${i}.sh`), "true\n");
+  const h = new Hooks(new Store(scratch("keel-hooks-state-")));
+  const project = () => h.sources(repo).find((s) => s.scope === "project")!;
+  // As many as it covers: held, every one of them.
+  expect(h.pin(repo, project().sha256)).toBeNull();
+  expect([project().active, project().covers.length]).toEqual([true, 500]);
+  writeFileSync(join(repo, ".keel/h/z.sh"), "true\n");
+  expect(project().active).toBe(false);
+  expect(project().problems[0]).toContain("more than 500 files");
+  expect(h.pin(repo, project().sha256)).toContain("more than 500 files");
+  // Folders with no file in them count too: the walk stops there.
+  rmSync(join(repo, ".keel/h/z.sh"));
+  expect(project().active).toBe(true);
+  for (let i = 0; i < 500; i++) mkdirSync(join(repo, `.keel/h/d${i}`));
+  expect(project().problems[0]).toContain("more than 500 files");
+});
+
+test("a script is held by the pin however the command spells its path", async () => {
+  const run = async (command: string | { command: string; args: string[] }, script: string, others: string[] = []) => {
+    const repo = scratch("keel-hooks-spell-");
+    for (const f of [script, ...others]) { mkdirSync(join(repo, f, ".."), { recursive: true }); writeFileSync(join(repo, f), "#!/bin/sh\necho one\n"); chmodSync(join(repo, f), 0o755); }
+    writeFileSync(join(repo, ".keel/hooks.json"), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", ...(typeof command === "string" ? { command } : command) }] }] } }));
+    const h = new Hooks(new Store(scratch("keel-hooks-state-")));
+    const project = () => h.sources(repo).find((s) => s.scope === "project")!;
+    const said = async () => (await h.run("UserPromptSubmit", { id: "s", workspace: repo, model: "x:y" } as any, { prompt: "p" })).context;
+    expect(h.pin(repo, project().sha256)).toBeNull();
+    const before = await said();
+    writeFileSync(join(repo, script), "#!/bin/sh\necho two\n");
+    return { before, after: await said(), active: project().active, covers: project().covers };
+  };
+  for (const [command, script, others] of [
+    ["cd .keel && ./deny.sh", ".keel/deny.sh"],
+    ["cd .keel; sh hooks/x.sh", ".keel/hooks/x.sh"],
+    ["cd .keel/hooks && ../y.sh", ".keel/y.sh", [".keel/hooks/x.sh"]],
+    ['.keel/"hooks"/x.sh', ".keel/hooks/x.sh"],
+    ["sh .ke'el'/hooks/x.sh", ".keel/hooks/x.sh"],
+    ["bash .keel//hooks/x.sh", ".keel/hooks/x.sh"],
+    ['bash ".keel/hooks/my check.sh"', ".keel/hooks/my check.sh"],
+    ["bash .keel/my\\ check.sh", ".keel/my check.sh", [".keel/my"]],
+    ["bash -c 'sh \".keel/my check.sh\"'", ".keel/my check.sh", [".keel/my"]],
+    ["sh .keel/h*/x.sh", ".keel/hooks/x.sh", [".keel/h"]],
+    ["X=x; sh .keel/$X.sh", ".keel/x.sh"],
+    ["sh .k*/x.sh", ".keel/x.sh"],
+    ["bash -c 'sh ./.ke{el,}/x.sh' 2>/dev/null", ".keel/x.sh"],
+    ["cd .[k]eel && sh x.sh", ".keel/x.sh"],
+    [{ command: "sh", args: [".keel/my check.sh"] }, ".keel/my check.sh", [".keel/my"]],
+  ] as [string, string, string[]?][]) {
+    const r = await run(command, script, others);
+    expect([command, r.before, r.after, r.active]).toEqual([command, ["one"], [], false]);
+  }
+  // A path read whole covers its own script, not the rest of .keel/.
+  for (const command of ['"$KEEL_PROJECT_DIR"/.keel/x.sh', '"$KEEL_PROJECT_DIR/.keel/x.sh" "two words"', "sh .keel/x.sh; ls ~/.keel ~/.claude/none.sh | wc -l >/dev/null", "sh .keel/x.sh | sed 's/.*x/&/;s/.*//' | grep -v '.keep*'"]) {
+    expect((await run(command, ".keel/x.sh", [".keel/other.sh"])).covers.filter((f) => f.startsWith(".keel"))).toEqual([".keel/x.sh"]);
+  }
+});
+
+test("a script run after a cd is named where it is", () => {
+  const root = "/r";
+  const named = (command: string) => scriptsOf(root, { Stop: [{ hooks: [{ type: "command", command }] }] } as any);
+  expect(named("cd .keel && ./deny.sh")).toContain("/r/.keel/deny.sh");
+  expect(named("cd .keel; sh hooks/x.sh")).toContain("/r/.keel/hooks");
+  expect(named("cd scripts && ./x.sh")).toContain("/r/scripts/x.sh");
 });

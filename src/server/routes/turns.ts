@@ -121,7 +121,7 @@ export const turnRoutes: RouteModule = (deps) => {
         if (!s) return bad("no such session", 404);
         if (s.archived || engine.isRunning(s.id)) return bad(s.archived ? "the session is archived" : "a turn is running", 409);
         const last = [...engine.lineage(s.id)].reverse().find((e) => e.kind === "turn_end");
-        if (!last || !["interrupted", "error", "max_tokens", "refusal", "restart"].includes(last.data.reason)) return bad("the last turn finished", 409);
+        if (!last || !["interrupted", "error", "max_tokens", "no_answer", "looping", "refusal", "restart"].includes(last.data.reason)) return bad("the last turn finished", 409);
         engine.resume(s.id);
         return json({ ok: true });
       },
@@ -288,6 +288,7 @@ export const turnRoutes: RouteModule = (deps) => {
         const s = sessionOr404(req.params.id);
         if (!s) return bad("no such session", 404);
         const b = (await req.json()) as any;
+        if (s.machine && b.worktree) return bad("this session works on another machine: its fork can take no worktree here", 409);
         const all = store.events(s.id);
         const at = all.find((e) => e.id === b.event_id);
         if (!at) return bad("not an event of this session");
@@ -308,6 +309,8 @@ export const turnRoutes: RouteModule = (deps) => {
         // (The owner's switch for compaction by price is his choice for that session, with its numbers since: the copy starts without it.)
         const { pinned_ms: _p, done_ms: _d, repairs: _r, owner_compact_by_price: _o, owner_compact_by_price_on_ms: _on, owner_compact_by_price_off_ms: _off, ...settings } = s.settings; // (its repairs are recorded as its own)
         const f = store.createSession({ title, model: s.model, workspace: s.workspace, settings });
+        // Its folder is a folder of the machine the source's tools run on: the copy's tools run there too.
+        if (s.machine) store.db.query("UPDATE sessions SET machine = ? WHERE id = ?").run(s.machine, f.id);
         // `worktree` ({ name?, base? } or true): the fork works in a worktree of its own, as a clone does, so two
         // forks of one task never write the same folder.
         if (b.worktree) {

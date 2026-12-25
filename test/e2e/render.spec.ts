@@ -1,6 +1,6 @@
 import { expect, test } from "./isolate.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { shoot } from "./shots.ts";
+import { openFolds, shoot } from "./shots.ts";
 
 // Feature: how a reply reads. While it streams, its finished blocks stay put
 // and their code is colored before the reply ends; TeX becomes math (prices
@@ -44,6 +44,59 @@ test("quoted terminal colors stay out of live and saved prose while reply and co
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(reply);
     await shoot(page, "reply-quoted-terminal-output");
   } finally { await request.delete(base); }
+});
+
+test("markup in inline code is shown as text, live and saved", async ({ page, request }) => {
+  const { models } = await (await request.get("/api/models")).json();
+  test.skip(!models.some((m: { id: string }) => m.id === STAND_IN), "uses a paced reply from the scripted model");
+  const { session } = await (await request.post("/api/sessions", { data: { model: STAND_IN, title: "Markup in code" } })).json();
+  const base = `/api/sessions/${session.id}`;
+  const spans = ["<input name=x>", "a < b && c", "&lt;x"];
+  try {
+    await page.goto(`/s/${session.id}`);
+    await request.post(`${base}/messages`, { data: { text: `script:say Write ${spans.map((s) => `\`${s}\``).join(" or ")} there.\\n\\nThe second paragraph comes after it, long enough that the first one is read while the reply is still on its way.\nscript:pace 140` } });
+    for (const view of [page.getByTestId("draft").locator(".prose-keel"), page.getByTestId("assistant-text").last()]) {
+      await expect(view.locator("p code")).toHaveText(spans);
+      await expect(view.locator("code *")).toHaveCount(0);
+    }
+  } finally { await request.delete(base); }
+});
+
+// A model can send a list, an object or a number where a tool takes words. The call is refused and stored as it was
+// sent, so its line is drawn on every open; and a row that cannot be drawn is one line at its place, not the whole view.
+test("a call with an input of the wrong type is a line, and a row that cannot be drawn leaves the rest", async ({ page, request }) => {
+  const { models } = await (await request.get("/api/models")).json();
+  test.skip(!models.some((m: { id: string }) => m.id === STAND_IN), "uses the scripted model");
+  const { session } = await (await request.post("/api/sessions", { data: { model: STAND_IN, title: "Wrong types" } })).json();
+  const sent = [
+    { name: "Grep", input: { pattern: "x", path: ["src", "ui"] } }, { name: "Edit", input: { file_path: ["a.ts"], old_string: "a", new_string: "b" } },
+    { name: "NotebookEdit", input: { notebook_path: 7, new_source: "x" } }, { name: "Glob", input: { pattern: { a: 1 } } }, { name: "WebSearch", input: { query: { a: 1 } } },
+    { name: "WebFetch", input: { url: { a: 1 }, prompt: "p" } }, { name: "TaskStop", input: { task_id: { a: 1 } } }, { name: "AskReaders", input: { question: { a: 1 }, paths: {} } },
+    { name: "PushNotification", input: { message: { a: 1 } } },
+  ];
+  try {
+    await request.post(`/api/sessions/${session.id}/messages`, { data: { text: `script:calls ${JSON.stringify(sent)}` } });
+    await expect.poll(async () => (await (await request.get(`/api/sessions/${session.id}`)).json()).session.phase, { timeout: 60_000 }).toBe("idle");
+    await page.goto(`/s/${session.id}`);
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
+    await expect(page.getByTestId("row-failed")).toHaveCount(0);
+    await openFolds(page);
+    for (const c of sent) await expect(page.locator(`[data-testid="tool-call"][data-tool="${c.name}"]`).first()).toBeAttached();
+    await expect(page.locator('[data-testid="tool-call"][data-tool="Grep"] .k-line-what').first()).toContainText('["src","ui"]');
+
+    // An event no row can draw.
+    await page.route(new RegExp(`/api/sessions/${session.id}(\\?|$)`), async (route) => {
+      const r = await route.fetch();
+      const body = await r.json();
+      for (const e of body.events ?? []) if (e.kind === "user") e.data.text = { not: "words" };
+      await route.fulfill({ response: r, json: body });
+    });
+    await page.reload();
+    await expect(page.getByTestId("row-failed")).toHaveCount(1);
+    await expect(page.getByTestId("turn-end")).toHaveCount(1);
+  } finally {
+    await request.delete(`/api/sessions/${session.id}`);
+  }
 });
 
 test("render: streaming blocks, math, file links, colored output", async ({ page, request }) => {

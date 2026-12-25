@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { classOfText } from "../admin/classes.ts";
 import { EventStreamDecoder, sigv4 } from "./aws.ts";
 
 // AWS SigV4 test suite, "get-vanilla" and "post-vanilla".
@@ -40,4 +41,11 @@ test("event stream frames become the SSE events they carry, across split chunks"
   expect(got).toEqual([{ event: "content_block_delta", data: JSON.stringify(ev) }, { event: "content_block_delta", data: JSON.stringify(ev) }]);
   const ex = frame({ ":message-type": "exception", ":exception-type": "throttlingException" }, JSON.stringify({ message: "Too many requests" }));
   expect(() => new EventStreamDecoder().push(ex)).toThrow(expect.objectContaining({ kind: "rate" }));
+  // A day's tokens do not come back by waiting, in either form of a failure's frame.
+  const day = "Too many tokens per day, please wait before trying again.";
+  for (const f of [frame({ ":message-type": "exception", ":exception-type": "throttlingException" }, JSON.stringify({ message: day })), frame({ ":message-type": "error", ":error-code": "throttlingException", ":error-message": day }, "")]) {
+    let e: any;
+    try { new EventStreamDecoder().push(f); } catch (x) { e = x; }
+    expect([e.kind, classOfText(e.message)]).toEqual(["quota", "quota"]);
+  }
 });

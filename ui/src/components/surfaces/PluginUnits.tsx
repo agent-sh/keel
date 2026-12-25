@@ -7,6 +7,7 @@ import { useState, type ReactNode } from "react";
 import { api, failed } from "../../lib/store.ts";
 import { fmtSize } from "../../lib/utils.ts";
 import { Select } from "../Select.tsx";
+import { Spelled } from "../Spelled.tsx";
 import { MarkDot, ReaderHead, tail, tilde, Toggle, type Mark } from "./kit.tsx";
 
 // A setting of a plugin (its userConfig option); `value` is never sent for a sensitive one.
@@ -195,7 +196,7 @@ function PlanBody({ plan, onDone, onCancel }: { plan: PlanView; onDone: (u: Unit
       {update && (
         <div data-testid="plan-changes">
           <div className="k-sub k-label">What changes, from {update.from} to {plan.version}</div>
-          {update.changes.length ? <ul className="k-plain-list">{update.changes.map((c, i) => <li key={i} className="font-mono text-micro">{c}</li>)}</ul> : <p className="text-caption text-muted">The same parts and the same commands, in a new copy.</p>}
+          {update.changes.length ? <ul className="k-plain-list">{update.changes.map((c, i) => <li key={i} className="font-mono text-micro"><Spelled text={c} /></li>)}</ul> : <p className="text-caption text-muted">The same parts and the same commands, in a new copy.</p>}
         </div>
       )}
       <dl className="k-parts" data-testid="plan-parts">
@@ -211,7 +212,7 @@ function PlanBody({ plan, onDone, onCancel }: { plan: PlanView; onDone: (u: Unit
           <h4>{asks ? "It runs these on this machine, as you" : "It runs what you agreed to before"}</h4>
           <p>{asks ? "Each line starts a program with your files and shell: a hook at its event, a server while the plugin is on. Nothing of it runs before you say yes." : "These lines are the ones you said yes to: no new yes is needed."} {envWords(plan) && <span data-testid="plan-env">{envWords(plan)} </span>}Its folder will be <code className="font-mono">{tilde(plan.root)}</code>.</p>
           {/* Two hooks can run the same line: each line is its own row. */}
-          <ol>{plan.runs.map((r, i) => <li key={i} data-testid="plan-run">{r}</li>)}</ol>
+          <ol>{plan.runs.map((r, i) => <li key={i} data-testid="plan-run"><Spelled text={r} /></li>)}</ol>
         </section>
       )}
       {plan.settings && plan.settings.length > 0 && <PlanSettings settings={plan.settings} />}

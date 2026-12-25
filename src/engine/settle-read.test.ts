@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../core/store.ts";
+import { OWNER_DENIED } from "../core/stops.ts";
 import { checkpointData, settle, settleAsk } from "./compact.ts";
 import { settleStored } from "./settle-read.ts";
 
@@ -71,5 +72,39 @@ test("a summary settled from the stored events is the one settled from the branc
   expect(checkpointData(line, summary, undefined, got)).toEqual(checkpointData(line, summary));
   // A part of a branch that does not start at its first event is settled in place.
   expect(settleAsk(line.slice(2), summary)).toBeNull();
+  store.db.close();
+});
+
+// The owner's words outside his messages (a card's answer, a denied call's reason, a plan's note) and the ones only a
+// checkpoint kept (an import's) bind as his prompts do.
+test("a summary settled from the stored events keeps quotes of the owner's answers and of the messages a checkpoint kept", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keel-settle-"));
+  dirs.push(dir);
+  const store = new Store(dir);
+  const s = store.createSession({ model: "m", workspace: "/" });
+  const call = (id: string, name: string, input: unknown) => store.append(s.id, "assistant", { blocks: [{ type: "tool_use", id, name, input }], stop: "tool_use" });
+  const result = (id: string, content: string, rest: object = {}) => store.append(s.id, "tool_result", { results: [{ type: "tool_result", tool_use_id: id, content }], ...rest });
+  store.append(s.id, "compaction", { mode: "summary", imported: true, summary: "The import moved the parser to its own module.", owner_messages: ["Always run the linter before a commit."], owner_about: [{ kind: "asked", text: "Which checks should run before a commit?" }], other_messages: ["The nightly build job reported two failures."] });
+  call("t1", "AskUserQuestion", { questions: [{ question: "Which database?", options: [] }] });
+  result("t1", "answered", { shown: { t1: { answers: { 0: { picked: [], other: "Use Postgres and never touch the legacy MySQL tables." } } } } });
+  call("t2", "Bash", { command: "rm -rf build" });
+  result("t2", `${OWNER_DENIED}: Keep the build folder, the demo reads it.`, { verdict: "denied" });
+  call("t3", "ExitPlanMode", { plan: "1. Move the files" });
+  result("t3", "approved", { shown: { t3: { plan_answer: { note: "Move the tests in the same commit." } } } });
+  store.append(s.id, "compaction", { mode: "summary", summary: "A story only this checkpoint tells of the move.", owner_messages: [] });
+  store.append(s.id, "user", { text: "go on" });
+  const summary = [
+    "## Statements",
+    ...["Use Postgres and never touch the legacy MySQL tables.", "Keep the build folder, the demo reads it.", "Move the tests in the same commit.", "Always run the linter before a commit."].map((q) => `- owner: "${q}"`),
+    ...["Which checks should run before a commit?", "The nightly build job reported two failures.", "The import moved the parser to its own module.", "A story only this checkpoint tells of the move."].map((q) => `- work: "${q}"`),
+    "## Story",
+    "The move is under way.",
+  ].join("\n");
+  const line = store.lineage(s.id);
+  const ask = settleAsk(line, summary)!;
+  const { work: _, ...got } = settleStored(store.db, JSON.parse(JSON.stringify(ask)));
+  expect(got).toEqual(settle(line, summary, ask.stored));
+  expect(got.statements?.map((x) => x.by)).toEqual(["owner", "owner", "owner", "owner", "work", "work", "work"]);
+  expect(got.statements_dropped).toEqual(["A story only this checkpoint tells of the move."]);
   store.db.close();
 });

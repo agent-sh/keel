@@ -2,9 +2,9 @@
 // (with an optional response envelope around each event).
 import type { AssistantBlock } from "../../core/types.ts";
 import { emptyUsage } from "../../core/types.ts";
-import { ProviderError } from "../http.ts";
+import { classify, ProviderError } from "../http.ts";
 import { project, toolNames, type WireRules } from "../project.ts";
-import type { ProviderRequest } from "../types.ts";
+import type { ProviderRequest, ProviderResult } from "../types.ts";
 import { geminiTools } from "./function-tools.ts";
 import { effortFor, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
 
@@ -96,6 +96,7 @@ export function geminiWire(o: GeminiOpts = {}, systemPrefix?: string): WireCodec
       const usage = emptyUsage();
       let stop = "end_turn";
       let finished = false;
+      let stopDetails: ProviderResult["stop_details"];
       let calls = 0;
       const started = Date.now().toString(36);
       return {
@@ -111,7 +112,9 @@ export function geminiWire(o: GeminiOpts = {}, systemPrefix?: string): WireCodec
           }
           if (ev.error) {
             const status = ev.error.code;
-            throw new ProviderError(status === 429 ? "rate" : status >= 500 ? "server" : "invalid", `gemini: ${ev.error.status ?? status}: ${ev.error.message}`, status);
+            // (A daily quota or a per-minute limit, and its wait, and a model at capacity, as in an HTTP answer.)
+            if (status === 429 || status === 503) throw classify("gemini", status, new Headers(), JSON.stringify({ error: ev.error }));
+            throw new ProviderError(status >= 500 ? "server" : "invalid", `gemini: ${ev.error.status ?? status}: ${ev.error.message}`, status);
           }
           const um = ev.usageMetadata;
           if (um) {
@@ -119,6 +122,13 @@ export function geminiWire(o: GeminiOpts = {}, systemPrefix?: string): WireCodec
             usage.input = Math.max(0, (um.promptTokenCount ?? 0) - cached);
             usage.cache_read = cached;
             usage.output = (um.candidatesTokenCount ?? 0) + (um.thoughtsTokenCount ?? 0);
+          }
+          // The prompt itself was blocked: no candidate comes, and the same prompt is blocked again.
+          const blocked = ev.promptFeedback?.blockReason;
+          if (blocked) {
+            stop = "refusal";
+            stopDetails = { category: blocked, explanation: ev.promptFeedback.blockReasonMessage };
+            finished = true;
           }
           const cand = ev.candidates?.[0];
           for (const p of cand?.content?.parts ?? []) {
@@ -155,7 +165,7 @@ export function geminiWire(o: GeminiOpts = {}, systemPrefix?: string): WireCodec
           if (thinking || thoughtParts.some((p) => p.thoughtSignature)) blocks.push({ type: "thinking", thinking, opaque: thoughtParts, origin: ctx.origin });
           blocks.push(...out);
           if (blocks.some((b) => b.type === "tool_use") && (stop === "end_turn")) stop = "tool_use";
-          return { blocks, usage, stop, model: req.model };
+          return { blocks, usage, stop, ...(stopDetails ? { stop_details: stopDetails } : {}), model: req.model };
         },
       };
     },

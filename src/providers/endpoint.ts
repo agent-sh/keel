@@ -7,7 +7,7 @@ import type { AuthStyle, EndpointConfig } from "./config.ts";
 import { configured, fingerprint, forget, key, look, recheck, shown, sourceIdentity, unread, type KeySource } from "./creds.ts";
 import { ctxFor, httpEvents, runEvents } from "./drive.ts";
 import { familyOf, notChat } from "./family.ts";
-import { allPages, getJson, NoKey, ProviderError, requestDeadline } from "./http.ts";
+import { allPages, apiFetch, getJson, NoKey, ProviderError, requestDeadline } from "./http.ts";
 import { fromOpenRouterKey, type WindowReading } from "./limits.ts";
 import { several, viaChat, viaGemini, viaImages } from "./images.ts";
 import type { Billing, Delta, ImageRequest, ImageRow, ListedModel, MadeImage, Price, Provider, ProviderRequest, ProviderResult, ProviderStatus, SpeechAccess, Wire } from "./types.ts";
@@ -53,6 +53,10 @@ const refusedListings = new WeakMap<ProviderError, string>();
 export const refusedListing = (e: unknown) => e instanceof ProviderError ? refusedListings.get(e) : undefined;
 const listingFingerprint = (url: string, headers: Record<string, string>) =>
   fingerprint(url, ...Object.keys(headers).sort().flatMap((name) => [name, headers[name]]));
+
+// The failed read behind a list of the models the configuration names, which is no answer of the server.
+const unlisted = new WeakMap<ListedModel[], unknown>();
+export const unlistedBy = (models: ListedModel[]) => unlisted.get(models);
 
 export class EndpointProvider implements Provider {
   readonly id: string;
@@ -230,7 +234,11 @@ export class EndpointProvider implements Provider {
         signal?.throwIfAborted();
         if (e instanceof ProviderError && e.kind === "auth") throw e;
         // An endpoint with no listing offers the models its configuration names.
-        if (this.cfg.models?.length) return this.cfg.models.map((model) => ({ model, family: familyOf(model), billing: this.billing }));
+        if (this.cfg.models?.length) {
+          const named = this.cfg.models.map((model): ListedModel => ({ model, family: familyOf(model), billing: this.billing }));
+          unlisted.set(named, e);
+          return named;
+        }
         throw e;
       }
     }
@@ -258,7 +266,7 @@ export class EndpointProvider implements Provider {
         return {
           model: id,
           name: m.display_name ?? m.name,
-          context: m.context_length ?? m.context_window ?? m.max_model_len ?? m.max_input_tokens ?? m.meta?.n_ctx_train ?? x.context,
+          context: m.context_length ?? m.context_window ?? m.max_model_len ?? m.max_input_tokens ?? x.context ?? m.meta?.n_ctx_train,
           output: m.top_provider?.max_completion_tokens ?? m.max_tokens ?? undefined,
           family: familyOf(id),
           price,
@@ -313,7 +321,7 @@ export class EndpointProvider implements Provider {
     const out = new Map<string, Meta>();
     const a = await this.auth();
     const get = (path: string, init?: RequestInit) =>
-      fetch(`${this.root}${path}`, { ...init, headers: { accept: "application/json", "content-type": "application/json", ...a.headers }, signal: requestDeadline(5_000, signal) })
+      apiFetch(`${this.root}${path}`, { ...init, headers: { accept: "application/json", "content-type": "application/json", ...a.headers }, signal: requestDeadline(5_000, signal) })
         .then((r) => (r.ok ? r.json() : null)).catch(() => { signal?.throwIfAborted(); return null; }) as Promise<any>;
     const all = (m: Meta) => { for (const r of rows) out.set(String(r.id), { ...m }); };
     if (owner === "vllm") all({ server: "vLLM" }); // vLLM's flags for tools and reasoning are not visible: the probe tells
@@ -327,7 +335,7 @@ export class EndpointProvider implements Provider {
       const caps = p?.chat_template_caps ?? {};
       all({
         server: "llama.cpp",
-        context: p?.default_generation_settings?.n_ctx,
+        context: p?.default_generation_settings?.n_ctx || undefined, // (0 from a router that has loaded no model)
         images: p?.modalities?.vision,
         tools: caps.supports_tools ?? caps.supports_tool_calls,
         reasoning: Array.isArray(caps.reasoning_effort_levels) ? caps.reasoning_effort_levels.length > 0 : undefined,

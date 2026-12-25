@@ -137,7 +137,7 @@ export async function readPi(f: Found): Promise<Read> {
 
   const calls = new Set<string>();
   let open: string[] = []; // calls of the last reply that have no result yet
-  const flush = (ts: number) => { for (const id of open) b.result({ tool_use_id: id, content: NO_RESULT, is_error: true }, ts); open = []; };
+  const flush = (ts: number) => { for (const id of open) b.result({ tool_use_id: id, content: NO_RESULT, is_error: true, open: true }, ts); open = []; };
   // The event each entry began (a compaction keeps the events from `firstKeptEntryId` on).
   const began = new Map<string, number>();
   const models = new Set<string>();

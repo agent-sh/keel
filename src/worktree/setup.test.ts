@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { pidLive } from "../core/pid.ts";
 import { Store } from "../core/store.ts";
 import { bindLedger, repoOf, treeOf, unbindLedger } from "../checks/ledger.ts";
 import { jobScope, sessionVars, toolEnv } from "../tools/jobs.ts";
@@ -229,9 +230,7 @@ test("what a step leaves running is stopped at its end, and the variables are re
   const pid = Number(readFileSync(join(w.wt.path, "pidfile"), "utf8"));
   expect(pid).toBeGreaterThan(1);
   await Bun.sleep(100);
-  let alive = true;
-  try { process.kill(pid, 0); } catch { alive = false; }
-  expect(alive).toBe(false);
+  expect(pidLive(pid)).toBe(false);
   await Bun.sleep(700); // past the late write
   wts.adopt("s12", w.wt);
   expect(sessionVars("s12")).toEqual({ EARLY: "1" });
@@ -245,9 +244,7 @@ test("a time limit stops what the step started too", async () => {
   const w = await wts.create("s13", repo, "thirteen");
   expect(w.wt.setup?.state).toBe("failed");
   const pid = Number(readFileSync(join(w.wt.path, "pidfile"), "utf8"));
-  let alive = true;
-  try { process.kill(pid, 0); } catch { alive = false; }
-  expect(alive).toBe(false);
+  expect(pidLive(pid)).toBe(false);
 });
 
 test("a step's process that started a session of its own is stopped with the step's scope", async () => {
@@ -259,9 +256,7 @@ test("a step's process that started a session of its own is stopped with the ste
   expect(w.wt.setup?.state).toBe("ok");
   const pid = Number(readFileSync(join(w.wt.path, "pidfile"), "utf8"));
   await Bun.sleep(100);
-  let alive = true;
-  try { process.kill(pid, 0); } catch { alive = false; }
-  expect(alive).toBe(false);
+  expect(pidLive(pid)).toBe(false);
   writeFileSync(join(repo, ".keel", "worktree.json"), JSON.stringify({ setup: ["setsid sleep 60 > /dev/null 2>&1 & echo $! > pidfile; sleep 60"], timeout: 0.6 }));
   git(repo, "commit", "-qam", "setsid limit");
   expect(wts.setupPins.pin(repo, wts.setupPins.show(repo).sha256!)).toBeNull();
@@ -269,9 +264,7 @@ test("a step's process that started a session of its own is stopped with the ste
   expect(x.wt.setup?.state).toBe("failed");
   const pid2 = Number(readFileSync(join(x.wt.path, "pidfile"), "utf8"));
   await Bun.sleep(100);
-  let alive2 = true;
-  try { process.kill(pid2, 0); } catch { alive2 = false; }
-  expect(alive2).toBe(false);
+  expect(pidLive(pid2)).toBe(false);
 });
 
 test("two calls for the head of a pull request run its setup once", async () => {
@@ -336,4 +329,14 @@ test("a .keel/ or a worktree.json that links out of the repository is refused", 
   const b = wts.setupPins.show(other);
   expect(b.state).toBe("refused");
   expect(b.problems.join(" ")).toContain(".keel is a link");
+});
+
+test("a setup whose script sits among more files than a pin covers is refused", () => {
+  const other = join(root, "many");
+  mkdirSync(join(other, ".keel", "h"), { recursive: true });
+  writeFileSync(join(other, ".keel", "worktree.json"), JSON.stringify({ setup: ["sh .keel/h/1.sh"] }));
+  for (let i = 0; i < 501; i++) writeFileSync(join(other, ".keel", "h", `${i}.sh`), "true\n");
+  const a = wts.setupPins.show(other);
+  expect([a.state, a.problems.join(" ")]).toEqual(["refused", expect.stringContaining("more than 500 files")]);
+  expect(wts.setupPins.pin(other, a.sha256!)).toContain("more than 500 files");
 });

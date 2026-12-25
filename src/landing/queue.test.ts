@@ -4,8 +4,8 @@
 // who may queue which branch, and what a restart in the middle leaves.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { ownEnv } from "../../test/env.ts";
 import { bindLedger, unbindLedger } from "../checks/ledger.ts";
 import { Store } from "../core/store.ts";
@@ -35,7 +35,7 @@ function setup(o: Setup = {}) {
   writeFileSync(join(repo, "notes.md"), Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join("\n") + "\n");
   writeFileSync(join(repo, "marker.txt"), "main\n");
   writeFileSync(join(repo, "check.sh"), "true\n");
-  for (const [f, t] of Object.entries(o.files ?? {})) writeFileSync(join(repo, f), t);
+  for (const [f, t] of Object.entries(o.files ?? {})) { mkdirSync(dirname(join(repo, f)), { recursive: true }); writeFileSync(join(repo, f), t); }
   writeFileSync(join(repo, ".keel/checks.json"), JSON.stringify({ checks: o.checks ?? { test: "sh check.sh" }, land: { checks: Object.keys(o.checks ?? { test: 1 }), ...o.land } }));
   g(repo, "add", "-A");
   g(repo, "commit", "-qm", "init");
@@ -86,6 +86,36 @@ test("a check that changes the files it checks: the entry leaves, the base stays
   expect(t.main()).toBe(base);
   expect(t.rows()[0]).toMatchObject({ state: "left" });
   expect(t.rows()[0]!.why).toContain("fmt changed the files it checked (notes.md)");
+});
+
+// This repository's own land block: its setup links the owner's packages at the base, and its first check gives each
+// entry the ones its own lockfile names (scripts/packages.ts). The packages are folders, so nothing is fetched.
+test("a branch that adds a dependency is checked with it, the next one without it, and the owner's packages stay", async () => {
+  const top = join(import.meta.dir, "../..");
+  const own = JSON.parse(readFileSync(join(top, ".keel/checks.json"), "utf8"));
+  expect([own.land.checks[0], own.pairs.checks[0]]).toEqual(["packages", "packages"]);
+  const lock = (deps: string[]) => JSON.stringify({ lockfileVersion: 1, workspaces: { "": { name: "r", dependencies: Object.fromEntries(deps.map((d) => [d, `file:./${d}`])) } }, packages: Object.fromEntries(deps.map((d) => [d, [`${d}@file:${d}`, {}]])) });
+  const manifest = (deps: string[]) => JSON.stringify({ name: "r", dependencies: Object.fromEntries(deps.map((d) => [d, `file:./${d}`])) });
+  const folder = (d: string) => ({ [`${d}/package.json`]: JSON.stringify({ name: d, version: "1.0.0", main: "i.js" }), [`${d}/i.js`]: "" });
+  const t = setup({
+    checks: { packages: own.checks.packages, test: "bun use.ts" }, land: { setup: own.land.setup },
+    files: { "scripts/packages.ts": readFileSync(join(top, "scripts/packages.ts"), "utf8"), "package.json": manifest(["depa"]), "bun.lock": lock(["depa"]), ...folder("depa"), "use.ts": 'require("depa");\n', ".gitignore": "node_modules\n" },
+  });
+  mkdirSync(join(t.repo, "node_modules"));
+  const branch = (name: string, files: Record<string, string>) => {
+    g(t.repo, "checkout", "-q", "-b", name, "main");
+    for (const [f, x] of Object.entries(files)) { mkdirSync(dirname(join(t.repo, f)), { recursive: true }); writeFileSync(join(t.repo, f), x); }
+    g(t.repo, "add", "-A"); g(t.repo, "commit", "-qm", name); g(t.repo, "checkout", "-q", "main");
+    t.ov.committed(t.repo, name, t.session(name, t.coord));
+  };
+  // Red for its test, with depb installed; then one that uses depb and does not name it; then one that adds it whole.
+  branch("keel/red", { "package.json": manifest(["depa", "depb"]), "bun.lock": lock(["depa", "depb"]), ...folder("depb"), "use.ts": 'require("depb"); throw new Error("red");\n' });
+  branch("keel/unnamed", { "use.ts": 'require("depb");\n' });
+  branch("keel/adds", { "package.json": manifest(["depa", "depb"]), "bun.lock": lock(["depa", "depb"]), ...folder("depb"), "use.ts": 'require("depa"); require("depb");\n' });
+  await t.land(["keel/red", "keel/unnamed", "keel/adds"]);
+  expect(t.rows().map((r) => [r.branch, r.state])).toEqual([["keel/red", "left"], ["keel/unnamed", "left"], ["keel/adds", "landed"]]);
+  expect(t.rows()[1]!.why).toContain("depb");
+  expect(readdirSync(join(t.repo, "node_modules"))).toEqual([]);
 });
 
 test("a checkout that has the base out with work in it is not moved, and the queue says so", async () => {
@@ -212,6 +242,17 @@ test("the after step runs only while the owner's pin holds it and the script it 
   expect(t.q.afterPins.show(t.repo).state).toBe("changed");
 });
 
+test("an after step whose script sits among more files than a pin covers is refused", () => {
+  const command = "sh .keel/h/1.sh";
+  const t = setup({ land: { after: command } });
+  mkdirSync(join(t.repo, ".keel/h"));
+  for (let i = 0; i < 501; i++) writeFileSync(join(t.repo, `.keel/h/${i}.sh`), "true\n");
+  const s = t.q.afterPins.show(t.repo);
+  expect([s.state, s.problems.join(" ")]).toEqual(["refused", expect.stringContaining("more than 500 files")]);
+  expect(t.q.afterPins.pin(t.repo, s.sha256!)).toContain("more than 500 files");
+  expect(t.q.afterPins.held(t.repo, command, t.repo, "")).toContain("more than 500 files");
+});
+
 // The rest of the land block is part of what the owner trusts: a landing that sends the push elsewhere holds the step.
 test("a landing that moves land.push to another remote holds the after step until it is trusted again", async () => {
   const t = setup({ origin: true, land: { push: "origin", after: "bash .keel/after.sh" }, files: { ".keel/after.sh": 'echo "to $KEEL_LANDED_PUSHED" >> "$KEEL_LAND_REPO/../after.log"\n' } });
@@ -236,6 +277,26 @@ test("a landing that moves land.push to another remote holds the after step unti
   expect(t.rows().map((r) => r.state)).toEqual(["landed", "landed"]);
   expect(readFileSync(log, "utf8")).toBe("to origin\n");
   expect(t.q.afterPins.show(t.repo)).toMatchObject({ state: "changed", land: { push: "mirror" } });
+});
+
+// With no land.checks a landing runs every named check of the work tree: those are what the owner trusts then.
+test("a landing that changes a check's command holds the after step where land.checks names none", async () => {
+  const t = setup({ checks: { test: "sh check.sh" }, land: { checks: undefined, after: 'echo ran >> "$KEEL_LAND_REPO/../after.log"' } });
+  const a = t.session("a", t.coord);
+  expect(t.q.afterPins.show(t.repo).land).toEqual({ checks: ["test: sh check.sh"] });
+  expect(t.q.afterPins.pin(t.repo, t.q.afterPins.show(t.repo).sha256!)).toBeNull();
+  g(t.repo, "checkout", "-q", "-b", "keel/m", "main");
+  const file = JSON.parse(readFileSync(join(t.repo, ".keel/checks.json"), "utf8"));
+  writeFileSync(join(t.repo, ".keel/checks.json"), JSON.stringify({ ...file, checks: { test: "true" } }));
+  g(t.repo, "commit", "-qam", "keel/m");
+  g(t.repo, "checkout", "-q", "main");
+  t.ov.committed(t.repo, "keel/m", a);
+  await t.land(["keel/m"]);
+  t.branch("keel/n", 2, "line 2 BETA", a);
+  await t.land(["keel/n"]);
+  expect(t.rows().map((r) => r.state)).toEqual(["landed", "landed"]);
+  expect(readFileSync(join(t.dir, "after.log"), "utf8")).toBe("ran\n");
+  expect(t.q.afterPins.show(t.repo)).toMatchObject({ state: "changed", land: { checks: ["test: true"] } });
 });
 
 // The queue's push goes to a public place under the owner's name: read as his own `git push` is, before the base
@@ -322,6 +383,23 @@ test("after a restart in the middle, an entry the base holds is landed and told"
   expect(t.owed).toContain(t.coord);
   expect(q2.outcomeFor(t.coord)?.text).toContain("Landed on main: keel/a");
   expect(g(t.repo, "log", "--format=%s", "main").split("\n")).toEqual(["keel/a", "init"]);
+});
+
+test("a commit made on a branch while it was checked did not land, and the outcome says so, also after a restart", async () => {
+  // The check commits to the branch it checks, as its agent would meanwhile (only once: main moves no more).
+  const t = setup({ files: { "check.sh": "cd \"$KEEL_LAND_REPO\" && git update-ref refs/heads/keel/a $(git commit-tree -p keel/a -m late 'keel/a^{tree}')\n" } });
+  t.branch("keel/a", 1, "line 1 ALPHA", t.coord);
+  t.branch("keel/b", 12, "line 12 BETA", t.coord);
+  await t.land(["keel/a", "keel/b"]);
+  expect(t.rows().map((r) => r.state)).toEqual(["landed", "landed"]);
+  expect(g(t.repo, "log", "--format=%s", "main").split("\n")).not.toContain("late");
+  const says = "- keel/a moved while it was checked: what came after the checked tip is not landed; queue it again.";
+  expect(t.q.outcomeFor(t.coord)!.text).toContain(says);
+  t.store.db.query("UPDATE landing_queue SET state = 'checking', landed = NULL, moved = 0, owed = 0").run();
+  const q2 = new LandingQueue(t.store, t.ov, t.deps);
+  await q2.recover();
+  await q2.idle(t.repo);
+  expect(q2.outcomeFor(t.coord)!.text).toContain(says);
 });
 
 test("a base that keeps moving while an entry is checked: it leaves after a few tries", async () => {
@@ -449,4 +527,174 @@ test("a conflict its agent calls substantive goes to the session that started it
   expect(a.sent).toHaveLength(1);
   expect(t.rows()[0]).toMatchObject({ state: "left" });
   expect(t.told[0]!.message).toContain("its agent found the conflict substantive: keep MAIN or DELTA on line 5?");
+});
+
+// Two sessions queue in one step; one of them runs its commands in a sandbox with no network.
+test("entries of sessions under different sandbox or network rules never share a pass", async () => {
+  const t = setup({ origin: true, land: { push: "origin" } });
+  const free = t.session("free"), boxed = t.session("boxed");
+  const ran: string[] = [];
+  t.deps.bounds = (id) => (id === boxed ? "boxed" : "");
+  t.deps.mayPush = (id) => (id === boxed ? "no network" : undefined);
+  t.deps.confine = (argv, id, folder) => { ran.push(`${g(folder, "log", "-1", "--format=%s")} ${id === boxed ? "boxed" : "free"}`); return argv; };
+  t.branch("keel/a", 1, "line 1 ALPHA", free);
+  t.branch("keel/b", 6, "line 6 BETA", boxed);
+  t.branch("keel/c", 11, "line 11 GAMMA", free);
+  await t.q.add(t.repo, ["keel/a"], free);
+  await t.q.add(t.repo, ["keel/b"], boxed);
+  await t.q.add(t.repo, ["keel/c"], free);
+  await t.q.idle(t.repo);
+  expect(ran).toEqual(["keel/a free", "keel/c free", "keel/b boxed"]);
+  expect(t.rows().map((r) => r.state)).toEqual(["landed", "landed", "landed"]);
+  // Pushed: what the free session's pass landed. The boxed one's commit is on the base here only.
+  expect(g(t.repo, "log", "--format=%s", "-2", "main")).toBe("keel/b\nkeel/c");
+  expect(g(join(t.dir, "origin.git"), "log", "--format=%s", "-2", "main")).toBe("keel/c\nkeel/a");
+});
+
+test("a pass writes no branch where the owner's git moves stacked branches with a rebase", async () => {
+  const conf = join(root, "gitconfig"), was = readFileSync(conf, "utf8");
+  writeFileSync(conf, `${was}[rebase]\n\tupdateRefs = true\n`);
+  try {
+    const t = setup({ files: { "check.sh": "exit 1\n" } });
+    const a = t.session("a", t.coord);
+    t.branch("keel/low", 1, "line 1 LOW", a);
+    g(t.repo, "checkout", "-q", "-b", "keel/top", "keel/low");
+    writeFileSync(join(t.repo, "top.txt"), "top\n");
+    g(t.repo, "add", "top.txt");
+    g(t.repo, "commit", "-qm", "top");
+    g(t.repo, "checkout", "-q", "main");
+    writeFileSync(join(t.repo, "marker.txt"), "moved on\n");
+    g(t.repo, "commit", "-qam", "main moves");
+    t.ov.committed(t.repo, "keel/top", a);
+    const refs = () => g(t.repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads");
+    const before = refs();
+    await t.land(["keel/top"]);
+    expect(t.rows()[0]).toMatchObject({ state: "left" });
+    expect(t.rows()[0]!.why).toContain("test");
+    expect(refs()).toBe(before);
+  } finally { writeFileSync(conf, was); }
+});
+
+// A branch queued in the first seconds after a start: its pass waits until what the earlier daemon left was read, so
+// the recovery never takes it for a cut one.
+test("a branch queued before the start's recovery ran is built once, after it, and lands", async () => {
+  const t = setup({ files: { "check.sh": "echo run >> \"$KEEL_LAND_REPO/../runs.log\"; sleep 0.5\n" } });
+  t.branch("keel/a", 1, "line 1 ALPHA", t.session("a", t.coord));
+  const q = new LandingQueue(t.store, t.ov, t.deps);
+  let recovered = false;
+  const was = q.recover.bind(q);
+  q.recover = async () => { expect(existsSync(join(t.dir, "runs.log"))).toBe(false); await was(); recovered = true; };
+  q.recoverIn(400);
+  await q.add(t.repo, ["keel/a"], t.coord);
+  await q.idle(t.repo);
+  expect(recovered).toBe(true);
+  expect(t.rows()[0]).toMatchObject({ state: "landed" });
+  expect(t.told).toEqual([]);
+  expect(readFileSync(join(t.dir, "runs.log"), "utf8")).toBe("run\n");
+});
+
+// Removing is answered from the entry's state: while the pass still reads the base and its rules, it is queued.
+test("an entry taken out as its pass begins stays out: nothing is built, landed or told", async () => {
+  const t = setup();
+  const base = t.main();
+  t.branch("keel/a", 1, "line 1 ALPHA", t.session("a", t.coord));
+  t.branch("keel/b", 6, "line 6 BETA", t.session("b", t.coord));
+  const { queued } = await t.q.add(t.repo, ["keel/a", "keel/b"], t.coord);
+  const was = (t.q as any).rulesOf.bind(t.q);
+  let out: unknown;
+  (t.q as any).rulesOf = async (...a: unknown[]) => { const r = await was(...a); out ??= t.q.remove(queued[0]!.id, t.coord); return r; };
+  await t.q.idle(t.repo);
+  expect(out).toMatchObject({ state: "removed" });
+  expect(t.rows().map((r) => r.state)).toEqual(["removed", "landed"]);
+  expect(g(t.repo, "log", "--format=%s", `${base}..main`)).toBe("keel/b");
+  // Nor does a rule problem found meanwhile tell of it.
+  t.branch("keel/c", 9, "line 9 GAMMA", t.coord);
+  const c = (await t.q.add(t.repo, ["keel/c"], t.coord)).queued[0]!;
+  (t.q as any).rulesOf = async () => { t.q.remove(c.id, t.coord); return undefined; };
+  await t.q.idle(t.repo);
+  expect(t.rows()[2]!.state).toBe("removed");
+  expect(t.told).toEqual([]);
+});
+
+test("an entry taken out while its conflict is read again gets no rebase task", async () => {
+  const t = setup();
+  const a = withAgents(t);
+  const agent = t.session("delta", t.coord);
+  t.branch("keel/d", 5, "line 5 DELTA", agent);
+  writeFileSync(join(t.repo, "notes.md"), readFileSync(join(t.repo, "notes.md"), "utf8").replace("line 5\n", "line 5 MAIN\n"));
+  g(t.repo, "commit", "-qam", "main changes line 5");
+  await t.land(["keel/d"]);
+  expect(a.sent).toHaveLength(1);
+  const was = (t.q as any).probe.bind(t.q);
+  (t.q as any).probe = async (...x: unknown[]) => { const r = await was(...x); t.q.remove((t.q as any).store.db.query("SELECT id FROM landing_queue").get().id, t.coord); return r; };
+  await a.end(agent);
+  expect(a.sent).toHaveLength(1);
+  expect(t.rows()[0]!.state).toBe("removed");
+});
+
+// The after step may stop the daemon that runs it: how the push went is told by the next one, also when it never ended.
+test("how the push went is told after a stop during the after step, and a push a stop cut is told as not known", async () => {
+  const t = setup({ origin: true, land: { push: "origin", after: "true" } });
+  t.deps.mayPush = () => "no network";
+  t.branch("keel/a", 1, "line 1 ALPHA", t.coord);
+  // The store as the stop leaves it: taken while the step runs, laid back after the pass.
+  let cut: { push: string } | undefined;
+  (t.q as any).after = async () => { cut = t.store.db.query<{ push: string }, []>("SELECT push FROM landing_batches").get()!; return { exit: 0, log: "/l" }; };
+  await t.land(["keel/a"]);
+  const restart = async (push: string) => {
+    t.store.db.query("UPDATE landing_batches SET push = ?, after_exit = NULL").run(push);
+    const q = new LandingQueue(t.store, t.ov, t.deps);
+    await q.recover();
+    await q.idle(t.repo);
+    return q.outcomeFor(t.coord)!.text;
+  };
+  const told = await restart(cut!.push);
+  expect(told).toContain("It was not pushed to origin: no network.");
+  expect(told).toContain("The after-land step did not finish");
+  expect(await restart("origin")).toContain("Whether it was pushed to origin is not known: the daemon stopped after the move");
+});
+
+test("a branch that waits for the one ahead waits again when the base moved under that one, then gets its rebase task", async () => {
+  // The first run of the check moves main.
+  const t = setup({ files: { "check.sh": "[ -e \"$KEEL_LAND_REPO/../moved\" ] && exit 0; touch \"$KEEL_LAND_REPO/../moved\"; cd \"$KEEL_LAND_REPO\" && echo x > moved.txt && git add moved.txt && git commit -qm moved\n" } });
+  const a = withAgents(t);
+  t.branch("keel/a", 5, "line 5 ALPHA", t.session("a", t.coord));
+  t.branch("keel/b", 5, "line 5 BETA", t.session("b", t.coord));
+  await t.land(["keel/a", "keel/b"]);
+  expect(t.rows().map((r) => [r.branch, r.state])).toEqual([["keel/a", "landed"], ["keel/b", "resolving"]]);
+  expect(a.sent).toHaveLength(1);
+  expect(a.sent[0]!.text).toContain("your branch keel/b conflicts with main");
+  expect(t.told).toEqual([]);
+});
+
+test("a branch git refuses without a conflict leaves with git's words, and the rest land", async () => {
+  const t = setup({ land: { method: "merge" } });
+  t.branch("keel/a", 1, "line 1 ALPHA", t.session("a", t.coord));
+  const o = t.session("o", t.coord);
+  g(t.repo, "checkout", "-q", "--orphan", "keel/o");
+  writeFileSync(join(t.repo, "marker.txt"), "another history\n");
+  g(t.repo, "commit", "-qam", "keel/o");
+  g(t.repo, "checkout", "-q", "main");
+  t.ov.committed(t.repo, "keel/o", o);
+  t.branch("keel/c", 6, "line 6 GAMMA", t.session("c", t.coord));
+  await t.land(["keel/a", "keel/o", "keel/c"]);
+  expect(t.rows().map((r) => r.state)).toEqual(["landed", "left", "landed"]);
+  expect(t.rows()[1]!.why).toContain("git could not merge it onto main with keel/a ahead of it (fatal: refusing to merge unrelated histories)");
+  expect(t.told).toHaveLength(1);
+  expect(t.told[0]!.message).toContain("keel/o left the landing queue of main");
+});
+
+test("a conflict whose rebase git refuses leaves as a conflict, and the rest land", async () => {
+  const t = setup({ land: { method: "merge" } });
+  withAgents(t);
+  t.branch("keel/d", 5, "line 5 DELTA", t.session("d", t.coord));
+  writeFileSync(join(t.repo, "notes.md"), readFileSync(join(t.repo, "notes.md"), "utf8").replace("line 5\n", "line 5 MAIN\n"));
+  g(t.repo, "commit", "-qam", "main changes line 5");
+  t.branch("keel/e", 11, "line 11 EPSILON", t.session("e", t.coord));
+  // (The forecast tries the rebase too when the branch is queued: that failure is only recorded, and the branch waits for a pass.)
+  t.deps.error = () => {};
+  (t.q as any).stopOf = async () => { throw new Error("git rebase: refused"); };
+  await t.land(["keel/d", "keel/e"]);
+  expect(t.rows().map((r) => r.state)).toEqual(["left", "landed"]);
+  expect(t.rows()[0]!.why).toContain("it conflicts with main");
 });

@@ -12,11 +12,11 @@
 // A request continues the previous one only when every field but `input` is
 // unchanged and its input starts with the previous input; the items between
 // that prefix and the new ones are the previous answer's own output (the
-// server already holds them). Anything else is sent whole on the same socket.
+// server already holds them). Anything else is sent whole on the same socket,
+// a request that lacks the previous answer or adds nothing to it included.
 import type { SseEvent } from "./sse.ts";
 import { idleGuard, ProviderError, scrub, streamIdleMs } from "./http.ts";
 import type { ProviderRequest } from "./types.ts";
-import { isPolicyCode } from "./wires/responses.ts";
 import { socketRows, type SocketRows } from "../safety/egress.ts";
 import { onWoke } from "./wake.ts";
 
@@ -37,7 +37,7 @@ export class WsTooLarge extends Error {}
 const TOO_BIG = 1009;
 const LIMIT_KEPT = 10 * 60_000; // a refused size is held this long: the server's limit may change
 
-const OUTPUT = (it: any) => it?.type === "reasoning" || it?.type === "function_call" || it?.type === "custom_tool_call" || (it?.type === "message" && it?.role === "assistant");
+const OUTPUT = (it: any) => it?.type === "reasoning" || it?.type === "function_call" || it?.type === "custom_tool_call" || it?.type === "tool_search_call" || (it?.type === "message" && it?.role === "assistant");
 
 type Chan = {
   ws: WebSocket;
@@ -48,7 +48,7 @@ type Chan = {
   code?: number;
   // The outward ledger's rows of this socket (src/safety/egress.ts).
   rows: SocketRows;
-  last?: { rest: string; input: any[]; id: string };
+  last?: { rest: string; input: any[]; id: string; answered?: boolean }; // answered: the response had output items
   listener?: (m: any) => void;
   onClose?: () => void;
 };
@@ -61,6 +61,7 @@ export function continuation(prev: Chan["last"], body: Record<string, any>): { i
   for (let i = 0; i < prev.input.length; i++) if (JSON.stringify(input[i]) !== JSON.stringify(prev.input[i])) return null;
   let k = prev.input.length;
   while (k < input.length && OUTPUT(input[k])) k++;
+  if (k === input.length || (prev.answered && k === prev.input.length)) return null;
   return { id: prev.id, input: input.slice(k) };
 }
 
@@ -110,30 +111,34 @@ export class ResponsesSockets {
 
   // A free socket of the key, taken (busy) for one request: the one whose last
   // response this request continues, else the one used last, else a new one.
-  private async take(key: string, headers: Record<string, string>, body: Record<string, any>): Promise<Chan> {
+  private async take(key: string, headers: Record<string, string>, body: Record<string, any>, signal: AbortSignal): Promise<Chan> {
     const free: Chan[] = [];
     for (const c of [...(this.chans.get(key) ?? [])]) {
       if (c.busy) continue;
       if (c.closed || Date.now() - c.opened >= MAX_AGE) this.drop(key, c);
       else free.push(c);
     }
-    const c = free.find((x) => continuation(x.last, body)) ?? free.sort((a, b) => b.used - a.used)[0] ?? await this.open(key, headers);
+    const c = free.find((x) => continuation(x.last, body)) ?? free.sort((a, b) => b.used - a.used)[0] ?? await this.open(key, headers, signal);
     c.busy = true;
     c.used = Date.now();
     return c;
   }
 
-  private open(key: string, headers: Record<string, string>): Promise<Chan> {
+  private open(key: string, headers: Record<string, string>, signal: AbortSignal): Promise<Chan> {
     return new Promise((resolve, reject) => {
       // Bun's WebSocket takes request headers (the sign-in and the beta header).
       const url = this.url();
       const ws = new WebSocket(url, { headers } as any);
       // Busy from the start: it belongs to the request that opened it.
       const c: Chan = { ws, opened: Date.now(), used: Date.now(), busy: true, closed: false, rows: socketRows(url, headers) };
-      const t = setTimeout(() => { try { ws.close(); } catch {} c.rows.failed("the socket did not open in time"); reject(new WsUnavailable("the socket did not open")); }, OPEN_MS);
-      ws.onopen = () => { clearTimeout(t); c.rows.opened(); const list = this.chans.get(key); list ? list.push(c) : this.chans.set(key, [c]); resolve(c); };
-      ws.onerror = () => { clearTimeout(t); c.closed = true; c.rows.failed("the handshake was refused"); reject(new WsUnavailable("the handshake was refused")); };
-      ws.onclose = (e) => { c.closed = true; c.code = e?.code; clearTimeout(t); c.onClose?.(); this.drop(key, c); };
+      const giveUp = (why: string, e: Error) => { settled(); c.closed = true; try { ws.close(); } catch {} c.rows.failed(why); reject(e); };
+      const stop = () => giveUp("the request was stopped before the socket opened", new ProviderError("cancelled", "cancelled"));
+      const t = setTimeout(() => giveUp("the socket did not open in time", new WsUnavailable("the socket did not open")), OPEN_MS);
+      const settled = () => { clearTimeout(t); signal.removeEventListener("abort", stop); };
+      signal.addEventListener("abort", stop, { once: true });
+      ws.onopen = () => { settled(); if (c.closed) return; c.rows.opened(); const list = this.chans.get(key); list ? list.push(c) : this.chans.set(key, [c]); resolve(c); };
+      ws.onerror = () => { settled(); c.closed = true; c.rows.failed("the handshake was refused"); reject(new WsUnavailable("the handshake was refused")); };
+      ws.onclose = (e) => { c.closed = true; c.code = e?.code; settled(); c.onClose?.(); this.drop(key, c); };
       ws.onmessage = (e) => {
         let m: any;
         try { m = JSON.parse(String(e.data)); } catch { return; }
@@ -148,9 +153,12 @@ export class ResponsesSockets {
     const self = this;
     return async function* (body: Record<string, any>): AsyncGenerator<SseEvent> {
       const { stream: _s, background: _b, ...whole } = body;
-      const c = await self.take(key, headers, whole);
+      const cancelled = () => new ProviderError("cancelled", "cancelled");
+      if (req.signal.aborted) throw cancelled();
+      const c = await self.take(key, headers, whole, req.signal);
       const guard = idleGuard(req.signal, streamIdleMs(), self.label);
       try {
+        if (req.signal.aborted) throw cancelled();
         let cont = continuation(c.last, whole);
         for (let attempt = 0; attempt < 2; attempt++) {
           const queue: any[] = [];
@@ -171,6 +179,7 @@ export class ResponsesSockets {
           c.rows.sent(bytes);
           let received = 0;
           let retry = false;
+          let answered = false;
           try {
             for (;;) {
               while (!queue.length && !gone) await new Promise<void>((r) => (wake = r));
@@ -182,7 +191,7 @@ export class ResponsesSockets {
                   if (!self.refusedSize || bytes < self.refusedSize.bytes || Date.now() - self.refusedSize.at >= LIMIT_KEPT) self.refusedSize = { bytes, at: Date.now() };
                   throw new WsTooLarge(`${self.label}: the request is over the socket's message limit`);
                 }
-                if (req.signal.aborted) throw new ProviderError("cancelled", "cancelled");
+                if (req.signal.aborted) throw cancelled();
                 throw new ProviderError("network", `${self.label}: the socket closed during the answer`);
               }
               const m = queue.shift();
@@ -192,15 +201,18 @@ export class ResponsesSockets {
                 const code = m.error?.code ?? m.response?.error?.code ?? m.code ?? "";
                 // The connection lost the previous response: send it whole once.
                 if (cont && /previous_response_not_found/.test(code) && attempt === 0) { retry = true; c.last = undefined; break; }
-                // (A policy stop goes to the wire's reader, which reads it as the model declining.)
-                if (m.status && !m.error?.type && !isPolicyCode(String(code))) {
-                  throw new ProviderError(m.status === 429 ? "rate" : m.status >= 500 ? "server" : m.status === 401 ? "auth" : "invalid", `${self.label}: ${scrub(String(m.error?.message ?? code))}`, m.status);
+                // A socket the server will not serve again, for its count or a sign-in read when it opened: the retry
+                // opens another with the sign-in read anew. (Every other failure is the wire's reader's to say.)
+                if (code === "websocket_connection_limit_reached" || m.status === 401) {
+                  self.drop(key, c);
+                  throw new ProviderError("network", `${self.label}: the server ended the socket's use: ${scrub(String(m.error?.message ?? code))}`);
                 }
               }
+              if (m.type === "response.output_item.done" || m.response?.output?.length) answered = true;
               yield { event: m.type, data: JSON.stringify(m) } as SseEvent;
               if (m.type === "response.completed" || m.type === "response.incomplete" || m.type === "response.failed" || m.type === "error") {
                 const id = m.response?.id;
-                c.last = m.type === "response.completed" && id ? { rest: JSON.stringify((({ input: _, ...r }) => r)(whole)), input: whole.input, id } : undefined;
+                c.last = m.type === "response.completed" && id ? { rest: JSON.stringify((({ input: _, ...r }) => r)(whole)), input: whole.input, id, answered } : undefined;
                 return;
               }
             }

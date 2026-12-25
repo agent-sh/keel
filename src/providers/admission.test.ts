@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Admission, AGE_MS, holdFrom, LANE, laneOf, nothingLeft, order, type Lane } from "./admission.ts";
 import { ProviderError } from "./http.ts";
+import { streamFailure } from "./stream-failure.ts";
 
 const NOW = 1_800_000_000_000;
 
@@ -219,4 +220,14 @@ test("a request that waited a whole window goes before owner turns that asked af
   adm.answered(first);
   await owner;
   expect(went).toEqual(["agent", "owner"]);
+});
+
+// A stream's first event is the account's answer (http.ts onAnswer), so a limit that comes inside the stream
+// is only that request's to wait for: the ticket is closed.
+test("a rate limit inside an answered stream holds no line", async () => {
+  const adm = new Admission({ staggerMs: 1, spreadMs: 5, trialMs: 5_000 });
+  const t = await adm.admit("acct", "m", lane(LANE.agent, 1, [], "first"));
+  adm.answered(t);
+  adm.failed(t, streamFailure({ code: "rate_limit_exceeded", message: "try again in 9s" }));
+  expect(adm.held("acct", "m")).toBeUndefined();
 });

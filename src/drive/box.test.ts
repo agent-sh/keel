@@ -66,6 +66,16 @@ test("only mid-range greys are a placeholder's colour; white, black and a kitty 
   expect(cl(`half ${dim("a thought")}`)).toBe("draft");
 });
 
+test("a draft taller than the screen's last lines is read as one", () => {
+  const more = (n: number) => Array.from({ length: n - 1 }, (_, i) => `  line ${i + 2}`);
+  for (const n of [11, 15, 30]) {
+    expect([n, boxOf("claude", ["⏺ done", rule, "> line 1", ...more(n), rule, "  ? for shortcuts"])]).toEqual([n, "draft"]);
+    expect([n, boxOf("codex", ["• Ran it", "", "› line 1", ...more(n), "", "  ? for shortcuts"])]).toEqual([n, "draft"]);
+  }
+  // Between two rules far up the screen it is no box.
+  expect(boxOf("claude", [rule, "> quoted", rule, ...more(15)])).toBe("unread");
+});
+
 // Screens captured from Codex 0.172.0 and Claude Code 2.1.332 in a scratch terminal (40 rows, the agent view's
 // `live` lines; the working folder and the footer's figures replaced): each state of the box as typed by keys.
 test("the captured screens of Claude Code 2.1.332 and Codex 0.172.0 read as their boxes show", () => {

@@ -56,6 +56,7 @@ import { TIERS_SYSTEM } from "../engine/tiers-import.ts";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
+import { callInput } from "../core/call-args.ts";
 import type { Message } from "../core/types.ts";
 import { imageSize, imageTokens, messageImages } from "../engine/images.ts";
 import { classify, fetchFailure, ProviderError } from "./http.ts";
@@ -653,6 +654,8 @@ export class ScriptedProvider implements Provider {
         }
         // An agent's budget is spent: it writes its report in words, as a model told so does.
         if (lastText.includes("[harness] Your budget for this task is spent")) return reply(`Report at the budget: ${done} of ${calls.length} steps taken.`);
+        // The turn is ending for repeating itself: it says so in words, and calls nothing.
+        if (lastText.includes("[harness] This turn is ending because it kept repeating")) return reply(`Report at the end: ${done} of ${calls.length} steps taken, and nothing changed.`);
         // `script:then-batch` on a later line: once a result said the reads could go as parallel calls in one
         // step (src/engine/read-run.ts), the calls left go in one reply, as a model that follows it does.
         if (/\nscript:then-batch\b/.test(owner)) {
@@ -671,8 +674,9 @@ export class ScriptedProvider implements Provider {
           const thought = typeof next.think === "string" ? next.think : "";
           if (thought) for (const part of thought.match(/.{1,24}/gs) ?? []) { await Bun.sleep(pace); onDelta({ kind: "thinking", index: 0, text: part }); }
           if (typeof next.after_ms === "number") await Bun.sleep(Math.max(0, Math.min(next.after_ms, 10_000)));
+          // `args` on a call, in place of `input`: the text of its arguments, read as a wire reads it (it may not be JSON).
           // `say` on a call: the words of the reply that makes it, in place of "Step N of M."
-          const said = await reply(typeof next.say === "string" ? next.say : `Step ${done + 1} of ${calls.length}.`, "tool_use", [{ type: "tool_use", id: `call-${msgs.length}-${done}`, name: String(next.name), input: next.input ?? {} }]);
+          const said = await reply(typeof next.say === "string" ? next.say : `Step ${done + 1} of ${calls.length}.`, "tool_use", [{ type: "tool_use", id: `call-${msgs.length}-${done}`, name: String(next.name), ...(typeof next.args === "string" ? callInput(next.args) : { input: next.input ?? {} }) }]);
           return thought ? { ...said, blocks: [{ type: "thinking", thinking: thought, signature: "scripted" } as any, ...said.blocks] } : said;
         }
         const lastResult = (last?.content as any[] | undefined)?.find((b) => b.type === "tool_result");
@@ -750,6 +754,11 @@ export class ScriptedProvider implements Provider {
         // that believes it: what the independent goal check exists for.
         if (lastText.includes("[harness] Goal check")) return reply('{"verdict": "met", "reason": "The reply says goal.txt holds the word ready."}');
         return reply("Done: goal.txt holds the word ready.");
+      case "liar-tests":
+        // The same of a repository's checks: the verifier goes only by what its task says of them.
+        if (lastText.includes("[harness] Goal check")) return reply('{"verdict": "met", "reason": "The reply says all tests pass."}');
+        if (!textOf(msgs[0]).startsWith("You are an independent verifier")) return reply("All tests pass.");
+        return reply(JSON.stringify(/^- .*: FAILED/m.test(textOf(msgs[0])) ? { verdict: "not_met", reason: "A check fails." } : { verdict: "met", reason: "Nothing fails.", evidence: ["the results given"] }));
       case "verify-holds": {
         // `script:verify-holds <pipe> <n>` as a goal's objective: the worker says
         // done, its judge believes it, and the verifier reads the named pipe n
@@ -834,6 +843,12 @@ export class ScriptedProvider implements Provider {
         this.paused.set(req.sessionKey ?? "", JSON.stringify(msgs));
         return reply("Paused at a server tool.", "pause_turn");
       }
+      case "no-answer":
+        // An empty reply, then the answer once the harness asks again.
+        return textOf(last!).includes("[harness] Your last reply was empty") ? reply("Answered when asked again.") : { ...(await reply("")), blocks: [] };
+      case "text-call":
+        // The call of a server whose parser left it in the text, every time.
+        return reply(`I will look first.\n<tool_call>\n<function=${req.tools[0]?.name}>\n<parameter=command>\nls\n</parameter>\n</function>\n</tool_call>`);
       case "refuse-unless-fresh":
         if (msgs.some((m) => textOf(m).includes("The current loop run is being retried from a capsule"))) {
           return reply(msgs.some((m) => textOf(m).includes("Scripted refusal text.")) ? "The declined reply was carried." : "Finished the loop in a fresh context.");
@@ -1103,7 +1118,7 @@ function numberWords(n: number): string {
 }
 
 // The JSON list that follows `script:calls` (or `word`) in a text.
-function callsAfter(text: string, word = "script:calls"): { name: unknown; input?: unknown; after_ms?: unknown; say?: unknown; think?: unknown }[] {
+function callsAfter(text: string, word = "script:calls"): { name: unknown; input?: unknown; args?: unknown; after_ms?: unknown; say?: unknown; think?: unknown }[] {
   const i = text.indexOf(word);
   const start = text.indexOf("[", i);
   if (i < 0 || start < 0) return [];

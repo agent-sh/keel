@@ -352,6 +352,25 @@ test("the owner's stop of a waiting agent holds it, and a parent's own stop does
 // and the call's id. A restart that cut the call after the message was stored
 // answers it truthfully, so the model does not send again; two calls that a
 // provider gave one id are two messages.
+// A client that lost the answer sends the message again with its id: the first one's turn goes on.
+test("an interrupt message sent again with its key leaves the turn it started running", async () => {
+  const p = store.createSession({ model: "m:x", workspace: dir, title: "sends twice" });
+  engine.send(p.id, "owner: warm");
+  await quiet(p.id);
+  const a = await lane(p.id, "[hang] sends twice");
+  await until(() => hung.has(a.session_id));
+  let open!: () => void;
+  pauses.set(a.session_id, new Promise<void>((r) => (open = r)));
+  expect((await agents.send(a.id, "do this instead", true, "again")).duplicate).toBeUndefined();
+  await until(() => !pauses.has(a.session_id)); // its turn's request is with the provider
+  expect((await agents.send(a.id, "do this instead", true, "again")).duplicate).toBe(true);
+  await expect(agents.send(a.id, "other words", true, "again")).rejects.toThrow();
+  expect([agents.get(a.id)!.status, engine.isRunning(a.session_id)]).toEqual(["running", true]);
+  open();
+  await a.ended();
+  expect(agents.get(a.id)!.status).toBe("completed");
+});
+
 test("a message call is keyed by its stored call, and a cut one whose message is stored says so", async () => {
   const p = store.createSession({ model: "m:x", workspace: dir, title: "parent that sends by tool" });
   engine.send(p.id, "owner: warm");

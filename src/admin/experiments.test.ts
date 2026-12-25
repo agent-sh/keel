@@ -9,8 +9,8 @@ import { ErrorTracker } from "../core/errors.ts";
 import { Store } from "../core/store.ts";
 import { allHooks } from "../engine/hooks.ts";
 import { experimentRoutes, experiments, outcomes } from "../server/routes/experiments.ts";
-import { armOf, Experiments, familyObs, registerFamilyRead, FAMILIES_PER_ARM, liveGuards, report, unitWord, TURNS, WINDOW_MIN, type Experiment, type FamilyTurn, type Obs } from "./experiments.ts";
-import { offlineReport, receiptOf, runMetrics, runnable, Uploads } from "./offline.ts";
+import { armOf, Experiments, familyObs, registerFamilyRead, FAMILIES_PER_ARM, liveGuards, report, unitWord, TURNS, WINDOW_MIN, repsFor, type Experiment, type FamilyTurn, type Obs } from "./experiments.ts";
+import { offlineReport, planText, receiptOf, runMetrics, runnable, Uploads } from "./offline.ts";
 import type { Outcomes } from "./outcomes.ts";
 import { assignArm, rng } from "./stats.ts";
 import { Telemetry } from "./telemetry.ts";
@@ -440,11 +440,12 @@ test("the offline runner recovers a lost upload from its receipt file and stops 
     net = "up";
     const again = Uploads.open(file, fetch);
     expect(again.pending.map((r) => r.receipt)).toEqual([`${e.id}:readlog:1:readers on`, `${e.id}:readlog:1:readers off`]);
-    expect(await again.finalize("the offline run finished")).toEqual({ finalized: true, pending: 0, problem: "" });
+    // The answer to the stop carries the daemon's decision, the final one.
+    expect(await again.finalize("the offline run finished")).toEqual({ finalized: true, pending: 0, problem: "", decision: x.get(e.id)!.decision });
     expect(state()).toEqual({ state: "stopped", runs: 2 });
     expect(x.get(e.id)!.stop_reason).toBe("the offline run finished");
     // Resuming once more changes nothing.
-    expect(await Uploads.open(file, fetch).finalize("the offline run finished")).toMatchObject({ finalized: true });
+    expect(await Uploads.open(file, fetch).finalize("the offline run finished")).toEqual({ finalized: true, pending: 0, problem: "" });
     expect(state()).toEqual({ state: "stopped", runs: 2 });
 
     // A new pass is refused before anything is run: over a stopped experiment, and over one the daemon has runs of.
@@ -514,22 +515,23 @@ test("an offline run's metrics share one scope, and the runner's report is the d
     expect((await call("POST", `/api/experiments/${e.id}/runs`, { runs })).status).toBe(201);
     const theirs = (await call("GET", `/api/experiments/${e.id}`)).body.report;
     const ours = JSON.parse(JSON.stringify(offlineReport(e, runs)));
-    expect([theirs.arms, theirs.effects, theirs.guards]).toEqual([ours.arms, ours.effects, ours.guards]);
+    expect([theirs.arms, theirs.effects, theirs.guards, theirs.quality]).toEqual([ours.arms, ours.effects, ours.guards, ours.quality]);
+    expect(ours.quality).toHaveLength(1);
     // The cost is over the two priced runs of the first arm; the second arm has none, and no effect is claimed.
     expect(theirs.arms[0].metrics.cost_usd).toMatchObject({ n: 2, estimate: 0.0027 });
     expect(theirs.arms[0].metrics.requests).toMatchObject({ n: 3, estimate: 3 });
     expect(theirs.arms[1].metrics.cost_usd).toBeUndefined();
     expect(theirs.effects.some((f: any) => f.metric === "cost_usd")).toBe(false);
 
-    // A winner is not named on a primary metric that part of an arm's runs lack: one priced run of nine
+    // A winner is not named on a primary metric that part of an arm's runs lack: one priced run of 24
     // that happens to be cheap is not the arm.
-    const few = [1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((rep) => [
+    const few = Array.from({ length: 24 }, (_, i) => i + 1).flatMap((rep) => [
       { arm: "readers on", cluster: `on-${rep}`, stratum: "readlog", m: { cost_usd: 0.01 + rep * 0.0001, ok: 1 } },
       { arm: "readers off", cluster: `off-${rep}`, stratum: "readlog", m: { ...(rep === 1 ? { cost_usd: 0.001 } : {}), ok: 1 } },
     ]);
     const partial = report(e, few).decision;
     expect(partial).toMatchObject({ verdict: "inconclusive", winner: null });
-    expect(partial.text).toBe("No winner is named: cost per turn is known for 1 of 9 runs of readers off only, and an arm is not judged on a part of it.");
+    expect(partial.text).toBe("No winner is named: cost per turn is known for 1 of 24 runs of readers off only, and an arm is not judged on a part of it.");
     // With every run priced the same numbers do name one.
     expect(report(e, few.map((r) => ({ ...r, m: { cost_usd: 0.001, ...r.m } }))).decision).toMatchObject({ verdict: "won", winner: "readers off" });
   } finally { d.close(); }
@@ -719,4 +721,181 @@ test.each([["cold_clear", "clear", { cold_clear: true }], ["read_runs", "batch",
     x.check(agents[0]!);
     expect(x.get(e.id)).toMatchObject({ state: "stopped", stop_reason: "reached 3 agent trees per arm" });
   } finally { d.close(); }
+});
+
+// Offline runs of the code mode template, 15 tasks: each arm's prompt tokens and passes. A failure takes the next task,
+// so none is failed whole by accident; `broken` is a task the arm always fails.
+const codeMode = { mode: "offline", name: "code mode", primary: "prompt_tokens", guards: [{ metric: "ok", mde: 0.2 }], stop: { reps: 3 }, arms: [{ name: "on" }, { name: "off", tools_off: ["run_code"] }] } as unknown as Experiment;
+function passRuns(arm: string, tokens: number, passed: number, n = 45, broken?: string) {
+  return Array.from({ length: n }, (_, i) => {
+    const task = `t${i % 15}`, rep = Math.floor(i / 15) + 1;
+    return { receipt: `${arm}-${i}`, arm, task, rep, metrics: { ok: task === broken || i >= passed ? 0 : 1, prompt_tokens: tokens + ((i * 7) % 11) * 20 } as Record<string, number> };
+  });
+}
+
+test.each([
+  // control, variant, the cheaper arm, the verdict and the winner
+  [45, 45, "off", "won", "off"],
+  [45, 42, "off", "inconclusive", null],
+  [45, 40, "off", "regression", "on"],
+  [45, 38, "off", "regression", "on"],
+  [45, 45, "on", "won", "on"],
+  [42, 45, "on", "inconclusive", null],
+  [38, 45, "on", "inconclusive", null],
+  [25, 45, "on", "inconclusive", null],
+  [38, 45, "off", "won", "off"],
+] as const)("a cheaper arm wins offline only when it passes as often: control %i of 45, variant %i, %s cheaper: %s", (on, off, cheap, verdict, winner) => {
+  const r = offlineReport(codeMode, [...passRuns("on", cheap === "on" ? 700 : 1000, on), ...passRuns("off", cheap === "off" ? 700 : 1000, off)]);
+  expect(r.decision).toMatchObject({ verdict, winner });
+  // The table and the decision show one interval.
+  const ok = r.effects.find((f) => f.metric === "ok")!.diff;
+  expect([ok.lo, ok.hi, ok.method]).toEqual([r.quality![0]!.lo, r.quality![0]!.hi, "score"]);
+  if (Math.min(on, off) === 42) {
+    expect(r.decision.text).toContain(`${cheap} is better on prompt tokens, but it is not shown to pass as often: off passed ${off} of 45 runs against ${on} of 45`);
+    expect(r.decision.text).toMatch(/a drop of 15 points or more is not ruled out\. If the arms pass as often as here, a new experiment of about \d+ repetitions a task has an 80% chance to settle it, for or against\./);
+  }
+  if (cheap === "on" && on < 42) {
+    expect(r.decision.text).toContain(`on is better on prompt tokens but fails more: off passed 45 of 45 runs against ${on} of 45`);
+    expect(r.decision.remove).toBe("Nothing is removed by this result.");
+  }
+});
+
+test("the pass rule with three arms, a task the winner never passed, equal costs and runs of unknown result", () => {
+  const three = { ...codeMode, arms: [{ name: "on" }, { name: "cheapest", tools_off: ["a"] }, { name: "second", tools_off: ["b"] }] } as Experiment;
+  const decide = (e: Experiment, ...runs: ReturnType<typeof passRuns>[]) => offlineReport(e, runs.flat()).decision;
+  // The cheapest is not shown to pass as often: the second, which is, wins; the text names the first.
+  const open = decide(three, passRuns("on", 1000, 45), passRuns("cheapest", 600, 42), passRuns("second", 700, 45));
+  expect(open).toMatchObject({ verdict: "won", winner: "second" });
+  expect(open.text).toContain("cheapest is better still, but not shown to pass as often: cheapest passed 42 of 45");
+  // The cheapest passes less often: dropped, and it does not hide the second.
+  const dropped = decide(three, passRuns("on", 1000, 45), passRuns("cheapest", 600, 40), passRuns("second", 700, 45));
+  expect(dropped).toMatchObject({ verdict: "won", winner: "second" });
+  expect(dropped.text).toMatch(/cheapest passed 40 of 45 runs against 45 of 45 \(.*\): dropped\./);
+  // One fails and the other is open: open, and only the failing one goes.
+  const both = decide(three, passRuns("on", 1000, 45), passRuns("cheapest", 600, 40), passRuns("second", 700, 42));
+  expect(both).toMatchObject({ verdict: "inconclusive", winner: null, remove: "Drop arm cheapest (without a); nothing else is proven, and the current path stays." });
+  // The control is cheaper than both and passes less often than one of them: a choice, whatever the third arm did.
+  expect(decide(three, passRuns("on", 500, 38), passRuns("cheapest", 600, 45), passRuns("second", 700, 38))).toMatchObject({ verdict: "inconclusive", winner: null });
+
+  // One variant fails and the other passes more often than the control: the failing one goes, and the control does not win.
+  for (const [dear, on, failing] of [[1000, 36, 26], [1300, 36, 26], [1000, 38, 28]] as const) {
+    const r = decide(three, passRuns("on", 1000, on), passRuns("cheapest", dear, failing), passRuns("second", 1000, 45));
+    expect(r).toMatchObject({ verdict: "inconclusive", winner: null, remove: "Drop arm cheapest (without a); nothing else is removed by this result." });
+    expect(r.text).toContain(`on fails more: second passed 45 of 45 runs against ${on} of 45`);
+    expect(r.text).toMatch(new RegExp(`cheapest passed ${failing} of 45 runs against ${on} of 45 \\(.*\\): dropped\\.$`));
+  }
+  // The same when the primary metric is not known for every run.
+  const unpriced = passRuns("second", 1000, 45);
+  delete unpriced[0]!.metrics.prompt_tokens;
+  const part = decide(three, passRuns("on", 1000, 36), passRuns("cheapest", 1000, 26), unpriced);
+  expect(part).toMatchObject({ verdict: "inconclusive", winner: null, remove: "Drop arm cheapest (without a); nothing else is removed by this result." });
+  expect(part.text).toContain("on fails more: second passed 45 of 45 runs against 36 of 45");
+  // A guard that flags the failing one decides first, and still says so.
+  const flagged = decide(three, passRuns("on", 1000, 38), passRuns("cheapest", 1000, 10), passRuns("second", 1000, 45));
+  expect(flagged.verdict).toBe("regression");
+  expect(flagged.text).toContain("on fails more: second passed 45 of 45 runs against 38 of 45");
+  // With no arm above the control, it stays.
+  expect(decide(three, passRuns("on", 1000, 36), passRuns("cheapest", 1000, 26), passRuns("second", 1000, 36))).toMatchObject({ verdict: "regression", winner: "on" });
+
+  // An average hides a broken task: the winner stands and the text names the task, whichever arm it is.
+  const broke = decide(codeMode, passRuns("on", 1000, 68, 75), passRuns("off", 700, 72, 75, "t3"));
+  expect(broke).toMatchObject({ verdict: "won", winner: "off" });
+  expect(broke.text).toContain("It never passed t3 (0 of 5 against 5 of 5).");
+  const other = decide(codeMode, passRuns("on", 700, 72, 75, "t3"), passRuns("off", 1000, 68, 75));
+  expect(other).toMatchObject({ verdict: "won", winner: "on" });
+  expect(other.text).toContain("It never passed t3 (0 of 5 against 5 of 5).");
+
+  // Equal costs: the result is open as before, and says that the control fails more.
+  const equal = decide(codeMode, passRuns("on", 1000, 38), passRuns("off", 1000, 45));
+  expect(equal).toMatchObject({ verdict: "inconclusive", winner: null });
+  expect(equal.text).toContain("on fails more: off passed 45 of 45 runs against 38 of 45");
+
+  // A run whose result is not known, left out or stored as no 0 or 1: no winner on a part of the arm.
+  for (const ok of [undefined, 0.5]) {
+    const off = passRuns("off", 700, 45);
+    if (ok === undefined) delete off[0]!.metrics.ok; else off[0]!.metrics.ok = ok;
+    expect(decide(codeMode, passRuns("on", 1000, 45), off)).toMatchObject({ verdict: "inconclusive", winner: null, text: "No winner is named: ok rate is known for 44 of 45 runs of off only, and an arm is not judged on a part of it." });
+  }
+  // The experiment's own margin: 10 points is too tight for 24 perfect runs an arm, 15 is not.
+  const at = (ok_margin?: number) => decide({ ...codeMode, stop: { ok_margin } }, passRuns("on", 1000, 24, 24), passRuns("off", 700, 24, 24)).verdict;
+  expect([at(), at(0.15), at(0.1)]).toEqual(["won", "won", "inconclusive"]);
+  // Judged by the pass rate itself, or live: the rule is not asked.
+  expect(offlineReport({ ...codeMode, primary: "ok" }, [...passRuns("on", 1000, 38), ...passRuns("off", 700, 45)])).toMatchObject({ decision: { verdict: "won", winner: "off" } });
+  expect(report({ ...codeMode, mode: "live" }, passRuns("on", 1, 45).map((r) => ({ arm: r.arm, cluster: r.receipt, m: r.metrics }))).quality).toBeUndefined();
+});
+
+test("the pass margin and a run's result are checked, and the offline templates run each task five times", async () => {
+  const d = daemon();
+  try {
+    const { x, call } = d.open();
+    const make = (template: string, stop?: unknown) => call("POST", "/api/experiments", { template, name: "margin", stop });
+    for (const ok_margin of [0, 1, -0.1, "0.1", null]) expect([ok_margin, (await make("readers", { ok_margin })).status]).toEqual([ok_margin, 400]);
+    expect((await make("effort", { ok_margin: 0.1 })).body.error).toContain("offline");
+    for (const t of ["readers", "run_code"]) expect((await make(t)).body.experiment.stop).toEqual({ reps: 5, ok_margin: 0.15 });
+    const e = (await make("readers", { ok_margin: 0.1 })).body.experiment as Experiment;
+    x.start(e.id);
+    const run = (receipt: string, ok: number) => ({ receipt, arm: "readers on", task: "t", rep: 1, metrics: { cost_usd: 1, ok } });
+    const path = `/api/experiments/${e.id}/runs`;
+    expect((await call("POST", path, { runs: [run("a", 1), run("b", 0.5)] })).status).toBe(400);
+    expect(x.runs(e)).toBe(0);
+    // One the daemon took before the check is still acknowledged.
+    expect((await call("POST", path, { runs: [run("a", 1)] })).status).toBe(201);
+    x["store"].db.query("UPDATE experiment_runs SET metrics = ? WHERE receipt = 'a'").run(JSON.stringify({ cost_usd: 1, ok: 0.5 }));
+    expect(await call("POST", path, { runs: [run("a", 0.5)] })).toEqual({ status: 200, body: { added: 0, duplicates: 1 } });
+  } finally { d.close(); }
+});
+
+test("an experiment stopped before the pass rule keeps the verdict it was stopped with", async () => {
+  const d = daemon();
+  try {
+    let { store, x, call } = d.open();
+    const e = x.start(x.create({ template: "run_code", name: "old rule", stop: { reps: 3 } }).id);
+    const [on, off] = e.arms.map((a) => a.name) as [string, string];
+    x.addRuns(e.id, [...passRuns(on, 1000, 45), ...passRuns(off, 700, 42)]);
+    expect(x.report(x.get(e.id)!).decision.verdict).toBe("inconclusive");
+    x.stop(e.id);
+    // As the older build left it: a winner, in the experiment and in its frozen report, which has no pass states.
+    const won = { winner: off, verdict: "won", text: `${off} is better on prompt tokens`, remove: "", ts: 1 };
+    store.db.query("UPDATE experiments SET data = json_set(data, '$.decision', json(?)) WHERE id = ?").run(JSON.stringify(won), e.id);
+    store.db.query("UPDATE experiment_reports SET data = json_remove(json_set(data, '$.report.decision', json(?)), '$.report.quality') WHERE exp_id = ?").run(JSON.stringify(won), e.id);
+    const kept = store.db.query<{ data: string }, []>("SELECT data FROM experiment_reports").get()!.data;
+    ({ store, x, call } = d.open());
+    const seen = (await call("GET", `/api/experiments/${e.id}`)).body;
+    expect([seen.experiment.decision, seen.report]).toEqual([won, JSON.parse(kept).report]);
+    expect(store.db.query<{ data: string }, []>("SELECT data FROM experiment_reports").get()!.data).toBe(kept);
+    // One from before reports were kept is computed at its first read, under its own decision and with no state beside it.
+    store.db.exec("DELETE FROM experiment_reports");
+    const first = x.report(x.get(e.id)!);
+    expect([first.decision, first.quality]).toEqual([won, undefined] as any);
+    expect(x.report(x.get(e.id)!)).toEqual(first);
+  } finally { d.close(); }
+});
+
+test("a pass is planned before it runs: what its size can tell, and the repetitions that would do", async () => {
+  expect(planText(codeMode, 15, 3)).toBe(`Plan: 15 tasks x 3 repetitions = 45 runs an arm, 90 runs in all.
+Winner on prompt tokens only if a pass-rate drop of 15 points or more is ruled out.
+If both arms pass 90%: 62% chance to rule that out. About 5 repetitions give 80% or more.
+Smallest drop from 90% it finds in 4 of 5 tries: 25 points.`);
+  expect(planText(codeMode, 3, 3)).toContain("This run cannot name a winner on prompt tokens: 9 runs an arm are too few even if every run passes.");
+  expect(planText(codeMode, 15, 5)).toContain("83% chance to rule that out.\n");
+  // The search asks for few sizes, whatever the margin: the report around it is computed on the daemon's loop.
+  let asked = 0;
+  expect(repsFor(40, 0.9, 0.9, (d) => (asked++, d.lo > -0.01))).toBeNull();
+  const all = asked;
+  asked = 0;
+  for (let reps = 1; reps <= 25; reps++) repsFor(40 * 25, 0.9, 0.9, () => (asked++, false));
+  expect(all).toBeLessThan(asked / 5);
+
+  // --plan says it and stops: no model is named, and an unknown task is refused before anything starts.
+  const bench = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../scripts/bench/run.ts"), "--plan", ...args], { env: { ...process.env, KEEL_BENCH_DIR: join(tmpdir(), "keel-no-bench") } });
+  const plan = (...args: string[]) => bench("--experiment", "run_code", ...args);
+  const said = plan("--tasks", "readlog,readspec,readlog");
+  expect([said.exitCode, said.stdout.toString()]).toEqual([0, `${planText(codeMode, 2, 5)}\n`]);
+  const unknown = plan("--tasks", "readlog,nosuch");
+  expect([unknown.exitCode, unknown.stderr.toString()]).toEqual([1, expect.stringContaining("no task nosuch")]);
+  // Only an experiment has a plan: with anything else it is refused, not left out of a paid run.
+  for (const args of [["--model", "none:none", "--label", "x", "--tasks", "nosuch"], ["--resume", join(tmpdir(), "keel-no-receipts")], ["compare", "x"]]) {
+    const refused = bench(...args);
+    expect([args[0], refused.exitCode, refused.stderr.toString()]).toEqual([args[0], 2, "--plan needs --experiment: only an experiment has a plan\n"]);
+  }
 });

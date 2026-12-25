@@ -21,7 +21,9 @@ const KIND: Record<string, ErrorClass> = {
 
 const WORDS: [RegExp, ErrorClass][] = [
   [/overloaded|at capacity|serviceunavailable|unable to process your request/i, "overloaded"],
-  [/rate.?limit|too many requests|throttl/i, "rate_limit"],
+  // (Bedrock's throttles, before the words of an overflow: the day's quota, then the minute's.)
+  [/too many tokens per day/i, "quota"],
+  [/rate.?limit|too many requests|too many tokens, please wait|throttl/i, "rate_limit"],
   [/prompt is too long|context.?(window|length)|maximum context|too many tokens|input is too long|input token count|exceeds? the maximum number of tokens|exceed.{0,30}context/i, "context_overflow"],
   [BILLING_WORDS, "quota"],
   [/unauthori[sz]ed|forbidden|invalid.{0,12}(api.?key|token|credential)|expired.{0,12}token|no credentials/i, "auth"],
@@ -62,9 +64,11 @@ export function errorClass(e: unknown): ErrorClass | null {
   if (err.name === "AbortError" || err.name === "TimeoutError") return "stream_drop";
   const status = Number(err.status ?? err.statusCode ?? 0);
   const msg = String(err.message ?? err ?? "");
+  // Keel's own word for a rate said in a quota's words (src/providers/http.ts classify); a provider's "rate limit" is not it.
+  if (/\bHTTP 4\d\d: rate limit: /.test(msg)) return "rate_limit";
   // An account out of credit, in any 4xx (as src/providers/http.ts classify reads it), and a 429 in quota words.
   if (status === 402 || (status >= 400 && status < 500 && BILLING_WORDS.test(msg))) return "quota";
-  if (status === 429) return /quota|credit|balance/i.test(msg) ? "quota" : "rate_limit";
+  if (status === 429) return /quota|credit|balance|too many tokens per day|\bspend(?:ing)? (?:cap|limit)\b/i.test(msg) ? "quota" : "rate_limit";
   if (status === 529) return "overloaded";
   if (status === 401 || status === 403) return "auth";
   if (status === 413) return "context_overflow";

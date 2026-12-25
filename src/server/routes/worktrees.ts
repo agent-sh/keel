@@ -49,15 +49,17 @@ export const worktreeRoutes: RouteModule = (deps: Deps) => {
     if (c?.sandbox === "read-only") return { skip: "the session's sandbox is read-only, so a setup could write nothing" };
     return c ? { wrap: c.wrap } : {};
   };
-  setupHook.headTrusted = (id) => { wts.settleSetup(id).then((w) => { if (w) emit(id); }, (e) => deps.errors.capture("server", e, { at: "worktree setup" })); };
+  setupHook.headTrusted = (id) => { const done = wts.settleSetup(id); emit(id); done.then((w) => { if (w) emit(id); }, (e) => deps.errors.capture("server", e, { at: "worktree setup" })); };
   setupHook.envOf = (id) => {
     try { const raw = store.db.query<{ setup: string | null }, [string]>("SELECT setup FROM worktrees WHERE session_id = ?").get(id)?.setup; return raw ? (JSON.parse(raw) as SetupOutcome).env : undefined; } catch { return undefined; }
   };
   setupHook.told = (id, o) => {
-    const secs = (o.ms / 1000).toFixed(1);
-    const text = o.state === "failed" ? `The repository's worktree setup failed after ${secs} s: ${o.note}` : `The repository's worktree setup did not run: ${o.note}`;
+    const text = o.state === "failed" ? `The repository's worktree setup failed${o.ms ? ` after ${(o.ms / 1000).toFixed(1)} s` : ""}: ${o.note}` : `The repository's worktree setup did not run: ${o.note}`;
     bus.emit({ t: "event", event: store.append(id, "note", { kind: "worktree-setup", text }) });
     if (o.state === "failed") deps.errors.capture("server", new Error(text), { session: id, at: "worktree setup" });
+  };
+  setupHook.notCopied = (id, files) => {
+    bus.emit({ t: "event", event: store.append(id, "note", { kind: "worktree-setup", text: `Not copied from .worktreeinclude, because the checkout has a file or a link of its own there: ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}.` }) });
   };
   const managed = (id: string) => {
     const s = store.session(id);
@@ -80,6 +82,8 @@ export const worktreeRoutes: RouteModule = (deps: Deps) => {
   // Retention runs at start and after each new worktree; failures are captured, never fatal.
   const sweep = () => wts.prune(keep(), busy).then((r) => { for (const id of r.removed) emit(id); return r; });
   sweep().catch((e) => deps.errors.capture("server", e, { at: "worktree prune" }));
+  // (A client's daemon recovers nothing.)
+  if (deps.boot) for (const id of wts.cutSetups()) emit(id);
 
   return {
     "/api/worktrees": {
@@ -188,9 +192,13 @@ export const worktreeRoutes: RouteModule = (deps: Deps) => {
           wts.adopt(s.id, r.wt);
           const next = store.updateSession(s.id, { workspace: r.cwd });
           bus.emit({ t: "session", session: next });
-          bus.emit({ t: "event", event: store.append(s.id, "note", { kind: "handoff", text: `Moved to a worktree on branch ${r.wt.branch}${r.moved ? `, with ${r.moved} changed file${r.moved === 1 ? "" : "s"}` : ""}. The main checkout is back at its last commit.${r.stayed?.length ? ` The changes inside ${r.stayed.length === 1 ? "the submodule" : "the submodules"} ${r.stayed.join(", ")} stayed in the main checkout: a submodule's own work does not move with the folder around it.` : ""}` }) });
+          bus.emit({ t: "event", event: store.append(s.id, "note", { kind: "handoff", text: `Moved to a worktree on branch ${r.wt.branch}${r.moved ? `, with ${r.moved} changed file${r.moved === 1 ? "" : "s"}` : ""}. The main checkout is back at its last commit${r.late?.length ? `, except for what changed there during the move, which stayed: ${r.late.slice(0, 5).join(", ")}${r.late.length > 5 ? ` and ${r.late.length - 5} more` : ""}` : ""}.${r.stayed?.length ? ` The changes inside ${r.stayed.length === 1 ? "the submodule" : "the submodules"} ${r.stayed.join(", ")} stayed in the main checkout: a submodule's own work does not move with the folder around it.` : ""}` }) });
           emit(s.id);
-          return json({ session: next, worktree: await wts.status(wts.get(s.id)!), moved: r.moved, ...(r.stayed ? { stayed: r.stayed } : {}) });
+          // The session works there now, so a stop during a long setup leaves nothing half moved (the setup itself is told at
+          // the next start: cutSetups).
+          await wts.settleSetup(s.id);
+          emit(s.id);
+          return json({ session: next, worktree: await wts.status(wts.get(s.id)!), moved: r.moved, ...(r.stayed ? { stayed: r.stayed } : {}), ...(r.late ? { late: r.late } : {}) });
         }
         if (b.to === "main") {
           if (!w || w.state !== "active") return bad("the session has no active worktree");
@@ -237,7 +245,8 @@ export const worktreeRoutes: RouteModule = (deps: Deps) => {
         const m = managed(req.params.id);
         if (m.error) return m.error;
         if (engine.isRunning(m.s.id)) return bad("a turn is running; stop it first", 409);
-        const w = await wts.restore(m.w);
+        const { off, ...w } = await wts.restore(m.w);
+        if (off) bus.emit({ t: "event", event: store.append(m.s.id, "note", { kind: "handoff", text: `The worktree came back at commit ${off.slice(0, 8)}, not on its branch ${w.branch}, which does not hold that commit (the worktree was off the branch when it was parked or removed, or the branch was rewritten since). Its HEAD is detached: a new commit is on no branch until you switch to one.` }) });
         emit(m.s.id);
         return json({ worktree: await wts.status(w) });
       }),

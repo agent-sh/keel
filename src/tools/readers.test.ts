@@ -353,3 +353,51 @@ test("failed parts of many files are named shortly, the card's count is of sourc
     setConcealer(undefined as any);
   }
 });
+
+test("a path with brackets in its name is that file or folder, not a pattern", async () => {
+  for (const d of ["[id]", "i"]) { mkdirSync(join(DIR, "next/app", d), { recursive: true }); writeFileSync(join(DIR, "next/app", d, "page.tsx"), `page of ${d}\n`); }
+  for (const p of ["next/app/[id]/page.tsx", "next/app/[id]"]) expect(await gather({ paths: [p] }, ctxOf(), { budget: 1_000 })).toMatchObject({ items: [{ source: "next/app/[id]/page.tsx", text: "page of [id]\n" }], skipped: [] });
+  // A name that is not there is a pattern still.
+  expect((await gather({ paths: ["next/app/[ij]/page.tsx"] }, ctxOf(), { budget: 1_000 })).items.map((m) => m.source)).toEqual(["next/app/i/page.tsx"]);
+});
+
+test("a folder that gives no file is named as not read, with the reason", async () => {
+  const repo = join(DIR, "ignoring");
+  for (const d of ["dist", "empty"]) mkdirSync(join(repo, d), { recursive: true });
+  writeFileSync(join(repo, "dist/a.js"), "built\n"); writeFileSync(join(repo, "a.js"), "source\n"); writeFileSync(join(repo, ".gitignore"), "dist\n");
+  const bare = mkdtempSync(join(tmpdir(), "keel-bare-"));
+  try {
+    expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
+    const { items, skipped } = await gather({ paths: ["ignoring/dist", "ignoring/empty", bare, "ignoring/a.js"] }, ctxOf(), { budget: 1_000 });
+    expect(items.map((m) => m.source)).toEqual(["ignoring/a.js"]);
+    expect(skipped).toEqual(["ignoring/dist (git ignores every file in it: name them, or a pattern)", "ignoring/empty (no files in it)", `${bare} (no files in it)`]);
+    // As the reason says: a pattern reads them.
+    expect((await gather({ paths: ["ignoring/dist/*"] }, ctxOf(), { budget: 1_000 })).items.map((m) => m.text)).toEqual(["built\n"]);
+  } finally { rmSync(bare, { recursive: true, force: true }); }
+});
+
+test("the same reading of a page sent again asks a reader nothing: the answers kept for it are found", async () => {
+  const kept = new Map<string, any>();
+  let asked = 0;
+  const reader: ReaderHost = {
+    ...noCompile, kept: { get: (p, m) => kept.get(m + p), put: (p, m, a) => { kept.set(m + p, a); } },
+    ask: async () => { asked++; return { text: "Nothing stands out.", usage: { input: 1000, output: 20, cache_read: 0, cache_write: 0 } }; },
+  };
+  let body = rows(3_000, "page");
+  const read = async () => {
+    const { items } = await gather({ urls: ["https://pages.example/long"] }, ctxOf(), { budget: 1_000_000, fetch: async () => ({ text: body }) });
+    expect(readFileSync(items[0]!.source, "utf8")).toBe(body);
+    await readMaterial(reader, items, "what stands out?", new AbortController().signal);
+    return items[0]!.source;
+  };
+  const first = await read(), once = asked;
+  expect(once).toBeGreaterThan(0);
+  await Bun.sleep(5);
+  expect(await read()).toBe(first);
+  expect(asked).toBe(once);
+  // A page that changed is another page, and the first one's file stays as it was.
+  body = rows(3_000, "changed");
+  expect(await read()).not.toBe(first);
+  expect(asked).toBeGreaterThan(once);
+  expect(readFileSync(first, "utf8")).toBe(rows(3_000, "page"));
+});

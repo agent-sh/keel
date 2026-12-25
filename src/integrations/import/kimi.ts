@@ -163,8 +163,8 @@ type Item =
   | { k: "user"; text: string; images: any[]; ts: number; anchor: boolean }
   | { k: "note"; text: string; ts: number; model: boolean }
   | { k: "assistant"; ts: number; parts: any[]; calls: { id: string; name: string; input: any }[]; thoughts: number; model?: string; interrupted?: boolean; uuid: string }
-  | { k: "tool"; id: string; content: any; error: boolean; ts: number }
-  | { k: "compaction"; summary: string; ts: number; trigger?: string };
+  | { k: "tool"; id: string; content: any; error: boolean; ts: number; open?: true }
+  | { k: "compaction"; summary: string; ts: number; trigger?: string; kept: (Item & { k: "user" })[] };
 
 const vacuous = (p: any) => (p.type === "text" ? typeof p.text !== "string" || !p.text.trim() : p.type === "think" ? p.encrypted === undefined && p.hidden !== true && !String(p.think ?? "").trim() : false);
 
@@ -176,7 +176,9 @@ export async function readKimi(f: Found): Promise<Read> {
   const media = join(f.path, "..", "..", "..", "media");
   const left = { n: 0, other: new Map<string, number>() };
   const items: Item[] = [];
-  const anchors: Item[] = [];
+  const anchors: (Item & { k: "user" })[] = [];
+  // The owner's messages the last compaction kept beside its summary: the next one keeps from these and what followed.
+  let carried: typeof anchors = [];
   let injections = 0, skipped = 0, attachments = 0, subagents = 0, undos = 0, clears = 0, failedTurns = 0, keptUsers = 0, stepErrors = 0;
   let model = "";
   let compactTrigger: string | undefined;
@@ -192,7 +194,7 @@ export async function readKimi(f: Found): Promise<Read> {
   const flush = () => { if (pending.size || !deferred.length) return; for (const d of deferred) push(d.item); deferred = []; };
   const interrupted = (ts: number) => {
     if (!pending.size) return;
-    for (const [id] of pending) if (!items.some((x) => x.k === "tool" && x.id === id)) items.push({ k: "tool", id, content: INTERRUPTED, error: true, ts });
+    for (const [id] of pending) if (!items.some((x) => x.k === "tool" && x.id === id)) items.push({ k: "tool", id, content: INTERRUPTED, error: true, ts, open: true });
     pending.clear();
     flush();
   };
@@ -266,13 +268,18 @@ export async function readKimi(f: Found): Promise<Read> {
         settle(ts); reset();
         const s = typeof r.contextSummary === "string" && r.contextSummary.trim() ? r.contextSummary : typeof r.summary === "string" ? r.summary : textOfParts(r.summary?.content);
         if (!s.trim()) break;
-        if (typeof r.keptUserMessageCount === "number") keptUsers = Math.max(keptUsers, r.keptUserMessageCount);
-        items.push({ k: "compaction", summary: s, ts, trigger: compactTrigger });
+        // Kimi's model reads the summary and the owner's messages it kept: the newest, and the first ones when it says so.
+        const said = [...carried, ...anchors];
+        const n = typeof r.keptUserMessageCount === "number" ? Math.min(Math.max(r.keptUserMessageCount, 0), said.length) : 0;
+        const head = typeof r.keptHeadUserMessageCount === "number" ? Math.min(Math.max(r.keptHeadUserMessageCount, 0), n) : 0;
+        carried = [...said.slice(0, head), ...said.slice(said.length - (n - head))];
+        keptUsers = Math.max(keptUsers, n);
+        items.push({ k: "compaction", summary: s, ts, trigger: compactTrigger, kept: carried });
         anchors.length = 0;
         break;
       }
       case "context.clear":
-        settle(ts); reset(); clears++; anchors.length = 0;
+        settle(ts); reset(); clears++; anchors.length = 0; carried = [];
         items.push({ k: "note", text: "Kimi Code cleared its context here: what follows did not see what came before.", ts, model: false });
         break;
       case "context.undo": {
@@ -306,8 +313,8 @@ export async function readKimi(f: Found): Promise<Read> {
   for (const it of items) {
     if (it.k === "user") b.user(it.text, it.ts, it.images);
     else if (it.k === "note") b.note(it.text, it.ts, it.model);
-    else if (it.k === "compaction") b.compacted(it.summary, it.ts, it.trigger ? { trigger: it.trigger } : {});
-    else if (it.k === "tool") b.result({ tool_use_id: it.id, content: it.content, is_error: it.error }, it.ts);
+    else if (it.k === "compaction") b.compacted(it.summary, it.ts, { trigger: it.trigger, owner_messages: it.kept.map((u) => u.text), owner_media: it.kept.map((u) => u.images) });
+    else if (it.k === "tool") b.result({ tool_use_id: it.id, content: it.content, is_error: it.error, open: it.open }, it.ts);
     else {
       const bl: any[] = [];
       for (const p of it.parts) {
@@ -331,10 +338,12 @@ export async function readKimi(f: Found): Promise<Read> {
   for (const [k, n] of left.other) notes.push(`${n} ${k} file${s(n, " is", "s are")} not carried.`);
   if (undos) notes.push(`${undos} undo${s(undos, "", "s")} removed turns from the context; they are left out, as Kimi Code left them out.`);
   if (clears) notes.push(`The context was cleared ${clears} time${s(clears, "", "s")}.`);
-  if (keptUsers) notes.push(`A compaction kept the ${keptUsers} latest user messages beside its summary; they stand before it in the history.`);
+  if (keptUsers) notes.push(`A compaction kept the ${keptUsers} latest user messages beside its summary; the model reads them with it here too.`);
   if (failedTurns || stepErrors) notes.push(`${failedTurns} turn${s(failedTurns, "", "s")} ended with an error${stepErrors ? ` (${stepErrors} step${s(stepErrors, "", "s")} stopped on one)` : ""}; the errors are not part of the conversation.`);
   notes.push("The system prompt Kimi Code wrote is not carried; Keel writes its own.");
-  return { found: f, events: b.events, counts: b.counts, notes };
+  // (Compactions were read without the messages they kept: Read.older.)
+  const older = keptUsers ? { events: b.events.map((e) => { const { owner_messages, owner_media, ...data } = e.data; return e.kind === "compaction" ? { ...e, data } : e; }) } : undefined;
+  return { found: f, events: b.events, counts: b.counts, notes, ...(older ? { older } : {}) };
 }
 
 export const kimiStore: SideStore = {

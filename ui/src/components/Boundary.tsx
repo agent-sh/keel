@@ -2,8 +2,9 @@ import { Component, type ReactNode } from "react";
 import { reportError } from "../lib/store.ts";
 import { selfFocus } from "../lib/self-focus.ts";
 
-// A view that throws shows what failed and records it in Errors.
-export class Boundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+// A view that throws shows what failed and records it in Errors. `row`: one row of a list, which says
+// so in a line at its place, and the rows beside it stay.
+export class Boundary extends Component<{ children: ReactNode; row?: boolean }, { error: Error | null }> {
   override state = { error: null as Error | null };
   static getDerivedStateFromError(error: Error) { return { error }; }
   // The failure shows by itself: its button takes the keyboard only when the owner has it nowhere
@@ -18,6 +19,7 @@ export class Boundary extends Component<{ children: ReactNode }, { error: Error 
     // updated and the old file is gone): React keeps a failed lazy load, so
     // rendering again cannot fetch it; a reload can, and drafts are kept.
     const chunk = /dynamically imported module|importing a module script failed|error loading dynamically|loading chunk/i.test(this.state.error.message);
+    if (this.props.row && !chunk) return <p className="text-caption text-faint" role="alert" data-testid="row-failed">This part of the conversation could not be shown. It is recorded in Errors.</p>;
     return (
       <div className="m-auto max-w-md p-8 text-center" role="alert">
         <p className="font-semibold">{chunk ? "Part of Keel did not load." : "This view failed to render."}</p>

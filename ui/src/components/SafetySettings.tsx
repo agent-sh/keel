@@ -1,12 +1,13 @@
 import { copyOrSay } from "../lib/copy.ts";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { adding, inTurn } from "../lib/in-turn.ts";
 import { safety, useSafety } from "../lib/safety.ts";
 import { api, reportError, failed } from "../lib/store.ts";
 import type { WorktreeStatus } from "../lib/worktree.ts";
 import { useStore } from "../lib/store.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { enroll, passkeyBlock } from "../lib/presence.ts";
-import { Cell, Disclosure, Empty, Group, Item, List, Notice, Page, SettingRow, Status, Table, Row, type Col } from "./settings/kit.tsx";
+import { Cell, Disclosure, Empty, Group, Item, List, Notice, NumberField, Page, SettingRow, Status, Table, Row, type Col } from "./settings/kit.tsx";
 import { useSettings } from "./StoragePanel.tsx";
 import { AccountsCard } from "./AccountsCard.tsx";
 import { RuleTrialCard } from "./RuleTrialCard.tsx";
@@ -43,7 +44,7 @@ export function SafetySettings({ children }: { children?: ReactNode }) {
             {modes.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
           </Select>
         </SettingRow>
-        <SettingRow label="Judge model" hint="Reviews uncovered and flagged calls in Auto, flagged calls the safety rules did not settle in Full auto, and ordinary approvals in Reviewer. Auto sends owner-only actions to you, not to the judge. Unset, your small models answer first, then the session's own model.">
+        <SettingRow label="Judge model" hint="Reviews uncovered and flagged calls in Auto, and ordinary approvals in Reviewer. Full auto asks no judge. Auto sends owner-only actions to you, not to the judge. Unset, your small models answer first, then the session's own model.">
           <div className="flex items-center gap-2" data-testid="reviewer-model">
             {perm?.reviewer_model ? <ModelPicker value={perm.reviewer_model} onChange={(m) => putPerm({ reviewer_model: m })} compact /> : <><span className="text-caption text-faint">your small models</span><ModelPicker value="" onChange={(m) => putPerm({ reviewer_model: m })} compact /></>}
             {perm?.reviewer_model && <button className="text-caption text-faint hover:text-fg" onClick={() => putPerm({ reviewer_model: null })}>Reset</button>}
@@ -150,7 +151,7 @@ function JudgePrecisionCard() {
 
 type SandboxReads = {
   read: string[]; env: string[]; workspaces: Record<string, { read?: string[]; ssh_agent?: boolean }>; scopes: string[]; shown: string[];
-  hidden_settings: { path: string; note?: string }[]; config_refused?: string[]; bytes: number; available: boolean;
+  hidden_settings: { path: string; note?: string }[]; config_refused?: string[]; bytes: number | null; available: boolean;
 };
 
 // What a sandboxed command may read. The card says what every sandbox
@@ -162,20 +163,24 @@ function SandboxReadsCard() {
   const [v, setV] = useState<SandboxReads | null>(null);
   const [scope, setScope] = useState("");
   const [err, setErr] = useState("");
+  // What the last answer left: each change is made to it (lib/in-turn.ts).
+  const now = useRef<SandboxReads | null>(null);
+  const [turn] = useState(inTurn);
+  const took = (r: SandboxReads) => { now.current = r; setV(r); };
   useEffect(() => {
-    api<SandboxReads>("/api/permissions/sandbox").then((r) => { setV(r); setScope((s) => s || r.scopes[0] || ""); }).catch(reportError);
+    api<SandboxReads>("/api/permissions/sandbox").then((r) => { took(r); setScope((s) => s || r.scopes[0] || ""); }).catch(reportError);
   }, []);
-  const put = (patch: object) => api<SandboxReads>("/api/permissions/sandbox", { method: "PUT", body: JSON.stringify(patch) })
-    .then((r) => { setV(r); setErr(""); }).catch((e) => setErr(failed(e, { at: "SafetySettings" })));
+  const put = (patch: (now: SandboxReads) => object) => turn(() => api<SandboxReads>("/api/permissions/sandbox", { method: "PUT", body: JSON.stringify(patch(now.current!)) }).then(took))
+    .then(() => { setErr(""); return true; }, (e) => { setErr(failed(e, { at: "SafetySettings" })); return false; });
   if (!v) return null;
   const own = (scope && v.workspaces[scope]) || {};
-  const mb = v.bytes >= 1024 * 1024 * 1024 ? `${(v.bytes / 1024 / 1024 / 1024).toFixed(1)} GB` : `${Math.round(v.bytes / 1024 / 1024)} MB`;
+  const mb = v.bytes === null ? "not measured" : v.bytes >= 1024 * 1024 * 1024 ? `${(v.bytes / 1024 / 1024 / 1024).toFixed(1)} GB` : `${Math.round(v.bytes / 1024 / 1024)} MB`;
   return (
     <>
       {(v.config_refused ?? []).map((line) => <Notice key={line} tone="broken" testid="config-refused"><span className="break-words text-danger">{line}</span></Notice>)}
       <Group title="Sandbox: what commands can read" testid="sandbox-reads">
         <SettingRow stack label="Every folder" hint="A sandboxed command does not see your home folder. It reads the session's folder, the system, and what is listed below. Add a folder or a file that the commands of every session may read.">
-          <PathList testid="sandbox-read-all" paths={v.read} onChange={(read) => put({ read })} />
+          <PathList testid="sandbox-read-all" paths={v.read} onChange={(next) => put((now) => ({ read: next(now.read) }))} />
           <Disclosure summary="Readable in every sandbox by design" testid="sandbox-shown-toggle">
             <ul className="flex list-disc flex-col gap-1 pl-5 text-caption text-muted" data-testid="sandbox-by-design">
               <li>The other checkouts of the session's repository (its main checkout and worktrees), read-only.</li>
@@ -198,9 +203,9 @@ function SandboxReadsCard() {
               <Select data-testid="sandbox-scope" value={scope} onChange={(e) => setScope(e.target.value)} className="max-w-full font-mono text-caption">
                 {v.scopes.map((s) => <option key={s} value={s}>{s}</option>)}
               </Select>
-              <div className="mt-3"><PathList testid="sandbox-read-one" paths={own.read ?? []} onChange={(read) => put({ workspace: { scope, read } })} /></div>
+              <div className="mt-3"><PathList testid="sandbox-read-one" paths={own.read ?? []} onChange={(next) => put((now) => ({ workspace: { scope, read: next(now.workspaces[scope]?.read ?? []) } }))} /></div>
               <label className="mt-3 flex items-start gap-2.5 text-ui">
-                <Switch.Root checked={!!own.ssh_agent} onCheckedChange={(on) => put({ workspace: { scope, ssh_agent: on } })} data-testid="sandbox-ssh-agent" className="k-switch mt-0.5">
+                <Switch.Root checked={!!own.ssh_agent} onCheckedChange={(on) => put(() => ({ workspace: { scope, ssh_agent: on } }))} data-testid="sandbox-ssh-agent" className="k-switch mt-0.5">
                   <Switch.Thumb className="k-switch-thumb" />
                 </Switch.Root>
                 <span>Let its commands use the SSH agent <span className="text-muted">(they can sign in and push with your keys while it is on; they cannot read the keys)</span></span>
@@ -210,12 +215,12 @@ function SandboxReadsCard() {
           {err && <p className="mt-3 text-caption text-danger" role="alert" data-testid="sandbox-reads-error">{err}</p>}
         </SettingRow>
         <SettingRow stack label="Environment variables" hint="A sandboxed command gets the variables a build needs (PATH, the locale, the toolchains' folders) and none of the rest of the daemon's environment: no variable named as a token, key or password, and a URL in a kept one goes in without its sign-in. Name a variable to pass it on as it is.">
-          <PathList testid="sandbox-env" paths={v.env} onChange={(env) => put({ env })} placeholder="NAME" label="An environment variable a sandboxed command keeps" />
+          <PathList testid="sandbox-env" paths={v.env} onChange={(next) => put((now) => ({ env: next(now.env) }))} placeholder="NAME" label="An environment variable a sandboxed command keeps" />
         </SettingRow>
         <SettingRow label="On disk" hint="What sandboxed commands wrote to their own package caches and temp folders. Temp files go after 10 days and a cache layer no command used after 30; clearing removes the temp files and every layer no running command holds.">
           <div className="flex items-center gap-3">
             <span className="text-ui tabular-nums text-muted" data-testid="sandbox-bytes">{mb}</span>
-            <button data-testid="sandbox-clear" onClick={() => api<SandboxReads>("/api/permissions/sandbox/clear", { method: "POST", body: "{}" }).then(setV).catch(reportError)}
+            <button data-testid="sandbox-clear" onClick={() => api<SandboxReads>("/api/permissions/sandbox/clear", { method: "POST", body: "{}" }).then(took).catch(reportError)}
               className="k-btn k-btn-lg">Clear</button>
           </div>
         </SettingRow>
@@ -225,24 +230,29 @@ function SandboxReadsCard() {
 }
 
 // A list of paths (or names) with one field to add to it. An entry is shown whole: a long one wraps.
-function PathList({ paths, onChange, testid, placeholder = "~/folder or /path", label = "A folder or file commands may read" }: { paths: string[]; onChange: (next: string[]) => void; testid: string; placeholder?: string; label?: string }) {
+// `onChange` answers whether the change was saved: what was typed stays until it is.
+function PathList({ paths, onChange, testid, placeholder = "~/folder or /path", label = "A folder or file commands may read" }: { paths: string[]; onChange: (next: (now: string[]) => string[]) => Promise<boolean>; testid: string; placeholder?: string; label?: string }) {
   const [add, setAdd] = useState("");
-  const commit = () => { const t = add.trim(); if (!t || paths.includes(t)) return; onChange([...paths, t]); setAdd(""); };
+  const commit = async () => {
+    const t = add.trim();
+    if (!t || paths.includes(t)) return;
+    if (await onChange((now) => adding(now, t))) setAdd((x) => (x.trim() === t ? "" : x));
+  };
   return (
     <div className="flex flex-col gap-1.5" data-testid={testid}>
       {paths.map((p) => (
         <div key={p} className="flex items-start gap-2 text-caption">
           <span className="min-w-0 flex-1 break-all font-mono" data-testid="sandbox-read-path">{p}</span>
-          <button className="shrink-0 text-faint hover:text-danger" aria-label={`Remove ${p}`} onClick={() => onChange(paths.filter((x) => x !== p))}>Remove</button>
+          <button className="shrink-0 text-faint hover:text-danger" aria-label={`Remove ${p}`} onClick={() => void onChange((now) => now.filter((x) => x !== p))}>Remove</button>
         </div>
       ))}
       <div className="flex items-center gap-2">
         <input
-          value={add} onChange={(e) => setAdd(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !composing(e)) commit(); }}
+          value={add} onChange={(e) => setAdd(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !composing(e)) void commit(); }}
           placeholder={placeholder} aria-label={label} data-testid="sandbox-read-add"
           className="k-field text-caption min-w-0 flex-1 font-mono"
         />
-        <button disabled={!add.trim()} onClick={commit} data-testid="sandbox-read-add-button" className="k-btn k-btn-lg shrink-0">Add</button>
+        <button disabled={!add.trim()} onClick={() => void commit()} data-testid="sandbox-read-add-button" className="k-btn k-btn-lg shrink-0">Add</button>
       </div>
     </div>
   );
@@ -266,11 +276,9 @@ function WorktreesCard() {
       actions={<>{note && <span className="text-caption text-muted" data-testid="worktree-prune-note">{note}</span>}<button type="button" data-testid="worktree-prune" onClick={() => api<{ removed: string[] }>("/api/worktrees/prune", { method: "POST", body: "{}" }).then((r) => { setNote(r.removed.length ? `Removed ${r.removed.length}, working state saved.` : "Nothing to prune."); load(); }).catch((e) => setNote(failed(e, { at: "SafetySettings" })))} className="k-btn k-btn-lg">Prune now</button></>}
     >
         <SettingRow label="Keep" hint="Past this many, the worktrees of archived or deleted sessions are removed, each with its working state saved so it can be restored. Running and open sessions keep theirs.">
-          <input
-            type="number" min={0} max={1000} data-testid="worktree-keep" value={keep ?? ""}
-            onChange={(e) => setKeep(Number(e.target.value))}
-            onBlur={() => keep !== null && api<{ keep: number }>("/api/worktrees/settings", { method: "PUT", body: JSON.stringify({ keep }) }).then((r) => setKeep(r.keep)).catch(reportError)}
-            className="k-field w-20 text-right tabular-nums"
+          <NumberField
+            min={0} max={1000} label="Worktrees to keep" testid="worktree-keep" value={keep} className="k-field w-20 text-right tabular-nums"
+            onSave={(n) => api<{ keep: number }>("/api/worktrees/settings", { method: "PUT", body: JSON.stringify({ keep: n }) }).then((r) => setKeep(r.keep))}
           />
         </SettingRow>
         {live.length === 0 ? <Empty>No managed worktrees.</Empty> : (
@@ -419,7 +427,7 @@ function RemoteAccessCard() {
   return (
     <Group
       title="Remote access" pad testid="remote-access"
-      hint="A request through a tunnel or proxy, from another address or from another account on this machine needs this daemon's access token. Open this link once on the other device; it keeps the token as a cookie. Anyone with the link can use Keel as you."
+      hint="A request through a tunnel or proxy, from another address or from another account on this machine needs this daemon's access token (on a Mac, other accounts are not told apart and need none). Open this link once on the other device; it keeps the token as a cookie. Anyone with the link can use Keel as you."
     >
           <div className="flex items-center gap-2">
             <code className="min-w-0 flex-1 k-truncate rounded bg-code px-2 py-1 font-mono text-caption text-fg" data-testid="remote-access-link">{full.replace(/token=[^&]+/, "token=\u2026")}</code>

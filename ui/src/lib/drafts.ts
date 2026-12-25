@@ -2,6 +2,7 @@
 // page are kept there until sent (so a reload or a session switch keeps them),
 // and text or images put in from outside are taken into the box once.
 import type { Draft, DraftFile } from "../../../src/core/session-draft.ts";
+import { apiPath } from "./fleet-ids.ts";
 import { fileAttachment, type Attachment } from "./images.ts";
 import { api, reportError, says } from "./store.ts";
 
@@ -51,7 +52,7 @@ export function onPanelText(sid: string, append: (text: string, inline: boolean)
 // that is no attachment, never its error text as one.
 export async function fromServer(sid: string, f: DraftFile): Promise<Attachment | null> {
   if (f.file) return fileAttachment(f.file, f.id);
-  const url = `${base(sid)}/files/${f.id}`;
+  const url = apiPath(`${base(sid)}/files/${f.id}`);
   const r = await fetch(url);
   if (r.status === 404) return null;
   if (!r.ok) throw new Error(`draft image: HTTP ${r.status}`);

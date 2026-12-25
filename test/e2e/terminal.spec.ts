@@ -191,3 +191,39 @@ test("terminal pane: commands, output, filters, stop, copy and re-run", async ({
   const errorsAfter = (await (await request.get("/api/errors")).json()).errors.length;
   expect(errorsAfter).toBe(errorsBefore);
 });
+
+// A log or list read that fails while a command runs (a restart, a lost request) is made again: the output goes on.
+test("terminal pane: a running command's output goes on after a failed read", async ({ page, request }) => {
+  const models = (await (await request.get("/api/models")).json()).models as { id: string }[];
+  test.skip(!models.some((m) => m.id === STAND_IN), "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");
+  const ws = `${process.env.HOME}/.cache/keel-work/bun/e2e-ws/terminal-again-${Date.now().toString(36)}`;
+  mkdirSync(ws, { recursive: true });
+  const { session } = await (await request.post("/api/sessions", { data: { model: STAND_IN, title: "Terminal reads again", workspace: ws } })).json();
+  await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "full-auto" } });
+  const wait = (f: string) => `until [ -f ${f} ]; do sleep 0.1; done`;
+  await request.post(`/api/sessions/${session.id}/messages`, { data: { text: `script:calls ${JSON.stringify([{ name: "Bash", input: { command: `echo first line; ${wait("one")}; echo second line; ${wait("two")}`, run_in_background: true } }])}` } });
+  const fail = async (path: RegExp) => {
+    let done = () => {};
+    const failed = new Promise<void>((r) => (done = r));
+    await page.route(path, async (r) => { await r.fulfill({ status: 503, json: { error: "away for a moment" } }); done(); }, { times: 1 });
+    await failed;
+  };
+  try {
+    await page.goto(`/s/${session.id}`);
+    await expect(page.getByTestId("turn-end")).toBeVisible({ timeout: 30_000 });
+    await openPanel(page, "terminal");
+    const row = page.getByTestId("term-entry");
+    await row.getByTestId("term-toggle").click();
+    const out = row.getByTestId("term-output");
+    await expect(out).toContainText("first line");
+    await fail(/\/terminal\/[^/]+\/log\?from=/);
+    writeFileSync(join(ws, "one"), "");
+    await expect(out).toContainText("second line", { timeout: 15_000 });
+    // The list's own read: the row says that the command ended.
+    await fail(/\/terminal$/);
+    writeFileSync(join(ws, "two"), "");
+    await expect(row).toHaveAttribute("data-state", "ok", { timeout: 15_000 });
+  } finally {
+    await request.delete(`/api/sessions/${session.id}`);
+  }
+});

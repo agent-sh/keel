@@ -8,10 +8,12 @@ const GIT_GLOBAL_VALUED = /^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path
 const GIT_DASH_O = /^(format-patch|archive|bugreport|diagnose)$/;
 const GIT_DIR_OPT = /^(format-patch|bugreport|diagnose)$/;
 
-// `words`: the program and its arguments, the program first. `at` is the index of the word that names the path.
-export function outputsOf(words: string[]): { to: string; at: number }[] {
+// `words`: the program and its arguments, the program first. `at` is the index of the word that names the path. `page`: the
+// file holds what curl or wget downloads, and not its log, the headers or the cookies.
+type Output = { to: string; at: number; page?: true };
+export function outputsOf(words: string[]): Output[] {
   const prog = (words[0] ?? "").replace(/^.*\//, "");
-  const out: { to: string; at: number }[] = [];
+  const out: Output[] = [];
   if (prog === "git") {
     let i = 1;
     for (; i < words.length && words[i]!.startsWith("-"); i++) if (GIT_GLOBAL_VALUED.test(words[i]!)) i++;
@@ -54,7 +56,7 @@ export function outputsOf(words: string[]): { to: string; at: number }[] {
 
 // curl's short options that take a value (the rest of their cluster, else the next word), and the files each writes: -o the page,
 // -D the headers, -c the cookies.
-const CURL_VALUED = "AbcCdDeEFHKmoPQrtTuUwxXyYz";
+export const CURL_VALUED = "AbcCdDeEFHKmoPQrtTuUwxXyYz";
 const CURL_FILE_SHORT = "oDc";
 const CURL_FILE_LONG = ["output", "dump-header", "cookie-jar", "trace", "trace-ascii", "stderr", "libcurl", "etag-save", "alt-svc", "hsts"];
 // wget's: -O the page, -o and -a a log, -P the folder its files go into.
@@ -65,7 +67,7 @@ const WGET_FILE_LONG = ["output-document", "output-file", "append-output", "save
 const WGET_RC = /^\s*(output_document|logfile|dir_prefix|save_cookies)\s*=\s*(.+?)\s*$/i;
 
 // A long option's name as given, `--out` for `--output`: any start of a name that is long enough to be one.
-const longOf = (a: string, names: string[]): string | undefined => {
+export const longOf = (a: string, names: string[]): string | undefined => {
   const eq = a.indexOf("="), name = a.slice(2, eq < 0 ? undefined : eq);
   if (name.length < 3) return names.find((n) => n === name);
   return names.find((n) => n === name) ?? names.find((n) => n.startsWith(name));
@@ -78,16 +80,17 @@ const remoteName = (w: string): string | undefined => {
   return base || undefined;
 };
 
-function fetchOutputs(prog: "curl" | "wget", words: string[]): { to: string; at: number }[] {
+function fetchOutputs(prog: "curl" | "wget", words: string[]): Output[] {
   const curl = prog === "curl";
   const valued = curl ? CURL_VALUED : WGET_VALUED, fileShort = curl ? CURL_FILE_SHORT : WGET_FILE_SHORT;
   const fileLong = curl ? CURL_FILE_LONG : WGET_FILE_LONG;
-  const out: { to: string; at: number }[] = [];
+  const out: Output[] = [];
   let dir: { to: string; at: number } | undefined, keep = false, named = false;
   // The server names the file (curl -J, wget --content-disposition), or a recursive download keeps the paths of the pages (wget -r -nd, -r -nH).
   let header = false, recursive = false, flat = false;
   const urls: string[] = [];
-  const give = (to: string | undefined, at: number) => { if (to !== undefined && to !== "" && to !== "-") out.push({ to, at }); };
+  // (`named`: the page has a name of its own. A log's name is not that: wget -o LOG still keeps the remote name.)
+  const give = (to: string | undefined, at: number, page: boolean) => { if (page) named = true; if (to !== undefined && to !== "" && to !== "-") out.push({ to, at, ...(page ? { page } : {}) }); };
   for (let k = 1; k < words.length; k++) {
     const a = words[k]!;
     if (a === "--") { urls.push(...words.slice(k + 1)); break; }
@@ -95,7 +98,7 @@ function fetchOutputs(prog: "curl" | "wget", words: string[]): { to: string; at:
       const eq = a.indexOf("=");
       const value = (): { v?: string; at: number } => eq >= 0 ? { v: a.slice(eq + 1), at: k } : { v: words[k + 1], at: k + 1 };
       const w = longOf(a, fileLong);
-      if (w) { const x = value(); give(x.v, x.at); if (eq < 0) k++; named = true; continue; }
+      if (w) { const x = value(); give(x.v, x.at, w === "output" || w === "output-document"); if (eq < 0) k++; continue; }
       if (curl && (longOf(a, ["output-dir"]) || longOf(a, ["remote-name"]) || longOf(a, ["remote-name-all"]))) {
         if (longOf(a, ["output-dir"])) { const x = value(); if (x.v !== undefined) dir = { to: x.v, at: x.at }; if (eq < 0) k++; }
         else keep = true;
@@ -106,7 +109,7 @@ function fetchOutputs(prog: "curl" | "wget", words: string[]): { to: string; at:
       if (!curl && longOf(a, ["recursive", "mirror"])) { recursive = true; continue; }
       if (!curl && longOf(a, ["no-directories", "no-host-directories"])) { flat = true; continue; }
       if (!curl && longOf(a, ["directory-prefix"])) { const x = value(); if (x.v !== undefined) dir = { to: x.v, at: x.at }; if (eq < 0) k++; continue; }
-      if (!curl && longOf(a, ["execute"])) { const x = value(); const m = x.v ? WGET_RC.exec(x.v) : null; if (m) { if (/^dir_prefix$/i.test(m[1]!)) dir = { to: m[2]!, at: x.at }; else { give(m[2], x.at); named = true; } } if (eq < 0) k++; continue; }
+      if (!curl && longOf(a, ["execute"])) { const x = value(); const m = x.v ? WGET_RC.exec(x.v) : null; if (m) { if (/^dir_prefix$/i.test(m[1]!)) dir = { to: m[2]!, at: x.at }; else give(m[2], x.at, /^output_document$/i.test(m[1]!)); } if (eq < 0) k++; continue; }
       continue;
     }
     if (!a.startsWith("-") || a === "-") { urls.push(a); continue; }
@@ -118,16 +121,16 @@ function fetchOutputs(prog: "curl" | "wget", words: string[]): { to: string; at:
       if (!curl && !valued.includes(c)) { if (c === "r" || c === "m") recursive = true; else if (c === "n" && /^[dH]/.test(a.slice(j + 1))) flat = true; }
       if (!valued.includes(c)) continue;
       const rest = a.slice(j + 1), at = rest ? k : k + 1, v = rest || words[k + 1];
-      if (fileShort.includes(c)) { give(v, at); named = true; }
+      if (fileShort.includes(c)) give(v, at, c === (curl ? "o" : "O"));
       else if (!curl && c === "P") { if (v !== undefined) dir = { to: v, at }; }
-      else if (!curl && c === "e") { const m = v ? WGET_RC.exec(v) : null; if (m) { if (/^dir_prefix$/i.test(m[1]!)) dir = { to: m[2]!, at }; else { give(m[2], at); named = true; } } }
+      else if (!curl && c === "e") { const m = v ? WGET_RC.exec(v) : null; if (m) { if (/^dir_prefix$/i.test(m[1]!)) dir = { to: m[2]!, at }; else give(m[2], at, /^output_document$/i.test(m[1]!)); } }
       if (!rest) k++;
       break;
     }
   }
   // Where the files named by the address go: curl -O and wget without -O keep the remote name, in the folder it is told (-P, --output-dir).
   const joined = (name: string) => (dir ? `${dir.to.replace(/\/+$/, "")}/${name}` : name);
-  if (keep || (!curl && !named)) for (const u of urls) { const n = remoteName(u); if (n) out.push({ to: joined(n), at: dir?.at ?? words.indexOf(u) }); }
+  if (keep || (!curl && !named)) for (const u of urls) { const n = remoteName(u); if (n) out.push({ to: joined(n), at: dir?.at ?? words.indexOf(u), page: true }); }
   // A name the server gives, or a page's own path, is not known: the folder is written into (a name there that runs or lets someone in).
   if ((header && (keep || !curl)) || (!curl && recursive && flat)) { const at = dir?.at ?? Math.max(1, words.findIndex((w) => urls.includes(w))); out.push({ to: joined("*"), at }); }
   // curl puts a name it was given under the folder too (--output-dir).

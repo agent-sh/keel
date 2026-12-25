@@ -4,9 +4,10 @@
 // the model can Read it where it reads that type and the context does not
 // carry base64. The folder is `files/` inside the spill folder: the storage
 // retention removes it with the rest, and the page serves it from there.
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { keptFolder } from "../core/plain-file.ts";
 
 // The extension of each type, one place (a type is read without its
 // parameters).
@@ -206,8 +207,7 @@ export type SavedFile = { name: string; path: string; media_type: string; size: 
 // `from`: a file name the blob came with (a resource's own), else the label
 // of the tool. `name` of the result is what the owner sees for it.
 export async function saveBlob(dir: string, label: string, bytes: Uint8Array, mime: string, from?: string): Promise<SavedFile> {
-  const folder = join(dir, "files");
-  mkdirSync(folder, { recursive: true });
+  const folder = keptFolder(dir, "files");
   const ext = extOf(mime);
   const base = part((from ? basename(from).replace(/\.[A-Za-z0-9]{1,8}$/, "") : "") || label) || "blob";
   const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 12);

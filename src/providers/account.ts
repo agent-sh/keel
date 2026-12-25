@@ -9,7 +9,10 @@
 // `billing_error` and "Your credit balance is too low" (a 400), a gateway's
 // "no available balance" and "the API key is suspended for billing", and an
 // ACP agent's auth_required (-32000) or its words for a missing sign-in.
-export const BILLING_WORDS = /\b(?:billing_error|insufficient_quota|billing_hard_limit_reached|billing_not_active)\b|credit balance is too low|suspended for billing|no available balance|insufficient (?:credits?|balance|funds)|out of credits?|exceeded your current quota|\b(?:account|api.?key)\b[^.\n]{0,24}\bsuspended\b/i;
+export const SPENT_WORDS = /\b(?:billing_error|insufficient_quota|billing_hard_limit_reached|billing_not_active)\b|credit balance is too low|suspended for billing|no available balance|insufficient (?:credits?|balance|funds)|out of credits?|\b(?:account|api.?key)\b[^.\n]{0,24}\bsuspended\b/i;
+// (Google says "exceeded your current quota" of a per-minute limit as well, so a 429 is not read as spent by
+// that phrase: src/providers/throttle.ts.)
+export const BILLING_WORDS = new RegExp(`${SPENT_WORDS.source}|exceeded your current quota`, "i");
 export const SIGNED_OUT_WORDS = /auth(entication)? required|not (signed|logged) in|(sign(ed)?|log(ged)?) ?in (first|again|required)|needs you to sign in|please (sign|log) ?in|login required/i;
 // A credential refused in so many words (a 403 that says so is the route's sign-in, not a permission).
 export const CREDENTIAL_WORDS = /invalid.{0,12}(?:api.?key|x-api-key|token|credential)|incorrect api key|api key not valid|expired.{0,12}token|no credentials/i;

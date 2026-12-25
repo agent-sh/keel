@@ -307,6 +307,17 @@ export function breaks(together: readonly Res[], a: readonly Res[], b: readonly 
   return { broke, own };
 }
 
+// The steps that run the checks `names` again on another tree: those, and before them each check whose answer is
+// never kept (`cache: false`), run for what it leaves there (the packages a tree's own lockfile names).
+export function stepsFor<S extends { check: Check }>(steps: readonly S[], names: ReadonlySet<string>): S[] {
+  const last = steps.findLastIndex((s) => names.has(s.check.name));
+  return steps.filter((s, i) => names.has(s.check.name) || (i < last && !s.check.cache));
+}
+// The check that was run only for what it leaves and failed where one of `names` then failed too: that red
+// is not the tree's answer.
+export const unmade = <R extends Res>(ran: readonly R[], names: ReadonlySet<string>): R | undefined =>
+  ran.find((r, i) => r.exit !== 0 && !names.has(r.check) && ran.slice(i + 1).some((x) => x.exit !== 0 && names.has(x.check)));
+
 // The verdict from the runs: together, the sides alone (only when together failed), and together again
 // (only the checks that broke).
 export function verdictOf(together: readonly Res[], apart?: { a: readonly Res[]; b: readonly Res[] }, again?: readonly Res[]): Verdict {
@@ -339,15 +350,22 @@ const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
 // never a red check.
 export const FILTER_NONE = /filters? did not match any test files/i;
 export const noTestFiles = (out: string) => FILTER_NONE.test(out.replace(ANSI, ""));
-const SETUP_LINE = [
+const LACKS = [
   /Cannot find (?:module|package) ['"][^'"./][^'"]*['"]/, // a bare specifier: an installed package
   FILTER_NONE, // the command's own test files were not found
   /Cannot find type definition file for ['"]?[\w@./-]+/,
-  /(?:command not found|: not found$|Executable not found in \$PATH|Script not found|No such file or directory.*node_modules|error: could not determine executable)/i,
+  /(?:Executable not found in \$PATH|No such file or directory.*node_modules|error: could not determine executable)/i,
 ];
-export function setupLineOf(out: string, exit?: number | null): string | undefined {
+const SETUP_LINE = [...LACKS, /(?:command not found|: not found$|Script not found)/i];
+// The same in a shell's own words ("sh: 1: x: not found"), which "GET /users/7: not found" is not.
+const SURE_LINE = [...LACKS, /^(?:(?:\S*\/)?(?:ba|da|k)?sh:|\S*sh: (?:line )?\d+:)(?: (?:line )?\d+:)? \S+: (?:command )?not found$/, /^(?:zsh|bun):(?:\d+:)? command not found: \S+$/,
+  // A script whose name does not end in "sh": bash's words are its own; dash's need a path without an extension
+  // or a capital first (docs/README, a Makefile), which a checker of files names in the same form.
+  /^\S+: line \d+: \S+: command not found$/, /^\S*\/[^\s./A-Z][^\s./]*: \d+: [^\s/]+: not found$/];
+// `sure`: a run that may have done its work, so a line that only ends in "not found" says nothing of the setup.
+export function setupLineOf(out: string, exit?: number | null, sure = false): string | undefined {
   const lines = out.replace(ANSI, "").replace(/\r/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
-  const hit = lines.find((l) => !l.startsWith("$ ") && SETUP_LINE.some((re) => re.test(l)));
+  const hit = lines.find((l) => !l.startsWith("$ ") && (sure ? SURE_LINE : SETUP_LINE).some((re) => re.test(l)));
   if (hit) return hit.slice(0, 200);
   if (exit === 127) return (lines.filter((l) => !l.startsWith("$ ")).at(-1) ?? "the command was not found (exit 127)").slice(0, 200);
   return undefined;

@@ -1,5 +1,9 @@
 {
   "checks": {
+    "packages": {
+      "run": "bun scripts/packages.ts --from \"$KEEL_LAND_REPO\"",
+      "cache": false
+    },
     "typecheck": {
       "run": "bunx tsc --noEmit -p .",
       "inputs": [
@@ -74,6 +78,7 @@
   ],
   "pairs": {
     "checks": [
+      "packages",
       "typecheck",
       "unit"
     ]
@@ -81,6 +86,7 @@
   "land": {
     "setup": "ln -s \"$KEEL_LAND_REPO/node_modules\" node_modules",
     "checks": [
+      "packages",
       "typecheck",
       "unit --timeout 60000 ./src/conventions.test.ts ./src/ui-conventions.test.ts",
       "touched",

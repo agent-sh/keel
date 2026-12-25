@@ -22,7 +22,7 @@ import { catalogReady } from "../../tools/catalog.ts";
 import { RUN_CODE } from "../../tools/codemode.ts";
 import { EVENTS_MAX } from "../../safety/marks.ts";
 import { readsOf } from "../reads.ts";
-import { Gate, type SandboxProfile } from "../../safety/gate.ts";
+import { confinesLess, Gate, type SandboxProfile } from "../../safety/gate.ts";
 import { asksLess, isMode, MODE_GROUPS, MODES } from "../../safety/policy.ts";
 import { makeJudge } from "../../safety/judge.ts";
 import { PRECISION_SQL, precisionOf, type VerdictCount } from "../../safety/precision.ts";
@@ -40,10 +40,29 @@ const PROFILES = ["off", "workspace-write", "read-only"];
 const MANY = 100;
 
 export let gate: Gate | undefined;
+export const useGate = (g: Gate | undefined) => void (gate = g);
 export let presence: Presence | undefined;
+export const usePresence = (p: Presence | undefined) => void (presence = p);
 
 // A mode that asks less than another (a remote device needs the owner's passkey to loosen one).
 export { asksLess };
+
+// The sandboxes' size on disk as last measured: null while it is not known, and when the last measure failed.
+export function sandboxSizer(failed: (e: unknown) => void) {
+  const size = {
+    bytes: null as number | null, at: 0, busy: false,
+    async measure() {
+      size.bytes = await sandboxBytes().catch((e) => { failed(e); return null; });
+      size.at = Date.now();
+    },
+    due() {
+      if (size.busy || Date.now() - size.at < 60_000) return;
+      size.busy = true;
+      void size.measure().finally(() => { size.busy = false; });
+    },
+  };
+  return size;
+}
 
 export const permissionRoutes: RouteModule = (deps: Deps) => {
   const { store } = deps;
@@ -93,6 +112,7 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
       else if (!stopKind(result.content)) result.content = result.content ? `${result.content}\n\n${text}` : text;
     },
     callOutcome: (sid, callId) => g.callOutcome(sid, callId),
+    callStopped: (sid, callId) => g.callStopped(sid, callId),
     awaitsOwner: (sid, callId) => g.awaitsOwner(sid, callId),
     turnParking: (sid) => g.park(sid),
     // A call that was dispatched, or whose result is stored, has no use for a card a restart left parked for it.
@@ -143,12 +163,7 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
     return { ...sandboxConfig(), scopes, shown: toolchainPaths().map(short), hidden_settings: hiddenSettings(), config_refused: refusedConfigs().map(refusedSentence), bytes: sandboxSize.bytes, available: sandboxStatus().available };
   };
   // What the sandboxes hold on disk (their cache layers and temp files): measured off the loop, at most once a minute.
-  const sandboxSize = { bytes: 0, at: 0, busy: false };
-  const measure = () => {
-    if (sandboxSize.busy || Date.now() - sandboxSize.at < 60_000) return;
-    sandboxSize.busy = true;
-    void sandboxBytes().then((n) => { sandboxSize.bytes = n; sandboxSize.at = Date.now(); }).finally(() => { sandboxSize.busy = false; });
-  };
+  const sandboxSize = sandboxSizer((e) => deps.errors.capture("server", e, { at: "sandbox size" }));
 
   return {
     "/api/permissions/settings": {
@@ -157,19 +172,14 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
         const guard = needs(req, "settings");
         if (guard) return guard;
         const b = await body(req);
-        if (b.default_mode !== undefined) {
-          if (!isMode(b.default_mode)) return bad(`unknown mode: ${b.default_mode}`);
-          g.setDefaultMode(b.default_mode);
-        }
+        // The whole change is checked before anything is written.
+        if (b.default_mode !== undefined && !isMode(b.default_mode)) return bad(`unknown mode: ${b.default_mode}`);
+        if (b.default_sandbox !== undefined && !PROFILES.includes(b.default_sandbox)) return bad(`unknown sandbox profile: ${b.default_sandbox}`);
+        if (b.reviewer_model) await deps.providers.resolve(String(b.reviewer_model));
+        if (b.default_mode !== undefined) g.setDefaultMode(b.default_mode);
         if (typeof b.reviewer_policy === "string") g.setSetting("reviewer_policy", b.reviewer_policy.trim().slice(0, 8000) || null);
-        if (b.reviewer_model !== undefined) {
-          if (b.reviewer_model) await deps.providers.resolve(String(b.reviewer_model));
-          g.setSetting("reviewer_model", b.reviewer_model ? String(b.reviewer_model) : null);
-        }
-        if (b.default_sandbox !== undefined) {
-          if (!PROFILES.includes(b.default_sandbox)) return bad(`unknown sandbox profile: ${b.default_sandbox}`);
-          g.setDefaultSandbox(b.default_sandbox as SandboxProfile);
-        }
+        if (b.reviewer_model !== undefined) g.setSetting("reviewer_model", b.reviewer_model ? String(b.reviewer_model) : null);
+        if (b.default_sandbox !== undefined) g.setDefaultSandbox(b.default_sandbox as SandboxProfile);
         return json(settings());
       },
     },
@@ -179,7 +189,7 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
     // of the home every sandbox shows, so the owner sees it. `scopes`: the
     // repositories and folders the sessions work in.
     "/api/permissions/sandbox": {
-      GET: () => { measure(); return json(sandboxSettings()); },
+      GET: () => { sandboxSize.due(); return json(sandboxSettings()); },
       PUT: async (req: any) => {
         // (Every change here lets commands read more: it is the owner's.)
         const guard = needs(req, "settings");
@@ -194,8 +204,7 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
     "/api/permissions/sandbox/clear": {
       POST: async () => {
         await tendSandboxes(true);
-        sandboxSize.bytes = await sandboxBytes();
-        sandboxSize.at = Date.now();
+        await sandboxSize.measure();
         return json(sandboxSettings());
       },
     },
@@ -212,14 +221,15 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
         if (b.mode !== undefined && !isMode(b.mode)) return bad(`unknown mode: ${b.mode}`);
         if (b.sandbox !== undefined && !PROFILES.includes(b.sandbox)) return bad(`unknown sandbox profile: ${b.sandbox}`);
         if (b.sandbox && b.sandbox !== "off" && !sandboxStatus().available) return bad(`the sandbox is unavailable: ${sandboxStatus().reason}`, 409);
+        if (b.network !== undefined && typeof b.network !== "boolean") return bad("network is true or false");
         const cur = g.perm(s.id);
-        const looser = (b.mode !== undefined && asksLess(b.mode, cur.mode)) || (b.sandbox === "off" && cur.sandbox !== "off") || (b.network === true && !cur.network);
+        const looser = (b.mode !== undefined && asksLess(b.mode, cur.mode)) || (b.sandbox !== undefined && confinesLess(b.sandbox, cur.sandbox)) || (b.network && !cur.network);
         const guard = looser ? needs(req, `perm:${s.id}`) : null;
         if (guard) return guard;
         const patch: any = {};
         if (b.mode !== undefined) patch.mode = b.mode;
         if (b.sandbox !== undefined) patch.sandbox = b.sandbox;
-        if (b.network !== undefined) patch.network = !!b.network;
+        if (b.network !== undefined) patch.network = b.network;
         const perm = g.setPerm(s.id, patch);
         return json({ perm, rev: deps.bus.rev() });
       },

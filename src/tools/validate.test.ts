@@ -7,7 +7,7 @@ import { memoryTools } from "../helper/memtools.ts";
 import "../fleet/tools.ts";
 import { sharedTool } from "./registry.ts";
 import { classify } from "../safety/policy.ts";
-import { inputProblem, normalised, type Checked } from "./validate.ts";
+import { inputProblem, jsonProblem, normalised, type Checked } from "./validate.ts";
 
 const tool = (name: string, properties: Record<string, unknown>, required: string[] = [], more: Record<string, unknown> = {}, extra: Partial<Checked> = {}): Checked =>
   ({ name, input_schema: { type: "object", properties, required, ...more }, ...extra });
@@ -173,4 +173,35 @@ test("a name the tool reads in a field's place is moved to the field before a ga
   const same = { file_path: "/a", content: "x" };
   expect(normalised(Write, same)).toBe(same);
   expect(normalised(find(geminiTools, "write_file"), { path: "/a", file_text: "z" } as Record<string, unknown>)).toEqual({ file_path: "/a", content: "z" });
+});
+
+test("arguments that are not JSON are answered with the fault, its place and the text around it", () => {
+  expect(jsonProblem("Bash", '{"command":"grep "x" a"}')).toBe([
+    'Bash did not run, its input is invalid: the arguments were not valid JSON: at character 19 of 24, expected `,` or `}` (is a `"` inside a string not escaped?).',
+    'Around it: {"command":"grep "x" a"}',
+    "Send the call again with its arguments as one JSON object.",
+  ].join("\n"));
+  // A raw control character shows as JSON spells it, on one line.
+  expect(jsonProblem("Edit", '{"a":"one\ntwo"}')).toContain('Around it: {"a":"one\\ntwo"}\n');
+  // A text that was cut shows its end.
+  const cut = jsonProblem("Write", `{"content":"${"x".repeat(900)}THE END`);
+  expect(cut).toContain("at character 12 of 919, a string starts that never ends, so the arguments were cut off or a quote in them is wrong.");
+  expect(cut).toMatch(/\nIt ends: \.\.\.x+THE END\n/);
+  expect(cut).toContain("in smaller parts");
+  // The fault itself gone with a redaction: no place is claimed.
+  expect(jsonProblem("Bash", '{"a":1}')).toBe("Bash did not run, its input is invalid: the arguments were not valid JSON. Send the call again with its arguments as one JSON object.");
+});
+
+test("a long text's excerpt stands around the fault and splits no character", () => {
+  const around = (text: string) => jsonProblem("T", text).split("\n")[1]!;
+  const pad = "y".repeat(1000);
+  expect(around(`{a":"${pad}"}`)).toMatch(/^Around it: \{a":"y{196}\.\.\.$/);
+  const middle = around(`{"a":"${pad}" b "${pad}"}`);
+  expect(middle).toMatch(/^Around it: \.\.\.y+" b "y+\.\.\.$/);
+  for (const shift of ["", "z"]) {
+    const line = around(`{"a":"${"\u{1f600}".repeat(400)}${shift}" b "${shift}${"\u{1f600}".repeat(400)}"}`);
+    expect(line).toStartWith("Around it: ...\u{1f600}");
+    expect(line).toEndWith("\u{1f600}...");
+    expect(line.isWellFormed()).toBe(true);
+  }
 });

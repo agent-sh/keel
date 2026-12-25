@@ -25,7 +25,10 @@ export default function Agents() {
   const cur = data?.agents.find((d) => d.name === sel);
   useEffect(() => {
     setFile(null);
-    if (cur) api<{ name: string; file: string | null; text: string }>(`/api/agents/file?cwd=${encodeURIComponent(cwd)}&name=${encodeURIComponent(cur.name)}`).then(setFile).catch(reportError);
+    if (!cur) return;
+    let live = true; // the answer for an agent left meanwhile is not the open one's text
+    api<{ name: string; file: string | null; text: string }>(`/api/agents/file?cwd=${encodeURIComponent(cwd)}&name=${encodeURIComponent(cur.name)}`).then((f) => { if (live) setFile(f); }).catch(reportError);
+    return () => { live = false; };
   }, [cur?.name, cur?.file, cwd]);
 
   const groups = new Map<string, Group>();
@@ -79,6 +82,7 @@ export default function Agents() {
               />
               {file && (
                 <FileEditor
+                  file={cur.file}
                   name={cur.file ? cur.file.slice(cur.file.lastIndexOf("/") + 1) : `${cur.name} (built in)`}
                   text={file.text}
                   readOnly={cur.file ? undefined : "built in: a file of the same name in yours replaces it"}

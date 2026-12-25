@@ -20,6 +20,8 @@
 // a branch from before the note has the whole results again, and a request on
 // a warm cache never sees a change.
 import type { AssistantBlock, StoredEvent, ToolResultBlock, ToolUseBlock } from "../core/types.ts";
+import { ranAs } from "../core/ran-as.ts";
+import { toolKind } from "../core/tool-line.ts";
 import { savedAt } from "../tools/spill-note.ts";
 import { modelResults } from "./terminal-result.ts";
 
@@ -77,6 +79,11 @@ export function textOnly(c: Content): string | undefined {
 
 export { savedAt };
 
+// The folder of the skill whose body this result is: only the skill tool's own result is one (a page or a file may
+// begin with the same words). A compaction carries it whole (fixedContext).
+export const skillOf = (tool: string, text: string): string | undefined =>
+  toolKind(tool) === "skill" ? text.match(/^Base directory for this skill: (\S+)/)?.[1] : undefined;
+
 const FIELDS = ["command", "cmd", "file_path", "path", "pattern", "url", "query", "name", "description"];
 const brief = (s: string) => { const one = s.replace(/\s+/g, " ").trim(); return one.length > 100 ? `${one.slice(0, 100)}...` : one; };
 // What the call was, in words: its tool and the first of its inputs that names a target.
@@ -129,6 +136,10 @@ export function resultProjection(clear: Clearing) {
   };
 }
 
+// Instructions the model still works under: a skill's body, or a subfolder's instruction file appended to a call's result
+// (nested.ts loads it once while a copy is in the context, and tells that by this mark).
+const holdsInstructions = (tool: string, text: string) => skillOf(tool, text) !== undefined || text.includes('<nested-instructions path="');
+
 // Which results and thinking a cold point clears, from the branch as it is.
 // `thinking`: the wire takes the oldest run of thinking out (Anthropic's).
 // `asks`: a tool whose result is the owner's own words.
@@ -169,7 +180,7 @@ export function pickCleared(events: readonly StoredEvent[], from: number, opts: 
       for (const r of modelResults(e.data)) {
         const c = calls.get(r.tool_use_id);
         const text = textOnly(r.content);
-        const ok = text !== undefined && !r.is_error && !!c && !opts.asks(c.name) && !done?.ids.has(r.tool_use_id) && text.length >= CLEAR_MIN;
+        const ok = text !== undefined && !r.is_error && !holdsInstructions(ranAs(c ?? { name: "" }, r), text) && !!c && !opts.asks(c.name) && !done?.ids.has(r.tool_use_id) && text.length >= CLEAR_MIN;
         rows.push({ id: r.tool_use_id, name: c?.name ?? "", target: c ? targetOf(c.input) : undefined, chars: text?.length ?? 0, text: text ?? "", ok });
       }
     }

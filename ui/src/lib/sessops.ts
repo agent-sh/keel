@@ -3,6 +3,7 @@
 // commands. The daemon keeps the marks; every client sees the same.
 import type { Session } from "../../../src/core/types.ts";
 import { confirmAction } from "../components/Confirm.tsx";
+import { localize } from "./fleet-ids.ts";
 import { actWhenLetGo, listActed, waitsLetGo } from "./list-hold.ts";
 import { pinMark, pinMove, pinnedOrder } from "./list-order.ts";
 import { getStations, stations } from "./stations.ts";
@@ -58,7 +59,8 @@ export const setSkillMode = (id: string, skill: string | null) => api(`/api/sess
 export const moveSession = (id: string, body: { cwd?: string; copy_files?: boolean; init_git?: boolean }) =>
   api<{ session: Session; files_copied: number }>(`/api/sessions/${id}/folder`, { method: "POST", body: JSON.stringify(body) });
 export const cloneSession = (id: string, body: { cwd?: string; worktree?: { name?: string; base?: string } }) =>
-  api<{ session: Session; events_copied: number }>(`/api/sessions/${id}/clone`, { method: "POST", body: JSON.stringify(body) });
+  api<{ session: Session; events_copied: number }>(`/api/sessions/${id}/clone`, { method: "POST", body: JSON.stringify(body) })
+    .then((r) => ({ ...r, session: localize(id, r.session).session }));
 export const setMaxSteps = (id: string, n: number) => actions.patch(id, { max_steps: n } as any);
 
 // Archive; when the session still runs background commands, ask first and

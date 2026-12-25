@@ -68,6 +68,19 @@ light() {
       return 1 ;;
   esac
 }
+# The binaries of finished installs, over 100 MB each: only the newest three keep them, and the commit the daemon runs.
+# The rest of a folder (status, receipt, logs) stays: it is the record. Its caller holds the install lock.
+# Args: the folder of the installs, the commit the daemon runs.
+prune() {
+  local s at kept=0
+  while IFS= read -r s; do
+    at=$(dirname "$s")
+    case $(cat "$s") in verified|failed) ;; *) continue ;; esac
+    [ "$at" != "$1/$2" ] || continue
+    kept=$((kept + 1))
+    [ "$kept" -le 3 ] || rm -f -- "$at/keel" "$at/keel-ui.tar.gz" "$at/previous-keel"
+  done < <(ls -t -- "$1"/*/status 2> /dev/null)
+}
 here() { local d; d=$(cd "$(dirname "$0")" && pwd); printf '%s/%s\n' "$d" "$(basename "$0")"; }
 
 if [ "${1:-}" != "--install" ]; then
@@ -104,13 +117,12 @@ if [ "${1:-}" != "--install" ]; then
   # daemon runs cannot be compared (its commit is not here), the restart waits for the owner, as any other.
   rc=0; git diff --quiet "$running" "$c" -- src/core/build.ts 2> /dev/null || rc=$?
   case $rc in 0) ;; 1) : > "$d/now" ;; *) echo "land-install: the daemon's commit ${running:0:12} is not here to compare; the restart waits for the owner" ;; esac
-  # Built from the commit alone: a checkout of it of its own, with nothing but the installed packages beside it.
+  # Built from the commit alone: a checkout of it of its own, with nothing but the packages its lockfile names beside
+  # it (scripts/packages.ts: the owner's, linked, when they are those; else installed there).
   src="$d/src"
-  modules=${KEEL_LAND_REPO:-$PWD}/node_modules
-  [ -d "$modules" ] || fail "no installed packages at $modules"
   git worktree add -q --detach "$src" "$c"
   trap 'git worktree remove --force "$src" > /dev/null 2>&1 || true' EXIT
-  ln -s "$modules" "$src/node_modules"
+  (cd "$src" && bun scripts/packages.ts --from "${KEEL_LAND_REPO:-$OLDPWD}") || fail "the packages of its bun.lock could not be installed"
   clean() { [ -z "$(git -C "$src" status --porcelain --untracked-files=no)" ] && [ "$(git -C "$src" rev-parse HEAD)" = "$c" ]; }
   clean || fail "the build's checkout is not the landed commit as it is"
   echo "land-install: building ${c:0:12} into $d"
@@ -128,6 +140,7 @@ if [ "${1:-}" != "--install" ]; then
   # Not the engine: done here, while no other install runs (one that runs decides this one's when it is done).
   exec 9> "$root/install.lock"
   if flock -n 9; then
+    prune "$root" "$running"
     if light "$c" "$d" "$KEEL_LAND_DAEMON"; then exit 0; fi
     exec 9>&-
   else

@@ -1,12 +1,16 @@
 import { expect, test } from "bun:test";
 import { dlopen, ptr } from "bun:ffi";
 import { darwinMarkName, darwinProcess } from "./darwin-jobs.ts";
-import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { getConcealer, setConcealer } from "../core/conceal.ts";
 import { stopKind } from "../core/stops.ts";
-import { ackNotices, adoptJobs, adoptStats, awaited, cutCommand, drainNotices, endKey, hasNotice, jobEnded, findJob, jobsOf, procfs, running, startJob, stateIdFrom, stateIdOf, stopJob, takeUnread, toolEnv, UNREAD_CAP, waitJob, registerEnvDrop } from "./jobs.ts";
+import { ackNotices, adoptJobs, adoptStats, awaited, cutCommand, drainNotices, endKey, hasNotice, jobDone, jobEnded, findJob, jobsOf, procfs, running, startJob, stateIdFrom, stateIdOf, stopJob, takeUnread, toolEnv, UNREAD_CAP, waitJob, registerEnvDrop } from "./jobs.ts";
+import { listJobs, readJobLog } from "./terminal.ts";
+import { geminiTools } from "./gemini.ts";
 import { sandboxStatus } from "../safety/sandbox.ts";
 import { ownEnv } from "../../test/env.ts";
+import { zombie } from "../../test/zombie.ts";
 
 // Every test's folder is in this run's own: the commands the tests start run there, and a test
 // looks among the machine's processes only for its own (another run of this file on the same
@@ -126,6 +130,28 @@ test("an adopted job whose process is a zombie has ended; one with a thread left
     procfs.stat = real.stat;
     procfs.environ = real.environ;
     procfs.darwinMark = real.darwinMark;
+  }
+});
+
+// A command that ended while no daemon ran stays as a zombie where nothing reaps it (a container with no
+// init). Its environment went with it, the job's mark in it: the job is taken back all the same, and its end told.
+test.skipIf(process.platform !== "linux")("a command that ended unreaped while the daemon was down is taken back, and its end is told", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-unreaped-"));
+  const dir = join(root, "spill", "s-unreaped", "jobs");
+  mkdirSync(dir, { recursive: true });
+  const z = await zombie();
+  try {
+    writeFileSync(join(dir, "unreaped.log"), "its output\n");
+    writeFileSync(join(dir, "unreaped.log.exit"), "3\n");
+    writeFileSync(join(dir, "unreaped.json"), JSON.stringify({ id: "unreaped", num: 902, sessionId: "s-unreaped", command: "exit 3", cwd: root, started: Date.now(), background: true, pid: z.pid, boot: procfs.stat(z.pid)!.start }));
+    const refused: string[] = [];
+    expect(adoptJobs(join(root, "spill"), (_f, why) => refused.push(why))).toBe(1);
+    expect(refused).toEqual([]);
+    const job = findJob("s-unreaped", "unreaped")!;
+    expect(await waitJob(job, 5000)).toBe(true);
+    expect(drainNotices("s-unreaped").map((n) => n.text).join("\n")).toContain("exited with code 3");
+  } finally {
+    z.parent.kill("SIGKILL");
   }
 });
 
@@ -926,10 +952,11 @@ test("a start looks up only the ended commands it keeps, and marks the rest conc
   const root = mkdtempSync(join(RUN, "jobs-many-"));
   const dir = join(root, "spill", "s-many", "jobs");
   mkdirSync(dir, { recursive: true });
-  const total = 260, kept = 200, at = Date.now() - 86_400_000;
+  // (The newest ended ones of this process: what other tests ran is let go before them.)
+  const total = 260, kept = 200, at = Date.now() - total;
   for (let i = 0; i < total; i++) {
     const id = `many-${i}`;
-    writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, num: 5000 + i, sessionId: "s-many", command: `echo ${i}`, cwd: root, started: at + i * 1000, background: false, pid: 987600000 + i, boot: "100", reported: true, ended: at + i * 1000 + 10, exit_code: 0, signal: null, read_off: 0 }));
+    writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, num: 5000 + i, sessionId: "s-many", command: `echo ${i}`, cwd: root, started: at + i, background: false, pid: 987600000 + i, boot: "100", reported: true, ended: at + i + 10, exit_code: 0, signal: null, read_off: 0 }));
   }
   const real = procfs.stat;
   let looked = 0;
@@ -1088,4 +1115,173 @@ test.skipIf(!sandboxStatus().scope)("a job's scope ends by itself after the long
     if (keep === undefined) delete process.env.KEEL_JOB_MAX_SEC; else process.env.KEEL_JOB_MAX_SEC = keep;
     if (j && running(j)) await stopJob(j);
   }
+});
+
+// What stands under a log's or a record's name may be a command's doing: only a regular file is opened.
+test("a link in the place of a command's log or record is not followed, to write or to read", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-links-"));
+  const dir = join(root, "spill", "s-links", "jobs");
+  const kept = join(root, "kept.txt");
+  writeFileSync(kept, "the owner's\n");
+  const o = { sessionId: "s-links", cwd: root, logDir: dir };
+  const swap = (ext: string) => `f=$(ls -t ${dir}/*.log | head -1); f=\${f%.log}${ext}; rm -f $f; ln -s ${kept} $f; sleep 0.2; echo from-the-command`;
+  const tty = startJob({ ...o, pty: true, command: swap(".log") });
+  expect(await waitJob(tty, 5000)).toBe(true);
+  expect(readFileSync(kept, "utf8")).toBe("the owner's\n");
+  expect(takeUnread(tty)).toBe("");
+  expect(readJobLog(join(root, "spill"), "s-links", tty.id, 0)?.text).toBe("");
+  expect(listJobs(join(root, "spill"), "s-links").find((j) => j.id === tty.id)?.tail).toBe("");
+  const record = startJob({ ...o, command: swap(".json") });
+  expect(await waitJob(record, 5000)).toBe(true);
+  expect(takeUnread(record)).toBe("from-the-command\n");
+  expect(readFileSync(kept, "utf8")).toBe("the owner's\n");
+});
+
+test("a named pipe among the records is passed over: a list and a start go on", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-pipe-"));
+  const dir = join(root, "spill", "s-pipe", "jobs");
+  mkdirSync(dir, { recursive: true });
+  const at = Date.now() - 1000;
+  writeFileSync(join(dir, "whole.json"), JSON.stringify({ id: "whole", num: 9300, sessionId: "s-pipe", command: "true", cwd: root, started: at, background: false, pid: 987900001, reported: true, ended: at + 1, call_id: "c", concealed: true }));
+  for (const name of ["x.json", "settled.tsv", "whole.log", "whole.log.exit"]) expect(Bun.spawnSync(["mkfifo", join(dir, name)]).success).toBe(true);
+  // (In a process of its own: a read of the pipe would hold this one for good.)
+  const code = `
+    import { adoptJobs, jobsOf } from ${JSON.stringify(join(import.meta.dir, "jobs.ts"))};
+    import { listJobs, readJobLog } from ${JSON.stringify(join(import.meta.dir, "terminal.ts"))};
+    import { foldersOf } from ${JSON.stringify(join(import.meta.dir, "../safety/marks.ts"))};
+    const spill = ${JSON.stringify(join(root, "spill"))};
+    const listed = listJobs(spill, "s-pipe").map((j) => j.id);
+    adoptJobs(spill);
+    console.log(JSON.stringify([listed, jobsOf("s-pipe").map((j) => j.id), readJobLog(spill, "s-pipe", "whole", 0)?.text, [...foldersOf(${JSON.stringify(dir)}).keys()]]));
+    process.exit(0);`;
+  const p = Bun.spawn(["bun", "-e", code], { stdout: "pipe", stderr: "inherit", timeout: 10_000, killSignal: "SIGKILL" });
+  expect(JSON.parse((await new Response(p.stdout).text()) || "null")).toEqual([["whole"], ["whole"], "", ["c"]]);
+});
+
+test("a record that names another session or another job than its place is refused, and nothing is told for it", () => {
+  const root = mkdtempSync(join(RUN, "jobs-named-"));
+  const dir = join(root, "spill", "s-writer", "jobs");
+  mkdirSync(dir, { recursive: true });
+  const at = Date.now() - 1000;
+  const base = { num: 9400, command: "p", cwd: root, started: at, background: true, pid: 987900002, ended: at + 1, exit_code: 0, kind: "code", code_result: "words for another session" };
+  writeFileSync(join(dir, "bzz1.json"), JSON.stringify({ ...base, id: "bzz1", sessionId: "s-other" }));
+  writeFileSync(join(dir, "bzz2.json"), JSON.stringify({ ...base, id: "../../../elsewhere", sessionId: "s-writer" }));
+  const told: string[] = [], refused: string[] = [];
+  jobEnded.tell = (job) => void told.push(job.sessionId);
+  try { adoptJobs(join(root, "spill"), (file) => refused.push(file)); } finally { jobEnded.tell = undefined; }
+  expect(refused.sort()).toEqual([join(dir, "bzz1.json"), join(dir, "bzz2.json")]);
+  expect([told, drainNotices("s-other"), drainNotices("s-writer"), jobsOf("s-other"), jobsOf("s-writer")]).toEqual([[], [], [], [], []]);
+  expect(listJobs(join(root, "spill"), "s-writer").map((j) => j.id)).toEqual(["bzz1"]);
+});
+
+test("commands that end after a start push out the oldest of the history, not the newest", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-oldest-"));
+  const dir = join(root, "spill", "s-oldest", "jobs");
+  mkdirSync(dir, { recursive: true });
+  const total = 205, at = Date.now() - total;
+  for (let i = 0; i < total; i++) writeFileSync(join(dir, `old-${i}.json`), JSON.stringify({ id: `old-${i}`, num: 9500 + i, sessionId: "s-oldest", command: "true", cwd: root, started: at + i, background: false, pid: 987600000 + i, boot: "100", reported: true, ended: at + i + 1, exit_code: 0, concealed: true }));
+  adoptJobs(join(root, "spill"));
+  expect(findJob("s-oldest", "old-5")).toBeDefined();
+  for (let i = 0; i < 4; i++) await waitJob(startJob({ sessionId: "s-oldest", command: "true", cwd: root, logDir: dir }), 5000);
+  // (What is past the cap goes once the look for its processes has answered.)
+  expect(await until(() => !findJob("s-oldest", "old-5"), 5000)).toBe(true);
+  expect(findJob("s-oldest", `old-${total - 1}`)).toBeDefined();
+});
+
+test("a command that was stopped or ended before a restart is told as it was recorded, and not ended again", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-recorded-"));
+  const dir = join(root, "spill", "s-recorded", "jobs");
+  const code = `
+    import { startJob, stopJob, waitJob } from ${JOBS};
+    const o = { sessionId: "s-recorded", cwd: ${JSON.stringify(root)}, logDir: ${JSON.stringify(dir)}, background: true };
+    const j = startJob({ ...o, command: "sleep 321.01" });
+    await waitJob(startJob({ ...o, command: "exit 4" }), 5000);
+    await stopJob(j, "was stopped by the owner");
+    process.exit(0);`;
+  expect(await daemonBefore(code)).toBe(0);
+  const records = () => Object.fromEntries(readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => { const m = JSON.parse(readFileSync(join(dir, f), "utf8")); return [m.command, [m.ended, m.exit_code, m.signal, m.stop_reason]]; })) as Record<string, unknown[]>;
+  const before = records();
+  expect(before["sleep 321.01"]![3]).toBe("was stopped by the owner");
+  await Bun.sleep(50);
+  const done: string[] = [];
+  const was = jobDone.tell;
+  jobDone.tell = (j) => void done.push(j.id);
+  try { expect(adoptJobs(join(root, "spill"))).toBe(2); await Bun.sleep(100); } finally { jobDone.tell = was; }
+  expect(records()).toEqual(before);
+  expect(done).toEqual([]);
+  expect(jobsOf("s-recorded").map((j) => [j.command, j.ended, j.exitCode, j.signal ?? null, j.stopReason]).sort()).toEqual(Object.entries(before).map(([c, m]) => [c, ...m]).sort() as any);
+  const notes = drainNotices("s-recorded");
+  expect(notes.map((x) => x.text).sort()).toEqual([expect.stringContaining("`exit 4`"), expect.stringMatching(/`sleep 321\.01` \(ID \w+\) was stopped by the owner\. Output: /)]);
+  expect(notes.map((x) => x.text).join()).toContain("exited with code 4");
+});
+
+test("with a secret known, a command ends when it ends: what it left running writes on, still filtered", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-filter-"));
+  const o = { sessionId: "s-filter", cwd: root, logDir: join(root, "spill/s-filter/jobs") };
+  const prior = getConcealer();
+  setConcealer({ text: (s) => s, pairs: () => [["hunter2-value", "[secret:0a1b2c3d]"]] });
+  try {
+    const j = startJob({ ...o, command: `(sleep 3; echo later hunter2-value) & echo "started hunter2-value"; exit 3` });
+    expect(await waitJob(j, 2500)).toBe(true);
+    expect(j.exitCode).toBe(3);
+    expect(takeUnread(j)).toBe("started [secret:0a1b2c3d]\n");
+    expect(await until(() => readFileSync(j.log, "utf8").includes("later"), 8000)).toBe(true);
+    expect(readFileSync(j.log, "utf8")).toBe("started [secret:0a1b2c3d]\nlater [secret:0a1b2c3d]\n");
+    // One that leaves nothing behind has all of its output written by its end, and nothing beside its log and record.
+    const long = startJob({ ...o, command: "seq 1 200000" });
+    expect(await waitJob(long, 10_000)).toBe(true);
+    expect(readFileSync(long.log, "utf8")).toEndWith("199999\n200000\n");
+    expect(readdirSync(o.logDir).filter((f) => f.startsWith(long.id)).sort()).toEqual([`${long.id}.json`, `${long.id}.log`, `${long.id}.log.exit`]);
+  } finally { setConcealer(prior); }
+});
+
+// On a Mac descriptor 3 is the job's mark (darwin-jobs.ts), read from the wrapper and from each process of the job.
+test("with a secret known, the wrapper and the command keep the descriptor 3 they were given", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-mark-"));
+  const prior = getConcealer();
+  setConcealer({ text: (s) => s, pairs: () => [["hunter2-value", "[secret:0a1b2c3d]"]] });
+  try {
+    const j = startJob({ sessionId: "s-mark", cwd: root, logDir: join(root, "spill/s-mark/jobs"), command: "sleep 30" });
+    if (process.platform === "darwin") {
+      const name = darwinMarkName(`${j.id}.${j.started}`, j.stateId);
+      expect(await until(() => procfs.darwinMark(j.pid) === name, 3000)).toBe(true);
+      await Bun.sleep(500);
+      expect(procfs.darwinMark(j.pid)).toBe(name);
+      await stopJob(j);
+      return;
+    }
+    // (The same wrapper started again with a descriptor 3, as a Mac's is.)
+    let argv: string[] = [], env: Record<string, string> = {};
+    expect(await until(() => { argv = readFileSync(`/proc/${j.pid}/cmdline`, "utf8").split("\0").slice(0, -1); return argv[0] === "bash"; }, 3000)).toBe(true);
+    for (const x of readFileSync(`/proc/${j.pid}/environ`, "utf8").split("\0")) if (x) env[x.slice(0, x.indexOf("="))] = x.slice(x.indexOf("=") + 1);
+    await stopJob(j);
+    const mark = join(root, "mark"), out = join(root, "out");
+    writeFileSync(mark, "");
+    writeFileSync(out, "");
+    const fd = openSync(mark, "r"), to = openSync(out, "a");
+    const p = Bun.spawn([...argv.slice(0, 3), join(root, "again.exit"), "bash", "-c", "readlink /proc/$PPID/fd/3 /proc/self/fd/3; echo hunter2-value; exit 3"], { env, stdio: ["ignore", to, to, fd] });
+    closeSync(fd); closeSync(to);
+    expect(await p.exited).toBe(3);
+    expect(readFileSync(out, "utf8")).toBe(`${mark}\n${mark}\n[secret:0a1b2c3d]\n`);
+  } finally { setConcealer(prior); }
+});
+
+test("read_background_output reads only the end of a long log", async () => {
+  const root = mkdtempSync(join(RUN, "tail-"));
+  const j = startJob({ sessionId: "tail", command: "true", cwd: root, logDir: join(root, "jobs"), background: true });
+  await waitJob(j, 5000);
+  const read = async (lines?: number) => String((await geminiTools.find((t) => t.name === "read_background_output")!.run({ pid: j.pid, lines }, { sessionId: "tail", signal: new AbortController().signal } as any)).content);
+  writeFileSync(j.log, "one\ntwo\nthree\n");
+  expect(await read()).toBe("Full Log Output:\none\ntwo\nthree");
+  expect(await read(2)).toBe("Showing last 2 of 3 lines:\ntwo\nthree");
+  // 200 MB with nothing in them, then the lines.
+  truncateSync(j.log, 200 << 20);
+  appendFileSync(j.log, "\n" + Array.from({ length: 50_000 }, (_, i) => `the line numbered ${i}\n`).join(""));
+  const before = process.memoryUsage().rss;
+  expect(await read(2)).toBe(`Showing last 2 lines of a log of 201.1 MB, all of it in ${j.log}:\nthe line numbered 49998\nthe line numbered 49999`);
+  expect(process.memoryUsage().rss - before).toBeLessThan(50 << 20);
+  // More lines than its end holds: whole ones, and as many as it says.
+  const [head, ...rest] = (await read(1e6)).split("\n");
+  expect(head).toContain(`Showing last ${rest.length} lines`);
+  for (const l of rest) expect(l).toMatch(/^the line numbered \d+$/);
 });

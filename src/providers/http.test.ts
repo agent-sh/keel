@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { allPages, classify, getJson, MAX_PAGES, ProviderError, streamEvents } from "./http.ts";
+import { EndpointProvider } from "./endpoint.ts";
 import { type Wire, wireScope } from "./wiretap.ts";
 import { requestTooLarge } from "./image-limits.ts";
+import { retryable } from "../engine/retry.ts";
 
 // A stream that sends one event and then nothing is cut after the idle
 // timeout as a retryable network failure, not left hanging.
@@ -39,6 +41,22 @@ test("the wire record counts the request body in bytes", async () => {
     expect(got).toBe(JSON.stringify({ text: "hello E" }).length + 3);
     expect(tap.body_bytes).toBe(got);
   } finally {
+    server.stop(true);
+  }
+});
+
+// An endpoint's configured header may carry a secret under any name: the record keeps its length, not its value.
+test("the wire record has no secret of a configured header, whatever the header is called", async () => {
+  const server = Bun.serve({ port: 0, fetch: () => new Response('data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } }) });
+  process.env.KEEL_TEST_GW = "correct-horse";
+  try {
+    const p = new EndpointProvider({ id: "gw", base_url: `http://127.0.0.1:${server.port}/v1`, headers: { "x-gw-pass": "user:{env:KEEL_TEST_GW}", "x-team": "docs" } } as any);
+    const tap: Wire = {};
+    await wireScope.run(tap, () => p.stream({ model: "m", system: "", messages: [], tools: [], signal: new AbortController().signal } as any, () => {}));
+    expect(tap.req_headers).toMatchObject({ "x-gw-pass": "18 chars, redacted", "x-team": "docs" });
+    expect(JSON.stringify(tap)).not.toContain("correct-horse");
+  } finally {
+    delete process.env.KEEL_TEST_GW;
     server.stop(true);
   }
 });
@@ -170,5 +188,19 @@ test("a credential that could not be read in time is a passing failure; a refuse
   expect(of(401, "credential helper timed out").retryable).toBe(true);
   for (const refused of [of(403, "The security token included in the request is invalid."), of(401, "invalid x-api-key"), of(403, "access denied")]) {
     expect([refused.kind, refused.retryable]).toEqual(["auth", false]);
+  }
+});
+
+test("the wait a header states is kept for a failure that passes or a spent quota, and for no other", () => {
+  const of = (status: number, body = "{}") => { const e = classify("p", status, new Headers({ "retry-after": "7" }), body); return [e.kind, e.retryAfterMs]; };
+  expect([of(429), of(402), of(529), of(500), of(502, JSON.stringify({ message: "the broker could not reach api.example.invalid: EAI_AGAIN" })), of(400), of(401), of(400, "prompt is too long")])
+    .toEqual([["rate", 7000], ["quota", 7000], ["overloaded", 7000], ["server", 7000], ["unreachable", 7000], ["invalid", undefined], ["auth", undefined], ["context", undefined]]);
+});
+
+// The retry policy lists both as passing; the driver's own word comes first, so it has to say so too.
+test("a request timeout and a conflict are tried again, after the wait they state", () => {
+  for (const status of [408, 409]) {
+    const e = classify("p", status, new Headers({ "retry-after": "3" }), JSON.stringify({ error: { message: "try the request again" } }));
+    expect({ status, again: retryable(e), wait: e.retryAfterMs }).toEqual({ status, again: true, wait: 3000 });
   }
 });

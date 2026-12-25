@@ -57,6 +57,14 @@ class FeedTest {
         assertEquals(null, Feed().held())
     }
 
+    @Test fun aReplyStartedAgainAfterARetryHoldsOnlyTheSecondAttempt() {
+        val f = level()
+        f.frame(frame("delta").put("chat_id", "c1").put("delta", "Hello wor"))
+        f.frame(frame("draft_cleared").put("chat_id", "c1"))
+        f.frame(frame("delta").put("chat_id", "c1").put("delta", "Hello world"))
+        assertEquals(mapOf("c1" to "Hello world"), f.drafts.value)
+    }
+
     @Test fun whatAPhoneHoldingManyRowsSaysStaysSmall() {
         val many = (0 until 5000).map { Chat("01a207a7-14cd-7521-82a1-%012d".format(it), "Row $it", "idle", 1.0, 0, false, false, "", "", null, h = "f81933b8") }
         val held = heldOf(many)!!
@@ -75,6 +83,52 @@ class FeedTest {
         f.frame(frame("approval").put("approval", card("approved")))
         f.frame(frame("approval").put("approval", card("pending")))
         assertFalse(f.cards.value.getValue("q-1").pending)
+    }
+
+    @Test fun aCardRaisedWhileTheStreamWasDownIsDrawnInTheSessionThatIsOpen() {
+        val f = Feed()
+        fun drawn() = transcript(f.msgs.value["c1"].orEmpty(), f.cards.value.values.filter { it.chatId == "c1" }).map { it.id }
+        f.frame(frame("hello").put("seq", 10).put("cursor", 10).put("sync", sync(10, listOf(msg("m1", 1.0)))))
+        f.closed()
+        // The catch-up of a real daemon: the card under `approvals`, and no message for it.
+        f.frame(frame("hello").put("seq", 11).put("cursor", 11).put("sync", sync(11, listOf(msg("m2", 3.0)), listOf(card("pending").put("ts", 2.0)))))
+        assertEquals(listOf("m1", "apr-q-1", "m2"), drawn())
+        // Answered, it stays where it was answered; its message, once a page brings it, takes its place.
+        f.frame(frame("approval").put("approval", card("approved").put("ts", 2.0)))
+        assertEquals(listOf("m1", "apr-q-1", "m2"), drawn())
+        f.page("c1", JSONObject().put("messages", JSONArray(listOf(msg("m1", 1.0), msg("apr-q-1", 2.0, kind = "approval").put("meta", JSONObject().put("approval_id", "q-1")), msg("m2", 3.0)))))
+        assertEquals(listOf("m1", "apr-q-1", "m2"), drawn())
+        // One closed before what is held is on an earlier page, not at the top of this one.
+        f.frame(frame("approval").put("approval", card("approved").put("id", "q-0").put("ts", 0.5)))
+        assertEquals(listOf("m1", "apr-q-1", "m2"), drawn())
+    }
+
+    @Test fun aServersQuestionThatClosedWithoutItsWordsIsNotDrawn() {
+        val f = Feed()
+        val closed = JSONObject().put("id", "q-s1").put("chat_id", "c1").put("kind", "question").put("command", "").put("description", "")
+            .put("questions", JSONArray()).put("actions", JSONArray()).put("state", "approved").put("choice", "once").put("ts", 2.0)
+        f.frame(frame("hello").put("seq", 10).put("cursor", 10).put("sync", sync(10, listOf(msg("m1", 1.0), msg("m2", 3.0)), listOf(closed))))
+        assertEquals(listOf("m1", "m2"), transcript(f.msgs.value.getValue("c1"), f.cards.value.values).map { it.id })
+    }
+
+    // The daemon restarted since the card was answered, so it reports no closing: its list of what waits is the word.
+    @Test fun aHeldCardTheCatchUpDoesNotListIsOver() {
+        val f = level()
+        f.frame(message(11, msg("apr-q-1", 1.5, kind = "approval").put("meta", JSONObject().put("approval_id", "q-1").put("state", "pending"))))
+        f.closed()
+        f.frame(frame("hello").put("seq", 12).put("cursor", 12).put("sync", sync(12, listOf(msg("m2", 2.0)))))
+        assertTrue(f.cards.value.isEmpty())
+        assertEquals(listOf("m1", "m2"), ids(f))
+    }
+
+    // What a Deny from a notification takes down: nothing while the request still waits.
+    @Test fun anAnswerThatDidNotArriveLeavesTheCardWaiting() {
+        assertTrue(cardOver(null))
+        assertTrue(cardOver(ApiError(409, "this approval is already allowed (once) from the page, 3 s ago")))
+        assertTrue(cardOver(ApiError(404, "unknown approval")))
+        assertFalse(cardOver(java.net.ConnectException("Failed to connect")))
+        assertFalse(cardOver(ApiError(401, "bad signature")))
+        assertFalse(cardOver(ApiError(503, "signature store is busy; try again")))
     }
 
     @Test fun aLateCatchUpRecoversWhatWasMissedUnderANewerLiveMessage() {

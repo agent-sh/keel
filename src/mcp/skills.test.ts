@@ -6,6 +6,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { McpClient } from "./client.ts";
 import { McpManager } from "./manager.ts";
 import { entryOf, fileIn, manifestDigest, verifyFile, verifyFrontmatter } from "./skills.ts";
 
@@ -187,4 +188,38 @@ test("entries are checked as the spec says", () => {
   expect(entryOf({ ...raw, resources: [{ uri: "skill://x", digest, size: 1 }] })).toHaveProperty("problem");
   expect(fileIn(e.entry, "SKILL.md")?.uri).toBe("skill://code-review/SKILL.md");
   expect(fileIn(e.entry, "../other/SKILL.md")).toBeUndefined();
+});
+
+test("a server turned off, removed or gone while its skills are listed is not taken as ready", async () => {
+  const until = async (ok: () => boolean) => { for (let i = 0; !ok(); i++) { if (i > 500) throw new Error("timed out"); await Bun.sleep(10); } };
+  const connect = McpClient.connect;
+  const made: McpClient[] = [];
+  McpClient.connect = async (...a) => { const c = await connect.apply(McpClient, a); made.push(c); return c; };
+  try {
+    for (const end of ["off", "removed"] as const) {
+      const sc = scenario(`while-${end}`);
+      sc.setMode("slow");
+      const state = join(dir, `while-${end}-state`);
+      const m = new McpManager(sink, state, "/", join(state, "mcp.json"));
+      managers.push(m);
+      m.add("sk", { command: "bun", args: [FIXTURE, "--log", join(dir, `while-${end}.log`), "--mode", join(dir, `while-${end}.mode`)] });
+      const waiting = m.ensure("sk").then(() => "ready", (e: Error) => e.message);
+      await until(() => sc.asked().includes("skills/list"));
+      if (end === "off") m.toggle("sk", false); else m.remove("sk");
+      expect(await waiting).toContain("changed while it connected");
+      expect(made.at(-1)!.isClosed).toBe(true);
+      expect(m.list().find((s) => s.name === "sk")?.state).toBe(end === "off" ? "disabled" : undefined);
+      expect((m as any).pins.sk).toBeUndefined();
+    }
+    const sc = scenario("crash");
+    sc.setMode("crash");
+    const m = sc.make();
+    await expect(m.ensure("sk")).rejects.toThrow("closed during discovery");
+    expect(m.list().find((s) => s.name === "sk")!.state).toBe("error");
+    // The next use starts it again.
+    sc.setMode("");
+    expect((await m.ensure("sk")).isClosed).toBe(false);
+  } finally {
+    McpClient.connect = connect;
+  }
 });

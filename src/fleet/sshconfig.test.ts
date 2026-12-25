@@ -9,6 +9,8 @@ const config = join(dir, "config");
 const ssh = join(dir, "ssh");
 writeFileSync(ssh, `#!/bin/sh
 printf 'user me\\n'
+case "$2" in vm-*|nas*) printf 'hostname 127.0.0.1\\nport 220%s\\n' "\${2##*-}"; esac
+case "$2" in nas*) echo 'hostkeyalias nas'; esac
 if [ "$2" = routed ]; then
   sed -n 's/^  HostName /hostname /p' "\${0%/*}/routes"
 else
@@ -58,4 +60,10 @@ test("editing an Include refreshes groups even when the aliases stay the same", 
 
   writeFileSync(routes, "Host routed\n  HostName after.example\n");
   expect(await hostGroups(dir)).toMatchObject([{ alias: "routed", hostname: "after.example" }]);
+});
+
+test("two ports of one address are two machines, unless a HostKeyAlias says they are one", async () => {
+  const { hostGroups } = await import("./sshconfig.ts");
+  hosts(["vm-1", "vm-2", "nas-1", "nas-2"]);
+  expect((await hostGroups(dir)).map((g) => g.routes)).toEqual([["vm-1"], ["vm-2"], ["nas-1", "nas-2"]]);
 });

@@ -346,3 +346,94 @@ test("a send that arrives while an earlier question about it is out is asked abo
   expect(questions).toBe(2);
   await request.delete(`/api/sessions/${a}`);
 });
+
+// The browser's store is full: the box keeps working, and what is typed (or put in from a panel's
+// window) comes back after a reload from the copy kept beside it, never an older text.
+test("a full store leaves the message box and its text", async ({ page, request }) => {
+  const a = (await (await request.post("/api/sessions", { data: { model: HAIKU, title: "A full store" } })).json()).session.id as string;
+  await page.addInitScript((sid) => {
+    if (!sessionStorage.getItem("seeded")) {
+      localStorage.setItem(`keel.draft.${sid}`, "older words");
+      localStorage.setItem(`keel.preview.picks.${sid}`, "from a panel");
+    }
+    sessionStorage.setItem("seeded", "1");
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k: string, v: string) {
+      if (k.startsWith("keel.draft.")) throw new DOMException("full", "QuotaExceededError");
+      set.call(this, k, v);
+    };
+  }, a);
+  await page.goto(`/s/${a}`);
+  await expect(composer(page)).toHaveValue("older words\nfrom a panel");
+  await composer(page).fill("newer words");
+  await expect(composer(page)).toHaveValue("newer words");
+  await expect.poll(() => page.evaluate((key) => new Promise((res) => {
+    const open = indexedDB.open("keel-drafts", 1);
+    open.onsuccess = () => {
+      const get = open.result.transaction("text").objectStore("text").get(key);
+      get.onsuccess = () => { open.result.close(); res(get.result); };
+    };
+  }), `keel.draft.${a}`)).toBe("newer words");
+  await page.reload();
+  await expect(composer(page)).toHaveValue("newer words");
+  await request.delete(`/api/sessions/${a}`);
+});
+
+// What was pointed at belongs to its own message: a restored draft goes without it, and the draft
+// set aside for it keeps it, one of points alone too.
+test("a restored draft leaves the other draft's points with that draft", async ({ page, request }) => {
+  const a = (await (await request.post("/api/sessions", { data: { model: HAIKU, title: "Points of two drafts" } })).json()).session.id as string;
+  await page.addInitScript((sid) => {
+    if (sessionStorage.getItem("seeded")) return;
+    sessionStorage.setItem("seeded", "1");
+    localStorage.setItem(`keel.sends.${sid}`, JSON.stringify([{ id: "parked-one", text: "The parked message.", images: [], queue: false, state: "parked" }]));
+    localStorage.setItem(`keel.points.${sid}`, JSON.stringify([{ id: "p1", name: "blue-button", facts: [["box", "1 x 1 px at 0, 0"]] }]));
+  }, a);
+  await page.goto(`/s/${a}`);
+  await expect(page.getByTestId("point-chip")).toHaveCount(1);
+  await saved(page).getByRole("button", { name: "Restore draft" }).click();
+  await expect(composer(page)).toHaveValue("The parked message.");
+  await expect(page.getByTestId("point-chip")).toHaveCount(0);
+  await expect(saved(page)).toContainText('[Pointed at "blue-button"]');
+  const sent = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith(`/api/sessions/${a}/messages`));
+  await composer(page).press("Enter");
+  expect((await sent).postDataJSON().text).toBe("The parked message.");
+  await request.delete(`/api/sessions/${a}`);
+});
+
+// Queued prompts go one after the other, but not behind a request that went into a link that was
+// lost: the first is sent again under its id, and the next one goes out too.
+test("a prompt queued after a reconnect does not wait for the request the link lost", async ({ page, request }) => {
+  let cut: (() => void) | undefined;
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer();
+    server.onMessage((m) => ws.send(m));
+    ws.onMessage((m) => server.send(m));
+    cut = () => { ws.close({ code: 4000, reason: "cut by the test" }); server.close({ code: 1000 }); };
+  });
+  const a = (await (await request.post("/api/sessions", { data: { model: HAIKU, title: "Queued twice" } })).json()).session.id as string;
+  // A turn runs, so the queue key queues.
+  expect((await request.post(`/api/sessions/${a}/messages`, { data: { text: "script:hold /nonexistent/keel-e2e" } })).ok()).toBe(true);
+  const held = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  await page.route(`**/api/sessions/${a}/messages`, (r) => {
+    seen.push(r.request().postDataJSON().text);
+    return seen.length === 1 ? held.resolve() : r.fulfill({ status: 201, json: { ok: true } });
+  });
+  await page.goto(`/s/${a}`);
+  await expect(page.getByTestId("stop")).toBeVisible();
+  const queue = async (text: string) => {
+    await composer(page).fill(text);
+    await composer(page).press("ControlOrMeta+Shift+Enter");
+    await expect(composer(page)).toHaveValue("");
+  };
+  await queue("The first.");
+  await held.promise;
+  cut!();
+  await expect.poll(() => seen, { timeout: 20_000 }).toEqual(["The first.", "The first."]);
+  await queue("The second.");
+  await expect.poll(() => seen).toEqual(["The first.", "The first.", "The second."]);
+  await expect(saved(page)).toHaveCount(0);
+  await request.post(`/api/sessions/${a}/interrupt`, { data: { by: "owner" } });
+  await request.delete(`/api/sessions/${a}`);
+});

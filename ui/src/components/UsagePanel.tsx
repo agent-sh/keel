@@ -35,7 +35,9 @@ type Report = {
   as_of_ms?: number; refreshing?: boolean;
   since_ms: number; until_ms: number; bucket_ms: number; total: Stats;
   series: (Stats & { t_ms: number; last_ms?: number })[];
-  by_model: (Stats & { model: string })[];
+  // `bad_args`: its calls whose arguments were not JSON, by the kind of the fault (none: not there).
+  // `missed`: of its `turn_calls`, the replies that held no answer, by kind (none: not there), and what became of their turns.
+  by_model: (Stats & { model: string; bad_args?: Record<string, number>; turn_calls?: number; missed?: Record<string, number>; recovered_turns?: number; no_answer_turns?: number })[];
   tools: { tool: string; tool_calls: number; tool_errors: number; tool_error_rate: number; p50_ms: number | null; p95_ms: number | null; timed: number; total_ms: number | null }[];
   error_kinds: { message: string; count: number; last_ms: number }[];
   breaks: { cause: string; count: number; last_ms: number | null; uncached_tokens: number; details?: { detail: string; count: number }[] }[];
@@ -43,6 +45,10 @@ type Report = {
 };
 type Spend = { since_ms: number; usd: number; unpriced_calls: number; limit_usd: number | null };
 type Example = { session_id: string; ts: number; tool: string; ms: number | null; error: string | null; session_title?: string; session_gone: boolean; event_id?: string };
+
+const MISSED: Record<string, string> = { empty: "empty", thinking: "only thinking", text_call: "a tool call written as text" };
+const missedWords = (m: Report["by_model"][number]) =>
+  `Of ${m.turn_calls} replies: ${Object.entries(m.missed!).map(([kind, n]) => `${n} ${MISSED[kind] ?? kind}`).join(", ")}. Turns that went on after one: ${m.recovered_turns}; turns that ended with no answer: ${m.no_answer_turns}`;
 
 export const CAUSE: Record<string, string> = {
   expired: "the cache lifetime passed",
@@ -475,6 +481,10 @@ function CallsView({ range }: { range: Range }) {
   const series = r.series;
   const span = bucketName(r.bucket_ms);
   const buckets = series.filter((x) => x.calls > 0).length;
+  // Tool calls whose arguments were not JSON: a column only when some model made one.
+  const badArgs = r.by_model.some((m) => m.bad_args);
+  // Replies with no answer in them: the same.
+  const missed = r.by_model.some((m) => m.missed);
   return (
     <div className="flex flex-col gap-6" data-testid="usage-calls">
       <section className="px-4" data-testid="chart-latency">
@@ -490,10 +500,12 @@ function CallsView({ range }: { range: Range }) {
           series={[{ label: "First word", color: "var(--series-1)" }, { label: "Whole request", color: "var(--series-2)" }]}
           bucket={r.bucket_ms} since={r.since_ms} until={r.until_ms} format={fmtMs}
         />
-        {r.by_model.length > 1 && (
+        {(r.by_model.length > 1 || missed) && (
           <div className="mt-4" data-testid="usage-speed">
-            <Table head={["Model", "First word", "Tokens/s", "Read from cache", "Failed"]}
-              rows={[...r.by_model].sort((a, b) => b.calls - a.calls).map((m) => [<span title={m.model}>{name(m.model)}</span>, fmtMs(m.ttft_p50), m.output_tokens_per_s ? Math.round(m.output_tokens_per_s) : "none", fmtPct(m.cache_hit_ratio), m.errors ? <span className="text-danger">{m.errors}</span> : 0])} />
+            <Table head={["Model", "First word", "Tokens/s", "Read from cache", "Failed", ...(badArgs ? ["Bad arguments"] : []), ...(missed ? ["No answer"] : [])]}
+              rows={[...r.by_model].sort((a, b) => b.calls - a.calls).map((m) => [<span title={m.model}>{name(m.model)}</span>, fmtMs(m.ttft_p50), m.output_tokens_per_s ? Math.round(m.output_tokens_per_s) : "none", fmtPct(m.cache_hit_ratio), m.errors ? <span className="text-danger">{m.errors}</span> : 0,
+                ...(badArgs ? [<span title={Object.entries(m.bad_args ?? {}).map(([kind, n]) => `${kind}: ${n}`).join(", ") || undefined}>{Object.values(m.bad_args ?? {}).reduce((a, n) => a + n, 0)}</span>] : []),
+                ...(missed ? [<span title={m.missed && missedWords(m)}>{m.missed ? fmtPct(Object.values(m.missed).reduce((a, n) => a + n, 0) / Math.max(1, m.turn_calls ?? 0)) : 0}</span>] : [])])} />
           </div>
         )}
       </section>

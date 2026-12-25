@@ -4,11 +4,13 @@ import * as activity from "./activity.ts";
 import { D, alertHook, capture, deliver, emit, hasPending, stopperOf } from "./core.ts";
 import { check, extractJson } from "./schema.ts";
 import { liveAgents } from "./state.ts";
-import { reattach, verify, type Outcome } from "./verify.ts";
+import { redLines, sweepCopies, type Proofs } from "./proofs.ts";
+import { reattach, stopProofs, verify, type Outcome, type Watch } from "./verify.ts";
 import * as agents from "./agents.ts";
 import * as caps from "./caps.ts";
 import * as waits from "./waits.ts";
 import { holds, ownerStop, replaced, stopSays } from "../core/stoppers.ts";
+import { OBJECTIVE_MAX, tooLong } from "./goal-limit.ts";
 
 // Goals and the shared task list.
 //
@@ -50,13 +52,14 @@ export type Goal = {
   // When the verification under way began: its time limit is counted from
   // here, the same across daemon restarts (verify.ts).
   verify_started_ms?: number | null;
+  // What the repository's checks said on the files of the last verification (proofs.ts).
+  verify_checks?: Proofs | null;
 };
 export type TaskStatus = "pending" | "in_progress" | "completed" | "cancelled";
 // dest_session: the session the task was taken out into, once it was.
 // owner_ms: when the owner last changed the row.
 export type Task = { id: string; session_id: string; text: string; status: TaskStatus; by: "model" | "owner"; pos: number; updated_ms: number; dest_session?: string | null; owner_ms?: number | null };
 
-const OBJECTIVE_MAX = 4000;
 const STALL_TURNS = 2;
 const PLAN_TOOLS = new Set(["TodoWrite", "update_plan", "write_todos"]);
 
@@ -99,8 +102,9 @@ const active = (g?: Goal) => g?.status === "pursuing";
 // goal cleared and set again starts at rev 1 again, so the rev alone is not it.
 const instance = (g?: Goal) => (g ? `${g.id ?? ""}:${g.rev ?? 0}` : "");
 
-// A verification of a goal that is gone or changed has no one to answer: its verifier stops.
+// A verification of a goal that is gone or changed has no one to answer: its checks and its verifier stop.
 function dropVerifier(g?: Goal) {
+  if (g?.verifying) stopProofs(g.session_id);
   if (!g?.verifying || !g.verifier_session) return;
   const a = agents.byChild(g.verifier_session);
   // Its record ends with its first answer; a turn asked of it after that still runs.
@@ -122,7 +126,8 @@ export async function set(sessionId: string, input: { objective: string; token_b
   if (s.archived) throw Object.assign(new Error("the session is archived"), { status: 409 });
   const objective = String(input.objective ?? "").trim();
   if (!objective) throw new Error("the objective is empty");
-  if (objective.length > OBJECTIVE_MAX) throw new Error(`the objective is at most ${OBJECTIVE_MAX} characters; put a longer spec in a file and name the file`);
+  const long = tooLong(objective);
+  if (long) throw new Error(long);
   const cur = get(sessionId);
   if (open(cur) && !input.replace) throw Object.assign(new Error("the session has a goal already: replace it, or clear it first"), { status: 409 });
   if (input.judge_model) await D().providers.resolve(input.judge_model);
@@ -149,13 +154,22 @@ function prompt(g: Goal, text: string, goal: "start" | "continue" | "resume") {
   // A goal's next turn may wait for the session's pace; its start and a resume are the owner's.
   return deliver(g.session_id, text, part.meta, { ...(goal === "continue" ? { pace: {} } : {}), refresh: () => { const now = get(g.session_id); return active(now) && instance(now) === mine ? part : undefined; } });
 }
+const watch = (id: string, ours: (x?: Goal) => boolean): Watch => {
+  const keep = (p: Partial<Goal>) => { const g = get(id); if (ours(g)) save({ ...g!, ...p }); };
+  return {
+    checks: (verify_checks) => keep({ verify_checks }),
+    child: (verifier_session) => keep({ verifier_session }),
+    still: () => { const g = get(id); return ours(g) && active(g) && !D().store.session(id)?.archived; },
+  };
+};
 const bullets = (items?: string[] | null) => (items?.length ? `\n${items.map((e) => `- ${e}`).join("\n")}` : "");
+const found = (g: Goal) => [...(g.evidence ?? []), ...redLines(g.verify_checks)];
 // What the last check found, when it was not met: the worker goes on from that, not from the objective alone.
 const findings = (g: Goal) =>
-  g.last_verdict === "not_met" && g.last_reason ? `\n\nThe last check found it not met${g.evidence ? " (an independent check of the work)" : ""}: ${g.last_reason}${bullets(g.evidence)}` : "";
+  g.last_verdict === "not_met" && g.last_reason ? `\n\nThe last check found it not met${g.evidence ? " (an independent check of the work)" : ""}: ${g.last_reason}${bullets(found(g))}` : "";
 const resume = (g: Goal) => prompt(g, `[harness] The goal is back on. Continue toward it:\n${g.objective}${findings(g)}`, "resume");
 const kickoff = (g: Goal) =>
-  prompt(g, `${g.objective}\n\n(This is the session's goal: make it hold. After each turn a check reads the conversation, and before it counts as met an independent verifier checks the files and reruns what proves it, so leave evidence it can check: run the test, print the file.)`, "start");
+  prompt(g, `${g.objective}\n\n(This is the session's goal: make it hold. After each turn a check reads the conversation, and before it counts as met an independent verifier reads the files and gets the results of this repository's named checks on them; it cannot run tests or builds itself, so leave evidence it can read.)`, "start");
 
 export async function patch(sessionId: string, p: { status?: "paused" | "pursuing"; objective?: string; token_budget?: number | null; max_turns?: number | null; verifier_model?: string | null }): Promise<Goal> {
   const g = get(sessionId);
@@ -183,6 +197,7 @@ export async function patch(sessionId: string, p: { status?: "paused" | "pursuin
     if (!active(g)) throw Object.assign(new Error("the goal is not active"), { status: 409 });
     g.status = "paused";
     g.status_reason = "paused by the owner";
+    stopProofs(sessionId); // (a verifier at work ends by itself: its answer decides nothing)
   } else if (p.status === "pursuing") {
     if (!open(g)) throw Object.assign(new Error(`the goal is ${g.status}`), { status: 409 });
     if (spent(g)) throw Object.assign(new Error("its budget is spent: raise it first"), { status: 409 });
@@ -255,6 +270,7 @@ const judging = new Set<string>();
 // session's next turn end.
 export function recover() {
   judging.clear(); // a new daemon: no check is under way
+  sweepCopies();
   for (const r of db().query<{ data: string }, []>("SELECT data FROM goals").all()) {
     let g = JSON.parse(r.data) as Goal;
     const s = D().store.session(g.session_id);
@@ -300,7 +316,7 @@ function reverify(g: Goal) {
   judging.add(key);
   (async () => {
     if (!child) await ready(g.verifier_model ?? g.judge_model ?? D().store.session(id)!.model);
-    const out = child ? await reattach(id, g, judged, child) : await verify(id, g, judged, (c) => { const now = get(id); if (ours(now)) save({ ...now!, verifier_session: c }); }, () => ours(get(id)));
+    const out = child ? await reattach(id, g, judged, child) : await verify(id, g, judged, watch(id, ours));
     const got = verified(id, ours, done, out);
     if (got) onward(got.next, got.reason, done);
   })().catch((e) => {
@@ -335,8 +351,8 @@ function verified(sessionId: string, ours: (x?: Goal) => boolean, done: (x: Goal
   const r = out.result;
   activity.record("turn", "goal", sessionId, `Goal verification: ${r.verdict.replace("_", " ")}. ${r.reason}`.slice(0, 400), undefined, turn);
   next = { ...next, last_verdict: r.verdict, last_reason: r.reason, evidence: r.evidence };
-  if (r.verdict === "met") return void done({ ...next, status: "achieved", status_reason: r.reason, verified: true });
-  return { next, reason: `${r.reason}${bullets(r.evidence)}` };
+  if (r.verdict === "met") return void done({ ...next, status: "achieved", status_reason: `${r.reason}${out.moved ? " (The files changed since the checks ran.)" : ""}`, verified: true });
+  return { next, reason: `${r.reason}${bullets(found(next))}` };
 }
 
 // A goal that is not met goes on with the reason, unless its budget is spent or it stalled.
@@ -420,7 +436,9 @@ export async function afterTurn(sessionId: string, reason: string, opts: { judge
     } else if (facts.tools) g!.idle_turns = 0;
   }
   if (reason === "restart") return void save(g!);
-  if (reason === "error" || reason === "max_tokens") return void done({ ...g!, status: "paused", status_reason: reason === "error" ? "a turn failed: fix it, then resume" : "a reply hit the output limit" });
+  // (A check of a turn with no answer would only start another one on the same server.)
+  const failed = ({ error: "a turn failed: fix it, then resume", max_tokens: "a reply hit the output limit", no_answer: "the model gave no answer", looping: "the turn kept repeating the same steps: change the goal or the approach, then resume" } as Record<string, string>)[reason];
+  if (failed) return void done({ ...g!, status: "paused", status_reason: failed });
   // The session's dollar cap is reached: a goal does not go on to spend past it (src/automation/caps.ts).
   if (reason === "budget" || caps.held(sessionId)) return void done({ ...g!, status: "paused", status_reason: "the session's dollar cap is reached: raise it, then resume" });
   if (reason === "interrupted") {
@@ -455,13 +473,13 @@ export async function afterTurn(sessionId: string, reason: string, opts: { judge
     const judgeTokens = (u.input ?? 0) + (u.output ?? 0) + (u.cache_read ?? 0) + (u.cache_write ?? 0);
     // The daemon began to stop while it judged: the verdict is dropped (its cost is not) and the next start asks again.
     if (D().engine.isDraining?.()) return void save({ ...now!, tokens_used: now!.tokens_used + judgeTokens });
-    let next: Goal = { ...now!, tokens_used: now!.tokens_used + judgeTokens, last_verdict: v.verdict, last_reason: v.reason, judged_by: res.model_id, evidence: null };
+    let next: Goal = { ...now!, tokens_used: now!.tokens_used + judgeTokens, last_verdict: v.verdict, last_reason: v.reason, judged_by: res.model_id, evidence: null, verify_checks: null };
     activity.record("turn", "goal", sessionId, `Goal check: ${v.verdict.replace("_", " ")}. ${v.reason}`.slice(0, 400), undefined, opts.turn);
     if (v.verdict === "met") {
       // Met by the judge: the verifier checks the work before it counts.
       // The verifier of a check before this one is not this check's: a start that finds no session makes one.
       const checking = save({ ...next, verifying: true, evidence: null, verifier_session: null, verify_started_ms: Date.now() });
-      const out = await verify(sessionId, checking, v.reason, (child) => { const c = get(sessionId); if (ours(c)) save({ ...c!, verifier_session: child }); }, () => ours(get(sessionId)));
+      const out = await verify(sessionId, checking, v.reason, watch(sessionId, ours));
       const got = verified(sessionId, ours, done, out, opts.turn);
       if (!got) return;
       next = got.next;

@@ -20,15 +20,18 @@ import { restarts } from "../../admin/life.ts";
 
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 
-// A unified diff of two texts, headed the way the diff view reads it.
+// A unified diff of two texts, headed the way the diff view reads it. It is what the owner reads before trusting, so
+// it holds every changed line: a NUL in the text does not make it "binary", and only git's own head is taken off.
 async function patchOf(rel: string, a: string, b: string): Promise<{ text: string; added: number; removed: number }> {
   const dir = mkdtempSync(join(tmpdir(), "keel-trust-"));
   try {
     writeFileSync(join(dir, "a"), a);
     writeFileSync(join(dir, "b"), b);
     // (Run in the scratch folder: no repository's config is in force there.)
-    const { out } = await git(dir, ["diff", "--no-index", "--no-color", "-U3", "--", join(dir, "a"), join(dir, "b")], { mode: "plain" });
-    const body = out.split("\n").filter((l) => !/^(diff --git|index |--- |\+\+\+ |new file|deleted file)/.test(l)).join("\n");
+    const { out, code, err } = await git(dir, ["diff", "--no-index", "--no-color", "--text", "-U3", "--", join(dir, "a"), join(dir, "b")], { mode: "plain" });
+    if (code !== 0 && code !== 1) throw new Error(`git could not compare the two versions: ${err.trim() || `exit ${code}`}`);
+    const at = out.search(/^@@ /m);
+    const body = at < 0 ? "" : out.slice(at);
     const lines = body.split("\n");
     return { text: `diff --git a/${rel} b/${rel}\n${body}`, added: lines.filter((l) => l.startsWith("+")).length, removed: lines.filter((l) => l.startsWith("-")).length };
   } finally {
@@ -54,6 +57,9 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
   headsRef = heads;
   // A fork head the owner has not trusted runs no setup (src/worktree/setup.ts); the owner's trust runs it, once.
   headHeld.of = (p) => { const h = heads.held(p); return h ? { why: h.why } : undefined; };
+  // A worktree made from such a head (a fork, a clone, an agent's own) is held as it is (src/worktree/manager.ts).
+  headHeld.from = (workspace, commit) => heads.from(workspace, commit);
+  headHeld.carry = (from, to) => heads.carry(from, to);
   const quarantine = new Quarantine(store, join(store.stateDir, "quarantine"));
   instructionFilter.file = (path, text, look) => trust.instructionText(path, text, look);
   skillFilter.allow = (dir) => trust.skillAllowed(dir);
@@ -68,6 +74,7 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
     }) });
 
   const snaps = new Map<string, { root: string; snap: Snap }>();
+  const snapKey = (s: { id: string }, call: ToolCall) => `${s.id}\u0000${call.id}`; // (servers repeat call ids)
 
   registerHooks({
     // Once per session (the prompt is frozen): say which of the repository's
@@ -98,7 +105,7 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
       if (cls.kind !== "read" && cls.kind !== "control" && gate?.perm(s.id).mode !== "full-auto") {
         const root = rootOf(s.workspace) ?? s.workspace;
         if (snaps.size > 500) snaps.delete(snaps.keys().next().value!); // calls that failed before afterTool
-        snaps.set(call.id, { root, snap: snapshot(root) });
+        snaps.set(snapKey(s, call), { root, snap: snapshot(root) });
       }
     },
     afterTool(s, call: ToolCall, result) {
@@ -106,11 +113,16 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
         if (typeof result.content === "string") result.content = `${result.content}\n\n${text}`;
         else result.content = [...result.content, { type: "text", text }];
       };
-      const before = snaps.get(call.id);
-      snaps.delete(call.id);
-      if (before && !gate?.ownerAllowed(call.id)) {
+      const before = snaps.get(snapKey(s, call));
+      snaps.delete(snapKey(s, call));
+      if (before && !gate?.ownerAllowed(s.id, call.id)) {
         try {
-          const b = quarantine.sweep(s.id, before.root, before.snap);
+          const left: string[] = [];
+          const b = quarantine.sweep(s.id, before.root, before.snap, (rel, e) => { left.push(rel); errors.capture("server", e, { at: `quarantine of ${rel}`, session: s.id }); });
+          if (left.length) {
+            add(`Keel could not undo what this call did to ${left.join(", ")}: only the owner adds or changes protected files. Tell the owner.`);
+            notify(s.id, `Could not be quarantined, look at them yourself: ${left.join(", ")}. An unapproved call created or changed them.`, "quarantine");
+          }
           if (b) {
             add(`Keel moved ${b.paths.length} protected file${b.paths.length === 1 ? "" : "s"} this call created or changed out of the workspace (${b.paths.join(", ")}): they run or configure things outside the sandbox later, so only the owner adds them. A changed one has its previous content back. The owner can restore them.`);
             notify(s.id, `Moved to quarantine: ${b.paths.join(", ")}. Restore or discard them in the Trust panel.`, "quarantine");
@@ -192,18 +204,20 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
         if (g) return g;
         const id = req.params.id;
         const before = heads.forSession(id);
-        if (!before) return bad("this session did not start at a pull request", 404);
+        if (!before) return bad("this session is not at a pull request's head", 404);
         if (before.state !== "held") return json({ head: heads.view(id) });
         heads.trust(id);
-        setupHook.headTrusted?.(id);
+        setupHook.headTrusted?.(before.session_id); // (the worktree and its setup are of the session it was made for)
         // The owner has looked at the head: its instruction files and skills are pinned as they are now, the way a
         // repository's files are on first sight.
         const cwd = before.path;
         for (const f of trust.files(cwd)) {
           if ((f.state === "new" || f.state === "changed") && f.sha256 && !f.refused && !f.outside?.length) trust.trust(cwd, f.path, f.sha256);
         }
-        for (const sid of sessionsIn(cwd)) bus.emit({ t: "feature", name: "trust", session_id: sid, data: { cwd } });
-        bus.emit({ t: "feature", name: "worktree", session_id: id, data: { changed: true } });
+        for (const sid of new Set([id, ...sessionsIn(cwd)])) {
+          bus.emit({ t: "feature", name: "trust", session_id: sid, data: { cwd } });
+          bus.emit({ t: "feature", name: "worktree", session_id: sid, data: { changed: true } });
+        }
         return json({ head: heads.view(id) });
       })(),
     },
@@ -212,6 +226,9 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
       PUT: async (req: any) => {
         const b = await body(req);
         if (b.new_files !== "auto" && b.new_files !== "ask") return bad('new_files is "auto" or "ask"');
+        // "auto" loads a new repository's files unasked.
+        const no = b.new_files === "auto" ? needs(req, "trust") : null;
+        if (no) return no;
         trust.setNewFiles(b.new_files);
         return json({ new_files: trust.newFiles() });
       },

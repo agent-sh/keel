@@ -14,8 +14,8 @@ import { detached, type ErrorTracker } from "../core/errors.ts";
 import { registerCatalog, sessionOff, unregisterCatalog, type CatalogTool } from "../tools/catalog.ts";
 import type { CallClass } from "../safety/policy.ts";
 import type { ToolContext, ToolOutput } from "../tools/types.ts";
-import { networkFailure, RETRY, retryDelay } from "./retry.ts";
-import { AuthRequired, McpAuthorizationError, McpClient, RpcError, SessionExpired, TOOL_CEILING_MS, type InputHandler, type InputRequest, type McpCallResult, type McpTool, type Transport } from "./client.ts";
+import { networkFailure, RenewalFailed, RETRY, retryDelay } from "./retry.ts";
+import { AuthRequired, McpAuthorizationError, McpClient, pause, RpcError, SessionExpired, TOOL_CEILING_MS, type InputHandler, type InputRequest, type McpCallResult, type McpTool, type Transport } from "./client.ts";
 import { formOf, linkOf, linksRequired, plain, URL_REQUIRED, type ElicitResult, type Link } from "./elicit.ts";
 import { cardText, samplingOf, stopReason, type SampleRequest } from "./sampling.ts";
 import { withoutHidden } from "../core/hidden-chars.ts";
@@ -23,7 +23,7 @@ import { allHooks, type ElicitAnswer, type ElicitAsk } from "../engine/hooks.ts"
 import { askFor, DECLINED, type Answers } from "../tools/interact.ts";
 import type { Asked } from "../core/types.ts";
 import { canon, expand, importable, mergeServers, parseConfig, RESERVED, validate, writeConfig, type McpConfigFile, type McpServerConfig } from "./config.ts";
-import { binding, endpoint, maskedServer, maskedTarget, readSources, sourceFiles, sourced, type SourceFailure } from "./sources.ts";
+import { binding, endpoint, maskedServer, maskedTarget, OWNERS, readSources, sourceFiles, sourced, type SourceFailure } from "./sources.ts";
 import { ClientRefused, OAuthStore, type Forgotten } from "./oauth.ts";
 import { reapLeft, track } from "./procs.ts";
 import { Links, placeKept, touchKept } from "./links.ts";
@@ -265,6 +265,7 @@ type Entry = {
   www?: string | null;
   failures: number;
   // A remote server that failed on the network is tried again at `next` (src/mcp/retry.ts); `since` is its first failure.
+  // Kept for a while after it connected (retryHeld).
   retry?: { attempt: number; since: number; next: number; timer: ReturnType<typeof setTimeout> };
   bundled?: BundledServer;
   // The calls under way, and when the last one began or ended (the idle close of a browser the server opened).
@@ -668,7 +669,9 @@ export class McpManager {
           ...(opts.project && c.headers_helper ? { headers_helper: String(c.headers_helper), ...(opts.cwd ? { cwd: opts.cwd } : {}) } : {}) };
       const had = mine().find((e) => e.given === s.name && !keep.has(e.name) && same(e.config, config));
       if (had) { keep.add(had.name); had.holder = opts.holder; out.push({ name: s.name, label: had.label }); continue; }
-      const label = sessionLabel(s.name, (n) => [...this.entries.values()].some((e) => (e.label ?? e.name) === n && (!e.session || e.session === session)));
+      // One whose config changed gives its name to the one that replaces it.
+      const old = mine().find((e) => e.given === s.name && !keep.has(e.name));
+      const label = sessionLabel(s.name, (n) => [...this.entries.values()].some((e) => e !== old && (e.label ?? e.name) === n && (!e.session || e.session === session)));
       // An editor is told Keel takes its servers over Streamable HTTP (ACP's mcpCapabilities); a project's SSE server is spoken to.
       const bad = config.transport === "sse" && !opts.project ? "it uses the older SSE transport, which Keel does not take from an editor (its ACP capabilities say so): give its Streamable HTTP address"
         // The session's tools run on another machine: the command would start on this one, outside what the session reaches.
@@ -682,6 +685,7 @@ export class McpManager {
       if (held && "refuse" in held) { out.push({ name: s.name, error: held.refuse }); continue; }
       const key = `${label}@${session}`;
       const spec = config.command ? this.specOf(config, held, session) : undefined;
+      if (old) this.drop(old.name);
       const e = this.addEntry(key, config, undefined, { session, label, given: s.name, holder: opts.holder, ...(spec ? { spec } : {}), ...(opts.project ? { project: opts.project } : {}) });
       keep.add(key);
       out.push({ name: s.name, label });
@@ -707,13 +711,19 @@ export class McpManager {
   // its connection.
   // `shown`: the config as the owner may see it (a sensitive setting not
   // filled in); `config` is what runs.
-  setPluginServers(plugin: string, servers: { name: string; label: string; config: Record<string, unknown>; shown?: Record<string, unknown> }[]) {
+  // `fresh`: its files were replaced where they are, so an unchanged config
+  // runs other code: each starts again, and lists its tools afresh.
+  setPluginServers(plugin: string, servers: { name: string; label: string; config: Record<string, unknown>; shown?: Record<string, unknown> }[], fresh = false) {
     const keep = new Set<string>();
     for (const s of servers) {
       const config = s.config as McpServerConfig;
       const had = [...this.entries.values()].find((e) => e.plugin === plugin && e.given === s.name);
-      if (had && same(had.config, config) && (had.name === s.label || this.entries.get(s.label)?.plugin !== plugin)) { had.shown = s.shown as McpServerConfig | undefined; keep.add(had.name); continue; }
+      if (had && !fresh && same(had.config, config) && (had.name === s.label || this.entries.get(s.label)?.plugin !== plugin)) { had.shown = s.shown as McpServerConfig | undefined; keep.add(had.name); continue; }
       if (had) this.drop(had.name);
+      if (had && fresh && this.kept[had.name]) {
+        delete this.kept[had.name];
+        this.writeKept(had.name);
+      }
       // A name taken since the install (the owner added a server by it): the plugin's id goes before it.
       const taken = (n: string) => RESERVED.has(n.toLowerCase()) || n in this.cfg.servers || (this.entries.has(n) && !keep.has(n) && this.entries.get(n)!.plugin !== plugin) || keep.has(n);
       let label = s.label;
@@ -1183,7 +1193,7 @@ export class McpManager {
       kind: "http",
       url: expand(c.url!),
       headers,
-      token: e.bundled?.remote ? () => e.bundled!.remote!.token() : bearer ? async () => bearer : () => this.oauth.token(e.name),
+      token: e.bundled?.remote ? () => e.bundled!.remote!.token() : bearer ? async () => bearer : () => this.oauth.token(e.name, expand(c.url!)),
       ...(c.transport === "sse" || e.sse ? { sse: true } : {}),
     };
   }
@@ -1237,7 +1247,14 @@ export class McpManager {
           : McpClient.connect(tt, timeout, era, abort.signal, within, outside);
         let client: McpClient;
         try {
-          client = await open(t, e.era);
+          client = await open(t, e.era).catch(async (err) => {
+            // An address found to speak the older transport that has no event stream now may have moved to Streamable
+            // HTTP: asked that way too. It is taken as moved only once that opens, so an outage forgets nothing.
+            if (t.kind !== "http" || !e.sse || e.config.transport === "sse" || abort.signal.aborted || !/^no event stream at .*: HTTP [24]\d\d\b/.test(err.message)) throw err;
+            const now = await open({ ...t, sse: undefined }, undefined).catch((e2) => { throw e2 instanceof AuthRequired ? e2 : err; });
+            e.sse = undefined;
+            return now;
+          });
         } catch (err) {
           // A server that refuses the request with a 4xx may speak only the
           // older HTTP with SSE transport, at the same address: asked that
@@ -1308,9 +1325,22 @@ export class McpManager {
           e.state = "error";
           e.error = why;
           this.told(e, "failed", why);
+          this.retryLater(e, name, new Error(why));
         };
         // An answer to a request of the server's own that it did not take: its failure, in the scope of the call that asked.
         client.onAnswerRefused = (r) => this.errors.capture("server", new Error(`MCP server ${name} did not take Keel's answer to its ${r.method}: ${r.why}`), { mcp: name, at: "mcp answer", ...(r.session ? { session: r.session } : {}) });
+        // The latest list wins: an older reply that lands last is dropped. A change told before the client is in use
+        // (the server registered a tool while it was first listed) is listed again once it is.
+        // (Its prompts and resources are not listed before that, so a change of theirs needs no such care.)
+        let asked = 0, early = false;
+        client.onListChanged = () => {
+          if (e.client !== client) return void (early = true);
+          const mine = ++asked;
+          client.listTools().then(
+            (t) => { if (mine === asked && e.client === client) { e.tools = t; this.settle(e, client.instructions); this.keep(e); } },
+            (err) => { if (mine === asked && e.client === client) this.errors.capture("server", err, { mcp: name, at: "tools/list after a change" }); },
+          );
+        };
         // A server without the tools capability may still answer; one that
         // does not just has no tools (unless it went away meanwhile).
         let tools: McpTool[];
@@ -1323,13 +1353,19 @@ export class McpManager {
           client.close();
           throw err;
         }
-        if (stale()) {
-          client.close();
-          throw new Error(`${name} was changed while it connected`);
-        }
-        if (gone !== undefined || client.isClosed) throw new Error(`${name} closed during discovery: ${gone ?? "the connection is closed"}`);
+        // Asked after each wait: nothing of a client that is nobody's, or is gone, is taken.
+        const usable = () => {
+          if (stale()) {
+            client.close();
+            throw new Error(`${name} was changed while it connected`);
+          }
+          if (gone !== undefined || client.isClosed) throw new Error(`${name} closed during discovery: ${gone ?? "the connection is closed"}`);
+        };
+        usable();
+        const skills = e.bundled?.remote ? undefined : await this.skillsListed(name, client);
+        usable();
         e.tools = tools;
-        e.skills = e.bundled?.remote ? undefined : await this.skillsListed(name, client);
+        e.skills = skills;
         e.cold = false;
         e.firstCall = true;
         this.settle(e, client.instructions);
@@ -1338,7 +1374,7 @@ export class McpManager {
         e.state = "ready";
         e.readyMs = Date.now() - began;
         e.ran = true;
-        this.clearRetry(e);
+        this.retryHeld(e);
         this.told(e, "started");
         this.publish(e, client.instructions);
         this.keep(e);
@@ -1349,15 +1385,7 @@ export class McpManager {
         e.subscribed.clear();
         // What a loop subscribed to went with the old connection: asked again once this one is up.
         if (this.onReady) setTimeout(() => this.onReady?.(e.label ?? name), 0).unref?.();
-        // The latest list wins: an older reply that lands last is dropped.
-        let asked = 0;
-        client.onListChanged = () => {
-          const mine = ++asked;
-          client.listTools().then(
-            (t) => { if (mine === asked && e.client === client) { e.tools = t; this.settle(e, client.instructions); this.keep(e); } },
-            (err) => { if (mine === asked && e.client === client) this.errors.capture("server", err, { mcp: name, at: "tools/list after a change" }); },
-          );
-        };
+        if (early) client.onListChanged();
         client.onPrompts = () => { if (e.client === client) e.promptsRev++; };
         // (A modern server is not asked: the 2026-07-28 revision deprecates logging.)
         if (client.era === "legacy" && client.capabilities.logging)
@@ -1420,6 +1448,15 @@ export class McpManager {
     timer.unref?.();
     e.retry = { attempt, since, next: now + wait, timer };
   }
+  // Connected again: the count of tries is forgotten once the connection has lasted the longest wait. One that ends
+  // sooner (a proxy that cuts long streams) goes on with the waits it had, and with the day they are bounded by.
+  private retryHeld(e: Entry) {
+    const r = e.retry;
+    if (!r) return;
+    clearTimeout(r.timer);
+    r.timer = setTimeout(() => { if (e.retry === r) e.retry = undefined; }, RETRY.cap);
+    r.timer.unref?.();
+  }
   private clearRetry(e: Entry) {
     if (e.retry) clearTimeout(e.retry.timer);
     e.retry = undefined;
@@ -1464,10 +1501,20 @@ export class McpManager {
     const e = this.entries.get(name);
     if (!e || e.session || e.bundled || !e.config.url) throw new Error(`the server ${name} is not one of the owner's remote servers now, so its task cannot be followed`);
     const shown = e.label ?? name;
-    const client = await this.ensure(name);
+    // A server that is not reachable yet (the machine just started, its network is not up) is asked again while the wait lasts.
+    const until = Date.now() + o.maxMs;
+    let client: McpClient;
+    for (let attempt = 1; ; attempt++) {
+      try { client = await this.ensure(name); break; } catch (err) {
+        const wait = retryDelay(attempt);
+        if (o.signal.aborted || !networkFailure(err) || Date.now() + wait >= until) throw err;
+        await pause(wait, o.signal);
+        if (o.signal.aborted) throw err;
+      }
+    }
     // No card is open for a call that went on in the background: what the task asks is answered as no choice.
     const input = { session: o.sessionId, ask: async (q: InputRequest): Promise<unknown> => { if (q.method === "elicitation/create") return { action: "cancel" }; throw new RpcError(-32601, `keel does not answer ${q.method} for a call that went on in the background`); } };
-    const r = await client.resumeTask(taskId, { signal: o.signal, ceilingMs: o.maxMs, timeoutMs: (e.config.tool_timeout_secs ?? 600) * 1000, input });
+    const r = await client.resumeTask(taskId, { signal: o.signal, ceilingMs: until - Date.now(), timeoutMs: (e.config.tool_timeout_secs ?? 600) * 1000, input });
     return toOutput(r, { sessionId: o.sessionId, cwd: o.cwd, spillDir: o.spillDir, signal: o.signal, seen: new Map() }, `${shown}__${o.tool}`);
   }
 
@@ -1614,14 +1661,20 @@ export class McpManager {
   private async callRaw(name: string, tool: string, input: unknown, ctx: ToolContext, meta?: Record<string, unknown>, app?: AppCall, watch?: Movable): Promise<ToolOutput> {
     const e = this.entries.get(name);
     const shown = e?.label ?? name; // the name the session knows it by
-    const config = e?.config;
+    let config = e?.config;
     let tools = e?.tools;
-    const asleep = !!e?.cold;
+    const asleep = !!e?.cold, had = e?.client;
     let client: McpClient;
     try {
-      client = await this.ensure(name);
-      // A server that started for this call: the listing it gave is the one this call is checked against (the kept one was not its own).
-      if (asleep && e) tools = e.tools;
+      const up = this.ensure(name);
+      config = e?.config; // (A start asks a server Keel brings for its config again.)
+      client = await up;
+      // A server that connected for this call: the listing it gave is the one this call is checked against, unless the
+      // tool was listed by its last connection and is another now (a sleeping server's kept listing was not its own).
+      if (e && client !== had) {
+        const before = asleep ? undefined : tools?.find((t) => t.name === tool);
+        if (!before || canon(before) === canon(e.tools.find((t) => t.name === tool))) tools = e.tools;
+      }
     } catch (err) {
       const msg = e?.state === "needs_auth" ? (e.session ? `${shown} asks for a sign-in, which a server the editor passed cannot do here: the editor passes its credentials in the server's headers.` : `${shown} needs sign-in: the owner signs in from the MCP servers panel.`) : e?.state === "error" ? this.withEnvHint(e, (err as Error).message) : (err as Error).message;
       return { content: `MCP server ${shown} is not available: ${msg}`, is_error: true };
@@ -1633,9 +1686,14 @@ export class McpManager {
     const def = tools?.find((t) => t.name === tool);
     // Keep the same entry and listing across connection setup and (for HTTP)
     // header preparation. Those awaits are still before the request is sent.
-    const authorize = ctx.authorizationError ? () => ctx.authorizationError!() ??
-      (!e || this.entries.get(name) !== e || e.client !== client || e.config !== config || e.tools !== tools
-        ? "Refused: the MCP server or tool changed before invocation. Look up the tool again." : undefined) : undefined;
+    // Once the server has begun the call (its task, its next round), a change of its config or listing is the next call's.
+    let begun = false;
+    const authorize = (going?: boolean) => {
+      begun = !!going;
+      if (!ctx.authorizationError) return undefined;
+      return ctx.authorizationError() ?? (!begun && (!e || this.entries.get(name) !== e || e.client !== client || e.config !== config || e.tools !== tools)
+        ? "Refused: the MCP server or tool changed before invocation. Look up the tool again." : undefined);
+    };
     // A call a program made has no card of its own: its questions get no answer.
     const card = ctx.callId && !ctx.nestedIn ? `${ctx.sessionId}:${ctx.callId}` : undefined;
     // A call that asks past a bound is ended here: its own stop, beside the session's.
@@ -1698,6 +1756,7 @@ export class McpManager {
         e.error = e.bundled.remote.refused?.() ?? "its sign-in was refused";
         e.client?.close();
         e.client = undefined;
+        this.clearRetry(e);
         return { content: `${shown} is not available: ${e.error}`, is_error: true };
       }
       if (err instanceof AuthRequired && e) {
@@ -1707,11 +1766,12 @@ export class McpManager {
       }
       // A call the owner's stop or a daemon stop ended did not fail.
       if (!ctx.signal.aborted) this.errors.capture("tool", err, { mcp: name, tool, session: ctx.sessionId });
-      if (err instanceof SessionExpired) return { content: `${shown}__${tool} did not run: ${err.message}. Keel opens a new session; the call was not sent again. Look the tool up again and call it if it is still needed.`, is_error: true };
+      if (err instanceof SessionExpired && !begun) return { content: `${shown}__${tool} did not run: ${err.message}. Keel opens a new session; the call was not sent again. Look the tool up again and call it if it is still needed.`, is_error: true };
       // A call that went out and got no answer (a timeout, a connection that ended) may have done its work, or
       // part of it: what its server says of calling it again is the model's to weigh (src/mcp/hints.ts). A
-      // server's error answer and the owner's stop say nothing of the kind.
-      const again = err instanceof RpcError || ctx.signal.aborted || call.readOnly ? ""
+      // server's error answer and the owner's stop say nothing of the kind, nor does a sign-in that could not be
+      // renewed before the server had begun the call.
+      const again = err instanceof RpcError || (err instanceof RenewalFailed && !begun) || ctx.signal.aborted || call.readOnly ? ""
         : hintsOf(def?.annotations)?.idempotent
           ? " It may have run before it failed. Its server says a second call with the same arguments changes nothing more (idempotentHint)."
           : " It may have run, or run in part, before it failed: check what it did before calling it again.";
@@ -2116,7 +2176,7 @@ export class McpManager {
       ...(twins.get(e.name) ? { same_as: twins.get(e.name) } : {}),
       ...(this.twinOf(e) ? { twin_of: this.twinOf(e) } : {}),
       ...(e.config.offer_twin ? { offer_twin: true } : {}),
-      ...(e.bundled ? {} : { class: classify(shown, !!e.config.url && this.oauth.signedIn(e.name)) }),
+      ...(e.bundled ? {} : { class: classify(shown, this.signedIn(e)) }),
       last_connected: e.last,
       ...(e.state === "connecting" && e.startedAt ? { started_at: e.startedAt } : {}),
       ...(e.readyMs !== undefined ? { ready_ms: e.readyMs } : {}),
@@ -2131,7 +2191,7 @@ export class McpManager {
       ...(e.plugin ? { plugin: e.plugin } : {}),
       ...(e.retry && e.state === "error" ? { retry: { attempt: e.retry.attempt, next_ms: e.retry.next, until_ms: e.retry.since + RETRY.giveUp } } : {}),
       sync: e.config.sync ? { ...e.config.sync, label: this.labels.get(e.config.sync.source) ?? e.config.sync.source, gone: this.gone.has(e.name) } : undefined,
-      signed_in: !!e.config.url && this.oauth.signedIn(e.name),
+      signed_in: this.signedIn(e),
       bundled: e.bundled?.label,
       ...(e.bundled?.optIn ? { opt_in: true as const } : {}),
       resources: !e.bundled?.remote && !!(e.client ? e.client.capabilities.resources : e.cold && e.caps?.resources),
@@ -2550,7 +2610,7 @@ export class McpManager {
   classOf(name: string): ServerClass | undefined {
     const e = this.entries.get(name);
     if (!e || e.bundled) return;
-    return classify(e.shown ?? e.config, !!e.config.url && !e.session && this.oauth.signedIn(e.name));
+    return classify(e.shown ?? e.config, !e.session && this.signedIn(e));
   }
 
   // The owner answers what kind of server it is; null forgets an answer (the config's reading stands again).
@@ -2728,7 +2788,7 @@ export class McpManager {
     e.client = undefined;
     this.clearRetry(e); // asked for by the owner: the count of tries starts again
     e.era = undefined;
-    e.noSse = undefined; // asked for by the owner: the older transport is tried again
+    e.sse = e.noSse = undefined; // asked for by the owner: which transport it speaks is found again
     if (e.state === "missing" && e.bundled?.remote) this.found(e);
     if (e.state === "disabled" || e.state === "missing") return;
     e.state = "connecting";
@@ -2757,6 +2817,10 @@ export class McpManager {
     else { delete this.cfg.servers[only]; delete this.base[only]; }
     this.fileText = undefined;
     return { servers: out };
+  }
+
+  private signedIn(e: Entry) {
+    return !!e.config.url && this.oauth.signedIn(e.name, expand(e.config.url));
   }
 
   async signIn(name: string, redirectUri: string): Promise<string> {
@@ -2837,7 +2901,7 @@ export class McpManager {
   private labels = new Map<string, string>();
 
   // Read the sources again; a copy whose source changed takes the change
-  // (only what the source decides; on/off and reads stay the owner's), and
+  // (only what the source decides; on/off and his other settings stay the owner's), and
   // restarts. A copy whose source no longer has it stays, marked.
   syncSources(): McpReloadedServer[] {
     const failed: SourceFailure[] = [];
@@ -2864,9 +2928,7 @@ export class McpManager {
       if (own.length) next.owner_env_vars = own;
       if (canon(sourced(c)) === canon(sourced(next))) continue;
       if (c.enabled === false) next.enabled = false;
-      if (c.read_tools) next.read_tools = c.read_tools;
-      if (c.channel) next.channel = true;
-      if (c.class) next.class = c.class;
+      for (const k of OWNERS) if (c[k] !== undefined) Object.assign(next, { [k]: c[k] });
       if (validate(name, next)) continue;
       changed[name] = next;
     }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
@@ -12,7 +12,13 @@ const root = tempTree("keel-steward-");
 // A gh that answers as `mode` (a file) says: the permission lookup is the call under test.
 const bin = join(root, "gh");
 writeFileSync(bin, `#!/bin/sh\nm=$(cat "${root}/mode")\ncase "$m" in\n  write) echo write ;;\n  none) echo none ;;\n  limited) echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1 ;;\n  missing) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;\nesac\n`);
+// A pull request, for the cases that look at one: $root/pr answers `gh pr view` (after $root/slow, while it is there), and
+// `gh api user` waits while $root/who-slow is there.
+writeFileSync(bin, readFileSync(bin, "utf8").replace("\n", `\nhold() { while [ -e "$1" ]; do sleep 0.02; done; }\ncase "$1 $2" in\n  "pr view") if [ "$3" = feat ]; then hold "${root}/slow"; fi; if [ -e "${root}/down" ]; then echo x >> "${root}/looks"; hold "${root}/down-slow"; echo "gh: no network" >&2; exit 1; fi; cat "${root}/pr"; exit ;;\n  "api user") touch "${root}/who-asked"; hold "${root}/who-slow"; echo boss; exit ;;\n  "api repos/"*comments*) echo "[]"; exit ;;\nesac\n`));
 chmodSync(bin, 0o755);
+const pr = (o: Record<string, unknown> = {}) => writeFileSync(join(root, "pr"), JSON.stringify({ number: 3, url: "https://github.com/o/r/pull/3", state: "OPEN", headRefName: "feat", headRefOid: "h", baseRefName: "main", mergeable: "MERGEABLE", statusCheckRollup: [], comments: [], reviews: [], ...o }));
+const FAILED = [{ name: "build", status: "COMPLETED", conclusion: "FAILURE" }];
+const flag = (name: string, on: boolean) => (on ? writeFileSync(join(root, name), "") : rmSync(join(root, name), { force: true }));
 ownEnv({ KEEL_GH_BIN: bin });
 const mode = (m: string) => writeFileSync(join(root, "mode"), m);
 
@@ -118,4 +124,98 @@ test("a watch the owner turned off while its words waited does not hold the sess
     st.onEvent(ev(s.id, 12, "turn_end", { reason: "end_turn" }));
     expect(st.guardOf(s.id)).toBeUndefined();
   }
+});
+
+test("a green look while GitHub has not said whether it conflicts keeps the count of fixes", async () => {
+  const { s, make, watch } = world();
+  const st = make();
+  (st as any).save(watch({ state: "watching", fixing: undefined, tries: 2 }));
+  const green = [{ name: "build", status: "COMPLETED", conclusion: "SUCCESS" }];
+  pr({ mergeable: "UNKNOWN", statusCheckRollup: green });
+  await st.look(s.id);
+  expect(st.get(s.id)).toMatchObject({ state: "watching", tries: 2 });
+  pr({ statusCheckRollup: green });
+  await st.look(s.id);
+  expect(st.get(s.id)).toMatchObject({ state: "ended", end: "green", tries: 0 });
+});
+
+test("what changes on a watch while gh answers is kept: a fix a look started, and the owner's stop", async () => {
+  const { s, store, make, watch } = world();
+  const st = make();
+  const sent: string[] = [];
+  (st as any).io.send = async (_id: string, text: string) => { sent.push(text); return "sent"; };
+  const tree = store.session(s.id)!.workspace;
+  Bun.spawnSync(["git", "-C", tree, "remote", "add", "origin", "https://github.com/o/r.git"]);
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 300 && !ok(); i++) await Bun.sleep(10); expect(ok()).toBe(true); };
+  const idle = { state: "watching" as const, fixing: undefined, tries: 0, turns: 0 };
+  // An option changes with a slow gh, and a look starts a fix meanwhile.
+  (st as any).save(watch(idle));
+  pr({ statusCheckRollup: FAILED });
+  flag("slow", true);
+  const change = st.start(s.id, { stay: true });
+  await st.look(s.id);
+  expect(st.get(s.id)!.state).toBe("fixing");
+  flag("slow", false);
+  await change;
+  expect(st.get(s.id)).toMatchObject({ state: "fixing", stay: true, turns: 1, fixing: { why: ["checks"] } });
+  expect(st.guardOf(s.id)?.branch).toBe("feat");
+  await st.look(s.id);
+  expect(sent).toHaveLength(1);
+  // The owner turns it off while a look, or a turn's end, asks who the owner is.
+  const said = [{ id: 1, author: { login: "boss" }, authorAssociation: "OWNER", body: "rename x", createdAt: new Date().toISOString() }];
+  pr({ comments: said });
+  for (const at of [watch(idle), watch({ fixing: { why: ["checks"], head: "g", since: 1, key: "k", seq: 5, ended: { reason: "end_turn" } } })]) {
+    (st as any).save(at);
+    gh.forgetViewer();
+    flag("who-asked", false);
+    flag("who-slow", true);
+    const looked = st.look(s.id);
+    await until(() => existsSync(join(root, "who-asked")));
+    st.stop(s.id);
+    flag("who-slow", false);
+    await looked;
+    expect(st.get(s.id)!.state).toBe("ended");
+  }
+  expect(sent).toHaveLength(1);
+});
+
+test("GitHub failing as a fix turn ends is waited out like any failed look: it backs off, ends after an hour, and an answer clears it", async () => {
+  const { s, make, watch } = world();
+  const st = make();
+  const ended = (o: Partial<Watch> = {}) => watch({ fixing: { why: ["checks"], head: "g", since: 1, key: "k", seq: 5, ended: { reason: "end_turn" } }, ...o });
+  const idle = async () => { for (let i = 0; i < 300 && (st as any).looking.size; i++) await Bun.sleep(10); };
+  pr();
+  flag("looks", false);
+  flag("down", true);
+  (st as any).save(ended());
+  for (let i = 0; i < 3; i++) { st.tick(Date.now() + i * 1_000); await idle(); }
+  expect(readFileSync(join(root, "looks"), "utf8")).toBe("x\n");
+  expect(st.get(s.id)).toMatchObject({ state: "fixing", errors: 1, down_since: expect.any(Number) });
+  // It answers again: the turn is settled and the count starts over.
+  flag("down", false);
+  await st.look(s.id);
+  expect(st.get(s.id)).toMatchObject({ state: "watching", pushes: 1, errors: 0, limited: false });
+  expect(st.get(s.id)!.down_since).toBeUndefined();
+  // An hour of silence ends it.
+  flag("down", true);
+  (st as any).save(ended({ errors: 9, down_since: Date.now() - 3_600_000 }));
+  await st.look(s.id);
+  expect(st.get(s.id)).toMatchObject({ state: "ended", end: "unreadable" });
+  flag("down", false);
+});
+
+test("a watch the owner turns off during a look that fails stays off", async () => {
+  const { s, make, watch } = world();
+  const st = make();
+  flag("looks", false);
+  flag("down", true);
+  flag("down-slow", true);
+  (st as any).save(watch({ state: "watching", fixing: undefined }));
+  const looked = st.look(s.id);
+  for (let i = 0; i < 300 && !existsSync(join(root, "looks")); i++) await Bun.sleep(10);
+  st.stop(s.id);
+  flag("down-slow", false);
+  await looked;
+  flag("down", false);
+  expect(st.get(s.id)).toMatchObject({ state: "ended", end: "stopped" });
 });

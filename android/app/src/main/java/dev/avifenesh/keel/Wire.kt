@@ -37,6 +37,9 @@ object Wire {
         "[${jsString(k)},$value]"
     }
 
+    /** A question's answer as it is sent: one alone as itself; a pick and the words typed beside it (or several picks) as a list. */
+    fun answerOf(multi: Boolean, given: List<String>): Any = if (multi || given.size > 1) given else given.first()
+
     /** A string as JavaScript's JSON.stringify writes it. */
     fun jsString(s: String): String {
         val b = StringBuilder("\"")
@@ -56,6 +59,13 @@ object Wire {
     fun sendId(keptId: String, keptText: String, text: String, fresh: () -> String = { java.util.UUID.randomUUID().toString() }): String =
         if (keptId.isNotEmpty() && keptText == text) keptId else fresh()
 
+    /** What stays in the box when the words sent from it are taken: only those leave, and what was typed after them stays. */
+    fun leftOf(box: String, sent: String): String {
+        val rest = box.trim().let { if (it.startsWith(sent)) it.substring(sent.length) else return box }
+        // The last word sent was typed on: it is another word, so the box stays as it is.
+        return if (sent.isNotEmpty() && sent.last().isLetterOrDigit() && rest.firstOrNull()?.isLetterOrDigit() == true) box else rest.trimStart()
+    }
+
     /**
      * What makes two sends the same send: the words and the uploads they name, in order (the daemon
      * takes a send id again only for the same words and files). Words alone are their own key.
@@ -74,6 +84,8 @@ object Wire {
 
     /** A question for the helper from its row (POST /v1/helper/ask): the words, under the phone's id for them. */
     fun askBody(text: String, clientId: String): JSONObject = JSONObject().put("text", text).put("client_id", clientId)
+    /** Whether the daemon knows this body, sent twice, as the same prompt. */
+    fun repeats(body: JSONObject): Boolean = body.has("client_id")
 
     /** Where a file goes up (POST, its bytes as the body): its name and the type the phone gives it. */
     fun uploadPath(name: String, mime: String): String = "/v1/upload?name=${enc(name.ifBlank { "file" })}&mime=${enc(mime.ifBlank { "application/octet-stream" })}"
@@ -390,6 +402,22 @@ data class Msg(
             )
         }
     }
+}
+
+/**
+ * What a session draws: the messages held (`held`, oldest first) and, in their place by time, its cards that no
+ * message names. Only a live frame and a read page carry a card's message; one raised while the stream was down
+ * comes with the catch-up as a card alone. A closed one is drawn too, so it stays where it was answered, unless
+ * it is older than what is held: its message comes with an earlier page. A server's question closes with none of
+ * its words (v1.ts closedQuestion), so there is nothing to draw of it.
+ */
+fun transcript(held: List<Msg>, cards: Collection<Card>): List<Msg> {
+    val msgs = held.filter { it.kind != "deleted" }
+    val named = msgs.mapNotNull { it.approvalId }.toSet()
+    val from = msgs.firstOrNull()?.ts ?: Double.MAX_VALUE
+    val bare = cards.filter { it.id !in named && (it.pending || it.ts >= from && it.shown.isNotBlank()) }
+    // (The id is the one the daemon gives a card's message: v1.ts approvalMsg.)
+    return if (bare.isEmpty()) msgs else (msgs + bare.map { Msg("apr-${it.id}", it.chatId, "agent", "approval", it.description, it.ts, approvalId = it.id) }).sortedBy { it.ts }
 }
 
 private fun strings(a: JSONArray?): List<String> = if (a == null) emptyList() else (0 until a.length()).map { a.optString(it) }
@@ -723,13 +751,14 @@ data class Start(val model: String, val models: List<StartModel>, val folders: L
     }
 }
 
-/** A new session as the start sheet chose it (POST /v1/chats): what is left blank is the daemon's default. */
-data class NewChat(val model: String = "", val workspace: String = "", val machine: String = "", val text: String = "") {
+/** A new session as the start sheet chose it (POST /v1/chats): what is left blank is the daemon's default. clientId names the start: a retry under it makes no second session. */
+data class NewChat(val model: String = "", val workspace: String = "", val machine: String = "", val text: String = "", val clientId: String = "") {
     fun body(): JSONObject = JSONObject().apply {
         if (model.isNotBlank()) put("model", model)
         if (workspace.isNotBlank()) put("workspace", workspace)
         if (machine.isNotBlank() && machine != "local") put("machine", machine)
         if (text.isNotBlank()) put("text", text.trim())
+        if (clientId.isNotBlank()) put("client_id", clientId)
     }
 }
 
@@ -903,6 +932,15 @@ fun reach(e: Throwable): String = when (e) {
     else -> if (e.message?.contains("Failed to connect", ignoreCase = true) == true || e.message?.contains("Unable to resolve host") == true) OUT_OF_REACH else e.message ?: e.javaClass.simpleName
 }
 
+/**
+ * Whether a card is over after an answer to it: the daemon took the answer, or said the card closed before (409) or is
+ * not known (404). Anything else, no answer included, leaves it waiting, and its notification with it.
+ */
+fun cardOver(failed: Throwable?): Boolean = failed == null || (failed as? ApiError)?.code in setOf(404, 409)
+
+/** Whether a refusal says the daemon knows this phone no more. (A 401 "bad signature" does not: the two clocks are apart.) */
+fun revoked(code: Int?, error: String?): Boolean = code == 401 && error == "unauthorized"
+
 /** How an unpairing ended: whether the daemon revoked this phone, and what the owner is told. */
 data class Unpaired(val revoked: Boolean, val note: String)
 
@@ -917,7 +955,7 @@ data class Unpaired(val revoked: Boolean, val note: String)
  */
 fun unpaired(answer: JSONObject?, code: Int?, error: String?, server: String): Unpaired {
     val name = server.ifBlank { "The daemon" }
-    return if (answer?.optBoolean("ok") == true || (code == 401 && error == "unauthorized")) Unpaired(true, "Unpaired. $name no longer accepts this phone.")
+    return if (answer?.optBoolean("ok") == true || revoked(code, error)) Unpaired(true, "Unpaired. $name no longer accepts this phone.")
     else Unpaired(false, "This phone's keys are deleted, but $name did not confirm that it revoked this phone, so it may still list it. On the computer, open Settings, then Phone, and revoke it there.")
 }
 

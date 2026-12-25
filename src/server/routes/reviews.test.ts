@@ -1,7 +1,7 @@
 // Fix on a review finding is the owner's own action: a Stop before it does not
 // leave the fix waiting in the held queue. The route, the engine and the store
 // are real; the turn is a hook that runs until it is stopped.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Bus } from "../../core/bus.ts";
@@ -10,6 +10,7 @@ import { Store } from "../../core/store.ts";
 import { allHooks } from "../../engine/hooks.ts";
 import { Engine } from "../../engine/turn.ts";
 import type { Review } from "../../safety/review.ts";
+import { Worktrees } from "../../worktree/manager.ts";
 import { reviewRoutes } from "./reviews.ts";
 
 test("Fix on a finding starts after a Stop, behind what the owner must place first", async () => {
@@ -77,6 +78,31 @@ test("Fix on a finding starts after a Stop, behind what the owner must place fir
     expect(store.events(s.id, before.seq)).toEqual([]);
   } finally {
     await engine.interrupt(s.id, "owner");
+    allHooks().length = hooks;
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a finding dismissed while the reviews look for the commit of their work stays dismissed", async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "review-tie-"));
+  const store = new Store(dir), bus = new Bus();
+  const hooks = allHooks().length;
+  const routes = reviewRoutes({ store, bus, engine: {}, providers: {}, errors: new ErrorTracker(store, bus) } as any) as any;
+  const s = store.createSession({ model: "fixture:m", workspace: dir });
+  const review: Review = { id: "r2", session_id: s.id, child_id: null, kind: "code", scope: "uncommitted", target: "", model: "fixture:m", diff_sha256: "0", files: 1, state: "done", from: "a", to: "b", findings: [{ id: 1, file: "a.ts", line: 1, priority: 2, title: "finding", body: "", state: "open" }], created: Date.now() };
+  store.db.query("INSERT INTO reviews (id, session_id, child_id, state, diff_sha, data, created) VALUES (?, ?, ?, ?, ?, ?, ?)").run(review.id, s.id, null, review.state, review.diff_sha256, JSON.stringify(review), review.created);
+  const git = Promise.withResolvers<string>();
+  const asked = spyOn(Worktrees.prototype, "committedAs").mockImplementation(() => git.promise);
+  try {
+    const read = routes["/api/sessions/:id/reviews"].GET({ params: { id: s.id } }) as Promise<Response>;
+    const dismissed = await routes["/api/sessions/:id/reviews/:rid/findings"].POST(Object.assign(new Request("http://x", { method: "POST", body: JSON.stringify({ action: "dismiss", ids: [1] }) }), { params: { id: s.id, rid: review.id } }));
+    expect(dismissed.status).toBe(200);
+    git.resolve("0123456789abcdef");
+    const { reviews } = (await (await read).json()) as { reviews: Review[] };
+    expect(reviews).toMatchObject([{ committed: "0123456789ab", findings: [{ state: "dismissed" }] }]);
+  } finally {
+    asked.mockRestore();
     allHooks().length = hooks;
     store.db.close();
     rmSync(dir, { recursive: true, force: true });

@@ -134,6 +134,28 @@ test("the status is read from what runs and waits, never a whole table, and each
   expect({ lists, unindexed: asked.filter((sql) => !plan(sql).includes("events_turn_marks")) }).toEqual({ lists: 0, unindexed: [] });
 });
 
+test("a phone that left while a turn ran is told of its end, also when that came inside the hold", async () => {
+  let now: LiveStatus = { working: 1, needs: 0, failed: 0, titles: ["A"], since: 1 };
+  let kept: any = null;
+  const sent: LiveStatus[] = [];
+  const make = () => new LiveTicker(() => now, (s) => { sent.push(s); return true; }, 30, () => true, { get: () => kept, set: (s) => void (kept = s) });
+  const t = make();
+  t.poke();
+  // The app goes to the back and puts "1 session working" up itself; then the turn ends.
+  t.left();
+  now = { working: 0, needs: 0, failed: 0, titles: [], since: null }; t.poke();
+  await Bun.sleep(80);
+  expect(sent.map((s) => s.working)).toEqual([0]);
+  // Told once: nothing more until something changes.
+  t.poke(); await Bun.sleep(60);
+  expect(sent.length).toBe(1);
+  // A daemon that stops inside the hold leaves it to the next one.
+  t.left(); t.stop();
+  const next = make(); next.poke(); await Bun.sleep(60);
+  expect(sent.map((s) => s.working)).toEqual([0, 0]);
+  next.stop();
+});
+
 test("a change during a send that then fails waits the longer hold, not its own", async () => {
   const now: LiveStatus = { working: 1, needs: 0, failed: 0, titles: ["A"], since: 1 };
   let tries = 0;

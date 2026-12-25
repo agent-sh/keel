@@ -11,7 +11,7 @@ import { CodexProvider } from "./codex.ts";
 import { endpoints } from "./config.ts";
 import { familyOf } from "./family.ts";
 import { dismiss, freshModels, noteListing, type Seen } from "./first-seen.ts";
-import { EndpointProvider, refusedListing } from "./endpoint.ts";
+import { EndpointProvider, refusedListing, unlistedBy } from "./endpoint.ts";
 import { MISSING_RECHECK_MS } from "./creds.ts";
 import { GeminiProvider, OpenAIProvider } from "./keyed.ts";
 import { Outages } from "./outage.ts";
@@ -85,7 +85,8 @@ export type Problem = { kind: "auth" | "billing" | "access"; message: string; at
 const listingGroup = (id: string, failure: "timeout" | "auth") => `provider listing ${failure}: ${Bun.hash(id).toString(16).replace(/\d/g, (n) => String.fromCharCode(103 + Number(n)))}`;
 const USAGE_MAX_AGE = 60_000;
 
-type ListingResult = { ok: true } | { ok: false; error: unknown };
+// `unlisted`: the server's listing failed with this, and the models are the ones its configuration names.
+type ListingResult = { ok: true; unlisted?: unknown } | { ok: false; error: unknown };
 
 type Opts = { capture?: (source: "provider", e: unknown, ctx?: unknown, at?: { recovered?: true; group?: string }) => void; recover?: (group: string, legacyListingAuthFor?: string) => void; providers?: Provider[] };
 
@@ -475,12 +476,13 @@ export class Providers {
       }
       this.cleared(p.id, "listing");
       this.brokerAnswered(p, base);
-      if (base === p.broker?.value && !(p instanceof EndpointProvider && p.cfg.listing === false)) {
+      const unlisted = unlistedBy(models);
+      if (!unlisted && base === p.broker?.value && !(p instanceof EndpointProvider && p.cfg.listing === false)) {
         this.opts.recover?.(listingGroup(p.id, "timeout"));
         this.opts.recover?.(listingGroup(p.id, "auth"), p.id);
         this.outages.answered(p.id);
       }
-      return { ok: true };
+      return { ok: true, unlisted };
     } catch (e) {
       p.broker?.noteRefusal(e);
       // A newer answer already landed: this older failure says nothing about it.
@@ -583,15 +585,20 @@ export class Providers {
       if (hit) known_from[k] = hit[1];
       return hit?.[0];
     };
+    const context = said.context ?? m.context ?? c?.context ?? 128_000;
+    // The catalog's limit is for the window it states. A server that runs the model in a smaller one refuses
+    // a reply that leaves its prompt no room, whatever the prompt: a quarter of the window then.
+    let out = c?.output ?? 0;
+    if (out >= context || (c?.context && context < c.context && out > context / 2)) out = Math.floor(context / 4);
     return {
       id: `${p.id}:${m.model}`,
       provider: p.id,
       model: m.model,
       name: said.name ?? m.name ?? c?.name ?? m.model,
       family: m.family ?? familyOf(m.model, p.family),
-      context: said.context ?? m.context ?? c?.context ?? 128_000,
+      context,
       ...(said.context ?? m.context ?? c?.context ? {} : { context_assumed: true as const }),
-      output: said.output ?? m.output ?? c?.output ?? 0,
+      output: said.output ?? m.output ?? out,
       efforts: m.efforts ?? c?.efforts ?? [],
       release: c?.release,
       price: billing === "per_token" ? said.price ?? m.price ?? ep?.price ?? c?.price : undefined,
@@ -701,6 +708,9 @@ export class Providers {
     if (!p || (p instanceof EndpointProvider && p.cfg.listing === false)) return;
     const result = await this.listOnce(p);
     if (!result.ok) throw result.error;
+    // No answer at all is a failed probe. A server that answered may have no listing: the next waiting request tries it.
+    const e = result.unlisted as (ProviderError & { listingTimeout?: boolean }) | undefined;
+    if (e && !e.status && (e.kind === "unreachable" || e.kind === "network" || e.listingTimeout)) throw e;
   }
 
   private brokerAnswered(p: Provider, base: string | undefined) {

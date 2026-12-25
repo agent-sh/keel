@@ -255,7 +255,7 @@ export async function readGrok(f: Found): Promise<Read> {
   // A call left without a result when the conversation moves on gets one, so
   // the history stays well formed for the next model.
   const settle = () => {
-    for (const id of waiting.splice(0)) b.result({ tool_use_id: id, content: "Grok recorded no result for this call.", is_error: true }, last);
+    for (const id of waiting.splice(0)) b.result({ tool_use_id: id, content: "Grok recorded no result for this call.", is_error: true, open: true }, last);
   };
   for (const r of lines.records) {
     if (!r || typeof r !== "object") { b.counts.skipped++; continue; }

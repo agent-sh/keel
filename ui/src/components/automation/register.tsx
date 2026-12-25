@@ -5,6 +5,7 @@ import { auto, setAdvisorSession } from "../../lib/automation.ts";
 import { panels, settingsSections, slash } from "../../lib/extend.ts";
 import { showInboxView } from "../../lib/inbox-view.ts";
 import { isMac, registerCommand } from "../../lib/keys.ts";
+import { tooLong } from "../../../../src/automation/goal-limit.ts";
 import { actions, getState, ensureModels, reportError } from "../../lib/store.ts";
 import { getUI, navigate, savePref } from "../../lib/ui.ts";
 
@@ -111,6 +112,8 @@ slash.add({
       const usage = (m: string) => Object.assign(new Error(m), { usage: true });
       if (!a || ["pause", "resume", "clear", "stop", "off", "cancel"].includes(a)) throw usage("Type the goal after /goal to start a session that works toward it.");
       if (!ctx.start) throw usage("A goal is set in its session: start the session on that machine, then type /goal there.");
+      const long = tooLong(a);
+      if (long) throw usage(long);
       session = await ctx.start();
     }
     savePref("panel", "tasks");

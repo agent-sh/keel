@@ -12,7 +12,9 @@ function Runs({ text }: { text: string }) {
 }
 
 // `shown`: the owner asked to see the marks: each is ringed.
-export function Spelled({ text, shown }: { text: string; shown?: boolean }) {
+// `file`: the text of a file: the carriage return that ends a line of one written on Windows is its line end.
+export function Spelled({ text: given, shown, file }: { text: string; shown?: boolean; file?: boolean }) {
+  const text = file ? given.replace(/\r(?=\n|$)/g, "") : given;
   const pieces = spellHidden(text);
   if (pieces.length === 1 && !pieces[0]!.hidden) return <Runs text={text} />;
   return (

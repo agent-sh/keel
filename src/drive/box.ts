@@ -20,7 +20,7 @@ import { stripAnsi } from "../core/text.ts";
 
 const RULE = /^\s*[╭╰]?─{8,}[╮╯]?\s*$/u;
 const BORDER = /^\s*│|│\s*$/gu;
-const BOTTOM = 12; // the box is within this many lines of the screen's end
+const BOTTOM = 12; // Claude Code's box ends within this many lines of the screen's end (a draft in it may be taller)
 
 const ESC = /^\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])/;
 
@@ -135,11 +135,11 @@ function claude(all: string[]): Box {
   const plain = lines.map((l) => stripAnsi(l));
   // Claude Code 2.1.332 writes a no-break space after its glyph, earlier builds a space.
   const marker = /^\s*│?\s*[>❯](?=[ \u00a0]|$)[ \u00a0]?/u;
-  for (let i = plain.length - 1; i >= Math.max(1, plain.length - BOTTOM); i--) {
+  for (let i = plain.length - 1; i >= 1; i--) {
     if (!marker.test(plain[i]!) || !RULE.test(plain[i - 1]!)) continue;
     let end = i + 1;
     while (end < plain.length && !RULE.test(plain[end]!)) end++;
-    if (end >= plain.length) return "unread"; // no rule closes it: not the box as drawn
+    if (end >= plain.length || end < plain.length - BOTTOM) return "unread"; // no rule closes it down there: not the box as drawn
     const head = after(lines[i]!, marker);
     if (!head) return "unread";
     const rest = plain.slice(i + 1, end).map((l) => l.replace(BORDER, "").trim()).filter(Boolean);
@@ -153,7 +153,7 @@ function codex(all: string[]): Box {
   const lines = trimmed(all);
   const plain = lines.map((l) => stripAnsi(l));
   const marker = /^\s*›(?= |$) ?/u;
-  for (let i = plain.length - 1; i >= Math.max(0, plain.length - BOTTOM); i--) {
+  for (let i = plain.length - 1; i >= 0; i--) {
     if (!marker.test(plain[i]!)) continue;
     // Below the box: its continuation and the footer, each indented, or blank; a cell of the history is not.
     if (plain.slice(i + 1).some((l) => l.trim() && !/^\s{2}/.test(l))) return "unread";

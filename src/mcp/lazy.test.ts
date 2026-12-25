@@ -2,7 +2,7 @@
 // servers (test/e2e/fixtures/leash-mcp.ts, which changes its tools when a file appears), with the processes
 // counted from /proc. Three servers hold no process until one is called; a server whose tools changed between
 // runs is held for the owner as before; one with no call for the idle bound loses its process and starts again.
-import { afterAll, expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +15,8 @@ const flip = join(dir, "flip");
 const marker = `lazy-${process.pid}-${Date.now()}`;
 const NAMES = ["alpha", "beta", "gamma"];
 const managers: McpManager[] = [];
-afterAll(() => { for (const m of managers) m.dispose(); });
+// (After each test: one that fails leaves no server that the next test then waits for.)
+afterEach(() => { for (const m of managers.splice(0)) m.dispose(); });
 const told: string[] = [];
 const sink = { capture() {} } as any;
 const proc = existsSync("/proc/self/cmdline");
@@ -70,9 +71,9 @@ test.skipIf(!proc)("a daemon with three command servers holds no process until o
   expect(running()).toEqual([]);
   expect((await m.configured()).find((x) => x.name === "alpha")?.instructions).toBe("Use lookup for words. Instructions-one.");
 
-  // One call starts one server, and only it.
+  // One call starts one server, and only it. (The tool declares an output schema: its data comes before its words.)
   const out = await m.call("beta", "lookup", { word: "tea" }, ctx());
-  expect(String(out.content)).toBe("looked up tea");
+  expect(String(out.content)).toBe(`{"word":"tea"}\nlooked up tea`);
   expect(running()).toEqual(["beta"]);
   expect(state(m, "beta").state).toBe("ready");
   expect(state(m, "alpha").state).toBe("idle");
@@ -87,7 +88,7 @@ test.skipIf(!proc)("a daemon with three command servers holds no process until o
   await until(() => running().length === 0);
   expect(state(m, "beta").state).toBe("idle");
   expect(state(m, "beta").tools).toBe(2);
-  expect(String((await m.call("beta", "lookup", { word: "again" }, ctx())).content)).toBe("looked up again");
+  expect(String((await m.call("beta", "lookup", { word: "again" }, ctx())).content)).toBe(`{"word":"again"}\nlooked up again`);
   expect(running()).toEqual(["beta"]);
   m.dispose();
 });

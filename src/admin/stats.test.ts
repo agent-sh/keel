@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assignArm, diffInterval, labelBet, meanInterval, msprt, phi, phiInv, rng, xmr } from "./stats.ts";
+import { assignArm, diffInterval, labelBet, least, meanInterval, msprt, passDiff, passPower, phi, phiInv, rng, xmr } from "./stats.ts";
 
 describe("arm assignment", () => {
   test("is deterministic and follows the weights", () => {
@@ -119,5 +119,33 @@ describe("guards and alerts", () => {
     expect(l.mean).toBeCloseTo(68 / 6, 6);
     expect(l.mr).toBeCloseTo((2 + 1 + 2 + 3 + 2) / 5, 6);
     expect(l.upper).toBeCloseTo(68 / 6 + 2.66 * 2, 6);
+  });
+});
+
+describe("pass rates", () => {
+  test("the score interval has width when every run passed, and turns round with the arms", () => {
+    const perfect = passDiff(45, 45, 45, 45);
+    expect([perfect.estimate, perfect.significant]).toEqual([0, false]);
+    expect([perfect.lo, perfect.hi]).toEqual([expect.closeTo(-0.0787, 3), expect.closeTo(0.0787, 3)]);
+    const down = passDiff(45, 45, 40, 45), up = passDiff(40, 45, 45, 45);
+    expect([down.significant, down.hi < 0]).toEqual([true, true]);
+    expect([up.estimate, up.lo, up.hi]).toEqual([-down.estimate, -down.hi, -down.lo].map((v) => expect.closeTo(v, 12)));
+    for (const v of Object.values(passDiff(0, 3, 3, 3))) if (typeof v === "number") expect(Number.isFinite(v)).toBe(true);
+    expect(passDiff(0, 3, 3, 3).relative).toBeNull();
+  });
+  test("the chance of an outcome is the exact binomial sum", () => {
+    // Two runs an arm at 90% and 50%: every outcome, and only the one where the second arm is 2 below (0.81 * 0.25).
+    expect(passPower(2, 0.9, 0.5, () => true)).toBeCloseTo(1, 9);
+    expect(passPower(2, 0.9, 0.5, (d) => d.hi < 0)).toBeCloseTo(0.81 * 0.25, 9);
+    // Two perfect arms rule out a drop of 15 points from 22 runs an arm.
+    const holds = (d: { lo: number }) => d.lo > -0.15;
+    expect([passPower(21, 1, 1, holds), passPower(22, 1, 1, holds)]).toEqual([0, 1]);
+  });
+  test("the smallest size is found without trying them all", () => {
+    for (const at of [1, 2, 3, 7, 64, 99, 100]) expect(least(100, (n) => n >= at)).toBe(at);
+    let asked = 0;
+    expect(least(1000, (n) => (asked++, n >= 700))).toBe(700);
+    expect(asked).toBeLessThan(25);
+    expect(least(100, () => false)).toBeNull();
   });
 });

@@ -10,20 +10,22 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, re
 import { rm } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeOwnFile } from "../core/ownfile.ts";
-import { CHECKED, checkDatabase, checkedOf, configFiles, DB_FILES, listBackups, materialize, syncPath, verify, verifyFiles, type Backup, type BackupDone, type BackupJob, type CheckDone, type CheckJob, type CheckResult, type Checked } from "./backup.ts";
+import { GRANT_FILES, writeOwnFile } from "../core/ownfile.ts";
+import { CHECKED, checkDatabase, checkedOf, configFiles, DB_FILES, hashFile, listBackups, materialize, syncPath, verify, verifyFiles, type Backup, type BackupDone, type BackupJob, type CheckDone, type CheckJob, type CheckResult, type Checked } from "./backup.ts";
 import type { Bus } from "../core/bus.ts";
 import type { ErrorTracker } from "../core/errors.ts";
-import { gitSync } from "../core/git.ts";
 import type { Store } from "../core/store.ts";
 import type { OutsideMark } from "../core/types.ts";
 import { logOf, witnessed } from "../core/log-pages.ts";
 import { storeFd, storePath } from "../core/store-files.ts";
 import type { Engine } from "../engine/turn.ts";
+import type { Checkpoints } from "../safety/checkpoints.ts";
 import { jobsOf, leftText, jobLive, stopJob, stopJobs } from "../tools/jobs.ts";
 import { DEFAULT_RETENTION, retained } from "./retain.ts";
+import { daysOf } from "./retention.ts";
 import { daysOrNull, registerSettings, settings } from "./settings.ts";
-import { pumpLines, readText, outputOf } from "../core/proc.ts";
+import { du as duOf } from "../core/du.ts";
+import { pumpLines, readText } from "../core/proc.ts";
 import { readsOf } from "../server/reads.ts";
 import { timed } from "./stall.ts";
 
@@ -61,30 +63,22 @@ export const REPORT_MAX_AGE_MS = 60_000;
 // the parts add up to the total: a file with two names (an upload and its
 // copy in a backup) is counted once, where du met it first.
 async function duTop(dir: string): Promise<{ total: number; dirs: Map<string, number> }> {
-  const p = Bun.spawn(["du", "-b", "-d1", "--", dir], { stdout: "pipe", stderr: "ignore" });
-  const { out: text } = await outputOf(p);
   const dirs = new Map<string, number>();
   let total = 0;
-  for (const line of text.split("\n")) {
-    const m = /^(\d+)\t(.+)$/.exec(line);
-    if (!m) continue;
-    if (m[2] === dir) total = Number(m[1]);
-    else dirs.set(basename(m[2]!), Number(m[1]));
+  for (const [path, n] of await duOf(["-d1"], [dir])) {
+    if (path === dir) total = n;
+    else dirs.set(basename(path), n);
   }
   return { total, dirs };
 }
 
 async function du(paths: string[]): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
   const have = paths.filter((p) => existsSync(p));
-  if (!have.length) return out;
-  const p = Bun.spawn(["du", "-sb", "--", ...have], { stdout: "pipe", stderr: "ignore" });
-  const { out: text } = await outputOf(p);
-  for (const line of text.split("\n")) {
-    const m = /^(\d+)\t(.+)$/.exec(line);
-    if (m) out.set(m[2]!, Number(m[1]));
+  if (!have.length) return new Map();
+  try { return await duOf(["-s"], have); } catch (e) {
+    if (have.some((p) => existsSync(p))) throw e;
+    return new Map(); // all of them went meanwhile
   }
-  return out;
 }
 
 export type StorageReport = Awaited<ReturnType<Storage["measure"]>>;
@@ -216,7 +210,12 @@ export class Storage {
     // its share of that folder's checkpoints (an estimate: they share objects).
     const perShadow = new Map<string, number>();
     for (const c of cps) perShadow.set(c.shadow, (perShadow.get(c.shadow) ?? 0) + c.n);
-    const cpOf = new Map(cps.map((c) => [c.session_id, { count: c.n, bytes: Math.round(((sizes.get(c.shadow) ?? 0) * c.n) / (perShadow.get(c.shadow) || 1)) }]));
+    const shareOf = (c: (typeof cps)[number]) => Math.round(((sizes.get(c.shadow) ?? 0) * c.n) / (perShadow.get(c.shadow) || 1));
+    const cpOf = new Map<string, { count: number; bytes: number }>();
+    for (const c of cps) {
+      const had = cpOf.get(c.session_id);
+      cpOf.set(c.session_id, { count: (had?.count ?? 0) + c.n, bytes: (had?.bytes ?? 0) + shareOf(c) });
+    }
     // Every session with checkpoints is listed under its folder, so any of them
     // can be dropped, not only the largest sessions.
     const byId = new Map(rows.map((r) => [r.id, r]));
@@ -227,7 +226,7 @@ export class Storage {
       f.checkpoints += c.n;
       f.sessions++;
       const r = byId.get(c.session_id);
-      f.list.push({ id: c.session_id, title: r?.title ?? "", archived: !!r?.archived, subagent: !!r?.parent_id, checkpoints: c.n, checkpoint_bytes: cpOf.get(c.session_id)?.bytes ?? 0, updated_ms: r?.updated ?? 0 });
+      f.list.push({ id: c.session_id, title: r?.title ?? "", archived: !!r?.archived, subagent: !!r?.parent_id, checkpoints: c.n, checkpoint_bytes: shareOf(c), updated_ms: r?.updated ?? 0 });
       folders.set(c.shadow, f);
     }
     for (const f of folders.values()) f.list.sort((a, b) => b.updated_ms - a.updated_ms);
@@ -272,56 +271,29 @@ export class Storage {
     };
   }
 
-  // Checkpoint rows per session with the shadow repository they live in
+  // Checkpoints per session and folder they were taken of (a session that moved has some in
+  // each), with the shadow repository they live in
   // (src/safety/shadow.ts: <state>/checkpoints/<sha256(folder)[:16]>.git).
   private checkpointRows() {
     const db = this.store.db;
     if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'checkpoints'").get()) return [];
     return db
-      .query<{ session_id: string; workspace: string | null; n: number }, []>(
-        "SELECT c.session_id, s.workspace, COUNT(*) AS n FROM checkpoints c LEFT JOIN sessions s ON s.id = c.session_id GROUP BY c.session_id",
+      .query<{ session_id: string; workspace: string | null; gone: number; n: number }, []>(
+        "SELECT c.session_id, COALESCE(c.workspace, s.workspace) AS workspace, s.id IS NULL AS gone, COUNT(*) AS n FROM checkpoints c LEFT JOIN sessions s ON s.id = c.session_id WHERE c.tree != '' GROUP BY 1, 2",
       )
       .all()
-      .map((r) => ({ ...r, gone: r.workspace === null, workspace: r.workspace ?? "", shadow: r.workspace === null ? "" : shadowDir(this.dir, r.workspace) }))
+      .map((r) => ({ ...r, workspace: r.workspace ?? "", shadow: r.gone ? "" : shadowDir(this.dir, r.workspace ?? "") }))
       .filter((r) => r.gone || existsSync(r.shadow));
   }
 
   // Drops the checkpoints of the given sessions (and those of sessions that no
-  // longer exist), then lets git drop what no checkpoint still needs: the trees
-  // of the checkpoints that stay are pinned by refs first. Objects younger than
-  // an hour are kept, so a snapshot written meanwhile is never cut.
-  async removeCheckpoints(sessionIds: string[]) {
-    const db = this.store.db;
+  // longer exist) and frees what no checkpoint still needs: the checkpoint
+  // store's own upkeep does it, off the loop (Checkpoints.forget). Objects
+  // younger than an hour are kept, so a snapshot written meanwhile is never cut.
+  async removeCheckpoints(sessionIds: string[], checkpoints: Checkpoints) {
     const busy = sessionIds.filter((id) => this.engine.isRunning(id));
     if (busy.length) throw Object.assign(new Error("a turn of that session is running; stop it first"), { status: 409 });
-    const before = this.checkpointRows();
-    const touched = new Set(before.filter((r) => r.gone || sessionIds.includes(r.session_id)).map((r) => r.workspace).filter(Boolean));
-    const removed = db.transaction(() => {
-      let n = 0;
-      for (const id of sessionIds) n += db.query("DELETE FROM checkpoints WHERE session_id = ?").run(id).changes;
-      n += db.query("DELETE FROM checkpoints WHERE session_id NOT IN (SELECT id FROM sessions)").run().changes;
-      return n;
-    })();
-    let freed = 0;
-    for (const ws of touched) {
-      const dir = shadowDir(this.dir, ws);
-      if (!existsSync(join(dir, "HEAD"))) continue;
-      const size0 = (await du([dir])).get(dir) ?? 0;
-      const trees = db.query<{ id: string; tree: string }, [string]>("SELECT c.id, c.tree FROM checkpoints c JOIN sessions s ON s.id = c.session_id WHERE s.workspace = ?").all(ws);
-      const git = (args: string[], input?: string) => {
-        const r = timed(() => `running git ${args[0]} on a checkpoint store`, () => gitSync(dir, args, { mode: "own", gitDir: dir, input, timeout: 600_000 }));
-        if (r.code !== 0) throw new Error(`git ${args[0]} in ${dir}: ${r.err.trim().slice(0, 300)}`);
-        return r.out;
-      };
-      const old = git(["for-each-ref", "--format=%(refname)", "refs/keel/keep/"]).split("\n").filter(Boolean);
-      // One command per ref: git refuses a delete and an update of the same ref
-      // (a ref kept by an earlier drop) in one transaction.
-      const keep = new Map(trees.map((t) => [`refs/keel/keep/${t.id}`, t.tree]));
-      const refs = [...old.filter((r) => !keep.has(r)).map((r) => `delete ${r}`), ...[...keep].map(([r, tree]) => `update ${r} ${tree}`)];
-      if (refs.length) git(["update-ref", "--stdin"], refs.join("\n") + "\n");
-      git(["-c", "gc.reflogExpire=now", "-c", "gc.reflogExpireUnreachable=now", "gc", "--quiet", "--prune=1.hour.ago"]);
-      freed += Math.max(0, size0 - ((await du([dir])).get(dir) ?? 0));
-    }
+    const { removed, freed } = await checkpoints.forget(sessionIds);
     this.last = undefined;
     return { removed_checkpoints: removed, freed_bytes: freed };
   }
@@ -375,30 +347,42 @@ export class Storage {
       });
   }
 
+  // Why a listed session is not what was listed any more, read from the store now; undefined: it still is.
+  private changed(want: { id: string; updated_ms: number; family_updated_ms?: number }, cut: number, kids: ReturnType<Storage["descendants"]>): string | undefined {
+    const s = this.store.session(want.id);
+    if (!s) return "already gone";
+    if (!s.archived || s.parent_id || s.updated > cut) return "no longer archived that long";
+    if (s.updated !== want.updated_ms) return "changed since it was listed";
+    const live = kids.find((k) => k.phase === "working" || this.engine.isRunning(k.id));
+    if (live || this.engine.isRunning(want.id)) return live ? `its subagent ${live.title || live.id} is working` : "a turn is running";
+    const moved = kids.find((k) => k.updated > (want.family_updated_ms ?? want.updated_ms));
+    return moved && `its subagent ${moved.title || moved.id} changed since it was listed`;
+  }
+
   // Deletes the listed sessions that are still that old and unchanged since
   // listed, each with its subagents. A family where any session is working, or
   // changed since the list, is skipped whole before anything is interrupted.
+  // Each is looked at when its turn comes, and again once its commands are
+  // stopped: both take time, and the owner can take a session up meanwhile.
   async cleanup(days: number, list: { id: string; updated_ms: number; family_updated_ms?: number }[]) {
-    const now = new Map(this.candidates(days).map((c) => [c.id, c]));
+    const cut = Date.now() - days * DAY;
     const deleted: string[] = [];
     const skipped: { id: string; why: string }[] = [];
     for (const want of list) {
-      const c = now.get(want.id);
-      if (!c) { skipped.push({ id: want.id, why: this.store.session(want.id) ? "no longer archived that long" : "already gone" }); continue; }
-      if (c.updated_ms !== want.updated_ms) { skipped.push({ id: want.id, why: "changed since it was listed" }); continue; }
       const kids = this.descendants(want.id);
-      const live = kids.find((k) => k.phase === "working" || this.engine.isRunning(k.id));
-      if (live || this.engine.isRunning(want.id)) { skipped.push({ id: want.id, why: live ? `its subagent ${live.title || live.id} is working` : "a turn is running" }); continue; }
-      const listed = want.family_updated_ms ?? want.updated_ms;
-      const moved = kids.find((k) => k.updated > listed);
-      if (moved) { skipped.push({ id: want.id, why: `its subagent ${moved.title || moved.id} changed since it was listed` }); continue; }
-      // Its commands are stopped first; one that would not stop keeps the family.
-      const left = await stopJobs([...kids, want].flatMap((k) => jobsOf(k.id).filter(jobLive)), "was stopped: its session was deleted");
-      if (left.length) { skipped.push({ id: want.id, why: `a command would not stop: ${leftText(left)}` }); continue; }
-      // Deepest first, so no child outlives its parent.
-      for (const sub of kids.reverse()) await this.removeSession(sub.id);
-      await this.removeSession(want.id);
-      deleted.push(want.id);
+      const family = [...kids.map((k) => k.id).reverse(), want.id]; // deepest first, so no child outlives its parent
+      const why = this.changed(want, cut, kids)
+        // (Closing: the end of a command stopped here starts no turn in it.)
+        ?? await this.engine.whileClosing(family, async () => {
+          // Its commands are stopped first; one that would not stop keeps the family.
+          const left = await stopJobs(family.flatMap((id) => jobsOf(id).filter(jobLive)), "was stopped: its session was deleted");
+          if (left.length) return `a command would not stop: ${leftText(left)}`;
+          const since = this.changed(want, cut, this.descendants(want.id));
+          if (since) return since;
+          for (const id of family) await this.removeSession(id);
+        });
+      if (why) skipped.push({ id: want.id, why });
+      else deleted.push(want.id);
     }
     this.last = undefined;
     return { deleted, skipped };
@@ -415,10 +399,17 @@ export class Storage {
 
   // The owner's policy, run at start and once a day.
   async applyPolicy() {
-    const p = settings().archive;
+    // As the retentions are read (retention.ts): what a hand-edited settings.json holds that is no whole
+    // number of days of at least 1 is never, and is said.
+    const days = (name: "archive_idle_days" | "delete_archived_days") => {
+      const v = settings().archive[name];
+      if (v && !daysOf(v)) this.errors.capture("server", new Error(`settings.json: archive.${name} is ${JSON.stringify(v)}, which is not a whole number of days of at least 1 (null is never). It is read as never.`), { at: "archive settings", setting: `archive.${name}` });
+      return daysOf(v);
+    };
+    const idleDays = days("archive_idle_days"), deleteDays = days("delete_archived_days");
     let archived = 0, deleted = 0;
-    if (p.archive_idle_days) {
-      const cut = Date.now() - p.archive_idle_days * DAY;
+    if (idleDays) {
+      const cut = Date.now() - idleDays * DAY;
       // (The owner's archive policy is over the owner's list, which holds the sessions another harness runs.)
       for (const s of this.store.sessions({ outside: true })) {
         if (s.parent_id || s.phase === "working" || this.engine.isRunning(s.id) || s.updated > cut) continue;
@@ -426,9 +417,9 @@ export class Storage {
         archived++;
       }
     }
-    if (p.delete_archived_days) {
-      const list = this.candidates(p.delete_archived_days);
-      deleted = (await this.cleanup(p.delete_archived_days, list)).deleted.length;
+    if (deleteDays) {
+      const list = this.candidates(deleteDays);
+      deleted = (await this.cleanup(deleteDays, list)).deleted.length;
     }
     return { archived, deleted };
   }
@@ -479,8 +470,10 @@ export class Storage {
   // A full backup the daemon makes by itself (the one owed to the last restart, one made because the
   // changes had grown) is being made, or waits its turn.
   private owing = 0;
-  // The newest backup holds a large share of the store as changes: a full one is due.
-  private fullDue = false;
+  // The newest backup holds a large share of the store as changes: each backup after it holds them all
+  // again, so a full one is made soon, by the daemon itself and never while a restart waits (later). Read
+  // from the backup itself: the daemon that starts after a restart's backup finds it too.
+  private fullDue() { return !!this.backups().find((b) => !b.unreadable)?.grown; }
   // (From how many pages a delta counts as grown, where a test sets another number: src/admin/backup.ts.)
   grownPages?: number;
 
@@ -574,9 +567,6 @@ export class Storage {
     // A backup that may read the whole store settles what a restart left owed.
     if (!how.quick) rmSync(this.owedPath, { force: true });
     if (done.missed) this.missed(done.missed, basename(final));
-    // The changes since the last full backup have grown: each backup holds them all again. A full
-    // one is made soon, by the daemon itself and never while a restart waits (later).
-    this.fullDue = !!done.grown;
     await this.prune();
     this.diskStale = true;
     return this.backups().find((b) => b.name === basename(final))!;
@@ -632,7 +622,7 @@ export class Storage {
       try { await own("after a restart", () => this.backup("after a restart"), "The backup owed to the last restart"); } finally { this.owing--; }
     }
     // (A full backup that is due compares nothing: the compare waits for the changes made over it.)
-    if (this.fullDue && !this.stopped) {
+    if (this.fullDue() && !this.stopped) {
       this.owing++;
       const full = () => { const run = this.backing.then(() => this.backupNow("a new full backup", { full: true })); this.backing = run.catch(() => {}); return run; };
       try { await own("a new full backup", full, "The full backup that was due"); } finally { this.owing--; }
@@ -645,9 +635,9 @@ export class Storage {
   // And the day's check (checkNow) is looked at once an hour, whether or
   // not a backup is made: a daemon that makes none for days still reads
   // the ones it keeps.
-  // And a backup the restart before this start left owed is made then.
+  // And a backup the restart before this start left owed, or a full one that is due, is made then.
   checkLeft() {
-    if (this.unchecked().length || this.dayDue() || this.owed() || this.compareDue()) this.checkLater(CHECK_AT_START_MS);
+    if (this.unchecked().length || this.dayDue() || this.owed() || this.fullDue() || this.compareDue()) this.checkLater(CHECK_AT_START_MS);
     clearInterval(this.dayTimer);
     this.dayTimer = setInterval(() => { if (!this.checkTimer && this.dayDue()) this.checkLater(0); }, DAY_LOOK_MS);
     this.dayTimer.unref?.();
@@ -939,7 +929,8 @@ export function restore(stateDir: string, backupDir: string, config?: string) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const aside = `before-restore-${stamp}`, stage = `.restore-${stamp}.partial`;
   const at = (...p: string[]) => join(stateDir, ...p);
-  const copied = readdirSync(backupDir).filter((f) => f !== "manifest.json" && f !== "attachments" && f !== "config" && !DB_FILES.has(f));
+  const part = at("attachments", ".tmp", `restore-${stamp}`);
+  const copied = readdirSync(backupDir).filter((f) => f !== "manifest.json" && f !== CHECKED && f !== "attachments" && f !== "config" && !DB_FILES.has(f) && !GRANT_FILES.has(f));
   const inBackup = held ? [...copied, "keel.db"] : copied;
   try {
     mkdirSync(at(stage), { recursive: true });
@@ -950,15 +941,24 @@ export function restore(stateDir: string, backupDir: string, config?: string) {
       if (check.ok && (check.sessions !== files.manifest!.sessions || check.events !== files.manifest!.events)) check = { ok: false, why: `it holds ${check.sessions} sessions and ${check.events} events, its manifest says ${files.manifest!.sessions} and ${files.manifest!.events}` };
       if (!check.ok) throw new NotRestorable(check.why);
     }
-    // Attachments are stored by content: one already present is the same
-    // bytes, and one more changes nothing the state reads.
+    // Attachments are stored by content: one more changes nothing the state
+    // reads, and one already present is left when its bytes are its folder's
+    // name (a copy that was cut is not). Each gets its name whole and synced,
+    // from where uploads on their way in are kept (src/engine/attachments.ts).
     const att = join(backupDir, "attachments");
     if (existsSync(att)) for (const id of readdirSync(att)) for (const name of readdirSync(join(att, id))) {
-      if (existsSync(at("attachments", id, name))) continue;
+      const to = at("attachments", id, name);
+      if (existsSync(to) && hashFile(to) === id) continue;
       mkdirSync(at("attachments", id), { recursive: true });
-      copyFileSync(join(att, id, name), at("attachments", id, name));
+      mkdirSync(at("attachments", ".tmp"), { recursive: true });
+      copyFileSync(join(att, id, name), part);
+      syncPath(part);
+      renameSync(part, to);
+      syncPath(at("attachments", id));
     }
+    if (existsSync(att)) syncPath(at("attachments"));
   } catch (e) {
+    rmSync(part, { force: true });
     rmSync(at(stage), { recursive: true, force: true });
     if (e instanceof NotRestorable) throw new Error(`the backup cannot be restored: ${e.message}`);
     throw new Error(`the restore failed and the state is as it was: ${(e as Error).message}`, { cause: e });
@@ -966,8 +966,8 @@ export function restore(stateDir: string, backupDir: string, config?: string) {
   if (!check?.ok) throw new Error("the backup cannot be restored"); // not reached: every path above checked it
   // The state's JSON files are what a backup holds of them: one the backup
   // does not have (a settings file written after it) moves aside too, so the
-  // restored state reads as it did then, defaults included.
-  const live = [...["keel.db", "keel.db-wal", "keel.db-shm"].filter((f) => existsSync(at(f))), ...readdirSync(stateDir).filter((f) => f.endsWith(".json"))];
+  // restored state reads as it did then, defaults included. A sign-in stays as it is (GRANT_FILES).
+  const live = [...["keel.db", "keel.db-wal", "keel.db-shm"].filter((f) => existsSync(at(f))), ...readdirSync(stateDir).filter((f) => f.endsWith(".json") && !GRANT_FILES.has(f))];
   const pending: Pending = { aside, stage, moves: [...live.map((f): [string, string] => [f, join(aside, f)]), ...inBackup.map((f): [string, string] => [join(stage, f), f])] };
   // On disk whole before it has its name: a file by that name is never half written.
   const tmp = openSync(at(`${PENDING}.tmp`), "w", 0o600);

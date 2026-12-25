@@ -133,6 +133,7 @@ export default function Plugins() {
               {toml.error && <div className="k-issue mt-3">{toml.error}</div>}
             </ReaderHead>
             <FileEditor
+              file={toml.own}
               name={toml.borrowed ? "plugins.toml (saves as keel-bun's own)" : "plugins.toml"}
               text={toml.text || (toml.file ? "" : `[plugins.example]\ncommand = "~/.local/libexec/keel-plugins/example"\nenabled = false\n`)}
               onSave={async (text) => {

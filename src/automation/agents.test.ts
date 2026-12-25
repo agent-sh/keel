@@ -19,6 +19,7 @@ import { bindBefore, latest } from "../checks/before-run.ts";
 import { bindLedger } from "../checks/ledger.ts";
 import { Worktrees } from "../worktree/manager.ts";
 import * as writeAsks from "./write-asks.ts";
+import { Gate } from "../safety/gate.ts";
 import { scopes } from "../safety/write-scope.ts";
 import { patchSettings } from "../admin/settings.ts";
 import { registerTrialRunning } from "../engine/model-trial.ts";
@@ -47,6 +48,24 @@ test("Claude Code agents keep auto, acceptEdits and bypassPermissions distinct",
     writeFileSync(join(folder, `fixture-${mode}.md`), `---\npermissionMode: ${mode}\n---\nScratch agent.`);
   const modes = agents.definitions(cwd).filter((d) => d.file?.startsWith(folder)).map((d) => [d.name, d.permissionMode]);
   expect(Object.fromEntries(modes)).toEqual({ "fixture-auto": "auto", "fixture-acceptEdits": "auto-edits", "fixture-bypassPermissions": "full-auto" });
+});
+
+// In a process of its own: a read that never ends would hold this one. The pipe stands for any path that is no file
+// (a device reads as size 0 too, and without end).
+test("a repository's agent file that links to something that is no file is passed over", async () => {
+  const cwd = tempTree("keel-agent-pipe-");
+  const pipe = join(cwd, "pipe");
+  expect(Bun.spawnSync(["mkfifo", pipe]).exitCode).toBe(0);
+  for (const f of [".claude", ".codex"]) mkdirSync(join(cwd, f, "agents"), { recursive: true });
+  symlinkSync(pipe, join(cwd, ".claude/agents/a-pipe.md"));
+  symlinkSync(pipe, join(cwd, ".codex/agents/a-pipe.toml"));
+  writeFileSync(join(cwd, ".claude/agents/good.md"), "---\nname: good-md\n---\nx");
+  writeFileSync(join(cwd, ".codex/agents/good.toml"), 'name = "good-toml"\ndescription = "x"\ndeveloper_instructions = "x"\n');
+  const p = Bun.spawn([process.execPath, "-e", `const { definitions } = await import(${JSON.stringify(join(import.meta.dir, "agents.ts"))}); console.log(definitions(${JSON.stringify(cwd)}).map((d) => d.name).join(" ")); process.exit(0);`],
+    { env: process.env, stdout: "pipe", stderr: "ignore", timeout: 15_000, killSignal: "SIGKILL" });
+  const names = (await new Response(p.stdout).text()).trim().split(" ");
+  expect(names).toContain("good-md");
+  expect(names).toContain("good-toml");
 });
 
 // The parent's side of its agents, with a stand-in engine: a child's turn
@@ -402,6 +421,117 @@ test("a context that declines while its own agent works hands the task and the a
   agents.stop(c.id, "owner");
   await settled();
   expect([agents.get(c.id)!.status, agents.get(c.id)!.stopped_by, agents.get(c.id)!.session_id, agents.get(c.id)!.lost, agents.get(third.id)!.status]).toEqual(["stopped", "owner", c.session_id, undefined, "stopped"]);
+});
+
+test("the paths a parent let an agent write, and its own agents' questions, go to the successor of a lost context", async () => {
+  const a = await spawn({ writes: ["/given/one"] });
+  store.append(a.session_id, "assistant", { blocks: [] });
+  const kid = await agents.spawn(a.session_id, { prompt: "look it up", isolation: "none", background: true });
+  writeAsks.ask(a.session_id, ["/given/two", "/given/three"], "Write");
+  await writeAsks.allow(parent.id, a.session_id, ["/given/two"]);
+  store.append(a.session_id, "assistant", { blocks: [{ type: "text", text: "I will not" }], stop: "refusal" });
+  store.append(a.session_id, "turn_end", { reason: "refusal" });
+  agents.onTurnEnd(a.session_id, "refusal");
+  writeAsks.ask(kid.session_id, ["/given/kid"], "Write"); // asked while the task is handed on
+  await settled();
+  const now = agents.get(a.id)!.session_id;
+  expect(now).not.toBe(a.session_id);
+  expect(writeAsks.given(now)!.places.map((x) => x.path)).toEqual(["/given/one", "/given/two"]);
+  // A question asked already is not asked again.
+  expect(writeAsks.ask(now, ["/given/three"], "Write")).toContain("asked about it already");
+  await Bun.sleep(400);
+  expect(sends.filter((x) => x.text.includes("- /given/kid")).map((x) => x.id)).toEqual([now]);
+  agents.stop(a.id);
+  await settled();
+});
+
+test("new work of an agent that ended before its parent's context was lost is reported to the successor", async () => {
+  const a = await spawn();
+  store.append(a.session_id, "assistant", { blocks: [] });
+  const kid = async () => {
+    const k = await agents.spawn(a.session_id, { prompt: "look first", isolation: "none", background: true });
+    end(k, "end_turn", "the first look");
+    await settled();
+    return k;
+  };
+  const [k, m] = [await kid(), await kid()];
+  const plans: string[][] = [];
+  agents.lanePlans.moveTo = (from, to) => void plans.push([from, to]);
+  flush(a.session_id);
+  store.append(a.session_id, "assistant", { blocks: [{ type: "text", text: "I will not" }], stop: "refusal" });
+  store.append(a.session_id, "turn_end", { reason: "refusal" });
+  agents.onTurnEnd(a.session_id, "refusal");
+  await settled();
+  const next = agents.get(a.id)!.session_id;
+  expect(next).not.toBe(a.session_id);
+  agents.lanePlans.moveTo = undefined;
+  expect(plans).toEqual([[a.session_id, next]]); // its plans of lanes go too
+  const from = sends.length;
+  // One is written to on its page, the other gets a message of the successor, which finds it as its own.
+  store.append(k.session_id, "user", { text: "look again" });
+  agents.onTurnStart(k.session_id);
+  await agents.send(agents.resolveInTree(next, m.id).id, "and you", false, undefined, next);
+  expect(sends.findLast((x) => x.id === m.session_id)!.text).toStartWith("Message from the session that started you:");
+  for (const x of [k, m]) {
+    expect([agents.get(x.id)!.parent_id, store.session(x.session_id)!.parent_id]).toEqual([next, next]);
+    end(agents.get(x.id)!, "end_turn", `the second look of ${x.id}`);
+  }
+  await Bun.sleep(400);
+  for (const x of [k, m]) expect(sends.slice(from).filter((s) => s.text.includes(`the second look of ${x.id}`)).map((s) => s.id)).toEqual([next]);
+  agents.stop(a.id);
+});
+
+test("a stop while an agent with nothing below it is handed to a successor ends it stopped", async () => {
+  const a = await spawn();
+  let release!: () => void;
+  const eng = engine as { reword: (...x: any[]) => Promise<undefined> };
+  const reword = eng.reword;
+  eng.reword = () => new Promise((r) => (release = () => r(undefined)));
+  try {
+    store.append(a.session_id, "assistant", { blocks: [{ type: "text", text: "I will not" }], stop: "refusal" });
+    store.append(a.session_id, "turn_end", { reason: "refusal" });
+    agents.onTurnEnd(a.session_id, "refusal");
+    await settled();
+    agents.stop(a.id, "owner");
+    const from = sends.length;
+    release();
+    await agents.waitAll(parent.id, [a.id], 5_000);
+    const now = agents.get(a.id)!;
+    expect([now.status, now.stopped_by, now.session_id, now.lost]).toEqual(["stopped", "owner", a.session_id, undefined]);
+    expect(sends.slice(from).filter((x) => x.text.includes("do it"))).toEqual([]);
+  } finally { eng.reword = reword; }
+});
+
+// Its report is written while the owner's prompt on its page starts another turn, which runs on (or has ended) by then.
+for (const over of [false, true]) test(`a turn started while an agent's report is written has a report of its own${over ? ", when it ended before that too" : ""}`, async () => {
+  const p = store.createSession({ model: "m:x", workspace: dir, title: "two reports" });
+  store.append(p.id, "assistant", { blocks: [] });
+  const a = await agents.spawn(p.id, { prompt: "do it", isolation: "none", background: true });
+  const prompt = () => { store.append(a.session_id, "user", { text: "and the second thing" }); busy.add(a.session_id); agents.onTurnStart(a.session_id); };
+  const done = () => { busy.delete(a.session_id); end(a, "end_turn", "SECOND"); };
+  end(a, "end_turn", "FIRST");
+  prompt();
+  if (over) done();
+  await Bun.sleep(50);
+  if (!over) {
+    expect([agents.get(a.id)!.status, agents.get(a.id)!.tasks]).toEqual(["running", 1]);
+    done();
+  }
+  await Bun.sleep(400);
+  expect([agents.get(a.id)!.status, agents.get(a.id)!.result]).toEqual(["completed", expect.stringContaining("SECOND")]);
+  const told = sends.filter((x) => x.id === p.id).map((x) => x.text).join("\n");
+  expect([told.includes("FIRST"), told.includes("SECOND")]).toEqual([true, true]);
+});
+
+test("an input that comes while an agent's report is written starts its next task, not a turn of the one that ended", async () => {
+  const a = await spawn();
+  end(a, "end_turn", "the only report");
+  const from = sends.length;
+  deliver(a.session_id, "[harness] a notice", { kind: "harness" });
+  expect(sends.slice(from).filter((x) => x.id === a.session_id)).toEqual([]);
+  await settled();
+  expect(sends.slice(from).filter((x) => x.id === a.session_id).map((x) => x.text)).toEqual(["[harness] a notice"]);
+  expect(agents.get(a.id)!.status).toBe("completed");
 });
 
 test("a lost context gets a successor, but not a step budget, an open outage or a wait the provider asked for", async () => {
@@ -1384,6 +1514,52 @@ test("a final answer is kept when the turn goes on with a message that arrived a
   expect(await result(f)).toBe("The first part of the answer, cut right here, and its end.");
 });
 
+// A reply with no answer in it is no report: a call written as text leaves only the words before it, and the
+// harness's word that asks again splits no round.
+test("an agent whose model gave no answer ends incomplete, with none of the call it wrote as text in its report", async () => {
+  const a = await spawn();
+  const missed = (kind: string, text = "") => {
+    store.append(a.session_id, "assistant", { blocks: text ? [{ type: "text", text }] : [], stop: "end_turn", missed: { kind } });
+    store.append(a.session_id, "user", { text: "[harness] Your last reply ...", origin: "harness", nudge: kind });
+  };
+  const call = "I will read the parser.\n<tool_call>\n<function=Read>\n</function>\n</tool_call>";
+  missed("text_call", call);
+  missed("empty");
+  store.append(a.session_id, "assistant", { blocks: [{ type: "text", text: call }], stop: "end_turn", missed: { kind: "text_call" } });
+  store.append(a.session_id, "turn_end", { reason: "no_answer" });
+  agents.onTurnEnd(a.session_id, "no_answer");
+  await settled();
+  const r = agents.get(a.id)!;
+  expect([r.status, r.end_reason]).toEqual(["incomplete", "no_answer"]);
+  expect(r.result).toContain("I will read the parser.");
+  expect(r.result).toContain("It did not finish: its model gave no answer, or wrote its tool call as text.");
+  expect(r.result).not.toContain("<function");
+  expect(r.result).not.toContain("Earlier reports");
+});
+
+test("an agent ended for repeating itself ends incomplete, and its report says so", async () => {
+  const a = await spawn();
+  end(a, "looping", "The build fails the same way each time.");
+  await settled();
+  const r = agents.get(a.id)!;
+  expect([r.status, r.end_reason]).toEqual(["incomplete", "looping"]);
+  expect(r.result).toContain("It did not finish: it kept repeating the same steps.");
+});
+
+// What starts the next turn by itself makes a silent reply right: it is asked by the engine's goesOn.
+test("a session goes on by itself while an agent or a wait of it is out", async () => {
+  const p = store.createSession({ model: "m", workspace: "/tmp" });
+  store.append(p.id, "assistant", { blocks: [] });
+  expect(agents.goesOn(p.id)).toBe(false);
+  const w = waits.create(p.id, waits.normalize({ kind: "timer", seconds: 600 }, dir));
+  expect(agents.goesOn(p.id)).toBe(true);
+  waits.cancel(w.id);
+  expect(agents.goesOn(p.id)).toBe(false);
+  const a = await agents.spawn(p.id, { prompt: "do it", isolation: "none", background: true });
+  expect([agents.goesOn(p.id), agents.goesOn(a.session_id)]).toEqual([true, false]);
+  end(a, "end_turn");
+});
+
 // Several answers joined in one report stay within the cap. What does not fit
 // goes from the oldest first (the first that does not fit keeps its start and
 // its end, the ones older than it go whole), the newest is whole, and each
@@ -1754,6 +1930,12 @@ test("the tick's query names only the agents that are due", async () => {
   store.db.query("UPDATE agents SET def = ? WHERE id = ?").run(JSON.stringify({ name: "x", timeoutMins: 10 }), a.id);
   expect(due()).not.toContain(a.id);
   expect(due(Date.now() + 11 * 60_000)).toContain(a.id);
+  // Counted from its current task, and not while it waits for its first slot.
+  store.db.query("UPDATE agents SET created = created - 1800000 WHERE id = ?").run(a.id);
+  expect(due()).not.toContain(a.id);
+  store.db.query("UPDATE agents SET status = 'waiting', background = 0, task = '{}', task_at = NULL WHERE id = ?").run(a.id);
+  expect(due()).not.toContain(a.id);
+  store.db.query("UPDATE agents SET status = 'running', task = NULL, task_at = ? WHERE id = ?").run(Date.now(), a.id);
   store.db.query("UPDATE agents SET def = NULL WHERE id = ?").run(a.id);
   expect(due(Date.now() + 11 * 60_000)).not.toContain(a.id);
   // A park on a command, background, past the long-park time.
@@ -1765,6 +1947,21 @@ test("the tick's query names only the agents that are due", async () => {
   // Its session is gone.
   store.db.query("DELETE FROM sessions WHERE id = ?").run(a.session_id);
   expect(due()).toContain(a.id);
+});
+
+test("a definition's time limit counts from the agent's current task, not from when it was made", async () => {
+  const a = await spawn();
+  store.db.query("UPDATE agents SET def = ?, created = created - 1800000 WHERE id = ?").run(JSON.stringify({ name: "x", timeoutMins: 10 }), a.id);
+  end(a, "end_turn");
+  await settled();
+  await agents.send(a.id, "one more thing");
+  agents.tick();
+  await settled();
+  expect([agents.get(a.id)!.status, agents.get(a.id)!.stopped_by ?? null]).toEqual(["running", null]);
+  store.db.query("UPDATE agents SET task_at = task_at - 660000 WHERE id = ?").run(a.id);
+  agents.tick();
+  await settled();
+  expect([agents.get(a.id)!.status, agents.get(a.id)!.stopped_by]).toEqual(["stopped", "time_limit"]);
 });
 
 test("a wait's JSON is read before a note the harness put after it", async () => {
@@ -2019,6 +2216,11 @@ test("a spawn's write scope: its writes, a reviewer's default, a scoped agent's 
     expect(writeAsks.given(review.session_id)!.places.map((x) => x.path).sort()).toEqual(["/elsewhere", "/elsewhere/x"]);
     // The question under the folder given is answered, and nothing is owed to the parent any more.
     expect(store.db.query("SELECT state FROM agent_write_asks WHERE agent_session = ? AND path = '/elsewhere/x'").get(review.session_id)).toEqual({ state: "allowed" });
+    // Only what is under it: a path is no pattern, and its case counts.
+    for (const path of ["/w/my-app/secret.ts", "/w/MY_APP/x"]) writeAsks.ask(given.session_id, [path], "Bash");
+    await writeAsks.allow(parent.id, given.session_id, ["/w/my_app"]);
+    expect(writeAsks.given(given.session_id)!.places.slice(2)).toEqual([{ path: "/w/my_app" }]);
+    expect(store.db.query("SELECT DISTINCT state FROM agent_write_asks WHERE agent_session = ? AND path != '/w/my_app'").all(given.session_id)).toEqual([{ state: "pending" }]);
     for (const x of [plain, titled, review, given, kid, ...agents.list(parent.id).filter((x) => x.title === "Look again")]) agents.stop(x.id);
     await settled();
   } finally {
@@ -2035,11 +2237,103 @@ test("an agent started in a turn a skill narrowed keeps the skill's disallowed-t
     expect(agents.gate(a.session_id, "WebFetch")).toContain("not allowed for this agent");
     expect(agents.gate(a.session_id, "Bash", { command: "git push origin main" }, ["Bash"])).toContain("Bash(git push *)");
     expect(agents.gate(a.session_id, "Bash", { command: "git status" }, ["Bash"])).toBeUndefined();
+    // An agent it starts is held to the same.
+    const b = await agents.spawn(a.session_id, { prompt: "push it", isolation: "none", background: true });
+    expect(agents.gate(b.session_id, "Bash", { command: "git push origin main" }, ["Bash"])).toContain("Bash(git push *)");
+    expect(agents.gate(b.session_id, "Bash", { command: "git status" }, ["Bash"])).toBeUndefined();
+    end(b, "end_turn");
     end(a, "end_turn");
     await settled();
   } finally {
     dropChoice(parent.id);
   }
+});
+
+test("an agent takes no looser mode than its parent has when it is made, whatever it had when the spawn began", () => {
+  const g = new Gate(store, new Bus());
+  const p = store.createSession({ model: "m:x", workspace: dir, title: "tightened" });
+  const child = (mode: "full-auto" | "read-only", def: object = {}) => {
+    const c = store.createSession({ model: "m:x", workspace: dir, title: "child" });
+    agents.inheritPermissions(p.id, c.id, mode, { name: "x", description: "", source: "built-in", body: "", ...def } as agents.AgentDef, g);
+    return g.perm(c.id).mode;
+  };
+  g.setPerm(p.id, { mode: "full-auto" });
+  expect(child("full-auto")).toBe("full-auto");
+  g.setPerm(p.id, { mode: "read-only" }); // while an agent of it is placed
+  expect(child("full-auto")).toBe("read-only");
+  expect(child("full-auto", { permissionMode: "auto-edits" })).toBe("read-only");
+  // One that began where nothing is written stays so when the parent is loosened meanwhile.
+  g.setPerm(p.id, { mode: "full-auto" });
+  expect(child("read-only")).toBe("read-only");
+});
+
+test("a background spawn cut while its agent is made starts nothing: the turn stopped, or the parent agent was", async () => {
+  // The spawn waits at the last step before its record, as it does while a worktree is made.
+  const slow = async (from: string, cut: (ctl: AbortController) => void) => {
+    const at = Promise.withResolvers<void>(), go = Promise.withResolvers<void>();
+    const forSpawn = spyOn(writeAsks, "forSpawn").mockImplementationOnce(async () => { at.resolve(); await go.promise; return { json: null, left: [] } as any; });
+    try {
+      const ctl = new AbortController();
+      const spawned = agents.spawn(from, { prompt: "never sent", isolation: "none", background: true }, ctl.signal);
+      await at.promise;
+      cut(ctl);
+      go.resolve();
+      const a = await spawned;
+      await settled();
+      expect(sends.some((x) => x.id === a.session_id)).toBe(false);
+      expect(store.db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM agent_owed WHERE agent_id = ?").get(a.id)!.n).toBe(0);
+      return agents.get(a.id)!;
+    } finally { forSpawn.mockRestore(); }
+  };
+  expect(await slow(parent.id, (ctl) => ctl.abort())).toMatchObject({ status: "stopped", stopped_by: "parent_turn", handback: false });
+  const mid = await spawn({ title: "Mid" });
+  busy.add(mid.session_id);
+  expect(await slow(mid.session_id, () => void agents.stop(mid.id, "owner"))).toMatchObject({ status: "stopped", stopped_by: "owner" });
+  expect(agents.get(mid.id)!.status).toBe("stopped");
+  // A restart that parks the turn is no stop: the agent is made and goes on.
+  parking.add(parent.id);
+  const parked = new AbortController();
+  const made = agents.spawn(parent.id, { prompt: "goes on", isolation: "none", background: true }, parked.signal);
+  const held = spyOn(writeAsks, "forSpawn").mockImplementationOnce(async () => { parked.abort(); return { json: null, left: [] } as any; });
+  const kept = await made;
+  held.mockRestore();
+  parking.delete(parent.id);
+  expect(kept.status).toBe("running");
+  end(kept, "end_turn");
+  await settled();
+});
+
+test("a report schema the check cannot read is refused at the spawn, and one stored before ends its agent as failed", async () => {
+  const malformed = { type: "object", properties: { loc: { type: "object", required: true } } };
+  await expect(spawn({ output_schema: malformed })).rejects.toThrow("output_schema is malformed at $.properties.loc.required: it must be a list");
+  const a = await spawn({ output_schema: { type: "object" } });
+  store.db.query("UPDATE agents SET output_schema = ? WHERE id = ?").run(JSON.stringify(malformed), a.id);
+  end(a, "end_turn", '{"loc":{"a":1}}');
+  await settled();
+  expect(agents.get(a.id)).toMatchObject({ status: "failed" });
+  expect(agents.get(a.id)!.result).toContain("could not be checked against its schema");
+});
+
+test("an agent stopped with its archived parent session starts agents in the owner's own turn there", async () => {
+  const p = store.createSession({ model: "m:x", workspace: dir, title: "archived later" });
+  store.append(p.id, "assistant", { blocks: [] });
+  const a = await agents.spawn(p.id, { prompt: "work", isolation: "none", background: true });
+  busy.add(a.session_id);
+  store.db.query("UPDATE sessions SET archived = 1 WHERE id = ?").run(p.id);
+  agents.stopChildrenOf(p.id);
+  await settled();
+  expect(agents.get(a.id)).toMatchObject({ status: "stopped", stopped_by: "parent_archived" });
+  store.append(a.session_id, "user", { text: "go on" });
+  busy.add(a.session_id);
+  agents.onTurnStart(a.session_id);
+  const kid = await agents.spawn(a.session_id, { prompt: "kid task", isolation: "none", background: true });
+  expect(kid).toMatchObject({ status: "running", stopped_by: null });
+  expect(sends.some((x) => x.id === kid.session_id && x.text.includes("kid task"))).toBe(true);
+  // A stop made while the next one is being made still ends that one.
+  const forSpawn = spyOn(writeAsks, "forSpawn").mockImplementationOnce(async () => { agents.stop(a.id, "owner"); return { json: null, left: [] } as any; });
+  try { expect(await agents.spawn(a.session_id, { prompt: "never sent", isolation: "none", background: true })).toMatchObject({ status: "stopped", stopped_by: "owner" }); }
+  finally { forSpawn.mockRestore(); }
+  await settled();
 });
 
 // RSH-S54: an agent takes its parent's effort and speed when its spawn names none, and a spawn may name either.
@@ -2167,4 +2461,19 @@ test("an agent deleted while its end is settled owes nothing and leaves no error
     await settled();
   } finally { baseDeps.errors.capture = was; }
   expect(seen.map(String)).toEqual([]);
+});
+
+test("an agent given a base gets its worktree from that branch, not from the one the parent's folder has out", async () => {
+  const repo = tempTree("keel-agent-base-");
+  const g = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repo }).stdout.toString().trim();
+  g("init", "-q", "-b", "main");
+  g("commit", "-q", "--allow-empty", "-m", "start");
+  g("branch", "other");
+  g("commit", "-q", "--allow-empty", "-m", "landed");
+  g("switch", "-q", "other");
+  const p = store.createSession({ model: "m:x", workspace: repo, title: "based" });
+  const a = await agents.spawn(p.id, { prompt: "do it", isolation: "worktree", background: true, base: "main" });
+  const w = store.db.query<{ base: string; base_commit: string }, [string]>("SELECT base, base_commit FROM worktrees WHERE session_id = ?").get(a.session_id);
+  expect(w).toEqual({ base: "main", base_commit: g("rev-parse", "main") });
+  agents.stop(a.id, "parent");
 });

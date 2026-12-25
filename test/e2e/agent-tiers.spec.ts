@@ -67,8 +67,14 @@ test("the tiers come from the owner's words once he says so, and a spawn with no
     await page.getByTestId("model-popup").locator(`[data-testid="model-option"][data-model="${strict}"]`).first().click();
     await box.getByTestId("tier-uses").fill("research");
     await expect(box.getByTestId("tier-hint")).toContainText("research:");
-    await box.getByTestId("tier-add").click();
+    // (A double press while the save is out is one tier, and no error.)
+    await page.route("**/api/settings", async (r) => { if (r.request().method() === "PATCH") await new Promise((ok) => setTimeout(ok, 400)); await r.continue(); });
+    let saves = 0;
+    page.on("response", (r) => { if (r.request().method() === "PATCH" && r.url().endsWith("/api/settings")) saves++; });
+    await box.getByTestId("tier-add").dblclick();
+    await expect.poll(() => saves).toBe(2);
     await expect(box.getByTestId("tier-row")).toHaveCount(4);
+    await expect(box.getByTestId("tier-hint")).toHaveText("Name the tier.");
     await box.scrollIntoViewIfNeeded();
     await shoot(page, "agent-tiers-02-table");
 

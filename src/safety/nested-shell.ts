@@ -34,7 +34,7 @@
 // than SCRIPT_MAX is not read, and is said (`unread`).
 import { resolvedLine } from "./resolved-line.ts";
 import { laid, type Laid } from "./risk.ts";
-import { DEPTH, PARTS_MAX, PRINTS, SCRIPT_MAX, SHELLS, evalGiven, lineHanded, name, printed, scriptsOf, shellGiven, substituted, unwrap } from "./risk-words.ts";
+import { DEPTH, PARTS_MAX, SCRIPT_MAX, SHELLS, evalGiven, lineHanded, name, pipedText, scriptsOf, shellGiven, substituted, unwrap } from "./risk-words.ts";
 import { docOf, splitCommand, splitDocument, type Simple } from "./shell.ts";
 
 // One script: its commands, where each runs, and the part of the outer line that starts its shell.
@@ -190,8 +190,7 @@ export function innerLines(parts: Simple[], pre: Laid, home: string, depth = 0, 
     add(substituted(parts, pre.runs, i, given), i);
     if (!given.input) continue;
     add(s.here, i);
-    const before = i > 0 ? parts[i - 1]! : undefined;
-    if (before && !before.heredoc && !before.dyn?.length && (before.sep === "|" || before.sep === "|&") && PRINTS.test(name(pre.runs[i - 1]!.words[0]))) add(printed(pre.runs[i - 1]!.words), i);
+    if (!parts[i - 1]?.dyn?.length) add(pipedText(parts, pre.runs, i), i);
   }
   return out;
 }

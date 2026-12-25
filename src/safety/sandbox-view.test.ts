@@ -2,7 +2,7 @@
 // toolchains run, its secrets are not there, what it writes in its home stays
 // the sandbox's own, and Keel's own folders are never shown.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gitViewsDir, setGitViews } from "../core/git.ts";
@@ -91,8 +91,8 @@ test.skipIf(!sandboxStatus().available)("a confined command runs the owner's too
   const firstUse = "\\.bun|\\.gradle|\\.m2|\\.nuget|\\.pub-cache|\\.hex|\\.cabal|\\.stack|\\.julia|\\.conda|\\.deno|\\.yarn|\\.bundle|\\.ccache";
   expect(run(`ls -A ~ | LC_ALL=C sort | grep -v -x -E '${firstUse}' | tr '\\n' ' '; echo; ls -A /run /mnt /media /root 2>/dev/null | grep -c -E 'sock|bus' ; echo "$DBUS_SESSION_BUS_ADDRESS|$SSH_AUTH_SOCK|$DISPLAY"`, { env: { DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/0/bus", DISPLAY: ":0" } }))
     .toBe(".cache .cargo .config .gitconfig .ignore_global .keel-sandbox .local .npm .profile .zprofile apps go tools \n0\n||\n");
-  // The package caches are the owner's, read: what was fetched before builds with the network off. Nothing else of those folders is.
-  expect(run("cat ~/go/pkg/mod/cache/x ~/.cargo/registry/idx-real \"$XDG_CACHE_HOME/uv/wheel\" ~/.cache/uv/wheel; ls -A ~/.cache | tr '\\n' ' '")).toBe("cached\nreal-index\nreal-wheel\nreal-wheel\ntmp uv ");
+  // Of the cache folder only the package caches are there (the test below), and those only where overlays mount.
+  expect(run("ls -A ~/.cache | tr '\\n' ' '")).toBe(overlays() ? "tmp uv " : "tmp ");
   // Keel's own state and config folders: not there, but for the skills it offers a session, which run where its commands run.
   expect(run(`${can([join(state(), "api-token"), join(configDir(), "mcp.json")])}; ls -A ${state()} ${configDir()} 2>/dev/null | grep -v : | tr '\\n' ' '; sh ${join(configDir(), "skills/x/run.sh")}`))
     .toBe(`${join(state(), "api-token").replace(home, "~")} no\n${join(configDir(), "mcp.json").replace(home, "~")} no\nskills skill-ran\n`);
@@ -105,14 +105,6 @@ test.skipIf(!sandboxStatus().available)("the sandbox's home is read-only but for
   expect(run("mkdir -p \"$XDG_CACHE_HOME/pm\" ~/.npm/_logs && echo fetched > \"$XDG_CACHE_HOME/pm/pkg\" && echo log > ~/.npm/_logs/1 && mktemp >/dev/null && echo \"wrote in ${XDG_CACHE_HOME#$HOME/} and ${XDG_STATE_HOME#$HOME/}\"")).toBe("wrote in .keel-sandbox/cache and .keel-sandbox/state\n");
   expect(run("cat ~/.keel-sandbox/cache/pm/pkg; ls \"$TMPDIR\" | wc -l")).toBe("fetched\n1\n");
   expect([existsSync(join(home, ".keel-sandbox")), existsSync(join(home, ".npm")), existsSync(join(home, ".cache/tmp/pm"))]).toEqual([false, false, false]);
-  // The caches are copy-on-write: a command adds to the Go module cache and cargo's registry and changes a file there, the next
-  // command finds that, and the owner's real cache holds none of it.
-  expect(run("echo m > ~/go/pkg/mod-x && echo r > ~/.cargo/registry/idx && echo changed > ~/.cargo/registry/idx-real && echo w > \"$XDG_CACHE_HOME/uv/new\" && echo wrote")).toBe("wrote\n");
-  expect(run("cat ~/go/pkg/mod-x ~/.cargo/registry/idx ~/.cargo/registry/idx-real ~/go/pkg/mod/cache/x ~/.cache/uv/new")).toBe("m\nr\nchanged\ncached\nw\n");
-  expect([existsSync(join(home, "go/pkg/mod-x")), existsSync(join(home, ".cargo/registry/idx")), readFileSync(join(home, ".cargo/registry/idx-real"), "utf8"), existsSync(join(home, ".cache/uv/new"))]).toEqual([false, false, "real-index\n", false]);
-  // A file the owner fetched after that shows up in the sandbox at once.
-  put("go/pkg/mod/cache/later", "later\n");
-  expect(run("cat ~/go/pkg/mod/cache/later")).toBe("later\n");
   // Anywhere else in the home a write fails, as a write outside the session's folder always did.
   // (`~/.cache` too: people keep work there, and a file a command made there would be in a copy the file tools never see.)
   expect(run("(echo x > ~/note) 2>&1 | grep -c 'Read-only'; (mkdir ~/projects) 2>&1 | grep -c 'Read-only'; (echo x > ~/.config/tool.toml) 2>&1 | grep -c -E 'Read-only|No such file'; (mkdir ~/.cache/task-x) 2>&1 | grep -c 'Read-only'")).toBe("1\n1\n1\n1\n");
@@ -121,8 +113,23 @@ test.skipIf(!sandboxStatus().available)("the sandbox's home is read-only but for
   // A login shell finds the toolchains through the profile of the sandbox's home.
   expect(run("bash -lc 'command -v zzz cargo-here >/dev/null && echo found'", { env: { PATH: process.env.PATH! } })).toContain("found");
   // Read-only: the same view, and nothing is written, the home and the caches included.
-  expect(run("zzz; (echo x > ~/y) 2>&1 | grep -c Read-only; (echo x > ./y) 2>&1 | grep -c Read-only; (echo x > \"$XDG_CACHE_HOME/y\") 2>&1 | grep -c Read-only; (echo x > ~/go/pkg/y) 2>&1 | grep -c Read-only; cat \"$XDG_CACHE_HOME/pm/pkg\" ~/go/pkg/mod-x ~/go/pkg/mod/cache/x", { sandbox: "read-only" }))
-    .toBe("zzz-ran with-its-lib\n1\n1\n1\n1\nfetched\nm\ncached\n");
+  expect(run("zzz; (echo x > ~/y) 2>&1 | grep -c Read-only; (echo x > ./y) 2>&1 | grep -c Read-only; (echo x > \"$XDG_CACHE_HOME/y\") 2>&1 | grep -c Read-only; cat \"$XDG_CACHE_HOME/pm/pkg\"", { sandbox: "read-only" }))
+    .toBe("zzz-ran with-its-lib\n1\n1\n1\nfetched\n");
+});
+
+test.skipIf(!sandboxStatus().available || !overlays())("the package caches are the owner's, read and copied on a write: what a command adds stays for the next and never reaches the real ones", () => {
+  // What was fetched before builds with the network off.
+  expect(run("cat ~/go/pkg/mod/cache/x ~/.cargo/registry/idx-real \"$XDG_CACHE_HOME/uv/wheel\" ~/.cache/uv/wheel")).toBe("cached\nreal-index\nreal-wheel\nreal-wheel\n");
+  // A command adds to the Go module cache and cargo's registry and changes a file there, the next
+  // command finds that, and the owner's real cache holds none of it.
+  expect(run("echo m > ~/go/pkg/mod-x && echo r > ~/.cargo/registry/idx && echo changed > ~/.cargo/registry/idx-real && echo w > \"$XDG_CACHE_HOME/uv/new\" && echo wrote")).toBe("wrote\n");
+  expect(run("cat ~/go/pkg/mod-x ~/.cargo/registry/idx ~/.cargo/registry/idx-real ~/go/pkg/mod/cache/x ~/.cache/uv/new")).toBe("m\nr\nchanged\ncached\nw\n");
+  expect([existsSync(join(home, "go/pkg/mod-x")), existsSync(join(home, ".cargo/registry/idx")), readFileSync(join(home, ".cargo/registry/idx-real"), "utf8"), existsSync(join(home, ".cache/uv/new"))]).toEqual([false, false, "real-index\n", false]);
+  // A file the owner fetched after that shows up in the sandbox at once.
+  put("go/pkg/mod/cache/later", "later\n");
+  expect(run("cat ~/go/pkg/mod/cache/later")).toBe("later\n");
+  // Read-only: the same caches, and nothing is written to them.
+  expect(run("(echo x > ~/go/pkg/y) 2>&1 | grep -c Read-only; cat ~/go/pkg/mod-x ~/go/pkg/mod/cache/x", { sandbox: "read-only" })).toBe("1\nm\ncached\n");
 });
 
 test.skipIf(!sandboxStatus().available || !overlays())("commands at once each take a cache layer of their own, and each reads the owner's cache", async () => {
@@ -315,6 +322,91 @@ test.skipIf(!sandboxStatus().available)("the package managers' registry settings
   } finally {
     for (const f of [".npmrc", ".config/pip/pip.conf", ".bunfig.toml"]) rmSync(join(home, f), { force: true });
   }
+});
+
+test.skipIf(!sandboxStatus().available)("git's global config is shown without the sign-ins in it, to a command and to a file tool alike", () => {
+  const was = readFileSync(join(home, ".gitconfig"), "utf8"), files = join(state(), "sandbox/files");
+  const read = () => shownTo(join(home, ".gitconfig"), ws).shown;
+  expect(read()).toBe(true);
+  run("true"); // (the copy as it is, made before the sign-in came)
+  // An ssh address's user is no sign-in: the file stays as the owner wrote it.
+  put(".gitconfig", `${was}# a note\n[url "ssh://git@github.com/"]\n\tinsteadOf = https://github.com/\n`);
+  expect(run("cat ~/.gitconfig")).toContain("# a note");
+  put(".gitconfig", `${was}# old: https://x:SECRET@h.example/
+[url "https://x-access-token:SECRET@github.com/"]
+	insteadOf = https://github.com/
+[http "https://git.corp.example/"]
+	extraHeader = X-Key: SECRET
+	proxy = "http://me:SECRET@proxy.example:80"
+[github]
+	token = SECRET
+[alias]
+	who = "!f() { echo \\"a b\\"; }; f"
+`);
+  try {
+    expect(run("cat ~/.gitconfig | grep -c SECRET; grep -r -l SECRET /run/keel-sandbox-files | wc -l; git config user.name; git who; git config --get-urlmatch http.proxy https://git.corp.example/; git config --get-regexp '^(url|core)'"))
+      .toBe("0\n0\nThe Owner\na b\nhttp://proxy.example:80\ncore.excludesfile ~/.ignore_global\nurl.https://github.com/.insteadof https://github.com/\n");
+    expect(readdirSync(files).filter((f) => readFileSync(join(files, f), "utf8").includes("SECRET"))).toEqual([]);
+    expect(read()).toBe(false);
+    // The same where the name is a link to a file kept elsewhere in the home.
+    put("dots/gitconfig", readFileSync(join(home, ".gitconfig"), "utf8"));
+    rmSync(join(home, ".gitconfig"));
+    symlinkSync(join(home, "dots/gitconfig"), join(home, ".gitconfig"));
+    expect(run("cat ~/.gitconfig | grep -c SECRET; git config user.name; [ -e ~/dots/gitconfig ] || echo gone")).toBe("0\nThe Owner\ngone\n");
+    // One the owner's list names is the owner's choice.
+    expect(run("cat ~/dots/gitconfig | grep -c SECRET", { read: ["~/dots"] })).toBe("5\n");
+  } finally {
+    rmSync(join(home, ".gitconfig"), { force: true });
+    rmSync(join(home, "dots"), { recursive: true, force: true });
+    put(".gitconfig", was);
+  }
+});
+
+test("of another system's root under /run/host only its system folders are shown: not its homes, not its sockets", () => {
+  expect(["/run/host/home/x/.ssh/id", "/run/host/run/user/1000/bus", "/run/host/root/x"].map((p) => shownTo(p, ws).shown)).toEqual([false, false, false]);
+  expect(shownTo("/run/host/usr/lib/x", ws).shown).toBe(true);
+  // (What the view binds, where there is one: a stand-in for a container's /run, in a sandbox of its own.)
+  if (!sandboxStatus().available) return;
+  const host = join(root, "host");
+  for (const d of ["home/x/.ssh", "usr/lib", "etc"]) mkdirSync(join(host, d), { recursive: true });
+  const script = `const { readView } = await import(${JSON.stringify(join(import.meta.dir, "sandbox-view.ts"))}); console.log(readView(${JSON.stringify(ws)}, "read-only").before.filter((a, i, l) => l[i - 1] === "--ro-bind" && a.startsWith("/run/host")).join(" "));`;
+  const r = Bun.spawnSync(["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/run", "--bind", host, "/run/host", "--", process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe", env: { ...process.env, XDG_DATA_HOME: join(root, "xdg"), BUN_BE_BUN: "1" } as Record<string, string> });
+  expect(r.stdout.toString() + r.stderr.toString()).toBe("/run/host/usr /run/host/etc\n");
+});
+
+test.skipIf(!sandboxStatus().available)("the sandbox's own folders are made again for a repository that was away while the sandboxes were tended", async () => {
+  const at = join(home, "away/once");
+  mkdirSync(at, { recursive: true });
+  readView(at, "workspace-write");
+  renameSync(at, `${at}-moved`);
+  await tendSandboxes();
+  renameSync(`${at}-moved`, at);
+  readView(at, "workspace-write");
+  expect(existsSync(join(scopeDir(at), "rw/.keel-sandbox/cache"))).toBe(true);
+});
+
+test.skipIf(!sandboxStatus().available)("a command runs when what an earlier one of its session was shown is gone: a tool folder, or the repository's own sandbox folder", async () => {
+  forgetProfiles();
+  const at = join(home, "away/repo"), ran = () => { const r = Bun.spawnSync(confine(["echo", "ran"], { sandbox: "workspace-write", network: false }, at), { cwd: at, stdout: "pipe", stderr: "pipe", env: process.env as Record<string, string> }); return r.stdout.toString() + r.stderr.toString(); };
+  mkdirSync(at, { recursive: true });
+  tool(".deno/bin/deno", "deno-ran");
+  try {
+    expect(ran()).toBe("ran\n");
+    rmSync(join(home, ".deno"), { recursive: true });
+    expect(ran()).toBe("ran\n");
+    setProfileAge(0);
+    tool(".deno/bin/deno", "deno-ran");
+    forgetProfiles();
+    expect(ran()).toBe("ran\n");
+    rmSync(join(home, ".deno"), { recursive: true });
+    expect(ran()).toBe("ran\n");
+    setProfileAge(5_000);
+    // The repository is away while the sandboxes are tended, and is back.
+    renameSync(at, `${at}-moved`);
+    await tendSandboxes();
+    renameSync(`${at}-moved`, at);
+    expect(ran()).toBe("ran\n");
+  } finally { setProfileAge(5_000); }
 });
 
 test.skipIf(!sandboxStatus().available)("the owner's list opens a folder for a workspace; the credential stores and Keel's own folders stay hidden whatever is bound", () => {

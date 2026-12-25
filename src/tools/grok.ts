@@ -3,7 +3,7 @@
 import { basename } from "node:path";
 import { claudeTools } from "./claude.ts";
 import { fileOf, readFile, ripgrep, writeFile } from "./files.ts";
-import { headTail, runShell, shellCwd, syntaxBash } from "./shell.ts";
+import { headTail, runShell, shellCwd, shellOutput, syntaxBash } from "./shell.ts";
 import { findJob, jobsOf, running, taskEnd, waitJob, type TaskEnd } from "./jobs.ts";
 import { readJobLog } from "./terminal.ts";
 import { fail, ok, type Tool } from "./types.ts";
@@ -27,12 +27,15 @@ const terminal: Tool = {
     const ms = Math.min(input.block_until_ms ?? 30_000, 36_000_000);
     const r = await runShell(ctx, { command: input.command, description: input.description, timeoutMs: ms, background: ms === 0, onTimeout: "background" });
     if (r.state === "refused") return fail(r.error);
-    const output = headTail(r.output.trimEnd(), 20_000);
-    if (r.state === "running") return ok(`Task ${r.job.id} is running. Output file: ${r.job.log}${output ? `\n${output}` : ""}`);
+    if (r.state === "running") {
+      const sofar = headTail(r.output.trimEnd(), 20_000);
+      return ok(`Task ${r.job.id} is running. Output file: ${r.job.log}${sofar ? `\n${sofar}` : ""}`);
+    }
+    const failed = !!r.signal || r.exitCode !== 0;
+    const output = shellOutput(ctx, r, 20_000, failed);
     const status = r.signal ? `Signal ${r.signal}` : `Exit code ${r.exitCode}`;
-    const log = r.output.length > 20_000 ? `\nFull output: ${r.job.log}` : "";
-    const result = `${status}${output ? `\n${output}` : ""}${log}${r.cwdNote ? `\n${r.cwdNote}` : ""}`;
-    return r.signal || r.exitCode !== 0 ? fail(result) : ok(result);
+    const result = `${status}${output ? `\n${output}` : ""}${r.cwdNote ? `\n${r.cwdNote}` : ""}`;
+    return failed ? fail(result) : ok(result);
   },
 };
 
@@ -46,7 +49,7 @@ const read: Tool = {
     if (input.format != null && input.format !== "image" && input.format !== "text") return fail("format takes image or text.");
     const whole = ["SKILL.md", "AGENTS.md", "CLAUDE.md"].includes(basename(at.p));
     const first = whole ? 1 : Math.max(1, input.offset ?? 1);
-    const r = await readFile(at.p, ctx, { offset: first, limit: whole ? undefined : (input.limit ?? 1000), raw: true, pages: input.pages, pdfFormat: input.format ?? "image", notebookJson: true });
+    const r = await readFile(at.p, ctx, { offset: first, limit: whole ? undefined : (input.limit ?? 1000), unasked: input.limit == null, raw: true, pages: input.pages, pdfFormat: input.format ?? "image", notebookJson: true });
     // The page reader keeps numbered lines internally. Grok marks the first
     // line of its page and every tenth line in the result it gives the model.
     const content = typeof r.content === "string" && !r.error && !at.p.toLowerCase().endsWith(".pdf")

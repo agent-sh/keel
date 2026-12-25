@@ -67,11 +67,16 @@ test("a thread that ends or stops answering fails the reads that wait on it, and
     try {
       expect(await said(reads.sql("SELECT 1"))).toEqual([1]);
       // Two reads wait when it goes: both are told, neither hangs.
-      const waiting = [said(reads.sql("SELECT 2")), said(reads.sql("SELECT 3"))];
+      const codes: unknown[] = [];
+      const waiting = ["SELECT 2", "SELECT 3"].map((q, i) => said(reads.sql(q).catch((e) => { codes[i] = e.code; throw e; })));
       expect(await Promise.all(waiting)).toEqual([`the read thread failed: ${why}`, `the read thread failed: ${why}`]);
+      // The one that waited behind the read the deadline ended may be short: it does not say it ran out of time.
+      expect(codes).toEqual([name === "silent.ts" ? "read_silent" : undefined, undefined]);
       // The next read is answered by a new thread (its first read again).
       expect(await said(reads.sql("SELECT 4"))).toEqual([1]);
-      expect(reads.counts).toEqual({ thread: 4, loop: 0 });
+      // Only a read the deadline ended says so in its error's code: it is not one to make again on the loop.
+      expect(await reads.sql("SELECT 5").catch((e) => e.code)).toBe(name === "silent.ts" ? "read_silent" : undefined);
+      expect(reads.counts).toEqual({ thread: 5, loop: 0 });
     } finally {
       reads.close();
     }

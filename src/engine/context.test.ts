@@ -5,12 +5,12 @@
 // place: it counts each request it is sent (system and messages at 2.5 bytes
 // a token) and refuses one over its window.
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
 import type { Message } from "../core/types.ts";
-import { ProviderError } from "../providers/http.ts";
+import { classify, ProviderError } from "../providers/http.ts";
 import { bytesPerToken, partPrompt, setRatio } from "./compact.ts";
 import { allHooks, registerHooks } from "./hooks.ts";
 import { Engine, instructionFilter, toMessages } from "./turn.ts";
@@ -56,8 +56,8 @@ function rig(reply?: (req: any, sent: Sent[]) => any) {
     },
   };
   const info = (id: string) => MODELS.find((m) => m.id === id)!;
-  const providers = { resolve: async (id: string) => ({ provider, info: info(id) }), models: async () => MODELS, current: () => MODELS };
-  const errors = { capture: (_s: string, e: any) => { failures.push(e); return { id: "err", message: String(e?.message ?? e) }; } };
+  const providers = { resolve: async (id: string) => ({ provider, info: info(id) }), models: async () => MODELS, current: () => MODELS, routeOf: (id: string) => id, admission: { held: () => undefined } };
+  const errors = { capture: (_s: string, e: any) => { failures.push(e); return { id: "err", message: String(e?.message ?? e) }; }, recovered: () => {} };
   const engine = new Engine(store, new Bus(), providers as any, errors as any, join(dir, "spill"));
   const session = (model: string) => store.createSession({ title: "Fixture", model, workspace: dir }).id;
   // The turn has ended, and so has the summary a long context gets prepared after it.
@@ -500,6 +500,28 @@ test("a restart sets no idle timer for a session another harness runs", async ()
   read.mockRestore();
 });
 
+// Bedrock's throttle counts tokens in the words of an overflow: the request is sent again as it was,
+// and neither the history nor what the model's bytes were learned to weigh is touched.
+test("a throttle that says too many tokens is waited out, not compacted", async () => {
+  let refused = false;
+  const r = rig((req) => {
+    if (refused || req.purpose !== "turn") return;
+    refused = true;
+    throw classify("Bedrock", 429, new Headers({ "x-amzn-errortype": "ThrottlingException" }), JSON.stringify({ message: "Too many tokens, please wait before trying again." }));
+  });
+  const id = r.session(BIG.id);
+  r.store.append(id, "user", { text: "read it" });
+  r.store.append(id, "assistant", { blocks: [{ type: "text", text: words(160_000) }], model: BIG.id, stop: "end_turn", usage: { input: 10, cache_read: 100, cache_write: 0, output: 64_000 } });
+  r.engine.send(id, "go on");
+  await r.idle(id);
+  const turns = r.sent.filter((s) => s.purpose === "turn");
+  expect(turns).toHaveLength(2);
+  expect(turns[1]!.messages).toEqual(turns[0]!.messages);
+  expect(r.store.events(id).some((e) => e.kind === "compaction")).toBe(false);
+  expect(bytesPerToken(BIG.id)).toBeGreaterThan(2);
+  expect(r.store.events(id).at(-1)?.data.reason).toBe("end_turn");
+});
+
 // Every reply moves a model's learned bytes a token a little. The store keeps
 // it for the next daemon, written when it moved by a hundredth, not at each step.
 test("a learned ratio is written when it has moved by a hundredth, and at once after a refusal", () => {
@@ -674,6 +696,16 @@ test("a lapsed cache clears old results once; a warm one and a tree that does no
     expect(notes(far)).toEqual([]);
     expect(wholeRead(r.sent.at(-1))).toBe(14);
 
+    // A link in the place of the folder the results go to: nothing is written where it leads, and they stay.
+    const linked = history(true), theirs = join(r.dir, "theirs");
+    mkdirSync(theirs);
+    mkdirSync(join(r.dir, "spill", linked), { recursive: true });
+    symlinkSync(theirs, join(r.dir, "spill", linked, "cleared"));
+    setSystemTime(new Date(T0 + 70 * MIN));
+    r.engine.send(linked, "and the tests?");
+    await r.idle(linked);
+    expect([notes(linked), readdirSync(theirs)]).toEqual([[], []]);
+
     // The same lapse, a tree that does not run it (nothing set, or switched off): whole.
     for (const setting of [undefined, false]) {
       setSystemTime(new Date(T0));
@@ -687,4 +719,48 @@ test("a lapsed cache clears old results once; a warm one and a tree that does no
   } finally {
     setSystemTime();
   }
+});
+
+// The check of a summary's quotes that the read thread gave no answer to in its time would hold the loop as long:
+// it is not made there. One whose thread failed otherwise is.
+test("a summary check that ran out of time on the read thread is not made again on the loop", async () => {
+  for (const code of ["read_silent", undefined]) {
+    const r = rig((req) => req.purpose === "summary" ? { blocks: [{ type: "text", text: '## Statements\n- owner: "Never push to main."\n\n## Story\nThe export works.' }], stop: "end_turn" } : undefined);
+    const id = r.session(BIG.id);
+    r.engine.send(id, "Export it. Never push to main.");
+    await r.idle(id);
+    r.store.settleOff = async () => { throw Object.assign(new Error("the read thread failed"), { code }); };
+    const cp = await r.engine.compactNow(id);
+    expect(cp.data.summary).toContain("The export works.");
+    expect(cp.data.statements).toEqual(code ? [] : [{ by: "owner", text: "Never push to main.", kind: "standing" }]);
+    expect(cp.data.owner_messages).toEqual(["Export it. Never push to main."]);
+  }
+});
+
+test("a summary of headings with nothing under them takes nothing's place", async () => {
+  const r = rig((req) => req.purpose === "summary" ? { blocks: [{ type: "text", text: "## Statements\n\n## Story\n" }], stop: "end_turn" } : undefined);
+  const id = r.session(BIG.id);
+  r.engine.send(id, "Export it.");
+  await r.idle(id);
+  await expect(r.engine.compactNow(id)).rejects.toThrow("the model wrote no summary");
+  expect(r.store.events(id).some((e) => e.kind === "compaction")).toBe(false);
+});
+
+test("a summary with no story takes nothing's place, whatever statements the session carries", async () => {
+  let summary = '## Statements\n- owner: "Never push to main."\n\n## Story\nThe export works.';
+  const r = rig((req) => req.purpose === "summary" ? { blocks: [{ type: "text", text: summary }], stop: "end_turn" } : undefined);
+  const id = r.session(BIG.id);
+  r.engine.send(id, "Export it. Never push to main.");
+  await r.idle(id);
+  await r.engine.compactNow(id);
+  r.engine.send(id, "Go on.");
+  await r.idle(id);
+  for (summary of [
+    "## Statements\n\n## Requests\n\n## Story\n",
+    '## Statements\n- owner: "Never push to main."\n',
+    "Here is the summary:\n\n## Statements\n\n## Story\n1. Goal:\n4. **State:**\n",
+  ]) await expect(r.engine.compactNow(id)).rejects.toThrow("the model wrote no summary");
+  expect(r.store.events(id).filter((e) => e.kind === "compaction").length).toBe(1);
+  summary = '## Statements\n- owner: "Never push to main."\n\n1. Goal: ship the export\n4. State: next the tests';
+  expect((await r.engine.compactNow(id)).data.summary).toEndWith('- owner: "Never push to main."\n\n## Story\n1. Goal: ship the export\n4. State: next the tests');
 });

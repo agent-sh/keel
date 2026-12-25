@@ -41,6 +41,22 @@ export function rfc822(m: Outgoing): string {
   return `${h.join("\r\n")}\r\n\r\n${Buffer.from(m.body, "utf8").toString("base64").replace(/.{76}/g, "$&\r\n")}`;
 }
 
+// The words of an HTML body, in time that grows with its length only: a
+// stranger writes it, and a pattern whose end never comes is searched for
+// again from every start. So each pattern reads up to the last end it has.
+function htmlWords(html: string): string {
+  const upTo = (s: string, end: string, re: RegExp, by: string) => {
+    const last = s.lastIndexOf(end);
+    if (last < 0) return s;
+    const at = last + end.length;
+    return s.slice(0, at).replace(re, by) + s.slice(at);
+  };
+  let s = html.replace(/<\/(script|style)\s{0,16}>/gi, (_, t: string) => `</${t.toLowerCase()}>`);
+  s = upTo(s, "</script>", /<script[\s\S]*?<\/script>/gi, "");
+  s = upTo(s, "</style>", /<style[\s\S]*?<\/style>/gi, "");
+  return upTo(s, ">", /<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/[ \t]+/g, " ");
+}
+
 function bodyOf(part: any): string {
   const plain: string[] = [];
   const html: string[] = [];
@@ -51,7 +67,7 @@ function bodyOf(part: any): string {
     for (const c of p.parts ?? []) walk(c);
   };
   walk(part);
-  const text = plain.length ? plain.join("\n") : html.join("\n").replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/[ \t]+/g, " ");
+  const text = plain.length ? plain.join("\n") : htmlWords(html.join("\n"));
   const t = text.replace(/\n{3,}/g, "\n\n").trim();
   return t.length > BODY_CHARS ? `${t.slice(0, BODY_CHARS)}\n[... ${t.length - BODY_CHARS} more characters]` : t;
 }
@@ -59,7 +75,8 @@ function bodyOf(part: any): string {
 const toMsg = (m: any, withBody: boolean): MailMsg => {
   const hs = Object.fromEntries((m.payload?.headers ?? []).map((h: any) => [String(h.name).toLowerCase(), String(h.value)]));
   return {
-    id: m.id, thread_id: m.threadId, from: hs.from ?? "", to: hs.to, subject: hs.subject ?? "(no subject)", date: hs.date ?? "",
+    // (The sender is matched by patterns where it is shown: no real one is this long.)
+    id: m.id, thread_id: m.threadId, from: (hs.from ?? "").slice(0, 2000), to: hs.to, subject: hs.subject ?? "(no subject)", date: hs.date ?? "",
     snippet: m.snippet ?? "", labels: m.labelIds ?? [], message_id: hs["message-id"], ...(withBody ? { body: bodyOf(m.payload) } : {}),
   };
 };
@@ -69,7 +86,7 @@ type TokenFile = { client_id?: string; client_secret?: string; refresh_token?: s
 export class GoogleSource implements MailSource {
   id = "google";
   label = "Gmail and Calendar";
-  private access: { token: string; until: number } | null = null;
+  private access: { token: string; until: number; from: string } | null = null;
   constructor(readonly path: string) {}
 
   private file(): TokenFile | null {
@@ -89,9 +106,11 @@ export class GoogleSource implements MailSource {
   }
 
   private async token(): Promise<string> {
-    if (this.access && this.access.until > Date.now() + 60_000) return this.access.token;
     const f = this.file();
     if (!f?.refresh_token || !f.client_id || !f.client_secret) throw new Error(`no Google sign-in at ${this.path}`);
+    // Good only for the sign-in it was made from: the owner may have put another account's file there.
+    const from = JSON.stringify([f.client_id, f.refresh_token]);
+    if (this.access?.from === from && this.access.until > Date.now() + 60_000) return this.access.token;
     const r = await fetch(f.token_uri || "https://oauth2.googleapis.com/token", {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -100,8 +119,8 @@ export class GoogleSource implements MailSource {
     });
     const j = (await r.json().catch(() => ({}))) as any;
     if (!r.ok || !j.access_token) throw new Error(`Google sign-in refresh failed (${r.status}): ${j.error_description ?? j.error ?? "no token"}`);
-    this.access = { token: j.access_token, until: Date.now() + Number(j.expires_in ?? 3000) * 1000 };
-    return this.access.token;
+    this.access = { token: j.access_token, until: Date.now() + Number(j.expires_in ?? 3000) * 1000, from };
+    return j.access_token;
   }
 
   private async api(url: string, init: RequestInit = {}): Promise<any> {

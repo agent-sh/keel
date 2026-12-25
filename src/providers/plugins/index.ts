@@ -1,6 +1,7 @@
 // The configured plugins and the providers they offer.
 import { familyOf } from "../family.ts";
 import { ctxFor, runEvents } from "../drive.ts";
+import { ProviderError } from "../http.ts";
 import type { Delta, Family, ListedModel, Provider, ProviderRequest, ProviderStatus, Wire } from "../types.ts";
 import type { WireCodec } from "../wires/common.ts";
 import { anthropicBody, anthropicWire } from "../wires/anthropic.ts";
@@ -8,8 +9,11 @@ import { chatWire } from "../wires/chat.ts";
 import { geminiWire } from "../wires/gemini.ts";
 import { responsesWire, type SystemPlace } from "../wires/responses.ts";
 import { readPlugins } from "./config.ts";
-import { PluginProcess, type PluginModel, type PluginProviderDecl } from "./host.ts";
+import { PluginProcess, unlessAborted, type PluginModel, type PluginProviderDecl } from "./host.ts";
 import type { WindowReading } from "../limits.ts";
+
+// The registry of plugin processes this process runs now (a hot reload replaces it).
+const running = globalThis as { __keelPlugins?: Plugins };
 
 const FAMILIES = new Set(["claude", "gpt", "gemini"]);
 
@@ -103,7 +107,27 @@ export class PluginProvider implements Provider {
       });
   }
 
+  // The same route on the process that runs its plugin now: a turn keeps the provider it
+  // resolved, and its plugin may have been restarted since (a changed entry, a new binary).
+  private async current(signal: AbortSignal): Promise<PluginProvider> {
+    for (;;) {
+      const proc = running.__keelPlugins?.procs.get(this.proc.entry.id);
+      if (!proc || proc === this.proc) return this;
+      await unlessAborted(proc.whenSettled(), signal);
+      if (running.__keelPlugins?.procs.get(this.proc.entry.id) !== proc) continue;
+      const decl = proc.providers.find((d) => d.id === this.decl.id);
+      // (A process that is not ready says so itself, as a failure that is tried again.)
+      const gone = proc.state !== "ready" ? undefined : !decl ? "no longer offered by its plugin" : decl.unusable ?? (proc.entry.providers[decl.id]?.enabled === false ? "turned off in plugins.toml" : undefined);
+      if (gone) throw new ProviderError("invalid", `provider ${this.id}: ${gone}`);
+      return new PluginProvider(proc, decl ?? this.decl);
+    }
+  }
+
   async stream(req: ProviderRequest, onDelta: (d: Delta) => void) {
+    return (await this.current(req.signal)).send(req, onDelta);
+  }
+
+  private send(req: ProviderRequest, onDelta: (d: Delta) => void) {
     const m = this.model(req.model);
     const thinks = m?.capabilities?.reasoning ? m.capabilities.reasoning.kind !== "none" : true;
     const codec = codecFor(this.decl, thinks, this.proc.entry.providers[this.decl.id]?.system_prompt);
@@ -129,8 +153,7 @@ export class Plugins {
     // previous one's plugin processes, so a plugin whose entry did not change
     // keeps running (and its requests in flight) and load() restarts only a
     // changed one or stops a removed one. No process is left behind.
-    const g = globalThis as { __keelPlugins?: Plugins };
-    const prev = g.__keelPlugins;
+    const prev = running.__keelPlugins;
     if (prev && prev !== this) {
       for (const [id, p] of prev.procs) {
         if (p.state === "stopped") continue;
@@ -140,7 +163,7 @@ export class Plugins {
       }
       prev.procs = new Map();
     }
-    g.__keelPlugins = this;
+    running.__keelPlugins = this;
   }
 
   // Reads plugins.toml: a changed entry restarts its plugin, a removed one stops.

@@ -1,10 +1,14 @@
+import { keptStart, mixedEdit, notebookEdit } from "../../../src/safety/summary.ts";
+
 // What an edit would write, for the card that asks for it. An approval is
 // given only for what was read, and an edit's summary is its paths alone: the
 // card shows this under them, and counts its lines as read like any other
 // text (lib/approvals.ts). From the input the daemon kept of the call:
-// - a whole file (Write, write_file) or a notebook cell: its lines as they are;
+// - a whole file (Write, write_file): its lines as they are;
+// - a notebook edit: what it does to which cell, then the source it writes;
 // - a replacement (Edit, replace): what goes, then what comes;
 // - a patch (apply_patch): as written, toned by its own signs;
+// - an input with more than one of these, or with none of them: all of it, as it was sent;
 // - an input the daemon kept only the start of: that start, as kept.
 // `tone`: how a line is drawn. `clipped`: the rest was not kept.
 export type EditLine = { text: string; tone?: "add" | "del" | "note" };
@@ -16,20 +20,25 @@ export function editBody(input: unknown): EditBody | null {
   if (typeof input === "string") return patchBody(input);
   if (!input || typeof input !== "object") return null;
   const i = input as Record<string, unknown>;
-  if (typeof i._clipped === "string") return { lines: split(i._clipped).map((text) => ({ text })), clipped: true };
+  const start = keptStart(i);
+  if (start !== null) return { lines: split(start).map((text) => ({ text })), clipped: true };
+  const sent = (): EditBody => ({ lines: split(JSON.stringify(i, null, 2)).map((text) => ({ text })) });
+  if (mixedEdit(i)) return sent();
+  const cell = notebookEdit(i);
+  if (cell) return { lines: [{ text: cell.note, tone: "note" }, ...(cell.source === null ? [] : cell.source ? split(cell.source).map((text) => ({ text })) : [{ text: "(an empty cell)", tone: "note" as const }])] };
   const whole = typeof i.content === "string" ? i.content : typeof i.new_source === "string" ? i.new_source : null;
   if (whole !== null) return { lines: whole ? split(whole).map((text) => ({ text })) : [{ text: "(an empty file)", tone: "note" }] };
   if (typeof i.old_string === "string" && typeof i.new_string === "string") {
     return {
       lines: [
-        ...(i.replace_all ? [{ text: "every occurrence:", tone: "note" as const }] : []),
+        ...(i.replace_all || i.allow_multiple ? [{ text: "every occurrence:", tone: "note" as const }] : []),
         ...(i.old_string ? split(i.old_string).map((t) => ({ text: `- ${t}`, tone: "del" as const })) : []),
         ...(i.new_string ? split(i.new_string).map((t) => ({ text: `+ ${t}`, tone: "add" as const })) : []),
       ],
     };
   }
   const patch = typeof i.patch === "string" ? i.patch : typeof i.input === "string" ? i.input : null;
-  return patch !== null ? patchBody(patch) : null;
+  return patch ? patchBody(patch) : Object.keys(i).length ? sent() : null;
 }
 
 // A patch's lines, toned by their first character (its "***" and "+++" headers are not changes).

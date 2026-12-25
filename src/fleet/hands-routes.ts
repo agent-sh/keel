@@ -59,6 +59,12 @@ export function keepalive(work: () => Promise<unknown>): Response {
 // that run's answer instead of a second run. Only Interrupt (`/hands/cancel`)
 // stops one. A finished answer is kept for 30 minutes: longer than any retry
 // of a caller (15 minutes, the longest call plus margin).
+// The runs end with this process, so a call asked again names the one it was
+// first sent to (the SENT_TO header): one that another process had is not run
+// here a second time, its result is lost.
+export const handsRun = crypto.randomUUID();
+export const SENT_TO = "x-keel-sent-to";
+const LOST_TEXT = "Error [RESULT_LOST]: Keel's helper on this machine ended while this call was out, and its result was lost. The call may have run, whole or in part: check what it did before running it again.";
 type Run = { out: Promise<ToolOutput>; ctl: AbortController; done?: number };
 const runs = new Map<string, Run>();
 const KEEP_MS = 30 * 60_000;
@@ -85,6 +91,8 @@ export function handsRoutes(deps: { spillRoot: string; capture: (err: unknown, c
         if (key) {
           sweep();
           run = runs.get(key);
+          const to = req.headers.get(SENT_TO);
+          if (!run && to && to !== handsRun) return json({ content: LOST_TEXT, is_error: true } satisfies ToolOutput);
           if (!run) {
             const ctl = new AbortController();
             const r: Run = { ctl, out: call(q, ctl.signal) };

@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { deflateSync } from "node:zlib";
+import { deflateSync, inflateSync } from "node:zlib";
 import type { Message } from "../core/types.ts";
 import { imageSize } from "./images.ts";
 
@@ -14,6 +14,10 @@ function png(w: number, h: number, noise = false): Buffer {
   const raw = Buffer.alloc(h * (w + 1), 0x80);
   let x = 1;
   for (let i = 0; i < raw.length; i++) raw[i] = i % (w + 1) === 0 ? 0 : noise ? (x = (Math.imul(x, 1103515245) + 12345) >>> 0) >>> 24 : 0x80;
+  return pngOf(w, h, 0, raw);
+}
+// A PNG of 8-bit rows of the given colour type, a filter byte before each row.
+function pngOf(w: number, h: number, colour: number, raw: Buffer): Buffer {
   const chunk = (type: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(type), data]), len = Buffer.alloc(4), crc = Buffer.alloc(4);
     len.writeUInt32BE(data.length);
@@ -23,10 +27,25 @@ function png(w: number, h: number, noise = false): Buffer {
   const head = Buffer.alloc(13);
   head.writeUInt32BE(w, 0);
   head.writeUInt32BE(h, 4);
-  head[8] = 8; // 8 bits, greyscale
+  head[8] = 8;
+  head[9] = colour; // 0: greyscale, 4: with alpha
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", head), chunk("IDAT", deflateSync(raw, { level: 1 })), chunk("IEND", Buffer.alloc(0))]);
 }
 const block = (b: Buffer, media_type = "image/png") => ({ type: "image" as const, media_type, data: b.toString("base64") });
+// The alpha at a height (0 to 1) of an image's first column.
+async function alphaAt(bytes: Buffer): Promise<(at: number) => number> {
+  const b = Buffer.from(await new Bun.Image(bytes).png({ compressionLevel: 0 }).bytes());
+  const w = b.readUInt32BE(16), h = b.readUInt32BE(20), idat: Buffer[] = [];
+  expect(b[25]).toBe(6); // RGBA
+  for (let p = 8; p < b.length; p += 12 + b.readUInt32BE(p)) if (b.toString("latin1", p + 4, p + 8) === "IDAT") idat.push(b.subarray(p + 8, p + 8 + b.readUInt32BE(p)));
+  const raw = inflateSync(Buffer.concat(idat)), alpha: number[] = [];
+  // A row's first pixel has no left neighbour: up adds the pixel above, average half of it, Paeth the pixel above.
+  for (let y = 0; y < h; y++) {
+    const row = y * (w * 4 + 1), up = alpha[y - 1] ?? 0, how = raw[row]!;
+    alpha.push((raw[row + 4]! + (how === 2 || how === 4 ? up : how === 3 ? up >> 1 : 0)) & 255);
+  }
+  return (at) => alpha[Math.floor(at * h)]!;
+}
 const scratch = (name: string) => mkdtempSync(join(process.env.TMPDIR ?? ".", name));
 const imagesOf = (messages: any[]): any[] => messages.flatMap((m) => m.content.flatMap((b: any) => (b.type === "image" ? [b] : b.type === "tool_result" && Array.isArray(b.content) ? b.content.filter((c: any) => c.type === "image") : [])));
 
@@ -281,4 +300,24 @@ test("after a refusal as too large the oldest images are left out until half the
   // Asked again with what is left, and down to the last one.
   expect(oldestForSize(messages, keys.slice(-2))).toEqual([keys[2]!]);
   expect(oldestForSize(messages, keys.slice(-1))).toEqual([keys[3]!]);
+});
+
+// A JPEG has no transparency: dark text on a transparent background would be black on black.
+test("a transparent PNG over the byte limit keeps its transparency", async () => {
+  const { fitImage } = await import("./image-fit.ts");
+  const { STORE } = await import("../providers/image-limits.ts");
+  // Grey and alpha: black marks on a transparent band, opaque noise below.
+  const w = 400, h = 400, raw = Buffer.alloc(h * (w * 2 + 1));
+  let x = 1;
+  for (let y = 0; y < h; y++) for (let k = 0; k < w; k++) {
+    const p = y * (w * 2 + 1) + 1 + k * 2;
+    if (y >= 100) raw[p] = (x = (Math.imul(x, 1103515245) + 12345) >>> 0) >>> 24;
+    raw[p + 1] = y >= 100 || y < 50 ? 255 : 0;
+  }
+  const f: any = await fitImage(block(pngOf(w, h, 4, raw)), { ...STORE, base64: 60_000 });
+  expect(f.block.media_type).toBe("image/webp");
+  expect(f.block.data.length).toBeLessThanOrEqual(60_000);
+  const back = await alphaAt(Buffer.from(f.block.data, "base64"));
+  expect(back(0.05)).toBe(255); // a mark
+  expect(back(0.2)).toBe(0); // the background
 });

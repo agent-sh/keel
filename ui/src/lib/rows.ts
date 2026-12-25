@@ -151,6 +151,8 @@ export function buildRows(prev: Built | undefined, events: StoredEvent[], siblin
     } else if (e.kind === "assistant" && e.data.stop === "refusal") {
       row("refusal", { handled: false });
       b.refusal = e.id;
+    } else if (e.kind === "assistant" && e.data.missed?.kind === "empty") {
+      // An empty reply has nothing to show: the harness's row after it says what happened.
     } else if (e.kind === "assistant") {
       const blocks = e.data.blocks as any[];
       for (const x of blocks) if (x.type === "text" && x.text.trim()) b.reply.push(x.text);

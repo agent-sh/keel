@@ -270,6 +270,33 @@ test("gh pr create, gh pr comment and gh issue create are read: flags, a body fi
   expect(await held("gh pr comment 3 -R acme/open --body 'buildbox'", dir, deps({ "github.com/acme/closed": "private" }), "s")).not.toBeNull();
 });
 
+test("a gh write goes where gh sends it: the address of the pull request, then GH_REPO, then the folder's remotes", async () => {
+  const dir = await repo("Fine", "a.txt", "plain\n", "git@github.com:acme/closed.git");
+  const vis = { "github.com/acme/closed": "private", "ghe.example/acme/open": "private" } as const;
+  const to = async (line: string) => (await held(line, dir, deps(vis), "s"))?.to?.[0];
+  for (const line of [
+    "gh pr comment https://github.com/acme/open/pull/5 -b buildbox", "gh issue comment -b buildbox https://github.com/acme/open/issues/5 -R acme/closed",
+    "GH_REPO=acme/open gh pr comment 5 -b buildbox", "env GH_REPO=github.com/acme/open gh issue create -t T -b buildbox", "export GH_REPO=acme/open; gh pr comment 5 -b buildbox",
+    "GH_REPO=acme/open; export GH_REPO; gh pr comment 5 -b buildbox", "GH_REPO=acme/open bash -c 'gh pr comment 5 -b buildbox'", "GH_REPO=acme/open gh api repos/{owner}/{repo}/issues/5/comments -f body=buildbox",
+  ]) expect([line, await to(line)]).toEqual([line, "github.com/acme/open"]);
+  // The folder's own (private) for a name the line does not export, or takes back; -R before GH_REPO; the host GH_HOST names.
+  for (const line of [
+    "gh pr comment 5 -b buildbox", "GH_REPO=acme/open; gh pr comment 5 -b buildbox", "export GH_REPO=acme/open; unset GH_REPO; gh pr comment 5 -b buildbox",
+    "GH_REPO=acme/open gh pr comment 5 -R acme/closed -b buildbox", "GH_HOST=ghe.example gh pr comment 5 -R acme/open -b buildbox",
+  ]) expect([line, await held(line, dir, deps(vis), "s")]).toEqual([line, null]);
+  // One the line spells with a value that is not known is taken as public, never asked about by another name.
+  expect(await held('GH_REPO="acme/$(cat name)" gh pr comment 5 -b buildbox', dir, deps("private"), "s")).not.toBeNull();
+});
+
+test("a push to a repository the same line makes public is read, whatever the repository is now", async () => {
+  const dir = await repo("Deploy from buildbox");
+  for (const line of [
+    "gh repo create acme/open --public && git push origin main", "gh repo create open --public; git push origin main", "gh repo edit acme/open --visibility public --accept-visibility-change-consequences && git push",
+    "gh api -X PATCH repos/acme/open -f visibility=public && git push", "gh api -X PATCH repos/acme/open -F private=false && git push",
+  ]) expect([line, (await held(line, dir, deps("private"), "s"))?.found[0]?.word]).toEqual([line, "buildbox"]);
+  for (const line of ["gh repo create acme/open --private && git push origin main", "gh repo create acme/other --public && git push origin main"]) expect([line, await held(line, dir, deps("private"), "s")]).toEqual([line, null]);
+});
+
 test("a command that is not a push or a gh write is not read", async () => {
   const dir = await repo("Deploy from buildbox");
   const d = deps();
@@ -375,6 +402,43 @@ test("visibility comes from gh repo view, once for a few minutes", async () => {
     if (was === undefined) delete process.env.KEEL_GH_BIN; else process.env.KEEL_GH_BIN = was;
     forgetVisibility();
   }
+});
+
+// gh as a stub that answers with `gh`, and an anonymous git whose ls-remote ends with `git`'s words.
+const probes = async (said: { gh?: string; git: string }, run: (ask: typeof import("./public-send.ts").askVisibility, say: (gh: string) => void) => Promise<void>) => {
+  const { askVisibility, forgetVisibility } = await import("./public-send.ts");
+  const dir = mkdtempSync(join(tmp(), "pub-probe-")), path = process.env.PATH, was = process.env.KEEL_GH_BIN;
+  const say = (gh: string) => writeFileSync(join(dir, "gh"), gh ? `#!/bin/sh\necho ${gh}\n` : "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  say(said.gh ?? "");
+  const real = Bun.which("git")!;
+  writeFileSync(join(dir, "git"), `#!/bin/sh\ncase " $* " in *" ls-remote "*) echo "${said.git}" >&2; exit 128;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+  process.env.KEEL_GH_BIN = join(dir, "gh");
+  process.env.PATH = `${dir}:${path}`;
+  forgetVisibility();
+  try { await run(askVisibility, say); } finally {
+    process.env.PATH = path;
+    if (was === undefined) delete process.env.KEEL_GH_BIN; else process.env.KEEL_GH_BIN = was;
+    forgetVisibility();
+  }
+};
+
+test("a repository that was private or not there is asked about again at the next push", async () => {
+  const x = { host: "github.com", path: ["acme", "new"] };
+  await probes({ git: "remote: Repository not found." }, async (ask, say) => {
+    expect(await ask(x)).toBe("private");
+    say("PRIVATE");
+    expect(await ask(x)).toBe("private");
+    say("PUBLIC");
+    expect(await ask(x)).toBe("public");
+  });
+});
+
+test("only a repository that is not there or asks for a sign-in is private: a rate limit, a server's or a proxy's error says nothing", async () => {
+  const url = "https://github.com/acme/x/", failed = (n: number) => `fatal: unable to access '${url}': The requested URL returned error: ${n}`;
+  for (const [git, says] of [
+    [failed(429), "unknown"], [failed(500), "unknown"], [failed(503), "unknown"], [failed(403), "unknown"], ["fatal: unable to access: Could not resolve host: github.com", "unknown"],
+    [failed(404), "private"], [failed(401), "private"], [`fatal: repository '${url}' not found`, "private"], [`fatal: Authentication failed for '${url}'`, "private"], ["fatal: could not read Username for 'https://github.com': terminal prompts disabled", "private"],
+  ] as const) await probes({ git }, async (ask) => { expect([git, await ask({ host: "github.com", path: ["acme", "x"] })]).toEqual([git, says]); });
 });
 
 test("what is private is learned: the fleet's machines, the ssh config's aliases, the owner's sentences of the root session", async () => {

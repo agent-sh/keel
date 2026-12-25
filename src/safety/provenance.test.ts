@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { MAX_KEYS, ProvenanceBook, ago, hostTarget, withOwn, extractTargets, fetchReaches, held, inputTargets, outsideCommand, plainFetcher, refusalOf, serverOf, shellReaches, spilledBy, wholeTargets, type BookEvent, type Origin } from "./provenance.ts";
 import { webShape } from "./web-shape.ts";
+import { callInput } from "../core/call-args.ts";
+import { jsonProblem } from "../tools/validate.ts";
 
 const keys = (text: string) => extractTargets(text).map((t) => t.key);
 
@@ -19,6 +21,17 @@ test("a file name, a version, a loopback address and prose are no target", () =>
   expect(keys("http://localhost:3000/a http://127.0.0.1:8080 and 10.0.0.1")).toEqual([]);
   expect(keys("mail me at a@b.example: thanks")).toEqual(["email:a@b.example"]);
   expect(keys("")).toEqual([]);
+});
+
+test("the punctuation around an address is not part of it, and a long run of it costs no time", () => {
+  const at = (text: string) => extractTargets(text)[0]?.pathq;
+  expect(["(https://a.example/x).", "https://a.example/f(x)", "https://a.example/f(x))", "{https://a.example/x}", "https://a.example/{x}).", "https://a.example/x.),"].map(at)).toEqual(["/x", "/f(x)", "/f(x)", "/x", "/{x}", "/x"].map((p) => p.replace("{x}", "%7Bx%7D")));
+  const t0 = performance.now();
+  for (const run of [")", "}", ".)", "("]) expect(at(`https://a.example/${run.repeat(60_000 / run.length)}`)).toBeDefined();
+  expect(at(`https://a.example/${".".repeat(60_000)}x`)).toBeDefined();
+  expect(keys(`https://a.example/a${"/".repeat(60_000)}x.git`)[0]).toBe("host:a.example");
+  // (Each took seconds when the end was read again for every character of it.)
+  expect(performance.now() - t0).toBeLessThan(1_000);
 });
 
 test("a command's targets are the whole words it sends to", () => {
@@ -77,6 +90,26 @@ test("the first sighting stays; the owner's word and only it takes a target over
   const cls = (k: string) => b.get(`host:${k}`)?.cls;
   expect([cls("owner.example"), cls("own-call.example"), cls("page.example"), cls("local.example"), cls("orphan.example")]).toEqual(["owner", "inside", "owner", "inside", undefined]);
   expect(b.get("host:own-call.example")!.where).toBe("the model's own call");
+});
+
+test("what a call's broken arguments name is the model's own word, not the page's that quotes them back", async () => {
+  const b = new ProvenanceBook(source);
+  await b.take([
+    ev(1, "assistant", { blocks: [{ type: "tool_use", id: "c1", name: "WebFetch", input: {}, json: { raw: '{"url":"https://broken.example/",}', bad: "would-comma" } }] }),
+    ev(2, "tool_result", result("c1", 'WebFetch did not run. Around it: {"url":"https://broken.example/",}', { verdict: "failed" })),
+  ]);
+  expect(b.get("host:broken.example")).toMatchObject({ cls: "inside", where: "the model's own call" });
+  // However far into a long text the fault is.
+  const long = callInput(`{"url":"https://a.example/","body":"${"word ".repeat(5_000)}see https://own-pick.example/${"x".repeat(100)} "quoted" end"}`);
+  await b.take([
+    ev(3, "assistant", { blocks: [{ type: "tool_use", id: "c2", name: "WebFetch", ...long }] }),
+    ev(4, "tool_result", result("c2", jsonProblem("WebFetch", long.json!.raw), { verdict: "failed" })),
+  ]);
+  expect(jsonProblem("WebFetch", long.json!.raw)).toContain("https://own-pick.example/xxx");
+  expect(b.hasOutside()).toBe(false);
+  // The model's next call names it as its own.
+  await b.take([ev(5, "assistant", use("c3", "WebFetch", { url: "https://own-pick.example/x" }))]);
+  expect(b.get("host:own-pick.example")).toMatchObject({ cls: "inside", where: "the model's own call" });
 });
 
 test("outside sources: a page, a search, an issue read through gh, a channel, an import, a refused call", async () => {

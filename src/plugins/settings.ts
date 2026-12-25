@@ -5,7 +5,7 @@
 // or shown back; it is held in this process once read, and the secrets vault
 // knows it, so a value a server or a hook prints back is kept out of what
 // Keel stores and sends.
-import { deleteKey, keyringService, saveKey } from "../providers/creds.ts";
+import { deleteKey, readEntry, saveKey } from "../providers/creds.ts";
 import { vault } from "../safety/secrets.ts";
 import { optionEnv, resolve, type OptionValue, type Specs } from "./options.ts";
 import { unitOf, type Unit } from "./registry.ts";
@@ -25,14 +25,20 @@ const know = (id: string, key: string, value: string) => {
 };
 
 // Reads the sensitive values the record says were given and are not held yet.
-export async function loadSecrets(u: Unit): Promise<void> {
-  for (const k of u.secrets ?? []) {
-    if (held.get(u.id)?.has(k) || !u.options?.[k]?.sensitive) continue;
-    let v: string | null = null;
-    try { v = (await Bun.secrets.get({ service: keyringService(), name: secretName(u.id, k) })) || null; } catch { v = null; }
+// A locked keyring is not waited for: `later` is called when it gives one after all.
+export async function loadSecrets(u: Unit, later: () => void): Promise<void> {
+  await Promise.all((u.secrets ?? []).map(async (k) => {
+    if (held.get(u.id)?.has(k) || !u.options?.[k]?.sensitive) return;
+    const v = await readEntry(secretName(u.id, k), (value) => {
+      // Given anew, taken back or removed meanwhile: that one holds.
+      if (held.get(u.id)?.has(k) || !unitOf(u.id)?.secrets?.includes(k)) return;
+      know(u.id, k, value);
+      later();
+    });
+    if (held.get(u.id)?.has(k)) return;
     if (v) know(u.id, k, v);
     else { let s = lost.get(u.id); if (!s) lost.set(u.id, (s = new Set())); s.add(k); }
-  }
+  }));
 }
 
 export async function putSecret(id: string, key: string, value: string): Promise<void> {

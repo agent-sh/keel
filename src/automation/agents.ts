@@ -2,7 +2,7 @@ import { mcpFields } from "../core/mcp-call.ts";
 import { crossingIn, routeOf, RouteRefused, sayCrossing } from "../safety/content-routes.ts";
 import { allowedOnly, allows, providerOf } from "../safety/route-rule.ts";
 import type { Database } from "bun:sqlite";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { bareBy } from "../core/bare-index.ts";
 import { git as gitRun } from "../core/git.ts";
 import { basename, dirname, join, resolve } from "node:path";
@@ -13,6 +13,7 @@ import { proofFor } from "../checks/proof.ts";
 import { beforeLine } from "../checks/before.ts";
 import * as beforeRun from "../checks/before-run.ts";
 import { awaited, beingStopped, listens, sampleServing, unfinished } from "../tools/jobs.ts";
+import { isNotice } from "../core/notice.ts";
 import { ownerPrompt } from "../core/owner.ts";
 import { ownerStop } from "../core/stoppers.ts";
 import type { Session, StoredEvent } from "../core/types.ts";
@@ -46,6 +47,7 @@ import { valuesOf } from "../plugins/settings.ts";
 import { checkpointAt, contextTokens } from "../engine/compact.ts";
 import { forkPriceLine, startTokens } from "../engine/fork-price.ts";
 import { isWay, WAY_WORDS, type Way } from "../engine/follow-up.ts";
+import { wordsBefore } from "../engine/no-answer.ts";
 import { readerFor, readRunsOf } from "../engine/read-run.ts";
 import { smallModels } from "../engine/readers.ts";
 import { trialModel } from "../engine/model-trial.ts";
@@ -58,7 +60,7 @@ import { agentTiers } from "../engine/agent-defaults.ts";
 import { pickTier, tierLine, type TierPick } from "../engine/tiers.ts";
 import { STALLED_MAX, type Sent } from "../engine/turn.ts";
 import { spawnContext } from "../admin/trace.ts";
-import { agentMemory, memoryDir, memoryOff, memoryOver, SCOPES, type MemoryScope } from "./agent-memory.ts";
+import { agentMemory, memoryDir, memoryOff, memoryOver, memoryText, SCOPES, type MemoryScope } from "./agent-memory.ts";
 import { lessonStart } from "./lesson-start.ts";
 import { targetsOf } from "../engine/nested.ts";
 import type { Tool } from "../tools/types.ts";
@@ -71,6 +73,7 @@ import { lookup as earlierLookup } from "./earlier.ts";
 import { yamlWithin } from "../core/yaml-bound.ts";
 import { ifHolds } from "../integrations/hooks.ts";
 import { AGENT_FILE_MAX } from "../core/agent-file.ts";
+import { openRegular } from "../core/regular.ts";
 import { choiceOf as turnChoiceOf } from "../tools/skill-turn.ts";
 import { isApiGrant, listReach, type ApiGrant } from "./api-grant.ts";
 import { codexIntegrations, pluginSkillsBlock, type PluginSkill } from "./codex-agent.ts";
@@ -117,6 +120,8 @@ export const END_TEXT: Record<string, string> = {
   max_tokens: "its reply hit the output limit",
   max_steps: "it ran out of its step budget",
   budget: "it ran out of its budget",
+  no_answer: "its model gave no answer, or wrote its tool call as text",
+  looping: "it kept repeating the same steps",
   parent_ended: "its agent ended the turn that started it without saying how it ended",
   disconnected: "the connection to the agent that runs it ended, so what it did next is not known",
 };
@@ -372,8 +377,8 @@ export const list = (parentId?: string): AgentLean[] =>
 export const live = (parentId: string, owed = false): AgentLean[] =>
   toRecs(D().store.db.query<Row, [string]>(`SELECT ${LEAN()} FROM agents WHERE parent_id = ? AND (status IN ('running', 'waiting')${owed ? " OR handback" : ""}) ORDER BY created`).all(parentId));
 // The agents a session shows as its own: its own, and when it is an agent's successor, the agents its lost contexts
-// started that ended before the handover. Those stay the lost context's (their reports were its, and a message
-// to one would start a follow-up that reports there): a read for the owner's views, not for what acts on agents.
+// started that ended before the handover. Those stay the lost context's (their reports were its) until they get
+// new work, which is the successor's (toHeir).
 const lostIn = (a: AgentLean | undefined, sessionId: string): string[] => a?.lost?.map((l) => l.session).filter((x) => x !== sessionId) ?? [];
 const lostOf = (sessionId: string): string[] => lostIn(byChild(sessionId), sessionId);
 export const shown = (sessionId: string): AgentLean[] => {
@@ -513,7 +518,7 @@ export function memoryWrite(sessionId: string, tool: Pick<Tool, "name" | "kind">
   if (!dir) return undefined;
   const index = join(dir, "MEMORY.md");
   if (!targetsOf(tool, input, s.workspace).paths.some((p) => resolve(p) === index)) return undefined;
-  try { return memoryOver(readFileSync(index, "utf8")); } catch { return undefined; }
+  try { const text = memoryText(def.memory, dir, s.workspace); return text === undefined ? undefined : memoryOver(text); } catch { return undefined; }
 }
 
 // A frontmatter list: a YAML list or one comma-separated line. A comma inside
@@ -586,13 +591,21 @@ function readDir(dir: string, source: string, plugin = false): AgentDef[] {
   return readFiles(readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => join(dir, f)), source, plugin);
 }
 
+// A definition file's text; undefined for one past the bound, or that is no file (a repository's link to a device).
+function readAgentFile(path: string): string | undefined {
+  if (!statSync(path).isFile()) return undefined;
+  const fd = openRegular(path);
+  try { return fstatSync(fd).size > AGENT_FILE_MAX ? undefined : readFileSync(fd, "utf8"); } finally { closeSync(fd); }
+}
+
 function readFiles(files: string[], source: string, plugin = false): AgentDef[] {
   const out: AgentDef[] = [];
   for (const p of files) {
     const f = basename(p);
     try {
-      if (statSync(p).size > AGENT_FILE_MAX) continue;
-      const fm = frontMatter(readFileSync(p, "utf8"));
+      const text = readAgentFile(p);
+      if (text === undefined) continue;
+      const fm = frontMatter(text);
       if (!fm) continue;
       const name = String(fm.meta.name ?? f.slice(0, -3));
       const tools = listOf(fm.meta.tools);
@@ -628,8 +641,9 @@ function readCodexDir(dir: string, source: string): AgentDef[] {
     if (!f.endsWith(".toml")) continue;
     const p = join(dir, f);
     try {
-      if (statSync(p).size > AGENT_FILE_MAX) continue;
-      const t = Bun.TOML.parse(readFileSync(p, "utf8")) as Record<string, any>;
+      const text = readAgentFile(p);
+      if (text === undefined) continue;
+      const t = Bun.TOML.parse(text) as Record<string, any>;
       const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
       const name = str(t.name), description = str(t.description), body = str(t.developer_instructions);
       if (!name || !description || !body) throw new Error("a Codex agent file needs name, description and developer_instructions");
@@ -780,12 +794,12 @@ function modeOfChild(parentId: string, def: AgentDef): Mode | null {
 // started in a mode that writes nothing keeps such a mode: it was started
 // without a worktree or a write scope of its own, so a looser parent does
 // not make it write in the parent's checkout.
-function inheritPermissions(parentId: string, childId: string, mode: Mode | null, def: AgentDef) {
-  const g = perm.gate;
+export function inheritPermissions(parentId: string, childId: string, mode: Mode | null, def: AgentDef, g = perm.gate) {
   if (!g || !mode) return;
   const p = g.perm(parentId);
   const want = writesNothing(mode) ? mode : wantOf(def);
-  g.setPerm(childId, { mode, sandbox: p.sandbox, network: p.network }, { follows: true, ...(want ? { want } : {}) });
+  // (From the parent's mode as it is now: the owner may have tightened it since `mode` was read, while the agent was placed.)
+  g.setPerm(childId, { mode: childMode(p.mode, want), sandbox: p.sandbox, network: p.network }, { follows: true, ...(want ? { want } : {}) });
 }
 
 // --- spawn, settle, report ---------------------------------------------------
@@ -890,6 +904,7 @@ export function admit(sessionId: string): boolean {
   if (!kept.has(D().store)) return true;
   const a = byChild(sessionId);
   if (!a) return true;
+  if (settling.has(a.id)) return false; // its report is being written: what comes is its next work (settled)
   if (a.status !== "waiting") {
     if (!isEnded(a) || isSilent(a.id)) return true;
     const parent = D().store.session(a.parent_id);
@@ -957,6 +972,7 @@ export type SpawnInput = {
   call_id?: string; // the tool_use id of the spawning call
   budget?: unknown; // steps, minutes or dollars for its task (parseBudget); over its definition's
   branch?: string; // Keel's own: an existing branch its worktree has out (it takes over a gone agent's work); never from a tool's input
+  base?: string; // Keel's own: the branch its new worktree is made from (a lane plan's); else what the parent's folder has out; never from a tool's input
   writes?: unknown; // the folders, files or globs it may write (src/automation/write-asks.ts); a reviewer gets its own folders
   effort?: string; // over its definition's (a skill's with context: fork), and the spawn tools' own; else its parent's
   tier?: string; // a tier of the owner's agent tiers by name, or a task kind one lists (src/engine/tiers.ts)
@@ -1033,7 +1049,7 @@ async function isolate(parent: Session, def: AgentDef, input: SpawnInput, title:
   if (!(await wts().repoOf(parent.workspace))) return null;
   // (What its fill may fetch is bounded by the parent's reach: the agent works under the parent's permissions.)
   if (input.branch) return wts().attach(key, parent.workspace, input.branch, parent.id);
-  return wts().create(key, parent.workspace, title, undefined, parent.id);
+  return wts().create(key, parent.workspace, title, input.base, parent.id);
 }
 
 export async function spawn(parentId: string, input: SpawnInput, signal?: AbortSignal): Promise<AgentFull> {
@@ -1094,6 +1110,7 @@ const API_LINE = `Your commands may read the daemon's read-only lists through it
 async function startSpawn(parent: Session, input: SpawnInput, def: AgentDef, release: () => void, signal: AbortSignal | undefined, depth: number, max: number, queued?: number) {
   const { store, bus, engine } = D();
   const parentId = parent.id;
+  const endedBefore = byChild(parentId)?.ended;
   const route = routeOf(store, parentId);
   const explore = def.name === "Explore" && def.source === "built-in";
   // The owner's tier for it (agents.tiers): when the spawn names no model and names a tier, or its type names no
@@ -1223,8 +1240,9 @@ async function startSpawn(parent: Session, input: SpawnInput, def: AgentDef, rel
   // (It keeps its folder with Read, Write and Edit, as in Claude Code, whatever its tools list names.)
   const kept: AgentDef = memory && def.tools ? { ...def, tools: [...new Set([...def.tools, "Read", "Write", "Edit"])] } : def;
   // What a skill took out of the turn that starts it (disallowed-tools) is out of the agent's whole life too: it was
-  // started under that skill, and a skill only narrows what runs (src/tools/skill-turn.ts).
-  const narrowed = [...(input.disallowed ?? []), ...(turnChoiceOf(parentId)?.disallowed.map((d) => d.rule) ?? [])];
+  // started under that skill, and a skill only narrows what runs (src/tools/skill-turn.ts). So is what its parent, an
+  // agent itself, was started without.
+  const narrowed = [...(input.disallowed ?? []), ...(defOfSession(parentId)?.skillDisallowed ?? []), ...(turnChoiceOf(parentId)?.disallowed.map((d) => d.rule) ?? [])];
   const stored: AgentDef = narrowed.length ? { ...kept, skillDisallowed: [...new Set([...(kept.skillDisallowed ?? []), ...narrowed])] } : kept;
   const preloaded: string[] = [];
   let bytes = 0;
@@ -1285,6 +1303,14 @@ async function startSpawn(parent: Session, input: SpawnInput, def: AgentDef, rel
   release(); // the persisted running row now occupies the slot
   // The repositories it may change, as they are before its first step: what it makes there is told at its end.
   if (!placed) await leftovers.before(store, id, [child.workspace, parent.workspace]).catch((e) => capture(e, { at: "agent leftovers before", agent: id }));
+  const cut = await cutBy(parentId, endedBefore, signal);
+  if (cut) {
+    update(id, { background: false }); // this call holds the result: no report is owed to the stopped parent
+    const ended = waitFor(id);
+    stop(id, cut);
+    await ended;
+    return get(id)!;
+  }
   if (queued !== undefined) {
     activity.record("agent", "queued", parentId, `Agent "${title}" (${def.name} on ${model}) waits for a slot: every agent slot of this session works${leftLine(id)}`, { agent_id: id, child_session: child.id });
     lineUp(get(id)!);
@@ -1292,6 +1318,19 @@ async function startSpawn(parent: Session, input: SpawnInput, def: AgentDef, rel
   }
   activity.record("agent", "started", parentId, `Started agent "${title}" (${def.name} on ${model}${onTier ? `, tier ${tiered!.tier}` : ""}${placed ? `, its tools on ${placed.name}` : ""})${leftLine(id)}`, { agent_id: id, child_session: child.id });
   return begin(id, input, model, signal);
+}
+
+// Who stopped the parent while its agent was being made: that stop found no record of the agent to go down to.
+// (An agent stopped before that may run again with its record as it was: its parent session is archived, and the turn is
+// the owner's own, see reopen.)
+async function cutBy(parentId: string, endedBefore: number | null | undefined, signal?: AbortSignal): Promise<StopBy | undefined> {
+  const at = byChild(parentId);
+  if (at && !losing.has(parentId)) await settling.get(at.id); // its end is being written: the record says how it ended after
+  const p = at && byChild(parentId);
+  const by = p && (stopping.get(p.id) ?? (p.status === "stopped" && p.ended !== endedBefore && !D().engine.isRunning(parentId) ? p.stopped_by ?? "unknown" : undefined));
+  if (by) return by === "owner" ? "owner" : "ancestor";
+  if (D().store.session(parentId)?.archived !== false) return "parent_archived";
+  return signal?.aborted && !D().engine.isParking?.(parentId) ? "parent_turn" : undefined;
 }
 
 // What a reviewer is told of the work board (src/board/rules.ts pickReview): its words are never read as a verdict.
@@ -1611,7 +1650,10 @@ function roundsOf(evs: readonly StoredEvent[]): { rounds: Round[]; failure: stri
       // provider's check flagged: they stay out of the report, as out of the
       // history (toMessages), so the parent's context does not carry them.
       if (e.data.stop === "refusal") { carry = ""; continue; }
-      const whole = carry + (e.data.blocks as any[]).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+      const text = (e.data.blocks as any[]).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+      // Nor is one with no answer in it (src/engine/no-answer.ts): of a call written as text, only the words before it.
+      if (e.data.missed) { before = (e.data.missed.kind === "text_call" && wordsBefore(text)) || before; continue; }
+      const whole = carry + text;
       const t = whole.trim();
       const usesTools = (e.data.blocks as any[]).some((b) => b.type === "tool_use");
       carry = e.data.stop === "max_tokens" && !usesTools ? whole : "";
@@ -1633,16 +1675,6 @@ function roundsOf(evs: readonly StoredEvent[]): { rounds: Round[]; failure: stri
   }
   close();
   return { rounds, failure, err };
-}
-// Input of the harness's own that is not the agent's work going on: a
-// continue after a restart or a cut is (it follows a turn that did not end
-// as it should, see roundsOf), and so is a wake the agent asked for (a wait
-// that fired or timed out). A monitor's batch, a failure notice or any other
-// notice is not.
-function isNotice(e: StoredEvent): boolean {
-  const d = e.data;
-  if (d.kind === "wait") return d.outcome === "event";
-  return d.kind === "harness" || d.kind === "failures" || d.origin === "harness" || /^\[harness\]/.test(String(d.text ?? ""));
 }
 // The rounds as one report: the newest whole, the earlier ones after it.
 // An earlier round a later one repeats is left out.
@@ -1986,6 +2018,16 @@ const commandsOf = (a: AgentRecord, o: { own?: boolean; marked?: boolean } = {})
   ...(o.own === false ? [] : unfinished(a.session_id, taskStart(a)).map((j) => `background command ${j.id}${j.description ? described(attr(j.description).slice(0, 80), o.marked) : ""}`)),
 ];
 
+// Whether something starts the session's next turn by itself. An agent is asked as the end of its turn parks it
+// (onTurnEnd); of any other session's background commands, only the ones of the turn that runs.
+export function goesOn(sessionId: string): boolean {
+  if (hasPending(sessionId) || ownAtWork(sessionId)) return true;
+  const a = byChild(sessionId);
+  if (a && !isEnded(a)) return (isSilent(a.id) ? waits.describeActive(sessionId) : waitsOn(a)) !== "";
+  const since = D().store.lineage(sessionId).findLast((e) => e.kind === "turn_start")?.ts ?? 0;
+  return waits.activeFor(sessionId) > 0 || awaited(sessionId).length > 0 || unfinished(sessionId, since).length > 0;
+}
+
 // The park as it stands when it is sent: the latest thing the agent waits on,
 // or nothing once it went on or ended.
 function parkNow(a: AgentRecord): { text: string; meta: Record<string, unknown> } | undefined {
@@ -2105,7 +2147,7 @@ async function lookAtParks(ids = [...onCommand.keys()]) {
 }
 
 const stopping = new Map<string, StopBy>();
-const INCOMPLETE = new Set(["refusal", "max_tokens", "max_steps", "budget"]);
+const INCOMPLETE = new Set(["refusal", "max_tokens", "max_steps", "budget", "no_answer", "looping"]);
 
 // --- budgets -------------------------------------------------------------------
 
@@ -2197,6 +2239,8 @@ async function checkUsd(budget: Budget | undefined, model: string, info?: { pric
 export function onTurnEnd(sessionId: string, reason: string, decided = false) {
   // This session's own turn ended: with no hold on it, what its agents owe it goes now.
   releaseOwed(sessionId);
+  const next = nextTurns.get(sessionId);
+  if (next) next.reason = reason;
   const a = byChild(sessionId);
   if (!a || (isEnded(a) && !stopping.has(a.id))) return;
   // Its report is being written (finish): that is its end. A second end now would write its record and hand
@@ -2223,6 +2267,7 @@ export function onTurnEnd(sessionId: string, reason: string, decided = false) {
     // Stopped meanwhile: it ends stopped. No successor: as before, it waits in this context for its agents or its wait.
     void settling.get(a.id)!.then(async () => {
       const stays = await work.catch(() => true);
+      nextTurns.delete(sessionId); // (no report was written: a turn started meanwhile is the task's own)
       if (stopping.has(a.id) && get(a.id)?.session_id === sessionId) return onTurnEnd(sessionId, "interrupted", true);
       if (!stays) return;
       onTurnEnd(sessionId, reason, true);
@@ -2258,7 +2303,7 @@ export function onTurnEnd(sessionId: string, reason: string, decided = false) {
   if (by) stopBelow(a, by);
   else if (reason === "budget") stopBelow(a, "ancestor");
   const status: AgentStatus = by ? "stopped" : reason === "error" ? "failed" : INCOMPLETE.has(reason) ? "incomplete" : "completed";
-  settleEnd(a.id, finish(a, status, { stopped_by: by ?? null, end_reason: reason }));
+  endAgent(a, status, { stopped_by: by ?? null, end_reason: reason });
 }
 
 // Its new and changed tests, run on the base without its change (src/checks/before-run.ts). The run starts when
@@ -2349,6 +2394,24 @@ function settleEnd(id: string, work: Promise<unknown>) {
   const p: Promise<unknown> = work.catch((e) => capture(e, { at: "agent settle", agent: id })).finally(() => { if (settling.get(id) === p) settling.delete(id); });
   settling.set(id, p);
 }
+// A turn that started in an agent's session while its report was being written (the owner wrote on its page): the
+// report is of the task before it, and the turn is a task of its own. Where it began, and how it ended if it has.
+const nextTurns = new Map<string, { seq: number; reason?: string }>();
+function endAgent(a: AgentRecord, status: AgentStatus, how: Parameters<typeof finish>[2]) {
+  settleEnd(a.id, finish(a, status, how));
+  void settling.get(a.id)!.then(() => settled(a.session_id)).catch((e) => capture(e, { at: "agent settled", agent: a.id }));
+}
+// The report is written: that turn's task begins, and what waited for the end (admit) goes.
+function settled(sessionId: string) {
+  const next = nextTurns.get(sessionId);
+  nextTurns.delete(sessionId);
+  const a = next && byChild(sessionId);
+  if (a) {
+    if (isEnded(a)) reopen(a, next.seq);
+    if (next.reason) onTurnEnd(sessionId, next.reason);
+  }
+  flush(sessionId);
+}
 const SCHEMA_TRIES = 2;
 
 // The last round's final message: what a structured report is read from.
@@ -2380,21 +2443,37 @@ async function finish(a: AgentRecord, status: AgentStatus, how: { stopped_by: St
   // the task up (src/automation/successor.ts), or the report says why not. Not
   // while its provider's outage is open, nor when the provider asked for a wait
   // longer than a turn waits: a successor would fail the same way at once.
-  const loss = a.machine || defOf(a.id)?.silent ? undefined
-    : lossOf({ status, end_reason: how.end_reason, cls, ...(status === "failed" ? await providerState(a.model, got.events) : {}), successor: !!a.lost?.length });
-  if (loss) {
-    const r = await succeed(a, loss, got, cls).catch((e) => { capture(e, { at: "agent successor", agent: a.id }); return undefined; });
-    if (r === "started" || r === "gone") return;
-    if (r) result += `${result ? "\n\n" : ""}${r.note}`;
+  // Until that is decided the agent has not finished: a stop meanwhile is its own (losing), and it ends stopped here.
+  if (!a.machine && !defOf(a.id)?.silent) {
+    losing.add(a.session_id);
+    try {
+      const loss = lossOf({ status, end_reason: how.end_reason, cls, ...(status === "failed" ? await providerState(a.model, got.events) : {}), successor: !!a.lost?.length });
+      const r = loss && await succeed(a, loss, got, cls).catch((e) => { capture(e, { at: "agent successor", agent: a.id }); return undefined; });
+      if (r === "started") return;
+      const by = stopping.get(a.id);
+      if (by) {
+        stopping.delete(a.id);
+        stopBelow(a, by);
+        status = "stopped";
+        how = { stopped_by: by, end_reason: "interrupted" };
+        result = collect(a).text;
+        cause = "";
+      } else if (r === "gone") return;
+      else if (r) result += `${result ? "\n\n" : ""}${r.note}`;
+    } finally {
+      losing.delete(a.session_id);
+    }
   }
   const row = D().store.db.query<{ output_schema: string | null; schema_tries: number }, [string]>("SELECT output_schema, schema_tries FROM agents WHERE id = ?").get(a.id);
   if (!row) return; // deleted since its turn ended: nothing is owed
   if (row.output_schema && status === "completed") {
     const text = lastRound(a);
     const got = extractJson(text);
-    const why = "error" in got ? got.error : checkSchema(JSON.parse(row.output_schema), got.value);
+    const schema = JSON.parse(row.output_schema);
+    const bad = validSchema(schema); // (one stored before its spawn was checked for this: no answer can be held to it)
+    const why = bad ?? ("error" in got ? got.error : checkSchema(schema, got.value));
     if (!why) result = JSON.stringify((got as { value: unknown }).value, null, 2);
-    else if (row.schema_tries < SCHEMA_TRIES) {
+    else if (!bad && row.schema_tries < SCHEMA_TRIES) {
       // One more round to fix the shape; the agent stays live.
       D().store.db.query("UPDATE agents SET schema_tries = schema_tries + 1 WHERE id = ?").run(a.id);
       deliver(a.session_id, `[harness] Your report does not match the schema you were given: ${why}. Reply with only the JSON value, nothing else.`, { kind: "harness", agent_id: a.id });
@@ -2402,7 +2481,7 @@ async function finish(a: AgentRecord, status: AgentStatus, how: { stopped_by: St
     } else {
       status = "failed";
       cls = "schema";
-      result = `The report never matched its schema (${why}). Its last answer:\n${text}`;
+      result = `${bad ? "The report could not be checked against its schema" : "The report never matched its schema"} (${why}). Its last answer:\n${text}`;
     }
   }
   // What it did goes with its words: steps, calls, which tools failed, files edited (report-did.ts).
@@ -2418,7 +2497,8 @@ async function finish(a: AgentRecord, status: AgentStatus, how: { stopped_by: St
   // worktree is looked at: a process of it could still write there.
   // Its loops end with it: one left on would go on delivering prompts to a finished agent, and running its gate, for days.
   const loopsOff = loopsEnded(a.session_id);
-  const left = [a.machine ? "" : await leftovers.settle({ store: D().store, isRunning: (sid) => D().engine.isRunning(sid) }, { ...a, report: reportId(a) })
+  // (Not when its next turn runs already: what runs and its worktree are that turn's too, and its report says them.)
+  const left = [a.machine || nextTurns.has(a.session_id) ? "" : await leftovers.settle({ store: D().store, isRunning: (sid) => D().engine.isRunning(sid) }, { ...a, report: reportId(a) })
     .catch((e) => { capture(e, { at: "agent leftovers", agent: a.id }); return ""; }), loopsOff].filter(Boolean).join("\n");
   const { run: ran, late } = starting ? await settleBefore(starting, beforeBy) : {};
   const before = ran ? beforeOf(ran) : "";
@@ -2426,7 +2506,7 @@ async function finish(a: AgentRecord, status: AgentStatus, how: { stopped_by: St
   const owes = !!ran && !!before && isOpen(ran);
   const lines = [did, proof, before, row.output_schema && status === "completed" ? "" : left].filter(Boolean).join("\n");
   // Work it left behind is its own to report (an emptied worktree's note is not).
-  const work = a.machine ? (remote ? await remote.finished(a) : "") : a.worktree ? await worktreeNote(a) : "";
+  const work = a.machine ? (remote ? await remote.finished(a) : "") : a.worktree && !nextTurns.has(a.session_id) ? await worktreeNote(a) : "";
   // The report is checked against its parent's history and sent into it: a
   // parent that is not in memory (nobody read it while its agents worked, or
   // the daemon restarted) is brought in first, off the loop.
@@ -2453,7 +2533,7 @@ async function finish(a: AgentRecord, status: AgentStatus, how: { stopped_by: St
   if (!rec) return;
   emit("agent", brief(rec));
   // It finished: the servers its file defines end with it, as in Claude Code.
-  try { agentServers.release?.(a.session_id); } catch (e) { capture(e, { at: "agent servers release", agent: a.id }); }
+  try { if (!nextTurns.has(a.session_id)) agentServers.release?.(a.session_id); } catch (e) { capture(e, { at: "agent servers release", agent: a.id }); }
   const said = status === "completed" ? "reported" : status === "stopped" && how.stopped_by ? `stopped: ${STOP_TEXT[how.stopped_by]}` : status === "incomplete" ? `did not finish: ${END_TEXT[how.end_reason] ?? how.end_reason}` : status;
   activity.record("agent", status, a.parent_id, `Agent "${a.title}" ${said}`, { agent_id: a.id, child_session: a.session_id, stopped_by: how.stopped_by });
   wake(a.id);
@@ -2515,6 +2595,9 @@ async function worktreeFacts(a: AgentRecord): Promise<{ head?: { id: string; sub
   const [id, subject = ""] = head.trim().split("\0");
   return { head: id ? { id, subject } : undefined, files };
 }
+
+// The plans of lanes a lost context made go to its successor (src/automation/lane-plans.ts moveTo).
+export const lanePlans: { moveTo?: (from: string, to: string) => void } = {};
 
 // The task of an agent whose context was lost is taken up by a fresh one:
 // the same record, place and worktree, a new session on the same model (or one
@@ -2585,14 +2668,16 @@ async function succeed(a: AgentRecord, loss: LossKind, got: { error: string; eve
     // session). Left with the lost context, a report would wake a context that declined the work, or nobody.
     // What the lost context is owed of its agents' reports, and the limit it set on them, go too.
     for (const k of list(a.session_id)) if (!isEnded(k)) {
-      store.db.query("UPDATE agents SET parent_id = ? WHERE id = ?").run(c.id, k.id);
-      store.db.query("UPDATE sessions SET parent_id = ? WHERE id = ?").run(c.id, k.session_id);
+      moveUnder(k, c.id);
       moved.push(k.id);
     }
     store.db.query("UPDATE agent_owed SET parent_id = ? WHERE parent_id = ?").run(c.id, a.session_id);
     store.db.query("UPDATE agent_limits SET parent_id = ? WHERE parent_id = ?").run(c.id, a.session_id);
     // So do the failures of its agents it was owed: told to the successor, never to the lost context at a start.
     failures.moveTo(a.session_id, c.id);
+    lanePlans.moveTo?.(a.session_id, c.id);
+    // And the paths its parent let it write: its brief says they are allowed.
+    writeAsks.moveTo(a.session_id, c.id);
     return c;
   })();
   if (!child) return "gone";
@@ -2608,7 +2693,7 @@ async function succeed(a: AgentRecord, loss: LossKind, got: { error: string; eve
   // The parent hears one line, with its next input: nothing for it to act on.
   deliver(a.parent_id, line, { kind: "harness", agent_id: a.id, successor: plan.n }, { ride: true });
   sendTask(get(a.id)!);
-  for (const id of moved) { const k = get(id); if (k) { emit("agent", brief(k)); const ks = store.session(k.session_id); if (ks) bus.emit({ t: "session", session: ks }); } }
+  for (const id of moved) tellMoved(id);
   // What waited for the lost context goes to its successor after its task: its agents' reports are sent again
   // from what is owed (now owed to the successor), the rest as it was. Its waits end with it, as at any end of an
   // agent (a refused context that a wait held is handed on with the wait still set).
@@ -2616,6 +2701,7 @@ async function succeed(a: AgentRecord, loss: LossKind, got: { error: string; eve
   withdraw(a.session_id, (m) => m.kind === "subagent");
   movePending(a.session_id, child.id);
   sendAllOwed(owedOf(child.id));
+  writeAsks.tellMoved(a.session_id, child.id);
   return "started";
 }
 
@@ -2628,6 +2714,29 @@ export function heirOf(sid: string): string | undefined {
   if (!parent) return undefined;
   return store.db.query<{ session_id: string }, [string, string]>(
     "SELECT session_id FROM agents WHERE parent_id = ?1 AND lost IS NOT NULL AND session_id != ?2 AND EXISTS (SELECT 1 FROM json_each(agents.lost) j WHERE j.value ->> '$.session' = ?2) LIMIT 1").get(parent, sid)?.session_id;
+}
+
+// An agent goes under another session, with every context it had: each names the session that started the agent.
+function moveUnder(a: AgentRecord, parentId: string) {
+  const { db } = D().store;
+  db.query("UPDATE agents SET parent_id = ? WHERE id = ?").run(parentId, a.id);
+  for (const sid of taskSessions(a)) db.query("UPDATE sessions SET parent_id = ? WHERE id = ?").run(parentId, sid);
+}
+function tellMoved(id: string) {
+  const k = get(id);
+  if (!k) return;
+  emit("agent", brief(k));
+  const session = D().store.session(k.session_id);
+  if (session) D().bus.emit({ t: "session", session });
+}
+// An agent that ended before its parent's context was lost stayed that context's. Its new work is the successor's,
+// which gets the report: a report to the lost context would start a turn there.
+function toHeir<A extends AgentRecord>(a: A): A {
+  const heir = heirOf(a.parent_id);
+  if (!heir) return a;
+  D().store.db.transaction(() => moveUnder(a, heir))();
+  tellMoved(a.id);
+  return { ...a, parent_id: heir };
 }
 
 // A session someone may still work in: there, not archived, and not an agent that ended.
@@ -2742,6 +2851,7 @@ export async function send(id: string, message: string, interrupt = false, key?:
   if (!child) throw new Error("the agent's session is gone");
   // An archived session runs no turn: the message would wait there unread.
   if (child.archived) throw new Error("the agent's session is archived, so it cannot read a message; restore the session first");
+  if (isEnded(a)) a = toHeir(a);
   const peer = from && from !== a.parent_id ? byChild(from) : undefined;
   if (from && from !== a.parent_id && (!peer || rootSession(from) !== rootSession(a.parent_id))) throw new Error(`agent ${id} is not in this session's tree`);
   if (peer?.id === id) throw new Error("an agent cannot message itself");
@@ -2803,7 +2913,8 @@ export async function send(id: string, message: string, interrupt = false, key?:
     if (ownerHolds(a.session_id) || ((peer || harness) && engine.isHeld(a.session_id))) return sent(engine.message(a.session_id, text, meta, opts));
     if (!isEnded(a)) {
       // (Only its parent redirects it: a peer's message waits for its next step.)
-      if (interrupt && !peer && engine.isRunning(a.session_id)) {
+      // (Nor does the same message sent again: the turn it would stop is the one it started.)
+      if (interrupt && !peer && engine.isRunning(a.session_id) && !(key && engine.hasInput(a.session_id, key))) {
         // The turn is stopped first, and the stop is not the agent's end: the
         // message is its next turn (onTurnEnd leaves it alone meanwhile).
         redirecting.add(id);
@@ -2960,7 +3071,7 @@ export function named(all: AgentRecord[], target: string): AgentRecord | undefin
 }
 
 export function resolveTarget(parentId: string, target: string): AgentRecord {
-  const all = list(parentId);
+  const all = shown(parentId);
   const a = named(all, target);
   if (!a) throw new Error(`no agent "${target}" in this session; agents: ${agentChoices(all, [parentId])}`);
   return a;
@@ -3066,13 +3177,21 @@ export function onTurnStart(sessionId: string) {
     update(a.id, { status: "running" });
     return;
   }
-  if (!isEnded(a)) return;
-  const parent = D().store.session(a.parent_id);
-  if (!parent || parent.archived) return; // no one to report to: it stays the owner's own turn
+  const ending = settling.has(a.id);
+  if (!ending && !isEnded(a)) return;
   const evs = D().store.events(sessionId);
   const prompt = evs.findLast((e) => e.kind === "user");
+  const seq = prompt ? prompt.seq - 1 : (evs.at(-1)?.seq ?? 0);
+  if (!ending) return reopen(a, seq);
+  // The report of the task before it is being written: this one begins once it is (settled).
+  nextTurns.set(sessionId, { seq: nextTurns.get(sessionId)?.seq ?? seq });
+}
+function reopen(ended: AgentRecord, seq: number) {
+  const a = toHeir(ended);
+  const parent = D().store.session(a.parent_id);
+  if (!parent || parent.archived) return; // no one to report to: it stays the owner's own turn
   // (A new task: it has both successors again, and its brief is this prompt.)
-  update(a.id, { status: "running", ended: null, first_seq: prompt ? prompt.seq - 1 : (evs.at(-1)?.seq ?? 0), tasks: a.tasks + 1, handback: false, background: true, stopped_by: null, end_reason: null, task_at: Date.now(), lost: [], landing: null });
+  update(a.id, { status: "running", ended: null, first_seq: seq, tasks: a.tasks + 1, handback: false, background: true, stopped_by: null, end_reason: null, task_at: Date.now(), lost: [], landing: null });
 }
 
 // The one decision on an agent's turn that a daemon restart cut, asked by the
@@ -3092,7 +3211,7 @@ export function onCutTurn(sessionId: string, cut: { stalled: number }): "continu
 export function onCutTurnHeld(sessionId: string, why: string) {
   const a = byChild(sessionId);
   if (!a || isEnded(a)) return;
-  settleEnd(a.id, finish(a, "failed", { stopped_by: null, end_reason: "restart", note: why }));
+  endAgent(a, "failed", { stopped_by: null, end_reason: "restart", note: why });
 }
 
 // After a restart: results still owed are delivered, and an agent recorded as
@@ -3165,12 +3284,13 @@ function sendAllOwed(rows: Owed[], boot = false) {
   }
 }
 
-// Time limits from definitions, agents whose sessions are gone, and parks on a command that last.
+// Time limits from definitions (of the current task, as a budget; none runs while it waits for its first slot), agents whose sessions are gone, and parks on a command that last.
 // One query names the agents with something to do (most passes find none); only those are read whole.
 export function dueAgents(db: Database, now: number, longMs = longPark.ms): Row[] {
   return db.query<Row, [number, number, number]>(`SELECT a.* FROM agents a WHERE a.status IN ('running', 'waiting') AND (
     NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = a.session_id)
-    OR (COALESCE(json_extract(a.def, '$.timeoutMins'), 0) <> 0 AND ? - a.created > json_extract(a.def, '$.timeoutMins') * 60000)
+    OR (COALESCE(json_extract(a.def, '$.timeoutMins'), 0) <> 0 AND ? - COALESCE(a.task_at, a.created) > json_extract(a.def, '$.timeoutMins') * 60000
+        AND NOT (a.status = 'waiting' AND a.task IS NOT NULL))
     OR (a.status = 'waiting' AND a.background = 1 AND ? - COALESCE(a.parked, a.created) >= ?))`).all(now, now, longMs);
 }
 export function tick() {
@@ -3180,7 +3300,7 @@ export function tick() {
     const a = toRec(row);
     if (!D().store.session(a.session_id)) { update(a.id, { status: "stopped", ended: Date.now(), result: "Its session was deleted." }); leftovers.forget(D().store, a.id); continue; }
     const def = defOf(a.id);
-    if (def?.timeoutMins && Date.now() - a.created > def.timeoutMins * 60_000) { stop(a.id, "time_limit"); continue; }
+    if (def?.timeoutMins && now - (a.task_at ?? a.created) > def.timeoutMins * 60_000 && !queuedForSlot(a)) { stop(a.id, "time_limit"); continue; }
     kept.push(a);
   }
   wakeLongParks(kept, now);

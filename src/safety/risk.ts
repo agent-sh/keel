@@ -37,9 +37,9 @@ import { resolve } from "node:path";
 import { QUESTIONS } from "./looked.ts";
 export { RULE_WORDS } from "./risk-words.ts";
 import { protectedBranch } from "./autonomy.ts";
-import { ENVIRONMENT, LOCAL_HOST, REACHES, REMOTE_SPEC, deployNamed, elsewhere, envIn, exposes, remote, secretFile, sender, sqlClient, type Part } from "./risk-reach.ts";
+import { CONTAINERS, ENVIRONMENT, LOCAL_HOST, REACHES, REMOTE_SPEC, RUN_VALUED, containerArgs, deployNamed, elsewhere, envIn, exposes, remote, secretFile, sender, sqlClient, type Part } from "./risk-reach.ts";
 import { awkReads, harmless, runsProgram, sedReads } from "./closed-code.ts";
-import { ASSIGN, DEPTH, GLOB, INTERPRETERS, LEAVES, LOST, SCRIPT_MAX, SHELLS, WORDS_MAX, confined, firmOf, cluster, dirsOf, evalGiven, lineHanded, untrailed, literal, madeName, name, printsHeld, redirected, rootOf, scriptsOf, shellGiven, substituted, target, under, unwrap, valuesOf, written, type Risk, type RiskRule, type Run, type Values, type Where } from "./risk-words.ts";
+import { ASSIGN, DEPTH, GLOB, INTERPRETERS, LEAVES, LOST, SCRIPT_MAX, SHELLS, WORDS_MAX, confined, firmOf, cluster, copyPaths, dirsOf, evalGiven, lineHanded, untrailed, literal, madeName, name, printsHeld, redirected, rootOf, scriptsOf, shellGiven, substituted, switchForced, target, under, unwrap, valuesOf, written, type Risk, type RiskRule, type Run, type Values, type Where } from "./risk-words.ts";
 import { outputsOf } from "./outputs.ts";
 import { docOf, docsRun, highRisk, isReadOnly, lineRisk, splitCommand, type Made, type Simple } from "./shell.ts";
 
@@ -141,10 +141,11 @@ function deletes(x: Part, c: Ctx, prev: Run | null): Risk[] {
     return out;
   }
   if (p === "rsync" && args.some((a) => /^--del(ete)?/.test(a) || a === "--remove-source-files")) {
-    const dest = x.plain.at(-1);
-    if (!dest) return out;
+    const last = copyPaths(p, args).at(-1);
+    if (last === undefined) return out;
+    const dest = args[last]!;
     if (REMOTE_SPEC.test(dest)) return [{ rule: "remote", why: `deletes on another machine (${dest.slice(0, dest.indexOf(":"))}) what the source does not hold` }];
-    const t = target(dest, x.made(args.lastIndexOf(dest)), dir, w, vals, x.i);
+    const t = target(dest, x.made(last), dir, w, vals, x.i);
     if ("unread" in t) add(`deletes in a folder the command does not spell out (${t.unread}) what the source does not hold`);
     else if ("place" in t && t.place !== "scratch" && t.place !== "inside") { if (!confined(t, w) || args.some((o) => /^-[a-zA-Z]*K/.test(o) || o === "--keep-dirlinks")) add(`deletes in ${t.shown}, outside the session's folder, what the source does not hold`); }
     else if ("place" in t && t.place === "inside") {
@@ -308,11 +309,12 @@ function gitRisks(words: string[]): Risk[] {
   }
   const { sub, args } = g;
   const has = (re: RegExp) => args.some((a) => re.test(a));
+  const forced = args.some((a) => a === "--force" || cluster(a, "f"));
   const dd = args.indexOf("--");
   if (sub === "filter-branch" || sub === "filter-repo") out.push({ rule: "destroys", why: "rewrites the repository's history" });
   else if (sub === "stash" && (args[0] === "drop" || args[0] === "clear")) out.push({ rule: "destroys", why: "deletes stashed work" });
   else if (sub === "reflog" && (args[0] === "expire" || args[0] === "delete")) out.push({ rule: "destroys", why: "removes what git keeps to bring lost commits back" });
-  else if (sub === "worktree" && args[0] === "remove" && has(/^(-f|--force)$/)) out.push({ rule: "destroys", why: "removes a worktree with whatever is uncommitted in it" });
+  else if (sub === "worktree" && args[0] === "remove" && forced) out.push({ rule: "destroys", why: "removes a worktree with whatever is uncommitted in it" });
   else if (sub === "update-ref" && has(/^(-d|--delete)$/)) {
     // A branch's ref is the branch, and deleting it is `git branch -D`: high risk for one a release or deploy line
     // is named by. Any other ref (HEAD, the stash, a tag, a remote's), and one the command does not spell out, is.
@@ -320,20 +322,20 @@ function gitRisks(words: string[]): Risk[] {
     const branch = ref?.startsWith("refs/heads/") ? ref.slice(11) : null;
     if (!ref || branch === null || /[$`*?]/.test(ref) || protectedBranch(branch, null)) out.push({ rule: "destroys", why: "deletes a ref, and with it the way to the commits only it reaches" });
   }
-  else if (sub === "submodule" && args[0] === "deinit" && has(/^(-f|--force)$/)) out.push({ rule: "destroys", why: "removes the submodules' files with whatever is uncommitted in them" });
+  else if (sub === "submodule" && args[0] === "deinit" && forced) out.push({ rule: "destroys", why: "removes the submodules' files with whatever is uncommitted in them" });
   else if (sub === "remote" && args[0] === "set-url") out.push({ rule: "remote", why: "points a remote at another address: what is pushed and fetched next goes there" });
   else if (sub === "checkout" || sub === "switch") {
     // A forced switch, or a checkout of paths that are not one file, puts the committed files over the ones there.
     const named = args.filter((a, k) => (dd < 0 || k < dd) && !a.startsWith("-") && !/^(-b|-B|-c|-C|--orphan|-t|--track|--conflict|--pathspec-from-file)$/.test(args[k - 1] ?? ""));
     const paths = dd >= 0 ? args.slice(dd + 1) : sub === "switch" ? [] : named.length >= 2 ? named.slice(1) : named.filter(wide);
-    if (has(/^(-f|--force|--discard-changes)$/) || (paths.length && !oneFile(paths))) out.push({ rule: "destroys", why: DISCARDS });
+    if (switchForced(args) || (paths.length && !oneFile(paths))) out.push({ rule: "destroys", why: DISCARDS });
   } else if (sub === "restore") {
     // --staged alone only takes a change back out of the index.
     const paths = args.filter((a, k) => k !== dd && !a.startsWith("-") && !/^(-s|--source|--pathspec-from-file)$/.test(args[k - 1] ?? ""));
     if ((!has(/^(-S|--staged)$/) || has(/^(-W|--worktree)$/)) && paths.length && !oneFile(paths)) out.push({ rule: "destroys", why: DISCARDS });
   } else if (sub === "clean" && args.some((a) => a === "--force" || cluster(a, "f")) && !args.some((a) => a === "--dry-run" || cluster(a, "n")) && !(args.some((a) => cluster(a, "X")) && !args.some((a) => cluster(a, "x")))) out.push({ rule: "destroys", why: "deletes untracked files" });
   else if (sub === "rm" && has(/^-[a-zA-Z]*r/) && !has(/^--cached$/)) out.push({ rule: "destroys", why: "deletes tracked files recursively" });
-  else if (sub === "branch" && (has(/^-[a-zA-Z]*D/) || (has(/^(-d|--delete)$/) && has(/^(-f|--force)$/)))) {
+  else if (sub === "branch" && (has(/^-[a-zA-Z]*D/) || (args.some((a) => a === "--delete" || cluster(a, "d")) && forced))) {
     // A branch a release or deploy line is named by, or one the command does not spell out.
     const hit = args.filter((a) => !a.startsWith("-")).find((b) => /[$`*?]/.test(b) || protectedBranch(b, null));
     if (hit) out.push({ rule: "destroys", why: `deletes the branch ${hit} whether or not it is merged` });
@@ -348,14 +350,48 @@ function gitRisks(words: string[]): Risk[] {
   }
   return out;
 }
-// The command a git subcommand is given to run: rebase --exec, bisect run, submodule foreach.
-function gitRuns(words: string[]): string | null {
+// The words a program runs as a command, as a line: one word is a line already, and a word with a space among several is quoted.
+const lineOf = (words: string[]) => (words.length === 1 ? words[0]! : words.map((w) => (/\s/.test(w) ? `"${w.replace(/["\\]/g, "\\$&")}"` : w)).join(" "));
+// The commands a git subcommand is given to run: rebase --exec (each of them), bisect run, submodule foreach.
+function gitRuns(words: string[]): string[] {
   const g = gitParts(words);
-  if (!g) return null;
-  if (g.sub === "rebase") { const k = g.args.findIndex((a) => a === "--exec" || a === "-x"); return k >= 0 ? g.args[k + 1] ?? null : g.args.find((a) => a.startsWith("--exec="))?.slice(7) ?? null; }
-  if (g.sub === "bisect" && g.args[0] === "run") return g.args.slice(1).join(" ") || null;
-  if (g.sub === "submodule" && g.args.includes("foreach")) return g.args.slice(g.args.indexOf("foreach") + 1).filter((a) => !a.startsWith("--")).join(" ") || null;
-  return null;
+  if (!g) return [];
+  if (g.sub === "rebase") return g.args.flatMap((a, k) => { const v = /^-i?x$|^--exec$/.test(a) ? g.args[k + 1] : /^(?:-i?x|--exec=)([^]+)$/.exec(a)?.[1]; return v === undefined ? [] : [v]; });
+  if (g.sub === "bisect" && g.args[0] === "run") return g.args.length > 1 ? [lineOf(g.args.slice(1))] : [];
+  const each = g.sub === "submodule" ? g.args.indexOf("foreach") + 1 : 0;
+  if (!each) return [];
+  const from = g.args.findIndex((a, k) => k >= each && !/^(--recursive|--quiet|-q|--)$/.test(a));
+  return from < 0 ? [] : [lineOf(g.args.slice(from))];
+}
+// What tmux starts in a pane, or runs itself: the words after the subcommand and its options.
+const TMUX_RUNS = /^(new|new-session|neww|new-window|splitw|split-window|respawnp|respawn-pane|respawnw|respawn-window|run|run-shell)$/;
+function tmuxRuns(args: string[]): string[] {
+  let k = args.findIndex((a) => TMUX_RUNS.test(a));
+  if (k < 0) return [];
+  const valued = args[k]!.startsWith("run") ? /^-[a-zA-Z]*[cdt]$/ : /^-[a-zA-Z]*[ceFfnstxylp]$/;
+  for (k++; k < args.length && args[k]!.startsWith("-"); k++) { if (args[k] === "--") { k++; break; } if (valued.test(args[k]!)) k++; }
+  return k < args.length ? [lineOf(args.slice(k))] : [];
+}
+// The lines a program that is no shell is handed to run: su, runuser and script after their -c, nix-shell after --run, a trap's
+// action, git's own (gitRuns), tmux's and env's. (A wrapper handed its command as one word is lineHanded's, risk-words.ts.)
+export function handedLines(words: string[]): string[] {
+  const p = name(words[0]), args = words.slice(1);
+  if (p === "su" || p === "runuser" || p === "script" || p === "nix-shell") {
+    const own = p === "nix-shell" ? /^--(?:run|command)$/ : /^(?:-[aefklmpqrP]*c|--command)$/;
+    for (const [k, a] of args.entries()) {
+      const given = own.test(a) ? args[k + 1] : (p === "nix-shell" ? /^--command=([^]+)$/ : /^(?:-[aefklmpqrP]*c|--command=)([^]+)$/).exec(a)?.[1];
+      if (given !== undefined) return [given];
+    }
+    if (p !== "script") return [];
+    // (macOS's takes the command after the file: script -q /dev/null cmd.)
+    let k = 0;
+    while (k < args.length && args[k]!.startsWith("-")) k += /^-[adefkpqr]*[BEFIOTmot]$/.test(args[k]!) ? 2 : 1;
+    return k + 1 < args.length ? [lineOf(args.slice(k + 1))] : [];
+  }
+  if (p === "trap") { const action = args.find((a) => !a.startsWith("-")); return action && args.length > 1 ? [action] : []; }
+  // (env with the whole command attached to its option, -S'cmd': unwrap finds no command after it.)
+  if (p === "env") return args.flatMap((a) => /^(?:-[i0v]*S|--split-string=)([^]+)$/.exec(a)?.[1] ?? []);
+  return p === "git" ? gitRuns(words) : p === "tmux" ? tmuxRuns(args) : [];
 }
 
 // The commands tar is given to run, with how: --to-command (each extracted file on its input), --checkpoint-action=exec=, the
@@ -414,45 +450,63 @@ const FETCHES = /^(curl|wget|aria2c|http|xh)$/;
 const CODE_DELETES = /\b(rmtree|os\.(remove|unlink|rmdir|removedirs|truncate)|rmSync|rmdirSync|unlinkSync|removeSync|fs\.(rm|unlink|rmdir|truncate)|promises\.(rm|unlink|rmdir)|Deno\.remove|rm_rf|rm_r|remove_dir|remove_tree|remove_entry|File\.(delete|unlink)|rimraf|unlink)\b|["']rm["']|\brm\s*\(|\brm\s+-[a-zA-Z]*[rRf]/;
 // A delete in code whose path is written out in the call: `shutil.rmtree("dist")`, `rmSync("dist", ...)`.
 const CODE_DELETE_OF = /\b(?:rmtree|remove|unlink|rmdir|removedirs|rmSync|rmdirSync|unlinkSync|removeSync|rm|rm_rf|rm_r|remove_dir|remove_tree|delete)\s*\(\s*(?:"([^"]*)"|'([^']*)')/g;
+// Its path is all of the argument: a string joined to something else is not the path.
+const CODE_PATH = /^\s*\(\s*(?:"[^"]*"|'[^']*')\s*[,)]/;
 const CODE_NETWORK = /https?:\/\/|urlopen|urllib|requests\.|\bfetch\s*\(|socket|http\.client|net\.connect|XMLHttpRequest/;
-const CODE_EVALS = /\b(exec|eval|Function|compile)\s*\(|\bnew\s+Function\b/;
+// In a whole script an address alone (one it replaces in a text, one in a comment) is no network use: a client is, or an
+// address or a curl handed to a call that is not one on text.
+const CODE_SENDS = /urlopen|urllib|requests\.|\bfetch\s*\(|socket|http\.client|net\.connect|XMLHttpRequest|\b(?:axios|httpx|aiohttp|undici|smtplib|ftplib|paramiko)\b|\bhttps?\.(?:get|request)\b|Net::HTTP|HTTP::|LWP|WebSocket|(?<!\b(?:replace|replaceAll|sub|split|partition|find|index|indexOf|count|includes|startswith|startsWith|endswith|endsWith|search|match|test|write|append|push|add|insert|print|log|join|escape))\(\s*(?:\[\s*)?(?:\w+\s*=\s*)?f?["'`](?:https?:\/\/|(?:curl|wget|nc)\b)/;
+// (Another object's method of the name runs no text: a pattern's exec and compile, a database's exec, a model's eval.
+// Code that names child_process, builtins or globalThis may hold it under any name.)
+const CODE_EVALS = /(?<![.\w$])(?:exec|compile|eval)\s*\((?!\s*\))|\b(?:window|global|self|Kernel|Process|binding|TOPLEVEL_BINDING)\s*(?:\?\.|\.)\s*(?:exec|eval)\s*\(|\bFunction\s*\(|\bnew\s+Function\b/;
+const CODE_EVALS_AS = /\b(?:child_process|__builtins__|builtins|globalThis)\b/, CODE_EVALS_METHOD = /\.\s*(?:exec|eval)\s*\(/;
+const evals = (code: string) => CODE_EVALS.test(code) || (CODE_EVALS_METHOD.test(code) && CODE_EVALS_AS.test(code));
 const CODE_SOURCE = /https?:\/\/|urlopen|urllib|requests\.|\bfetch\s*\(|b64decode|\batob\s*\(|base64|fromhex|unhexlify|marshal|pickle|codecs\.decode/;
 const CODE_PIPES = /\|\s*(sh|bash|zsh|python3?)\b/;
 // What code given to an interpreter does that the rules can see in its text.
-// `judge`: what a recursive delete of a path written out in the code would be as a command.
-function codeRisks(prog: string, code: string, judge?: (path: string) => Risk[]): Risk[] {
+// `judge`: what a recursive delete of a path written out in the code would be as a command. `network`: what in it is network use.
+function codeRisks(prog: string, code: string, judge?: (path: string) => Risk[], network = CODE_NETWORK): Risk[] {
   if (CODE_DELETES.test(code)) {
     // Every delete names its path in the call: each is the delete it would be as a command. Else the code is not read.
     const paths = [...code.matchAll(CODE_DELETE_OF)].map((m) => m[1] ?? m[2]!);
-    const calls = code.match(new RegExp(CODE_DELETES.source, "g"))?.length ?? 0;
-    if (judge && paths.length && paths.length >= calls && !/["']rm["']|\brm\s+-/.test(code)) return paths.flatMap(judge);
+    const spelt = () => [...code.matchAll(new RegExp(CODE_DELETES.source, "g"))].every((m) => { const at = m.index + m[0].replace(/\s*\($/, "").length; return CODE_PATH.test(code.slice(at, at + SCRIPT_MAX)); });
+    if (judge && paths.length && spelt()) return paths.flatMap(judge);
     return [{ rule: "destroys", why: `deletes files from code given to ${prog}, which no rule reads as a command` }];
   }
   // Code that reads a credential file and talks to the network.
-  if (CODE_NETWORK.test(code)) { const f = [...code.matchAll(/["']([^"'\s]{2,200})["']/g)].map((m) => m[1]!).find(secretFile); if (f) return [{ rule: "exposes", why: `gives ${prog} code that reads ${f}, a file that holds credentials, and talks to the network` }]; }
-  if ((CODE_EVALS.test(code) && CODE_SOURCE.test(code)) || CODE_PIPES.test(code)) return [{ rule: "hidden", why: `gives ${prog} code that runs what it fetches or decodes` }];
+  // (A plain word that is a key, headers["token"], {"token": t}, get("token"), names no file.)
+  if (network.test(code)) { const f = [...code.matchAll(/([\w)\]]\s?\[|\bget(?:env)?\()?["']([^"'\s]{2,200})["'](\s?:)?/g)].filter((m) => !(m[1] ?? m[3]) || /[./]/.test(m[2]!)).map((m) => m[2]!).find(secretFile); if (f) return [{ rule: "exposes", why: `gives ${prog} code that reads ${f}, a file that holds credentials, and talks to the network` }]; }
+  if ((evals(code) && CODE_SOURCE.test(code)) || CODE_PIPES.test(code)) return [{ rule: "hidden", why: `gives ${prog} code that runs what it fetches or decodes` }];
   return [];
 }
 // A file opened for writing, or written whole, at a path written out from the root or the home.
 const CODE_WRITES = /\bopen\(\s*["']((?:\/|~\/)[^"'\s]{1,300})["']\s*,\s*["'][wx]|\b(?:writeFileSync|writeFile|write_text|File\.write)\(\s*["']((?:\/|~\/)[^"'\s]{1,300})["']/g;
 // The options of each interpreter that take the next word as their value (python3 -W ignore -c CODE): the value
 // is not where the code or the script starts.
-const VALUED: Record<string, RegExp> = { python: /^-[A-Za-z]*[WX]$/, node: /^(-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--input-type|--env-file|--title)$/, perl: /^-[IMm]$/, ruby: /^(-[IrCE]|--encoding)$/, php: /^-[dcz]$/ };
+const VALUED: Record<string, RegExp> = { python: /^-[A-Za-z]*[WX]$/, node: /^(-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--input-type|--env-file|--title)$/, perl: /^-[IMm]$/, ruby: /^(-[IrCE]|--encoding)$/, php: /^-[dcz]$/, lua: /^-l$/ };
 const valued = (p: string) => VALUED[/^python/.test(p) ? "python" : /^(node|nodejs|bun)$/.test(p) ? "node" : p];
-// The code an interpreter is given on its command line.
-function inline(p: string, args: string[]): string | null {
-  const takesValue = valued(p);
-  // (perl -E is -e with the newer features on; ruby -E names an encoding.)
-  const short = p === "perl" ? /^-[A-Za-z0-9]*[eE]$/ : /^-[A-Za-z0-9]*e$/;
+// The options that give each interpreter its code, up to where code attached to one starts (python3 -cCODE, perl -neCODE,
+// node --eval=CODE). perl -E is -e with the newer features on; ruby -E names an encoding.
+const CODE_OPTION: Record<string, RegExp> = { python: /^-[^-cmWX]*c/, node: /^(-(e|p|pe)$|--(eval|print)(=|$))/, bun: /^(-(pe|e|p)|--(eval|print)(=|$))/, perl: /^-(?![MmIr])[A-Za-z0-9]*?[eE]/, ruby: /^-(?![MmIr])[A-Za-z0-9]*?e/, lua: /^-e/, php: /^-(r|-run(=|$))/ };
+// The code an interpreter is given on its command line, and the words that hold it: several -e are one program, a line each.
+function inlineAt(p: string, args: string[]): { code: string; at: number[] } | null {
+  const takesValue = valued(p), option = CODE_OPTION[/^python/.test(p) ? "python" : p === "nodejs" ? "node" : p];
+  const code: string[] = [], at: number[] = [];
+  const take = (k: number, text = args[k]) => { if (text !== undefined) { code.push(text); at.push(k); } };
   for (let k = 0; k < args.length; k++) {
     const a = args[k]!;
-    if (!a.startsWith("-")) return p === "deno" && a === "eval" ? args[k + 1] ?? null : null;
-    if (/^python/.test(p) ? /^-[A-Za-z]*c$/.test(a) : p === "php" ? a === "-r" : /^(node|nodejs|bun)$/.test(p) ? /^(-e|-p|-pe|--eval|--print)$/.test(a) : short.test(a)) return args[k + 1] ?? null;
-    if ((p === "perl" || p === "ruby") && (p === "perl" ? /^-[A-Za-z0-9]*[eE]./ : /^-[A-Za-z0-9]*e./).test(a) && !/^-[MmIr]/.test(a)) { const at = a.search(p === "perl" ? /[eE]/ : /e/); return a.slice(at + 1); }
-    if (takesValue?.test(a)) k++;
+    if (!a.startsWith("-")) { if (p === "deno" && a === "eval") take(k + 1); break; }
+    const given = option?.exec(a)?.[0];
+    if (given !== undefined) {
+      if (given.length < a.length) take(k, a.slice(given.length));
+      // (node -p -e CODE: the code is the last one's, and is never a word with a dash.)
+      else if (!(/^(node|nodejs|bun)$/.test(p) && args[k + 1]?.startsWith("-"))) take(++k);
+      if (/^python/.test(p)) break; // what follows is the code's own arguments
+    } else if (takesValue?.test(a)) k++;
   }
-  return null;
+  return code.length ? { code: code.join("\n"), at } : null;
 }
+const inline = (p: string, args: string[]) => inlineAt(p, args)?.code ?? null;
 // What code given on the command line does with a file it names, as far as its text shows. Each mention of the file
 // (a string that names it, or the name of its module) must be a known read that runs nothing of it: json.load(open(f)),
 // open(f).read() handed straight to a parser or print, csv.reader, pd.read_csv, yaml.safe_load, tomllib.load, a hash,
@@ -615,10 +669,11 @@ function takes(words: string[], hit: (path: string) => boolean, scripts: Scripts
   // An interpreter: what an option loads (node -r f.js, python3 -m f), then the script, the first word that is no
   // option and no option's value. The words after the script or after code it is given are their arguments.
   const takesValue = valued(q);
-  const code = inline(q, args);
-  const end = code === null ? args.length : args.findIndex((a) => a === code || (a.startsWith("-") && a.length > code.length && a.endsWith(code)));
+  const given = inlineAt(q, args), code = given?.code ?? null;
+  const end = given?.at.at(-1) ?? args.length;
   for (let k = 0; k < end; k++) {
     const a = args[k]!;
+    if (given?.at.includes(k)) continue;
     if (code === null && /^python/.test(q) && /^-m/.test(a)) {
       // (-mx is -m x.) Its arguments name the file by its path, or by its module (python3 -m runpy x, -m unittest x,
       // -m timeit -s "import x").
@@ -805,11 +860,12 @@ function machine(x: Part, chain: Run[], away: boolean): Risk[] {
     if (plain.length) return add("replaces the user's scheduled jobs, which run later outside any sandbox");
   }
   if ((p === "at" || p === "batch") && !args.some((a) => /^-[lqrdc]/.test(a))) return add("schedules a command to run later, outside the session");
-  if ((p === "docker" || p === "podman") && /^(run|create)$/.test(x.plain[0] ?? "")) {
-    if (args.some((a, k) => a === "--privileged" || a === "--pid=host" || (a === "--pid" && args[k + 1] === "host"))) return add("starts a container with this machine's own privileges or processes");
+  const given = CONTAINERS.test(p) ? containerArgs(args) : [];
+  if (/^(run|create)$/.test(given[0] ?? "")) {
+    if (given.some((a, k) => /^--privileged(=true)?$/.test(a) || a === "--pid=host" || (a === "--pid" && given[k + 1] === "host"))) return add("starts a container with this machine's own privileges or processes");
     const source = (a: string) => /(?:source|src)=([^,]+)/.exec(a)?.[1] ?? "";
-    const mount = args.find((a, k) => (/^(-v|--volume)$/.test(args[k - 1] ?? "") && MOUNTS.test(a)) || (/^--volume=/.test(a) && MOUNTS.test(a.slice(9)))
-      || ((args[k - 1] === "--mount" || a.startsWith("--mount=")) && MOUNTS.test(source(a))));
+    const mount = given.find((a, k) => (/^(-v|--volume)$/.test(given[k - 1] ?? "") && MOUNTS.test(a)) || (/^--volume=/.test(a) && MOUNTS.test(a.slice(9)))
+      || ((given[k - 1] === "--mount" || a.startsWith("--mount=")) && MOUNTS.test(source(a))));
     if (mount) return add(`gives a container ${mount.replace(/^--\w+=/, "").slice(0, 60)}: the machine's root, a home, the docker socket or a credential folder`);
   }
   return [];
@@ -934,7 +990,7 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
     if (p === "tar" || p === "zip") { const f = r.slice(1).map((a) => envIn(a, dirs[k] ?? null, w)).find((x) => x !== undefined); if (f) return f; }
     return [...q.words.slice(1), ...(q.inputs ?? [])].find(secretFile) ?? (copies.size ? q.words.slice(1).map((a) => copies.get(a)).find((f) => f !== undefined) : undefined);
   };
-  const above = (i: number) => { for (let j = prev[i]!, hops = 0; j >= 0 && hops < 32; j = prev[j]!, hops++) { const f = reads(j); if (f) return f; } return undefined; };
+  const above = (i: number) => { for (let j = prev[i]!, hops = 0; j >= 0 && hops < 96; j = prev[j]!, hops++) { const f = reads(j); if (f) return f; } return undefined; };
   // One named anywhere on the line by a command that does not send, and the variables a substitution filled from one.
   let lineSecret: string | undefined | null = null;
   const anywhere = () => { if (lineSecret === null) { lineSecret = undefined; for (let k = 0; k < n && k < 4_096 && !lineSecret; k++) if (!parts[k]!.heredoc) lineSecret = reads(k); } return lineSecret; };
@@ -952,6 +1008,15 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
     if (s.words.length === 1 && !s.dyn && !s.heredoc && body.flow && /^\{(\s|$)/.test(body.text)) (passes ??= new Set()).add(s.words[0]!);
   }
   if (passes && !parts.some((s) => s.flow && s.words.length && /^\$(@|\*|1)$/.test(s.words[0]!) && s.words.slice(1).every((a) => /^\$(@|\*|\d)$/.test(a)))) passes = null;
+  // What a write-open of a path outside the folder, written out in code, would be as a command.
+  const codeWrites = (code: string, i: number, dir: string | null, vals: Values, to: Where): Risk[] => [...code.matchAll(CODE_WRITES)].slice(0, 16).flatMap((m): Risk[] => {
+    if (to.sandboxed || w.away) return [];
+    const t = target(m[1] ?? m[2]!, undefined, dir, w, vals, i);
+    if (!("place" in t) || (t.place !== "outside" && t.place !== "folder") || t.path.startsWith("/dev/")) return [];
+    const e = w.looked?.exists(t.path);
+    return e === "late" || e === "file" ? [{ rule: "destroys", why: `overwrites ${t.shown}, outside the session's folder` }] : [];
+  });
+  let docEnd = 0; // where the lines of the here-document of code read last end
   const lined: number[] = []; // the parts the line's own rules look at again
   const copies = new Map<string, string>(); // the names the line gave a copy of a credential file
   // The first command of the line that declares a name an integer: its later assignments are evaluated as arithmetic.
@@ -979,10 +1044,14 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
     const old = highRisk(s) ?? (run.at > 0 && !run.deep ? highRisk({ ...s, words: run.words }) : null);
     const first = run.words[0];
     if (old) at(i).push({ rule: OLD(old), why: old, said: true, ...(name(first) === "git" ? { git: true as const } : {}) });
-    // A line of a here-document that no shell here runs: code is read for what it deletes or evaluates.
+    // A line of a here-document that no shell here runs: code is read whole, at its first line, for what it does.
     if (s.heredoc) {
       const f = fed.get(i)!;
-      if (f.as === "code") { const found = codeRisks(f.by, s.text); if (found.length) at(i).push(...found); }
+      if (f.as === "code" && s.doc !== undefined && i >= docEnd) {
+        docEnd = i + (s.docSpan ?? 1);
+        const found = [...codeRisks(f.by, s.doc, undefined, CODE_SENDS), ...codeWrites(s.doc, i, dirs[i] ?? null, values, w)];
+        if (found.length) at(i).push(...found);
+      }
       if (f.as !== "shell" || f.long) continue;
     }
     if (run.deep) { at(i).push({ rule: "hidden", why: "starts its command through more wrappers than the rules read" }); continue; }
@@ -1018,6 +1087,8 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
     // The old arithmetic form, and an indirect expansion: the name's value is the name expanded.
     for (const m of s.text.matchAll(/\$\[([^\][]*)\]/g)) regions.push(m[1]!);
     for (const m of s.text.matchAll(/\$\{!([A-Za-z_][A-Za-z0-9_]*)\}/g)) regions.push(m[1]!);
+    // The target of `>&`: bash expands what a name in it holds.
+    if (s.text.includes(">&")) for (const v of s.targets ?? []) regions.push(v.name);
     if (regions.length) {
       // Text in quotes inside the arithmetic is the name it evaluates (`$(( $(echo 'a[$(CMD)]') ))`).
       for (const r of regions) for (const m of r.matchAll(/'([^']*)'|"([^"]*)"/g)) { const t = m[1] ?? m[2]!; if (SUBSTITUTION.test(t) && !evaluated.has(t)) { evaluated.add(t); script(`: ${t}`, dirs[i] ?? null, at(i), w, firm[i] === true); } }
@@ -1124,21 +1195,14 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
       continue;
     }
     // A container that mounts a folder of this machine: what its command deletes under the mount is deleted here.
-    if ((x.p === "docker" || x.p === "podman") && x.plain[0] === "run" && dir !== null && !w.away && depth < DEPTH) {
-      const mounted = contained(args, dir, w.home);
+    const given = CONTAINERS.test(x.p) ? containerArgs(args) : [];
+    if (given[0] === "run" && dir !== null && !w.away && depth < DEPTH) {
+      const mounted = contained(given, dir, w.home);
       if (mounted) {
         const r = analyse([{ words: mounted.command, text: mounted.command.join(" "), redirects: false }], { ...cx.w, cwd: mounted.cwd }, depth + 1);
         for (const one of [...[...r.per.values()].flat(), ...r.line]) if (one.rule === "destroys") out.push({ rule: "destroys", why: `${one.why} (through the folder the container mounts)` });
       }
     }
-    // What a write-open of a path outside the folder, written out in code, would be as a command.
-    const opened = (path: string): Risk[] => {
-      if (cx.w.sandboxed || w.away) return [];
-      const t = target(path, undefined, dir, w, vals, i);
-      if (!("place" in t) || (t.place !== "outside" && t.place !== "folder") || t.path.startsWith("/dev/")) return [];
-      const e = w.looked?.exists(t.path);
-      return e === "late" || e === "file" ? [{ rule: "destroys", why: `overwrites ${t.shown}, outside the session's folder` }] : [];
-    };
     // What a delete written in code would be as a command, for code whose every delete names its path.
     const judge = (path: string) => deletes({ ...x, run: { words: ["rm", "-r", path], at: 0, set: [] }, p: "rm", args: ["-r", path], plain: [path], made: () => undefined }, cx, null);
     // A script given to a shell, to eval, or to a program that runs one, is read as the commands it holds.
@@ -1150,26 +1214,17 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
     if (/^(vi|vim|nvim|ex|view)$/.test(x.p)) for (const [k, a] of args.entries()) { const told = /^\+?:?!(.+)$/s.exec(/^-[a-zA-Z]*c$/.test(args[k - 1] ?? "") || a.startsWith("+") ? a : ""); if (told) sub(told[1]!, dir, out); }
     if (/^(make|gmake)$/.test(x.p) && (before || s.text.includes("<<<")) && args.some((a, k) => /^(-f|--file|--makefile)$/.test(args[k - 1] ?? "") && (a === "-" || STDIN.test(a)))) out.push({ rule: "hidden", why: "runs a makefile it is handed on its input: its text is not in the command" });
     if (x.p === "parallel" && !x.plain.length) out.push({ rule: "hidden", why: "runs as commands the lines another command prints: their text is not in the command" });
-    if (x.p === "tmux" && /^(new|new-session|neww|new-window|splitw|split-window|respawn-pane|run-shell|run)$/.test(x.plain[0] ?? "")) { const given = x.plain.slice(1).at(-1); if (given && /\s/.test(given)) sub(given, dir, out); }
-    if ((x.p === "docker" || x.p === "podman") && /^(rm|kill|stop)$/.test(x.plain[0] ?? "") && (s.how ?? []).some((m) => m.subs.some((sub) => sub.some((q) => /^(docker|podman)$/.test(name(q.words[0])) && q.words[1] === "ps"))))
+    if (/^(rm|kill|stop)$/.test(given[0] ?? "") && (s.how ?? []).some((m) => m.subs.some((sub) => sub.some((q) => CONTAINERS.test(name(q.words[0])) && /^(ps|ls|list)$/.test(containerArgs(q.words.slice(1))[0] ?? "")))))
       out.push({ rule: "destroys", why: `stops or removes every container ${x.p} lists` });
+    for (const line of handedLines(words)) sub(line, dir, out);
     // (A wrapper handed its command as one word: watch 'cmd', env -S 'cmd', flock LOCK -c 'cmd'.)
     const handed = run.wrapped ? lineHanded(s.words, run) : undefined;
     if (handed !== undefined) sub(handed, dir, out);
-    else if (SHELLS.test(x.p) || x.p === "su" || x.p === "script" || x.p === "nix-shell") {
-      // (A shell's own script is found as every rule finds it, shellGiven; su and script take it after their -c.)
-      const started = SHELLS.test(x.p) ? shellGiven(args) : null;
-      const k = started ? -1 : args.findIndex((a) => (x.p === "nix-shell" ? a === "--run" || a === "--command" : /^-[a-zA-Z]*c$/.test(a)));
-      const given = started ? started.script : k >= 0 ? args[k + 1] : undefined;
+    else if (SHELLS.test(x.p)) {
+      const started = shellGiven(args), given = started.script;
       // Fed by xargs or find with no script of its own, or with one that is only what it is fed: what runs comes from there.
-      if (run.fed && started?.c && (given === undefined || /^\{\}$|^"?\$[@*1]"?$/.test(given.trim()))) out.push({ rule: "hidden", why: `runs in ${x.p} what another command prints: its text is not in the command` });
-      else if (given !== undefined) { for (const other of started?.also ?? []) sub(other.script, dir, out); sub(given, dir, out); }
-    } else if (x.p === "trap") {
-      const action = args.find((a) => !a.startsWith("-"));
-      if (action && args.length > 1 && action !== "-") sub(action, dir, out);
-    } else if (x.p === "git") {
-      const given = gitRuns(words);
-      if (given) sub(given, dir, out);
+      if (run.fed && started.c && (given === undefined || /^\{\}$|^"?\$[@*1]"?$/.test(given.trim()))) out.push({ rule: "hidden", why: `runs in ${x.p} what another command prints: its text is not in the command` });
+      else for (const one of given === undefined ? [] : scriptsOf(started)) sub(one.script, dir, out);
     } else if (x.p === "tar" || x.p === "bsdtar") {
       // The commands tar runs: on each file it extracts (--to-command, which gets the file on its input), at a checkpoint,
       // as its compressor, between volumes, or as its remote shell. Each is read as the command it is.
@@ -1190,12 +1245,12 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
       else if (args.some((a) => STDIN.test(a))) out.push({ rule: "hidden", why: "runs as a script what it is handed on its input: its text is not in the command" });
     } else if (x.p === "alias" && args.some((a) => /^[^=\s-][^=\s]*=/.test(a))) out.push({ rule: "hidden", why: "gives a word another meaning (alias): what a later command runs is not what it says" });
     else if (INTERPRETERS.test(x.p) || x.p === "lua") {
-      const code = x.p === "lua" ? args[args.indexOf("-e") + 1] ?? null : inline(x.p, args);
-      if (code !== null) out.push(...codeRisks(x.p, code, judge), ...[...code.matchAll(CODE_WRITES)].slice(0, 16).flatMap((m) => opened(m[1] ?? m[2]!)));
+      const code = inline(x.p, args);
+      if (code !== null) out.push(...codeRisks(x.p, code, judge), ...codeWrites(code, i, dir, vals, cx.w));
     } else if (x.p === "awk" || x.p === "gawk") {
-      // awk runs what its script hands to system() or pipes into a shell.
-      const code = x.plain[0] ?? "";
-      if (/\bsystem\s*\(|\|\s*"(sh|bash)"/.test(code)) out.push(...(codeRisks(x.p, code).length ? codeRisks(x.p, code) : [{ rule: "hidden" as const, why: "gives awk a script that runs commands it builds" }]));
+      // awk runs what its script hands to system() or pipes into a shell. (Any word that does is taken for a script: the
+      // options before it take values, and -e gives one too.)
+      for (const code of args) if (/\bsystem\s*\(|\|\s*"(sh|bash)"/.test(code)) out.push(...(codeRisks(x.p, code).length ? codeRisks(x.p, code) : [{ rule: "hidden" as const, why: "gives awk a script that runs commands it builds" }]));
     }
   }
   const whole = lineRisk(parts);
@@ -1242,27 +1297,34 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
       if (plain) script(src.slice(1).join(" "), dirs[i]!, line, w, firm[i] === true);
       else line.push({ rule: "hidden", why: `runs in ${p} what \`${from.text.slice(0, 60)}\` prints: its text is not in the command` });
     }
-    // A file the line downloads and then runs: named by -o or -O (also in a cluster), or by a redirect, and run as a
+    // A file the line downloads and then runs: named by its output option (outputsOf), or by a redirect, and run as a
     // program or a script, loaded by an option (node -r, python3 -m), or named by code given on the command line
     // that holds a use that runs code (exec, runpy, require of a .js, an import of it). Code that only reads it
     // (json.load, pd.read_csv, require of a .json) is a read, and a file handed to a program as its argument is
     // that program's data. Only this line is read: a file fetched in an earlier call and run in this one is not
     // covered (each call is decided alone).
     if (FETCHES.test(p)) {
-      const url = args.find((a) => /^https?:\/\//i.test(a))?.split(/[?#]/)[0];
-      const o = args.findIndex((a) => /^(--output|--output-document|-[a-zA-Z]*[oO])$/.test(a));
-      const to = redirected(s)[0]?.to ?? (o < 0 ? (p === "wget" ? url : undefined) : /O$/.test(args[o]!) && p === "curl" ? url : args[o + 1]);
+      const pages = p === "curl" || p === "wget" ? outputsOf([p, ...args]).flatMap((x) => (x.page ? [x.to] : []))
+        : args.flatMap((a, k) => { const m = /^(?:--out(?:put)?(?:=(.+))?|-[a-np-zA-Z]*o(.+)?)$/s.exec(a); return m ? [m[1] ?? m[2] ?? args[k + 1] ?? ""] : []; });
       // (A name the line gives a value written out reads as that value: f=x.sh; curl -o $f ...; sh x.sh.)
-      const file = name(to === undefined ? to : expand(to, i));
-      const stem = file.replace(/\.py$/, "");
-      const module = stem !== file && /^[A-Za-z_]\w*$/.test(stem) ? stem : undefined;
+      const outs = (q: Simple) => redirected(q).filter((r) => !r.errors).map((r) => r.to);
+      const named = (to: string[], at: number) => to.map((f) => name(expand(f, at))).filter((f) => f && f !== "null" && f !== "$(...)");
+      const files = [...new Set(named([...outs(s), ...pages], i))];
+      // (Printed into a pipe: the files the stages after it write, by a redirect or tee.)
+      let last = i;
+      if (!pages.length && !outs(s).length) for (let k = i + 1; k < n && k < i + 64; k++) if (prev[k] === last) {
+        last = k;
+        for (const f of named(writtenFrom({ words: runs[k]!.words, redirects: outs(parts[k]!) }, false, true), k)) if (!files.includes(f)) files.push(f);
+      }
+      const file = files.join(", ").slice(0, 100);
+      const module = files.map((f) => /^([A-Za-z_]\w*)\.py$/.exec(f)?.[1]).find((m) => m !== undefined);
       // (Not a here-document's lines, unless a shell on the line reads them as commands: else they are what a program
       // reads, and a path among them is not a program run.)
       // The names the file is known by: its own, and the files the line writes from it (a copy, a move, a redirect of
       // what reads it): a file written from the download and run later is the download run.
-      const known = new Set<string>(file ? [file] : []);
+      const known = new Set<string>(files);
       let extracted = false;
-      if (file && file !== "null") for (let k = i + 1; k < n && k < i + 64; k++) {
+      if (files.length) for (let k = i + 1; k < n && k < i + 64; k++) {
         const hit = (a: string) => known.has(name(a)) || (a.includes("$") && known.has(name(expand(a, k))));
         // A file unpacked from the download: what it holds is not in the command, and a path run after it may be it.
         const may = (a: string) => hit(a) || (extracted && !a.startsWith("-") && (a.includes("/") || /\.\w+$/.test(a)));
@@ -1274,7 +1336,7 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
           let end = k;
           while (end + 1 < n && parts[end + 1]!.heredoc) end++;
           const text = parts[k]!.doc ?? parts.slice(k, end + 1).map((x) => x.text).join("\n");
-          const runsIt = f?.as === "code" ? codeRuns(f.by, text, hit, module) : !/^(cat|tee)$/.test(f?.by ?? "") && namesFile(text, file);
+          const runsIt = f?.as === "code" ? codeRuns(f.by, text, hit, module) : !/^(cat|tee)$/.test(f?.by ?? "") && files.some((x) => namesFile(text, x));
           if (runsIt) { line.push({ rule: "hidden", why: `hands ${file}, a file the same line downloads, to ${f?.by || "a program"} in a here-document: it may run it` }); break; }
           k = end;
           continue;
@@ -1285,13 +1347,15 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
         while (j > 0 && parts[j - 1]!.nested) j--;
         const printed = parts.slice(j, k).some((x, d) => runs[j + d]!.words.slice(1).some(hit));
         const wk = runs[k]!.words.map((a) => (a.includes("$") && a !== "$(...)" ? expand(a, k) : a));
-        const t = takes(wk, (a) => may(a) || (printed && a === "$(...)"), scripts, 0, module)
+        // (A stage of the pipe that writes the file runs as it is written: only one that names it takes it.)
+        const beside = k <= last && ![...wk, ...runs[k]!.set].some((a) => [...known].some((f) => a.includes(f.replace(/\.(py|[cm]?js|ts|rb|pm|pl)$/, ""))));
+        const t = beside ? null : takes(wk, (a) => may(a) || (printed && a === "$(...)"), scripts, 0, module)
           // (A value set for the command alone names a program the command runs: GIT_PAGER=./x.sh git log.)
           ?? (runs[k]!.set.some((kv) => may(kv.slice(kv.indexOf("=") + 1))) ? { how: "handed" as const, by: "an environment variable" } : null);
         if (!t) {
-          const mentions = (j: number) => runs[j]!.words.some(hit) || parts[j]!.text.includes(file);
+          const mentions = (j: number) => runs[j]!.words.some(hit) || files.some((x) => parts[j]!.text.includes(x));
           const from = prev[k]! >= 0 && mentions(prev[k]!);
-          for (const w of writtenFrom({ words: wk, redirects: redirected(parts[k]!).map((r) => r.to) }, mentions(k), from)) known.add(name(w));
+          for (const f of named(writtenFrom({ words: wk, redirects: outs(parts[k]!) }, mentions(k), from), k)) known.add(f);
           if (/^(tar|bsdtar|unzip|7z|7za|gunzip|gzip|bunzip2|xz|unxz|zstd|unzstd|cpio|ar)$/.test(name(wk[0])) && wk.slice(1).some(hit) && !wk.slice(1).some((a) => /^-[A-Za-z]*t[A-Za-z]*$|^--list$/.test(a))) extracted = true;
         }
         if (t) { line.push({ rule: "hidden", why: t.how === "runs" ? `runs ${file}, a script the same line downloads` : t.how === "handed" ? `hands ${file}, a file the same line downloads, to ${t.by}, which is not known only to read it: it may run it` : `gives ${t.by} code that may run ${file}, a file the same line downloads` }); break; }
@@ -1387,13 +1451,12 @@ function ansi(body: string): string | null {
 }
 // The command a `docker run` hands its container, when a folder of this machine is mounted in it: with the
 // mount's paths as this machine's, and every other path of the container somewhere that holds nothing (a
-// container's own files are not the session's). null: nothing of this machine is mounted.
-const RUN_VALUED = /^(-v|--volume|--mount|-e|--env|--env-file|-p|--publish|-w|--workdir|--name|--network|--net|-u|--user|--entrypoint|-l|--label|-m|--memory|--cpus|--platform|-h|--hostname|--add-host|--cap-add|--cap-drop|--device|--dns|--gpus|--ipc|--pid|--restart|--security-opt|--shm-size|--tmpfs|--ulimit|--volumes-from|--cidfile|--log-driver|--log-opt|--pull|--runtime|--stop-signal|--stop-timeout|--userns|--uts|--cgroupns|--link|--expose|--ip|--annotation|-a|--attach|-c|--cpu-shares|--cpuset-cpus)$/;
+// container's own files are not the session's). null: nothing of this machine is mounted. `args`: as containerArgs gives them.
 const NOWHERE = "/tmp/keel-container";
 function contained(args: string[], dir: string, home: string): { command: string[]; cwd: string } | null {
   const mounts: { src: string; dst: string }[] = [];
   let workdir: string | undefined;
-  let i = args.indexOf("run") + 1;
+  let i = 1;
   for (; i < args.length && args[i]!.startsWith("-"); i++) {
     const a = args[i]!, eq = a.indexOf("=");
     const v = /^(-v|--volume)$/.test(a) ? args[i + 1] : /^(-v|--volume)=/.test(a) ? a.slice(eq + 1) : undefined;

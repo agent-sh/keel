@@ -10,7 +10,8 @@
 // the run is recovered from (`run.ts --resume FILE`).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { report, turnMetrics, type Experiment, type Report, type RunUpload } from "./experiments.ts";
+import { METRICS, okMargin, passState, POWER, repsFor, report, turnMetrics, type Decision, type Experiment, type Report, type RunUpload } from "./experiments.ts";
+import { least, passDiff, passPower } from "./stats.ts";
 
 // What a run's metrics are measured over: one scope for all of them, the
 // same in the runner's own report and in what the daemon is sent.
@@ -39,6 +40,24 @@ export function runMetrics(turn: Record<string, any> | undefined, run: { ok: boo
 // computes it from the same uploads: one cluster per run, the task as stratum.
 export function offlineReport(e: Experiment, runs: RunUpload[]): Report {
   return report(e, runs.map((r, i) => ({ arm: r.arm, cluster: `run-${i}`, stratum: r.task, m: r.metrics })));
+}
+
+// What a pass of this size can tell, said before anything is run or paid for. Both arms are taken to pass 90% of their
+// runs: how often they really do is not known yet.
+export function planText(e: Pick<Experiment, "arms" | "primary" | "stop">, tasks: number, reps: number): string {
+  const n = tasks * reps, margin = okMargin(e), label = METRICS[e.primary].label;
+  const points = (v: number) => `${Number((v * 100).toFixed(1))} points`;
+  const lines = [`Plan: ${tasks} tasks x ${reps} repetitions = ${n} runs an arm, ${n * e.arms.length} runs in all.`];
+  if (e.primary !== "ok") {
+    lines.push(`Winner on ${label} only if a pass-rate drop of ${points(margin)} or more is ruled out.`);
+    if (passState(passDiff(n, n, n, n), margin) !== "holds") lines.push(`This run cannot name a winner on ${label}: ${n} runs an arm are too few even if every run passes.`);
+    const holds = (d: { lo: number; hi: number }) => passState(d, margin) === "holds";
+    const chance = passPower(n, 0.9, 0.9, holds), need = chance < POWER ? repsFor(tasks, 0.9, 0.9, holds) : reps;
+    lines.push(`If both arms pass 90%: ${Math.round(chance * 100)}% chance to rule that out.${need === reps ? "" : need ? ` About ${need} repetitions give 80% or more.` : " No run of a size worth making gives 80%."}`);
+  }
+  const drop = least(90, (d) => passPower(n, 0.9, (90 - d) / 100, (x) => x.hi < 0) >= POWER);
+  lines.push(drop ? `Smallest drop from 90% it finds in 4 of 5 tries: ${drop} points.` : "It finds no drop from 90% in 4 of 5 tries.");
+  return lines.join("\n");
 }
 
 // Whether the runner may start a pass over this experiment: throws, before
@@ -119,9 +138,11 @@ export class Uploads {
     return true;
   }
 
-  // Stops the experiment on the daemon, once it has acknowledged every run.
-  async finalize(reason: string): Promise<{ finalized: boolean; pending: number; problem: string }> {
+  // Stops the experiment on the daemon, once it has acknowledged every run. `decision`: the one the daemon made at
+  // this stop, which is the final one (its build may judge otherwise than the runner's); none when it was stopped before.
+  async finalize(reason: string): Promise<{ finalized: boolean; pending: number; problem: string; decision?: Decision }> {
     if (!(await this.flush())) return { finalized: false, pending: this.pending.length, problem: this.problem };
+    let decision: Decision | undefined;
     if (!this.ledger.stopped) {
       const res = await this.post("/stop", { reason });
       // 409: it is stopped already (an earlier stop whose answer was lost).
@@ -130,9 +151,10 @@ export class Uploads {
         if (res) this.problem = `the daemon did not stop the experiment: ${res.status}`;
         return { finalized: false, pending: 0, problem: this.problem };
       }
+      if (res!.ok) decision = (await res!.json().catch(() => null))?.experiment?.decision;
       this.ledger.stopped = true;
       this.save();
     }
-    return { finalized: true, pending: 0, problem: "" };
+    return { finalized: true, pending: 0, problem: "", ...(decision ? { decision } : {}) };
   }
 }

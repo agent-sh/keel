@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
 import { conceal } from "../core/conceal.ts";
+import { readPlain } from "../core/plain-file.ts";
 import { outputExcerpt, terminalExcerpt } from "../core/shell-preview.ts";
 import { toolKind } from "../core/tool-line.ts";
-import { savedAt } from "./spill-note.ts";
+import { cutMarker, lineCount, savedAt } from "./spill-note.ts";
 export { savedAt };
 
 // Token efficiency: a tool output past the cap goes to a file; the model gets
@@ -30,9 +31,7 @@ export function spillPreview({ text, path }: { text: string; path: string }, hea
 }
 
 function formatPreview(text: string, path: string, { beginning, end, omitted }: ReturnType<typeof outputExcerpt>): string {
-  let lines = 1;
-  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines++;
-  return `${beginning}\n\n[... ${omitted} chars cut; full output (${lines} lines) saved to ${path} ...]\n\n${end}`;
+  return `${beginning}\n\n${cutMarker({ omitted, size: lineCount(text), path })}\n\n${end}`;
 }
 
 // Structured tools keep the same full result on disk and can return valid JSON inline.
@@ -115,10 +114,12 @@ type RemovedNote = { removed_ms: number; kept_days: number; files: number; bytes
 // `names`: paths inside `dir` (the session's spill folder) that were removed now.
 export function noteRemoved(dir: string, names: string[], bytes: number, keptDays: number, now = Date.now()) {
   let was: RemovedNote | undefined;
-  try { was = JSON.parse(readFileSync(join(dir, REMOVED_NOTE), "utf8")); } catch {} // the first removal here
+  try { was = JSON.parse(readPlain(join(dir, REMOVED_NOTE))); } catch {} // the first removal here
   mkdirSync(dir, { recursive: true });
   const note: RemovedNote = { removed_ms: now, kept_days: keptDays, files: (was?.files ?? 0) + names.length, bytes: (was?.bytes ?? 0) + bytes, names: [...new Set([...(was?.names ?? []), ...names])] };
-  writeFileSync(join(dir, REMOVED_NOTE), JSON.stringify(note), { mode: 0o600 });
+  // (A file of its own each time: a session's command can put a link under this name.)
+  rmSync(join(dir, REMOVED_NOTE), { recursive: true, force: true });
+  writeFileSync(join(dir, REMOVED_NOTE), JSON.stringify(note), { mode: 0o600, flag: "wx" });
 }
 
 // What to say of a path under a session's spill folder that is not there
@@ -128,7 +129,7 @@ export function removedNote(path: string, spillDir: string): string | undefined 
   const rel = relative(spillDir, path);
   if (!rel || rel.startsWith("..") || isAbsolute(rel) || existsSync(path)) return;
   let note: RemovedNote;
-  try { note = JSON.parse(readFileSync(join(spillDir, REMOVED_NOTE), "utf8")); } catch { return; }
+  try { note = JSON.parse(readPlain(join(spillDir, REMOVED_NOTE))); } catch { return; }
   if (!Array.isArray(note.names) || !note.names.includes(rel)) return;
   return `${path} was removed by the storage retention on ${new Date(note.removed_ms).toISOString().slice(0, 10)}: spilled output is kept ${note.kept_days} days after its session was last used (Settings, Storage). Run the command again to get its output.`;
 }

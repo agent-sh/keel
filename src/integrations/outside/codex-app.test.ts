@@ -16,6 +16,8 @@ import { Outside } from "./service.ts";
 import { OUTSIDE_DEFAULTS } from "./settings.ts";
 import { Gate } from "../../safety/gate.ts";
 import { homeDir } from "../../core/paths.ts";
+import { cardForm } from "../../safety/card.ts";
+import { editBody } from "../../../ui/src/lib/edit-body.ts";
 import { descendants, lockHolder, readLocks, statFields } from "./writer.ts";
 import { CodexApp, commandWords, holdsMessage, lastRecord, permissionLines, recordsFrom, threadFacts, turnEnded, type CardGate } from "./codex-app.ts";
 
@@ -190,8 +192,10 @@ describe("a Codex session answered in place", () => {
       const a = await until(() => r.gate()!.approvals({ session: s.id, pending: true })[0], 15_000);
       // A change in the thread's own folder is no high risk: judged as Keel's own edit there would be.
       expect(a).toMatchObject({ tool: "Codex file change", kind: "edit", once: true, risk: "low", facts: { held: "harness" }, why: "Codex writes these changes if you allow them", notice: "Codex says: It fixes the constant" });
-      expect(a.summary).toContain("+const a = 2;");
-      expect(a.summary).toContain(join(r.cwd, "a.ts"));
+      // The change is on the card once: its paths, then the patch, in the page's form and in the phone's.
+      expect(a.summary).toBe(join(r.cwd, "a.ts"));
+      const page = `${a.summary}\n${editBody(a.input)!.lines.map((l) => l.text).join("\n")}`, phone = cardForm(a).text;
+      expect([page, phone].map((t) => t.split("+const a = 2;").length - 1)).toEqual([1, 1]);
       expect(r.gate()!.resolve(a.id, s.id, { choice: "deny" })).toEqual({ ok: true });
       await until(() => readFileSync(r.rollout, "utf8").includes("The change was declined: edit the constant"), 15_000);
       // The answer is kept by the call's item, for its line in the mirror (the rollout says only what it returned).
@@ -588,6 +592,104 @@ describe("a Codex session answered in place", () => {
       expect(asked).not.toContain("turn/interrupt");
     } finally { r.done(); }
   }, 30_000);
+
+  test("a Stop while Codex is still starting: the send never runs, and says it was stopped", async () => {
+    const said = (r: ReturnType<typeof rig>, id: string) => r.app().sends(id).map((x) => [x.key, x.state, x.said]);
+    const stopped = [["k1", "failed", "Not run: you stopped the turn before Codex took it"]];
+    // Stopped before any child started (its rollout still being read).
+    const r = rig();
+    try {
+      const s = await r.session();
+      r.app().send(s.id, "fix the build", "k1");
+      expect(await r.app().interrupt(s.id)).toBe(true);
+      await until(() => !r.app().ours(s.id));
+      expect(said(r, s.id)).toEqual(stopped);
+      expect(existsSync(`${r.rollout}.standin.log`)).toBe(false);
+      // The next send goes.
+      r.app().send(s.id, "fix the build now", "k2");
+      await until(() => !r.app().ours(s.id) && readFileSync(r.rollout, "utf8").includes("The command was allowed: fix the build now"), 15_000);
+      expect(said(r, s.id)).toEqual(stopped);
+    } finally { r.done(); }
+    // Stopped while the child is being resumed.
+    const w = rig();
+    try {
+      const s = await w.session();
+      const marker = join(w.codex, "hold-resume");
+      writeFileSync(marker, "");
+      w.app().send(s.id, "fix the build", "k1");
+      await until(() => existsSync(`${marker}.seen`));
+      expect(await w.app().interrupt(s.id)).toBe(true);
+      await until(() => !w.app().ours(s.id), 15_000);
+      expect(said(w, s.id)).toEqual(stopped);
+      expect(readFileSync(`${w.rollout}.standin.log`, "utf8")).not.toContain("turn/start");
+    } finally { w.done(); }
+  }, 40_000);
+
+  test("a row deleted while its child is being prepared leaves no child and no writer lock", async () => {
+    const lock = (r: ReturnType<typeof rig>) => PROC ? lockHolder(join(r.codex, "thread-writer-locks", `${r.thread}.lock`), readLocks()) : undefined;
+    // Deleted while the rollout is read: no child starts.
+    const r = rig();
+    try {
+      const s = await r.session();
+      r.app().send(s.id, "fix the build", "k1");
+      r.store.deleteSession(s.id);
+      r.bus.emit({ t: "session", session: s, deleted: true });
+      await until(() => !r.app().ours(s.id));
+      expect(existsSync(`${r.rollout}.standin.log`)).toBe(false);
+      expect(lock(r)).toBeUndefined();
+    } finally { r.done(); }
+    // Its sends gone as the resume answers, with no frame yet: the child ends.
+    let gone = false;
+    const w = rig({ retold: (id) => { if (!gone) { gone = true; w.store.deleteSession(id); } } });
+    try {
+      const s = await w.session();
+      w.app().send(s.id, "fix the build", "k1");
+      await until(() => gone, 15_000);
+      await until(() => !w.app().ours(s.id), 15_000);
+      expect(lock(w)).toBeUndefined();
+      expect(readFileSync(`${w.rollout}.standin.log`, "utf8")).not.toContain("turn/start");
+    } finally { w.done(); }
+  }, 40_000);
+
+  // The steer reaches Codex right after the turn it was for ended, so Codex refuses it.
+  const steerLate = async (r: ReturnType<typeof rig>, first: string, then: (id: string) => Promise<unknown>) => {
+    const s = await r.session();
+    const app = r.app() as any;
+    const heard0 = app.heard.bind(app);
+    const ended = Promise.withResolvers<void>();
+    app.heard = (run: any, method: string, p: any) => { heard0(run, method, p); if (method === "turn/completed") ended.resolve(); };
+    app.send(s.id, first, "k1");
+    const run = await until(() => app.running(s.id) && app.runs.get(s.id), 15_000);
+    const request0 = run.conn.request.bind(run.conn);
+    run.conn.request = async (m: string, p: unknown) => { if (m === "turn/steer") await ended.promise; return request0(m, p); };
+    app.send(s.id, "and the docs", "k2");
+    await then(s.id);
+    await until(() => !app.ours(s.id), 20_000);
+    return { sends: r.store.db.query<{ key: string; state: string }, []>("SELECT key, state FROM outside_sends ORDER BY key").all(), left: r.app().sends(s.id),
+      log: readFileSync(`${r.rollout}.standin.log`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).method) };
+  };
+  test("a send that would join a turn just as it ends gets a turn of its own from the same child", async () => {
+    const r = rig();
+    try {
+      const got = await steerLate(r, "fix the build", async () => {});
+      expect(got.sends).toEqual([{ key: "k1", state: "delivered" }, { key: "k2", state: "delivered" }]);
+      expect(got.log.filter((m) => m === "thread/resume").length).toBe(1);
+      expect(got.log.filter((m) => m === "turn/start").length).toBe(2);
+      expect(readFileSync(r.rollout, "utf8").split('"message":"and the docs"').length - 1).toBe(1);
+    } finally { r.done(); }
+  }, 40_000);
+
+  test("a Stop while a send asks to join the turn: refused by Codex, the send never runs", async () => {
+    const r = rig();
+    try {
+      const got = await steerLate(r, "wait for me", async (id) => {
+        await until(() => r.frames.some((f) => f.t === "delta" && f.session_id === id && f.text.startsWith("Working")), 15_000);
+        expect(await r.app().interrupt(id)).toBe(true);
+      });
+      expect(got.left.map((x) => [x.key, x.state, x.said])).toEqual([["k2", "failed", "Not run: you stopped the turn before Codex took it"]]);
+      expect(got.log.filter((m) => m === "turn/start").length).toBe(1);
+    } finally { r.done(); }
+  }, 40_000);
 
   test("a send that lands while the child ends goes with one new child, never two", async () => {
     const r = rig();

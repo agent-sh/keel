@@ -14,8 +14,11 @@ not know. Every other route under `/api` belongs to the workbench and can change
 
 - The address is the daemon's bind (`keel serve --bind`, default `127.0.0.1:47960`). The daemon
   writes it to `daemon.lock` in its state folder.
-- A call on loopback from the daemon's own user needs no credential. Any other call sends
+- A call on loopback, under a loopback name (`127.0.0.1`, `localhost`), from the daemon's own user
+  needs no credential. Any other call, one under another name included, sends
   `Authorization: Bearer TOKEN`, with the token from `api-token` in the state folder.
+  Off Linux (macOS) the daemon cannot read which account made a loopback connection: every
+  account on that machine counts as its own user there.
 - Bodies and answers are JSON. A refusal is a 4xx with `{ error }`; a failure is a 500 with
   `{ error, error_id }`. A daemon that is stopping answers 503 with `{ draining: true }`.
 - A browser page on another origin is refused. Send no `Origin` header.
@@ -134,7 +137,9 @@ Reading events by seq (`GET /api/sessions/:id/events`) gives the same events wit
    or `questions` waits for an answer.
    A failed turn stores its `turn_end` (reason `error`) first and its `error` event after it: read
    until `running` is false to have both. A `turn_end` with reason `restart` is a turn a daemon
-   restart cut: while `state.watch` is `resume` the daemon continues it.
+   restart cut: while `state.watch` is `resume` the daemon continues it. One with reason `no_answer`
+   is a turn whose model gave no answer when asked again: it failed, and a `note` before it says why.
+   One with reason `looping` was ended because its model kept repeating the same steps (`sessions.repeats`).
 3. Answer with the approvals or questions route, or stop the turn with the interrupt route.
 4. `POST /api/run` with `session_id` for the next prompt.
 

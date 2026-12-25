@@ -162,7 +162,24 @@ export function shellGiven(args: string[]): Given {
 export const scriptsOf = (given: Given): { script: string; at: number }[] => [...(given.also ?? []), ...(given.script !== undefined ? [{ script: given.script, at: given.at }] : [])];
 // The words a plain echo or printf prints, as the script they are for a shell that is handed them.
 export const PRINTS = /^(echo|printf)$/;
-export const printed = (words: string[]) => words.slice(1).filter((w) => !/^-[neE]+$/.test(w)).join(" ").replace(/\\n/g, "\n");
+export function printed(words: string[]): string {
+  const said = words.slice(1).filter((w) => !/^-[neE]+$/.test(w));
+  // (printf with a format that only prints its words, '%s\n': the words.)
+  const plain = name(words[0]) === "printf" && said.length > 1 ? /^%[sb](\\n)?$/.exec(said[0]!) : null;
+  return (plain ? said.slice(1).join(plain[1] ? "\n" : "") : said.join(" ")).replace(/\\n/g, "\n");
+}
+// The text a plain echo or printf right before a part pipes into it (`echo 'script' | bash`).
+export function pipedText(parts: Simple[], runs: Run[], i: number): string | undefined {
+  const before = i > 0 ? parts[i - 1]! : undefined;
+  if (!before || before.heredoc || (before.sep !== "|" && before.sep !== "|&")) return undefined;
+  // (Of a find that does several things, all that they print.)
+  const said: string[] = [];
+  for (let k = i - 1; k >= 0 && (k === i - 1 || (runs[k]!.fed === "find" && parts[k]!.text === before.text && parts[k]!.sep === before.sep)); k--) {
+    const w = runs[k]!.words;
+    if (PRINTS.test(name(w[0]))) said.unshift(printed(w));
+  }
+  return said.length ? said.join("\n") : undefined;
+}
 // What the substitution right before a shell's part prints, when the shell is handed it as its script file or as
 // its input (`bash <(echo 'script')`, `bash < <(echo 'script')`) and a plain echo or printf prints it: the script.
 export function substituted(parts: Simple[], runs: Run[], i: number, given: Given): string | undefined {
@@ -179,7 +196,7 @@ export function lineHanded(words: string[], run: Run): string | undefined {
   if (!run.wrapped || run.at < 1) return undefined;
   let j = run.at - 1;
   while (j >= 0 && !WRAPPERS.has(name(words[j]))) j--;
-  const by = name(words[j]);
+  const by = starter(words[j]);
   if (by === "flock") return run.words[0] === "-c" || run.words[0] === "--command" ? run.words[1] : undefined;
   if (!/\s/.test(run.words[0] ?? "")) return undefined;
   return by === "watch" || (by === "env" && words.slice(j + 1, run.at).some((a) => a === "--split-string" || /^-[a-zA-Z]*S$/.test(a))) ? run.words.join(" ") : undefined;
@@ -216,18 +233,29 @@ export const name = (w: string | undefined) => (w === undefined ? "" : w.slice(w
 // later. `deep`: more wrappers than are read. `wrapped`: another program starts it.
 export type Run = { words: string[]; at: number; set: string[]; fed?: "xargs" | "find"; find?: string[]; timed?: true; deep?: true; wrapped?: true };
 
-// Each wrapper's options that take a value in the next word.
+// Each wrapper's options that take a value in the next word, alone or last in a cluster (xargs -0n 1). One whose value
+// is optional takes it attached only (xargs --max-lines=1, watch -d), so the next word is not its value.
 const VALUED: Record<string, RegExp> = Object.assign(Object.create(null), {
-  env: /^(-u|--unset|-C|--chdir)$/, nice: /^(-n|--adjustment)$/, ionice: /^-[cnp]$/, timeout: /^(-s|--signal|-k|--kill-after)$/,
-  stdbuf: /^-[ioe]$/, exec: /^-a$/, sudo: /^-[ugCDhprTR]$/, doas: /^-[uC]$/, chrt: /^-p$/, taskset: /^-c$/, watch: /^(-n|--interval|-d|--differences)$/,
-  xargs: /^-[nLPsEdaI]$/, parallel: /^(-j|--jobs|-a|--arg-file|-S|--sshlogin|--colsep|-d|--delimiter|-I|-N|--max-args|--results|--joblog|--tmpdir|--timeout)$/,
-  strace: /^-[oepsaEuPIbXSU]$/, ltrace: /^-[oepsanulAF]$/, flock: /^(-w|--timeout|-E|--conflict-exit-code)$/,
-  "systemd-run": /^(-u|--unit|-p|--property|--description|--slice|-M|--machine|-H|--host|--working-directory|--uid|--gid|--nice|-E|--setenv|--on-active|--on-boot|--on-startup|--on-unit-active|--on-unit-inactive|--on-calendar|--timer-property)$/,
-  uv: /^(--with|--with-editable|--with-requirements|--python|-p|--project|--directory|--env-file|--extra|--group|--index|--package|--isolated-from)$/,
-  npm: /^(--prefix|-w|--workspace|-c|--call|--package|-p)$/, sshpass: /^-[pfdP]$/, direnv: /^$/, dotenv: /^(-e|-f|--file)$/, runuser: /^(-u|-g|-G|--user|--group)$/, screen: /^(-S|-L|-c|-e|-s|-T|-t|-p)$/,
+  env: /^(-[i0v]*[uC]|--unset|--chdir)$/, nice: /^(-n|--adjustment)$/, ionice: /^(-t*[cnpPu]|--class|--classdata|--pid|--pgid|--uid)$/, timeout: /^(-[fpv]*[sk]|--signal|--kill-after)$/,
+  stdbuf: /^(-[ioe]|--input|--output|--error)$/, time: /^(-[apqv]*[of]|--output|--format)$/, exec: /^-[cl]*a$/, sudo: /^(-[ABbEeHiKklNnPSsVv]*[ugCDhprtTRU]|--(user|group|close-from|chdir|host|prompt|role|type|chroot|command-timeout|other-user))$/, doas: /^-[Lns]*[uCa]$/, chrt: /^(-p|-[TPD]|--sched-(runtime|period|deadline))$/, watch: /^(-[a-zA-Z]*n|-[bcCdefgprtwx]*[qs]|--(interval|equexit|shotsdir))$/,
+  xargs: /^(-[0oprtx]*[nLPsEdaIJRS]|--(max-procs|max-args|max-chars|delimiter|arg-file|process-slot-var))$/,
+  parallel: /^(-[0DkmpqrtuvxX]*[aCdEIJjLNnPSs]|--(jobs|max-procs|arg-file|sshlogin|sshloginfile|slf|colsep|delimiter|max-args|max-replace-args|max-chars|results|joblog|tmpdir|tempdir|timeout|delay|retries|halt|halt-on-error|load|memfree|memsuspend|nice|env|workdir|wd|tagstring|basefile|bf|transferfile|tf|return|trc|block|block-size|recstart|recend|profile|arg-sep|arg-file-sep|compress-program|limit|filter|rpl))$/,
+  strace: /^(-[cCdDfFiknNqrtTvwxyYzZ]*[oOepsaEuPIbXSU]|--(output|trace|attach|user|env|columns|string-limit|trace-path|summary-sort-by|summary-columns|detach-on|interruptible))$/,
+  ltrace: /^-[bcCfiLrStT]*[oepsanulAF]$/, flock: /^(-[sxenuoFv]*[wE]|--timeout|--wait|--conflict-exit-code)$/, chroot: /^--(userspec|groups)$/,
+  unshare: /^(-[a-zA-Z]*[RwSG]|--(root|wd|setuid|setgid|map-user|map-group|map-users|map-groups|propagation|setgroups|monotonic|boottime))$/, proot: /^(-[rbmqwvki]|--(rootfs|bind|mount|qemu|cwd|pwd|kernel-release|change-id))$/,
+  caffeinate: /^-[dimsu]*[tw]$/, prlimit: /^(-p|--pid|-o|--output)$/, "ssh-agent": /^-[csdD]*[aEOPt]$/, "systemd-inhibit": /^--(what|who|why|mode)$/,
+  "xvfb-run": /^(-[ahl]*[efnpsw]|--(error-file|auth-file|server-num|xauth-protocol|server-args|wait))$/, numactl: /^(-[abl]*[iwpPcNCm]|--(interleave|weighted-interleave|preferred|preferred-many|cpubind|cpunodebind|physcpubind|membind))$/,
+  setpriv: /^--(ambient-caps|inh-caps|bounding-set|ruid|euid|rgid|egid|reuid|regid|groups|securebits|pdeathsig|selinux-label|apparmor-profile)$/,
+  "systemd-run": /^(-[dGPqrStTv]*[upMHEC]|--(unit|property|description|slice|machine|host|capsule|working-directory|uid|gid|nice|setenv|service-type|job-mode|background|on-active|on-boot|on-startup|on-unit-active|on-unit-inactive|on-calendar|path-property|socket-property|timer-property))$/,
+  uv: /^(-[nqv]*[pw]|--with|--with-editable|--with-requirements|--python|--project|--directory|--env-file|--extra|--group|--index|--package|--isolated-from)$/,
+  npx: /^(-[qy]*[pw]|--package|--workspace|--prefix)$/, bunx: /^(-p|--package)$/, npm: /^(--prefix|-w|--workspace|-c|--call|--package|-p)$/, sshpass: /^-[ev]*[pfdP]$/, direnv: /^$/, dotenv: /^(-e|-f|--file)$/, runuser: /^(-[flmpP]*[ugGsw]|--(user|group|supp-group|shell|whitelist-environment))$/,
+  screen: /^(-[aAdDiLmOqrRUx]*[cehpsStT]|-Logfile)$/,
 });
 export const WRAPPERS = new Set(["env", "nohup", "setsid", "nice", "ionice", "timeout", "stdbuf", "command", "builtin", "exec", "sudo", "doas", "time", "chrt", "taskset", "watch", "xargs", "parallel", "npx", "bunx",
-  "busybox", "toybox", "coproc", "strace", "ltrace", "unshare", "fakeroot", "flock", "chronic", "systemd-run", "dotenv", "valgrind", "firejail", "proot", "runuser", "chroot", "faketime", "screen", "sshpass"]);
+  "busybox", "toybox", "coproc", "strace", "ltrace", "unshare", "fakeroot", "flock", "chronic", "systemd-run", "dotenv", "valgrind", "firejail", "proot", "runuser", "chroot", "faketime", "screen", "sshpass",
+  "caffeinate", "prlimit", "ssh-agent", "systemd-inhibit", "xvfb-run", "numactl", "setpriv", "unbuffer", "gtimeout", "gtime", "gnice", "gnohup", "gstdbuf", "gxargs"]);
+// The program a word starts, with the GNU tools as macOS names them (gtimeout) read as the ones they are.
+const starter = (w: string | undefined) => { const n = name(w); return n[0] === "g" && WRAPPERS.has(n) ? n.slice(1) : n; };
 // Programs that start another after a word of their own: `bundle exec CMD`, `uv run CMD`.
 const STARTS: Record<string, RegExp> = Object.assign(Object.create(null), { bundle: /^exec$/, npm: /^exec$/, pnpm: /^(exec|dlx)$/, yarn: /^(exec|dlx)$/, bun: /^x$/, uv: /^run$/, poetry: /^run$/, pipenv: /^run$/, pdm: /^run$/, direnv: /^exec$/, rye: /^run$/, hatch: /^run$/ });
 
@@ -241,6 +269,48 @@ export function untrailed(p: string): string {
 // An option cluster (-fd) that holds the letter. (One pattern for it, -[a-z]*f[a-z]*, reads a long word that
 // ends in something else once for each of its letters.)
 export const cluster = (a: string, letter: string) => a[0] === "-" && a[1] !== "-" && a.includes(letter) && /^-[a-zA-Z]+$/.test(a);
+// A git checkout or switch told to put its files over uncommitted changes. (What stands after a letter that names a branch is the
+// name: -bfix.)
+export const switchForced = (args: string[]) => args.some((a) => /^(-[^-bBcC]*f|--force$|--discard-changes$)/.test(a));
+// The options of rsync and scp that take the next word as their value, alone or last in a cluster (rsync -avze ssh).
+export const COPY_TAKES: Record<"rsync" | "scp", RegExp> = {
+  rsync: /^(-[^-efTBM@]*[efTBM@]|--(rsh|rsync-path|exclude|include|filter|exclude-from|include-from|files-from|log-file|log-file-format|out-format|password-file|early-input|temp-dir|partial-dir|backup-dir|suffix|chown|chmod|usermap|groupmap|copy-as|bwlimit|port|address|sockopts|timeout|contimeout|compare-dest|copy-dest|link-dest|max-delete|max-size|min-size|max-alloc|block-size|compress-level|compress-choice|zc|zl|skip-compress|checksum-choice|cc|checksum-seed|modify-window|iconv|info|debug|stderr|outbuf|remote-option|stop-after|time-limit|stop-at|write-batch|only-write-batch|read-batch|protocol))$/,
+  scp: /^-[^-cDFiJloPSX]*[cDFiJloPSX]$/,
+};
+// Where the paths an rsync or scp is given stand among its arguments, the last of them where it copies to: options may
+// follow them, so its last word can be an option's value.
+export function copyPaths(prog: "rsync" | "scp", args: string[]): number[] {
+  const out: number[] = [];
+  for (let k = 0, rest = false; k < args.length; k++) {
+    const a = args[k]!;
+    if (rest || !a.startsWith("-") || a === "-") out.push(k);
+    else if (a === "--") rest = true;
+    else if (COPY_TAKES[prog].test(a)) k++;
+  }
+  return out;
+}
+// The actions of find that run a command, and the word that ends one: a `;`, or a `+` right after `{}`.
+const FIND_RUNS = /^-(exec|execdir|ok|okdir)$/;
+const endsRun = (words: string[], k: number) => words[k] === ";" || (words[k] === "+" && words[k - 1] === "{}");
+// A find that does several things (-exec a ; -exec b ; -delete) as one find for each: the places of the words of its
+// tests with that one action. null: it runs at most one command and nothing else. No more than `max` are told apart.
+export function findActions(words: string[], max: number): number[][] | null {
+  if (words.length < 5) return null;
+  const x = words.findIndex((a) => FIND_RUNS.test(a));
+  if (x < 1 || name(unwrap(words.slice(0, x)).words[0]) !== "find") return null;
+  const tests = Array.from({ length: x }, (_, k) => k);
+  const out: number[][] = [];
+  for (let k = x; k < words.length && out.length < max; k++) {
+    tests.push(k);
+    if (!FIND_RUNS.test(words[k]!)) continue;
+    const own = [...tests];
+    tests.pop();
+    while (++k < words.length) { own.push(k); if (endsRun(words, k)) break; }
+    out.push(own);
+  }
+  if (tests.some((k) => /^-(delete|fprint0?|fprintf|fls)$/.test(words[k]!))) out.push(tests);
+  return out.length > 1 ? out : null;
+}
 const NONE: string[] = [];
 export function unwrap(words: string[]): Run {
   // Most commands: a program that starts no other, with nothing set in front of it.
@@ -261,7 +331,7 @@ export function unwrap(words: string[]): Run {
       if (words[at] === "{") at++;
       continue;
     }
-    const prog = name(words[at]);
+    const prog = starter(words[at]);
     // A debugger runs the program after --args (gdb) or after -- (lldb).
     if (prog === "gdb" || prog === "lldb") {
       const k = words.indexOf(prog === "gdb" ? "--args" : "--", at + 1);
@@ -274,6 +344,8 @@ export function unwrap(words: string[]): Run {
     if ((prog === "yarn" || prog === "pnpm") && /^(rimraf|del|del-cli|trash)$/.test(words[at + 1] ?? "") && n < DEPTH) { at += 1; wrapped = true; continue; }
     const starts = STARTS[prog]?.test(words[at + 1] ?? "");
     if (!WRAPPERS.has(prog) && !starts) break;
+    // (runuser without -u takes a user and a -c, as su does: handedLines, risk.ts.)
+    if (prog === "runuser" && !words.slice(at + 1).some((a) => /^(-[flmpP]*u|--user(=|$))/.test(a))) break;
     if (n >= DEPTH) return { words: words.slice(at), at, set, fed, timed, deep: true, wrapped: true };
     let i = at + (starts ? 2 : 1);
     const valued = VALUED[prog];
@@ -287,9 +359,9 @@ export function unwrap(words: string[]): Run {
       if (prog === "systemd-run" && /^--on-/.test(a)) timed = true;
       if (valued?.test(a)) i++;
     }
-    // timeout's first operand is how long, flock's the lock, direnv's and chroot's the folder, faketime's the time;
+    // timeout's first operand is how long, taskset's the processors, flock's the lock, direnv's and chroot's the folder, faketime's the time;
     // command -v only asks what a name is.
-    if (prog === "timeout" || prog === "flock" || prog === "chroot" || prog === "faketime" || (prog === "chrt" && !words.slice(at + 1, i).some((a) => /^-[a-zA-Z]*p/.test(a))) || (prog === "direnv" && starts)) i++;
+    if (prog === "timeout" || prog === "taskset" || prog === "flock" || prog === "chroot" || prog === "faketime" || (prog === "chrt" && !words.slice(at + 1, i).some((a) => /^-[a-zA-Z]*p/.test(a))) || (prog === "direnv" && starts)) i++;
     if (prog === "command" && /^-[pvV]*[vV]/.test(words[at + 1] ?? "")) break;
     if (prog === "xargs" || prog === "parallel") fed = "xargs";
     if (i >= words.length) break;
@@ -297,11 +369,11 @@ export function unwrap(words: string[]): Run {
     wrapped = true;
   }
   const run = words.slice(at);
-  // find runs what follows -exec, once for the paths it found.
+  // find runs what follows -exec, once for the paths it found. (The parser gives one with several actions as several.)
   if (name(run[0]) === "find") {
-    const x = run.findIndex((a) => a === "-exec" || a === "-execdir" || a === "-ok" || a === "-okdir");
+    const x = run.findIndex((a) => FIND_RUNS.test(a));
     if (x > 0 && run[x + 1]) {
-      const end = run.findIndex((a, k) => k > x && (a === ";" || a === "+"));
+      const end = run.findIndex((_, k) => k > x && endsRun(run, k));
       const inner = unwrap(run.slice(x + 1, end < 0 ? undefined : end));
       return { words: inner.words, at: at + x + 1 + inner.at, set: [...set, ...inner.set], fed: "find", find: run.slice(0, x), timed, deep: inner.deep, wrapped: true };
     }
@@ -782,10 +854,11 @@ const MADE_FILE = /\.(o|a|so|pyc|pyo|class|log|tmp|orig|rej|swp|egg-info|tsbuild
 export const madeName = (rel: string) => rel.split("/").some((seg) => MADE_DIRS.has(seg)) || MADE_FILE.test(rel.slice(rel.lastIndexOf("/") + 1));
 export const literal = (p: string) => `:(literal)${p}`;
 
-// The targets of the redirects a part writes through: each with whether it empties the file first (`>`, not `>>`).
-export function redirected(s: Simple): { to: string; empties: boolean }[] {
+// The targets of the redirects a part writes through: each with whether it empties the file first (`>`, not `>>`),
+// and whether it takes the errors alone (`2>`).
+export function redirected(s: Simple): { to: string; empties: boolean; errors: boolean }[] {
   if (!s.redirects) return [];
-  const out: { to: string; empties: boolean }[] = [];
-  for (const m of s.text.matchAll(/(&>>?|>>|>\||>)\s*("[^"]*"|'[^']*'|[^\s;|&<>()]+)/g)) out.push({ to: m[2]!.replace(/^(["'])(.*)\1$/s, "$2"), empties: m[1] !== ">>" && m[1] !== "&>>" });
+  const out: { to: string; empties: boolean; errors: boolean }[] = [];
+  for (const m of s.text.matchAll(/((?<!\S)2)?(&>>?|>>|>\||>)\s*("[^"]*"|'[^']*'|[^\s;|&<>()]+)/g)) out.push({ to: m[3]!.replace(/^(["'])(.*)\1$/s, "$2"), empties: m[2] !== ">>" && m[2] !== "&>>", errors: m[1] !== undefined });
   return out;
 }

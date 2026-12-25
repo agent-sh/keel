@@ -14,15 +14,17 @@ import { join } from "node:path";
 import { bareBy } from "../core/bare-index.ts";
 import { FETCH_KEYS, git } from "../core/git.ts";
 import { alertHook } from "../automation/core.ts";
+import { askVisibility, heldText, heldWhy, learner, type Deps as PublicDeps } from "../safety/public-send.ts";
 import { parseAnswer, reviewTask, type Finding, type Review } from "../safety/review.ts";
 import { sandboxStatus } from "../safety/sandbox.ts";
 import type { Deps } from "../server/app.ts";
 import { gate } from "../server/routes/permissions.ts";
+import { headsRef } from "../server/routes/trust.ts";
 import {
   asksReview, commentable, DEFAULT_TRIGGER, freshComments, newHeads, nextLink, pace, readComment, readPull, reviewBody, TRUSTED,
   type Lines, type Pull,
 } from "./decide.ts";
-import { fetchKeys, localApi, request, token } from "./github.ts";
+import { apiBase, fetchKeys, localApi, request, token } from "./github.ts";
 
 export type Auto = "push" | "open" | "comment";
 export type Watched = {
@@ -95,7 +97,7 @@ export function shutFilters(mirror: string) {
 }
 const PAGES = 10; // pages of 100 read in one poll at most (a thousand open pull requests)
 
-type Got = { status: number; headers: Headers; body: any; next: string | null };
+type Got = { status: number; headers: Headers; body: any; next: string | null; done?: () => void };
 type WatchRow = { repo: string; post: number; auto: string; trigger: string; created: number; primed: number; comment_after: number; next_ms: number | null; backoff: number; last_poll: number | null; requests: number; unchanged: number; error: string | null; interval_s: number | null };
 const toWatched = (r: WatchRow): Watched => ({
   repo: r.repo, post: !!r.post, auto: (["push", "open", "comment"].includes(r.auto) ? r.auto : "push") as Auto, trigger: r.trigger, created: r.created, primed: !!r.primed,
@@ -152,7 +154,7 @@ export class PrWatcher {
   unwatch(repo: string): boolean {
     const w = this.get(repo);
     if (!w) return false;
-    for (const r of this.reviews({ repo: w.repo, limit: 100_000 })) void this.dropWorktree(r);
+    for (const r of this.reviews({ repo: w.repo, limit: 100_000 })) this.letGo(r);
     this.db.transaction(() => {
       this.db.query("DELETE FROM pr_watch WHERE repo = ?").run(w.repo);
       this.db.query("DELETE FROM pr_etags WHERE repo = ?").run(w.repo);
@@ -266,15 +268,18 @@ export class PrWatcher {
   // `keep`: what of a 200 page is kept with its ETag, given back as `kept` when
   // the page answers 304 (a list of several pages is whole only with them all).
   // A 304 with nothing kept is read again without its ETag.
+  // The ETag is stored by `done`, called once what the page held was dealt with: when a later page fails, the next
+  // poll is given this one again, not a 304 that says nothing is new.
   private async get304(w: WatchRow, url: string, keep?: (body: any) => unknown): Promise<Got & { kept?: any }> {
     const row = this.db.query<{ etag: string; next: string | null; kept: string | null }, [string]>("SELECT etag, next, kept FROM pr_etags WHERE url = ?").get(url);
     const usable = row && (!keep || row.kept !== null) ? row : undefined;
     const a = await request("GET", url, { etag: usable?.etag });
     this.db.query("UPDATE pr_watch SET requests = requests + 1, unchanged = unchanged + ? WHERE repo = ?").run(a.status === 304 ? 1 : 0, w.repo);
     const next = a.status === 304 ? usable?.next ?? null : nextLink(a.headers.get("link"));
-    if (a.status === 200 && a.etag) this.db.query("INSERT INTO pr_etags (url, repo, etag, next, kept) VALUES (?, ?, ?, ?, ?) ON CONFLICT(url) DO UPDATE SET etag = excluded.etag, next = excluded.next, kept = excluded.kept")
-      .run(url, w.repo, a.etag, next, keep ? JSON.stringify(keep(a.body)) : null);
-    return { status: a.status, headers: a.headers, body: a.body, next, ...(a.status === 304 && usable?.kept ? { kept: JSON.parse(usable.kept) } : {}) };
+    const etag = a.status === 200 ? a.etag : undefined;
+    const done = etag ? () => void this.db.query("INSERT INTO pr_etags (url, repo, etag, next, kept) VALUES (?, ?, ?, ?, ?) ON CONFLICT(url) DO UPDATE SET etag = excluded.etag, next = excluded.next, kept = excluded.kept")
+      .run(url, w.repo, etag, next, keep ? JSON.stringify(keep(a.body)) : null) : undefined;
+    return { status: a.status, headers: a.headers, body: a.body, next, done, ...(a.status === 304 && usable?.kept ? { kept: JSON.parse(usable.kept) } : {}) };
   }
 
   private async poll(w: WatchRow) {
@@ -293,6 +298,7 @@ export class PrWatcher {
 
     // 1. The open pull requests, every page, each with its own ETag.
     let url: string | null = `${base}/pulls?state=open&per_page=100`;
+    const dealt: (() => void)[] = [];
     let changed = false;
     const pulls: Pull[] = [];
     let failed = false;
@@ -304,16 +310,18 @@ export class PrWatcher {
       if (a.status === 304) { pulls.push(...((a.kept ?? []) as Pull[])); url = a.next; continue; }
       if (a.status !== 200) { failed = true; break; }
       changed = true;
+      if (a.done) dealt.push(a.done);
       pulls.push(...readPulls(a.body));
       url = a.next;
     }
-    if (!failed && changed) this.sawPulls(w, pulls);
+    if (!failed && changed) { this.sawPulls(w, pulls); for (const f of dealt) f(); }
 
     // 2. The newest comments, newest first, back to the newest one handled.
     if (!failed) {
       let curl: string | null = `${base}/issues/comments?sort=created&direction=desc&per_page=100`;
       let first = true;
       let newest = w.comment_after;
+      let done: Got["done"];
       const fresh: ReturnType<typeof readComment>[] = [];
       for (let i = 0; curl && i < PAGES; i++) {
         // Only the first page is kept with an ETag: a later one is read only when the first had new comments.
@@ -322,6 +330,7 @@ export class PrWatcher {
         if (a.status === 304) break;
         if (a.status !== 200) { failed = true; break; }
         const list = (Array.isArray(a.body) ? a.body : []).map(readComment).filter((c: any): c is NonNullable<ReturnType<typeof readComment>> => !!c);
+        if (first) done = a.done;
         if (first && list.length) newest = Math.max(newest, list[0]!.id);
         if (!w.primed) break; // the comments before the watch began are not read
         const f = freshComments(list, w.comment_after);
@@ -333,6 +342,7 @@ export class PrWatcher {
       if (!failed) {
         this.db.query("UPDATE pr_watch SET comment_after = ? WHERE repo = ?").run(newest, w.repo);
         if (w.primed) for (const c of fresh.reverse()) if (c) this.sawComment(w, c);
+        done?.();
       }
     }
 
@@ -352,17 +362,23 @@ export class PrWatcher {
   // A listing of the open pull requests that changed: each head that is new
   // is reviewed (as the repository's setting says), and every head is kept.
   private sawPulls(w: WatchRow, pulls: Pull[]) {
-    const seen = new Map(this.db.query<{ number: number; head: string }, [string]>("SELECT number, head FROM pr_heads WHERE repo = ?").all(w.repo).map((r) => [r.number, r.head]));
+    // The head each was last ready at (`seen`): a draft's is not seen before it is ready, but for what was open when the
+    // watch began. (A row of before `seen` was kept counts as seen.)
+    const seen = new Map<number, string>();
+    for (const r of this.db.query<{ number: number; head: string; data: string }, [string]>("SELECT number, head, data FROM pr_heads WHERE repo = ?").all(w.repo)) {
+      const s = (JSON.parse(r.data) as { seen?: string | null }).seen;
+      if (s !== null) seen.set(r.number, s ?? r.head);
+    }
     const todo = w.auto === "comment" ? [] : newHeads(pulls, seen, !w.primed).filter((p) => w.auto === "push" || !seen.has(p.number));
     this.db.transaction(() => {
       this.db.query("DELETE FROM pr_heads WHERE repo = ?").run(w.repo);
       const ins = this.db.query("INSERT INTO pr_heads (repo, number, head, data) VALUES (?, ?, ?, ?)");
-      for (const p of pulls) ins.run(w.repo, p.number, p.head, JSON.stringify(p));
+      for (const p of pulls) ins.run(w.repo, p.number, p.head, JSON.stringify({ ...p, seen: p.draft && w.primed ? seen.get(p.number) ?? null : p.head }));
     })();
     for (const p of todo) this.claim({ ...p, repo: w.repo }, seen.has(p.number) ? "updated" : "opened");
     // The checkouts of pull requests that are not open any more go (closed, merged).
     const open = new Set(pulls.map((p) => p.number));
-    for (const r of this.reviews({ repo: w.repo, limit: 100_000 })) if (!open.has(r.number)) void this.dropWorktree(r);
+    for (const r of this.reviews({ repo: w.repo, limit: 100_000 })) if (!open.has(r.number)) this.letGo(r);
   }
 
   private sawComment(w: WatchRow, c: NonNullable<ReturnType<typeof readComment>>) {
@@ -442,9 +458,12 @@ export class PrWatcher {
       // Read-only, confined, with no network.
       if (!gate) throw new Error("the permission gate is not loaded: the reviewer cannot be confined");
       gate.setPerm(s.id, { mode: "read-only", sandbox: "read-only", network: false });
+      // The head's own instruction files, skills and hooks are part of what is reviewed: the reviewer gets the base's.
+      if (!headsRef) throw new Error("the trust of repository files is not loaded: the head's own instructions cannot be held");
+      await headsRef.hold({ sessionId: s.id, path: wt, top: mirror, number: r.number, author: r.author, commit: r.head, base: { ref: r.base, commit: mb }, git: own });
       r = this.save({ ...r, state: "running", session_id: s.id, model: info.id, files: files.length, cut }, commentable(diff));
       // The review of an earlier head of this pull request keeps its session, not its checkout.
-      for (const o of this.reviews({ repo: r.repo, limit: 100_000 })) if (o.number === r.number && o.head !== r.head) void this.dropWorktree(o);
+      for (const o of this.reviews({ repo: r.repo, limit: 100_000 })) if (o.number === r.number && o.head !== r.head) this.letGo(o);
       this.d.bus.emit({ t: "session", session: this.d.store.session(s.id)! });
       this.d.engine.send(s.id, task, { meta: { kind: "pr_review", review_id: r.id } });
     } catch (e) {
@@ -462,8 +481,20 @@ export class PrWatcher {
   private fail(r: PrReview, error: string) {
     const out = this.save({ ...r, state: "failed", error: error.slice(0, 500), ended: Date.now() });
     // A checkout no session works in goes; a reviewer's stays with its session, for the owner to look.
-    if (!out.session_id) void this.dropWorktree(out);
+    if (!out.session_id || this.passed(out)) void this.dropWorktree(out);
     alertHook.raise?.("review", out.session_id, `Review failed: ${out.repo}#${out.number}`, out.error ?? "", { pr_review: out.id });
+  }
+
+  // The checkout of a review a newer one or a closed pull request left behind. One whose reviewer still works stays under
+  // it until its turn ends (turnEnded and fail ask `passed`).
+  private letGo(r: PrReview) {
+    if (r.state !== "queued" && r.state !== "running") void this.dropWorktree(r);
+  }
+  // Whether the pull request closed (or is watched no more), or the review of another head of it began after this one.
+  private passed(r: PrReview): boolean {
+    if (!this.db.query("SELECT 1 FROM pr_heads WHERE repo = ? AND number = ?").get(r.repo, r.number)) return true;
+    const began = (x: PrReview) => (x.session_id && this.d.store.session(x.session_id)?.created) || 0;
+    return this.reviews({ repo: r.repo, limit: 100_000 }).some((o) => o.number === r.number && o.head !== r.head && began(o) > began(r));
   }
 
   private async dropWorktree(r: PrReview) {
@@ -492,7 +523,7 @@ export class PrWatcher {
     const r = this.bySession(sessionId);
     if (!r || r.state !== "running") return;
     if (reason === "restart") return; // parked for a daemon stop: the next daemon continues the turn
-    if (reason === "interrupted" || reason === "error" || reason === "refusal" || reason === "max_tokens")
+    if (reason === "interrupted" || reason === "error" || reason === "refusal" || reason === "max_tokens" || reason === "no_answer" || reason === "looping")
       return this.fail(r, reason === "interrupted" ? "the reviewer's turn was stopped" : `the reviewer's turn ended: ${reason}`);
     let text = "";
     for (let below = Number.MAX_SAFE_INTEGER; !text; ) {
@@ -507,6 +538,7 @@ export class PrWatcher {
     try { a = parseAnswer(text); } catch (e) { return this.fail(r, (e as Error).message); }
     // The checkout stays while this is the newest review of the pull request: its session can still be asked about the code.
     const done = this.save({ ...r, findings: a.findings, summary: a.summary, verdict: a.verdict, state: "draft", ended: Date.now() });
+    if (this.passed(done)) void this.dropWorktree(done);
     const n = done.findings.length;
     const what = `${n ? `${n} finding${n === 1 ? "" : "s"}` : "No findings"}${done.verdict === "incorrect" ? ", has problems" : done.verdict === "correct" ? ", looks correct" : ""}`;
     if (this.get(done.repo)?.post) {
@@ -519,7 +551,18 @@ export class PrWatcher {
     }
   }
 
-  // Posts the draft as a COMMENT review on its head. Claimed first (state
+  // The private words of a review nobody read yet, as a card would name them, or nothing. A reading that fails holds it too.
+  private publicDeps?: PublicDeps;
+  private async heldWords(r: PrReview, p: ReturnType<typeof reviewBody>): Promise<string | undefined> {
+    const deps = gate?.publicSend ?? (this.publicDeps ??= { visibility: askVisibility, words: learner(this.d.store) });
+    const repo = { host: new URL(apiBase()).hostname.replace(/^api\./, ""), path: r.repo.toLowerCase().split("/") };
+    const units = [{ where: "the review's text", first: 1, text: p.body }, ...p.comments.map((c) => ({ where: `the comment on ${c.path}`, first: 1, text: c.body }))];
+    try { const h = await heldText(units, repo, "a pull request review", deps, r.session_id ?? r.id); return h ? heldWhy(h) : undefined; }
+    catch (e) { return `The review could not be read for private words (${(e as Error).message})`; }
+  }
+
+  // Posts the draft as a COMMENT review on its head. One posted by itself is read for private words first: a hit keeps
+  // the draft, and the owner who reads it decides. Claimed first (state
   // "posting"), so two clicks post once.
   async post(id: string, by: "owner" | "auto"): Promise<PrReview> {
     const r = this.review(id);
@@ -533,13 +576,15 @@ export class PrWatcher {
     const path = `/repos/${encodeURIComponent(owner!)}/${encodeURIComponent(name!)}/pulls/${r.number}/reviews`;
     try {
       const payload = reviewBody(r, lines, r.head);
+      const held = by === "auto" ? await this.heldWords(r, payload) : undefined;
+      if (held) throw Object.assign(new Error(`${held}\nThe draft is kept: post it yourself if it should go as it is.`), { status: 409 });
       let a = await request("POST", path, { body: payload });
       // A line GitHub cannot place ("could not be resolved"): the same review with every finding in its body.
       if (a.status === 422 && payload.comments.length) a = await request("POST", path, { body: reviewBody(r, {}, r.head) });
       if (a.status !== 200 && a.status !== 201) throw new Error(`GitHub refused the review (${a.status}): ${String(a.body?.message ?? "").slice(0, 200)}`);
       return this.save({ ...r, state: "posted", posted_url: String(a.body?.html_url ?? r.url), posted_at: Date.now(), posted_by: by, post_error: undefined });
     } catch (e) {
-      this.save({ ...r, state: "draft", post_error: (e as Error).message.slice(0, 300) });
+      this.save({ ...r, state: "draft", post_error: (e as Error).message.slice(0, 2000) });
       throw Object.assign(e as Error, { status: (e as any).status ?? 502 });
     }
   }

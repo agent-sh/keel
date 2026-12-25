@@ -17,32 +17,32 @@ import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoOf, settingFor } from "../checks/ledger.ts";
 import { FILE, overlay, parseChecks, readChecks, type Check } from "../checks/named.ts";
-import { readLand, type LandRules } from "./rules.ts";
+import { landChecks, readLand, type LandRules } from "./rules.ts";
 import type { Store } from "../core/store.ts";
 import { contains, realOf } from "../core/paths.ts";
-import { coveredFiles, linksOut, pinDigest, pinKey, projectRoot } from "../integrations/hooks.ts";
+import { COVER_OVER, coveredFiles, linksOut, pinDigest, pinKey, projectRoot } from "../integrations/hooks.ts";
 
 // A command longer than rules.ts takes is no step; the files' text is shown up to this.
 export const AFTER_SHOWN_MAX = 100_000;
 
-export type AfterStep = { command: string; root: string; covers: string[]; links: string[]; sha256: string };
+export type AfterStep = { command: string; root: string; covers: string[]; links: string[]; over: boolean; sha256: string };
 
 // The land block the step comes after, as one text for the digest: where it pushes, its setup, and each check whole
 // (its command, folder, tree, inputs, cache and what it drops), as the batch runs it.
 export function landText(rules: LandRules, named: readonly Check[]): string {
-  const checks = (rules.checks ?? []).map((c) => { const n = named.find((x) => x.name === c.name); return [c.name, c.args, n ?? null]; });
+  const checks = landChecks(rules, named).map((c) => { const n = named.find((x) => x.name === c.name); return [c.name, c.args, n ?? null]; });
   return JSON.stringify({ push: rules.push ?? null, setup: rules.setup ?? null, checks });
 }
 
 // The after step as it would run in `root`: its command and the files of .keel/ it runs, with the digest a pin holds.
 export function afterStep(command: string, root: string, land: string): AfterStep {
   const groups = { land: [{ hooks: [{ type: "command" as const, command }] }] };
-  const files = coveredFiles(root, groups as any);
+  const { files, over } = coveredFiles(root, groups as any);
   // A .keel/ that is a link out of the repository: the pin cannot hold what it points at.
   const keel = join(root, ".keel");
   const out = (() => { try { return lstatSync(keel).isSymbolicLink() && !contains(realOf(root), realOf(keel)) ? [keel] : []; } catch { return []; } })();
   const rel = (f: string) => f.slice(root.length + 1);
-  return { command, root, covers: files.map(rel), links: [...out, ...linksOut(root, files)].map(rel), sha256: pinDigest(`land.after\u0000${command}\u0000${land}`, root, files) };
+  return { command, root, covers: files.map(rel), links: [...out, ...linksOut(root, files)].map(rel), over, sha256: pinDigest(`land.after\u0000${command}\u0000${land}`, root, files) };
 }
 
 // The repository's land block as its checkout has it now: the owner's setting for it, else the file (as the queue
@@ -72,6 +72,7 @@ export class AfterPins {
   held(repo: string, command: string, where: string, land: string): string | undefined {
     const s = afterStep(command, where, land);
     if (s.links.length) return `${s.links.join(", ")} ${s.links.length > 1 ? "are links" : "is a link"} out of .keel/: the pin cannot hold what ${s.links.length > 1 ? "they run" : "it runs"}`;
+    if (s.over) return COVER_OVER;
     const pin = this.pinned(repo);
     if (pin === s.sha256) return undefined;
     const what = s.covers.length ? `the after step and ${s.covers.join(", ")}` : "the after step";
@@ -87,6 +88,7 @@ export class AfterPins {
     const s = afterStep(command, root, landText(rules, named));
     const problems: string[] = [];
     if (s.links.length) problems.push(`${s.links.join(", ")} ${s.links.length > 1 ? "are links" : "is a link"} out of .keel/: the pin cannot hold what ${s.links.length > 1 ? "they run" : "it runs"}`);
+    if (s.over) problems.push(COVER_OVER);
     const texts = s.covers.map((p) => {
       let text = "";
       try { text = readFileSync(join(root, p), "utf8"); } catch { text = "(missing)"; }
@@ -95,7 +97,7 @@ export class AfterPins {
     if (texts.reduce((n, t) => n + t.text.length, command.length) > AFTER_SHOWN_MAX) problems.push(`the step and its files are longer than Keel shows whole (${AFTER_SHOWN_MAX} characters), so they cannot be trusted`);
     const pin = this.pinned(root);
     const state = problems.length ? "refused" : !pin ? "new" : pin === s.sha256 ? "pinned" : "changed";
-    const land = { ...(rules.push ? { push: rules.push } : {}), ...(rules.setup ? { setup: rules.setup } : {}), checks: (rules.checks ?? []).map((c) => { const n = named.find((x) => x.name === c.name); return `${[c.name, ...c.args].join(" ")}${n ? `: ${[n.run, ...c.args].join(" ")}${n.dir !== "." ? ` (in ${n.dir})` : ""}` : " (not a named check)"}`; }) };
+    const land = { ...(rules.push ? { push: rules.push } : {}), ...(rules.setup ? { setup: rules.setup } : {}), checks: landChecks(rules, named).map((c) => { const n = named.find((x) => x.name === c.name); return `${[c.name, ...c.args].join(" ")}${n ? `: ${[n.run, ...c.args].join(" ")}${n.dir !== "." ? ` (in ${n.dir})` : ""}` : " (not a named check)"}`; }) };
     return { path, state, command, sha256: s.sha256, covers: s.covers, texts, land, problems };
   }
   pin(cwd: string, digest: string): string | null {

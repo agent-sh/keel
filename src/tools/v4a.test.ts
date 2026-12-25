@@ -105,6 +105,30 @@ test("the end-of-file marker in updates and added files", async () => {
   expect(read(d, "d.txt")).toBe("dup\nmid\nlast\n");
 });
 
+test("lines added beside a blank context line go to the end of a file that has no blank line", async () => {
+  const d = tmp();
+  for (const hunk of [" \n+new\n*** End of File", " \n+new", "+new\n \n*** End of File", "-\n+new\n*** End of File"]) {
+    put(d, "a.txt", "a\nb\n");
+    await applyPatch(d, P(`*** Update File: a.txt\n@@\n${hunk}`));
+    expect([hunk, read(d, "a.txt")]).toEqual([hunk, "a\nb\nnew\n"]);
+  }
+  // A blank line the file has is still the place.
+  put(d, "a.txt", "a\n\nb\n");
+  await applyPatch(d, P("*** Update File: a.txt\n@@\n \n+new"));
+  expect(read(d, "a.txt")).toBe("a\n\nnew\nb\n");
+});
+
+test("a patched file keeps its byte-order mark, and a moved one takes it along", async () => {
+  const d = tmp();
+  const hex = (rel: string) => readFileSync(join(d, rel)).toString("hex");
+  put(d, "a.txt", "\uFEFFa\nb\n");
+  put(d, "m.txt", "\uFEFFa\nb\n");
+  await applyPatch(d, P("*** Update File: a.txt\n@@\n a\n-b\n+c\n*** Update File: m.txt\n*** Move to: n.txt\n@@\n-a\n+c\n*** Add File: new.txt\n+x"));
+  expect(hex("a.txt")).toBe("efbbbf610a630a");
+  expect(hex("n.txt")).toBe("efbbbf630a620a");
+  expect(hex("new.txt")).toBe("780a");
+});
+
 const TWO_FNS = "fn first() {\n    let x = 1;\n    x\n}\n\nfn second() {\n    let x = 1;\n    x\n}\n";
 
 test("anchors position chunks and pure additions; a miss writes nothing", async () => {
@@ -198,6 +222,23 @@ test("mode and line endings survive; overwrites are refused", async () => {
   expect(read(d, "exists.txt")).toBe("keep\n");
   expect(await msg(P("*** Delete File: missing.txt"))).toContain("does not exist");
   expect(await msg(P("*** Update File: missing.txt\n@@\n-a\n+b"))).toContain("does not exist");
+});
+
+test("a patch that cannot be written whole changes no file, and says so", async () => {
+  const { applyPatchTool } = await import("./gpt.ts");
+  const d = tmp();
+  put(d, "ok.txt", "\ufeffone\n");
+  chmodSync(join(d, "ok.txt"), 0o755);
+  put(d, "from.txt", "moved\n");
+  // (A name that fits, and whose temp file's name does not.)
+  const long = "n".repeat(230);
+  const r = await applyPatchTool.run({ input: P(`*** Update File: ok.txt\n@@\n-one\n+two\n*** Add File: made.txt\n+new\n*** Update File: from.txt\n*** Move to: to.txt\n*** Add File: ${long}\n+x`) }, { sessionId: "v4a-unwritten", cwd: d, seen: new Map(), signal: new AbortController().signal } as any);
+  expect(r.is_error).toBe(true);
+  expect(String(r.content)).toStartWith(`apply_patch failed: cannot write ${long}: `);
+  expect(String(r.content)).toContain("No file is changed");
+  expect(read(d, "ok.txt")).toBe("\ufeffone\n");
+  expect(statSync(join(d, "ok.txt")).mode & 0o777).toBe(0o755);
+  expect(readdirSync(d).sort()).toEqual(["from.txt", "ok.txt"]);
 });
 
 test("symlinks and .. cannot carry a patch out of the workspace", async () => {
@@ -305,3 +346,20 @@ test("buildDiff gives unified hunks with three lines of context", () => {
   expect(buildDiff("e.txt", "same", "same").diff).toBe("");
   expect(buildDiff("e.txt", "old\nlast", "new\nlast\n").added).toBe(2);
 });
+
+test("a patch that writes a long file anew applies with its counts, in little time and memory", async () => {
+  const d = tmp(), n = 6_000;
+  const text = (w: string) => Array.from({ length: n }, (_, i) => `${w} ${i}`).join("\n") + "\n";
+  put(d, "long.txt", text("old"));
+  Bun.gc(true);
+  const at = performance.now(), rss = process.memoryUsage().rss;
+  const r = await applyPatch(d, P(`*** Delete File: long.txt\n*** Add File: long.txt\n${text("new").trimEnd().split("\n").map((l) => `+${l}`).join("\n")}`));
+  expect([r.files[0]!.added, r.files[0]!.removed]).toEqual([n, n]);
+  expect(read(d, "long.txt")).toBe(text("new"));
+  expect((process.memoryUsage().rss - rss) / 1048576).toBeLessThan(300);
+  expect(performance.now() - at).toBeLessThan(3000);
+  // Few changes far apart in a long file are each their own hunk still.
+  const old = text("same"), now = old.replace("same 10\n", "first\n").replace("same 5000\n", "");
+  expect(buildDiff("x", old, now)).toMatchObject({ added: 1, removed: 2 });
+  expect(buildDiff("x", old, now).diff.match(/^@@/gm)).toHaveLength(2);
+}, 30_000);

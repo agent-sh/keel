@@ -51,7 +51,7 @@ export const reviewRoutes: RouteModule = (deps: Deps) => {
   const finish = (r: Review, reason: string) => {
     if (!r.child_id) return;
     if (stopping.delete(r.id)) { save({ ...r, state: "stopped", error: "Stopped by you", ended: Date.now() }); return; }
-    if (reason === "interrupted" || reason === "error" || reason === "refusal") {
+    if (reason === "interrupted" || reason === "error" || reason === "refusal" || reason === "no_answer" || reason === "looping") {
       save({ ...r, state: "failed", error: reason === "interrupted" ? "the reviewer's turn was cut off" : `the reviewer's turn ended: ${reason}`, ended: Date.now() });
       return;
     }
@@ -104,7 +104,9 @@ export const reviewRoutes: RouteModule = (deps: Deps) => {
         for (const r of open) {
           const of = r.agent_id ? store.session(agents.get(r.agent_id)?.session_id ?? "") : s;
           const sha = of ? await wts.committedAs(of, r.from!, r.to!).catch(() => null) : null;
-          if (sha) Object.assign(r, save({ ...r, committed: sha.slice(0, 12) }));
+          // (Read again: a finding answered while git was asked keeps its answer.)
+          const now = sha && get(r.id);
+          if (now) Object.assign(r, save({ ...now, committed: sha.slice(0, 12) }));
         }
         return json({ reviews: list });
       },

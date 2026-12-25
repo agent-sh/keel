@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type MouseEvent } from "react";
 import type { PlanCard as Card } from "../../../src/server/routes/plan.ts";
 import { KEY_MS, paintedReader, readOnSteps, sawLines, SETTLE_MS, unseenLines, type Lines, type PaintedReader } from "../lib/approvals.ts";
 import { dropRepeats, keyRefused, noteAnswer, pageFocus, typeToBox, useAskKeys, useHold } from "../lib/asks.ts";
+import { besideId } from "../lib/fleet-ids.ts";
 import { composing } from "../lib/keys.ts";
 import { setOpenPlans } from "../lib/plans.ts";
 import { wasBrought } from "../lib/shell.ts";
@@ -33,7 +34,7 @@ export function PlanCards({ sessionId }: { sessionId: string }) {
     // A session deleted while the page was cut off answers 404: a state its station shows, no failure.
     const load = () => {
       const mine: F[] = (since = []);
-      api<{ open: Card[] }>(`/api/sessions/${sessionId}/plan`).then((r) => { const open = mine.reduce(step, r.open); setOpenPlans(sessionId, open.map((c) => c.id)); setCards(open); }).catch(reportUnlessGone).finally(() => { if (since === mine) since = null; });
+      api<{ open: Card[] }>(`/api/sessions/${sessionId}/plan`).then((r) => { const open = mine.reduce(step, r.open.map((c) => ({ ...c, session_id: sessionId }))); setOpenPlans(sessionId, open.map((c) => c.id)); setCards(open); }).catch(reportUnlessGone).finally(() => { if (since === mine) since = null; });
     };
     // (Read as the page loads, once, at its socket's open.)
     const again = readAtOpen(async () => load());
@@ -230,7 +231,7 @@ function Plan({ c, first }: { c: Card; first: boolean }) {
     if (no) return setNudge(no);
     if (!fresh) return void send({ approve: true, mode, plan });
     // The work goes on in the new session, where the owner follows it; this one keeps the planning.
-    void send({ approve: true, mode, plan, fresh: true }).then((r) => { if (r?.session) navigate({ name: "session", id: r.session.id }); });
+    void send({ approve: true, mode, plan, fresh: true }).then((r) => { if (r?.session) navigate({ name: "session", id: besideId(c.session_id, r.session.id) }); });
   };
   const hint = nudge ? nudge
     : comes ? "Enter approves the plan in a moment"

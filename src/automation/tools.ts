@@ -543,7 +543,7 @@ const waitDesc =
 // unseen-address rule. A timer or a process wait reads nothing, so it is the session's own act.
 const waitTarget = (name: string) => async (input: any) => {
   const spec = input?.spec && typeof input.spec === "object" ? input.spec : input;
-  const kind = spec?.kind ?? input?.kind;
+  const kind = spec?.kind; // (as the wait itself reads it: waits.ts normalize)
   if (kind === "pr_checks") return { name: "wait_pr_checks", readOnly: false, input, cls: { kind: "other" as const } };
   if (kind === "http" || (!kind && typeof spec?.url === "string")) return { name, readOnly: true, input, cls: { kind: "read" as const, fetches: [String(spec?.url ?? "")] } };
   if (kind === "file" || kind === "log" || (!kind && typeof spec?.path === "string")) return { name, readOnly: true, input };
@@ -587,7 +587,7 @@ const monitorRun = (input: any, ctx: ToolContext) => guard(() => {
   const spec = input.ws
     ? waits.normalize({ kind: "websocket", url: input.ws.url, protocols: input.ws.protocols, match: input.match }, ctx.cwd)
     : waits.normalize({ kind: "monitor", command: input.command, match: input.match }, ctx.cwd);
-  const w = waits.create(ctx.sessionId, spec, { timeout_seconds: input.timeout_ms ? Number(input.timeout_ms) / 1000 : undefined, note: input.description });
+  const w = waits.create(ctx.sessionId, spec, { timeout_seconds: input.timeout_ms ? Number(input.timeout_ms) / 1000 : undefined, note: input.description, run: { wrap: ctx.wrapSpawn, callId: ctx.callId } });
   return ok(`Monitor ${w.id} started. Matching output lines arrive as messages, batched; it ends when the ${spec.kind === "websocket" ? "socket closes" : "command exits"} or at its deadline (${Math.round((w.deadline - Date.now()) / 1000)} s). Stop it with ${familyOf(D().store.session(ctx.sessionId)?.model ?? "") === "claude" ? "TaskStop" : "cancel_wait"} and its id.`);
 });
 

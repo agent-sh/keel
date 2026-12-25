@@ -59,6 +59,14 @@ test("the land text holds each check whole", async () => {
   expect(text({})).toBe(one);
 });
 
+test("the land text holds the checks a landing runs when land.checks names none", async () => {
+  const { landText } = await import("./land-pin.ts");
+  const text = (run: string, any = "x") => landText(readLand({ after: "true" }), parseChecks(JSON.stringify({ checks: { unit: run, any: { run: any, dir: "*" } } })).checks);
+  expect(text("true")).not.toBe(text("bun test"));
+  // One the landing does not run is not part of it.
+  expect(text("bun test", "y")).toBe(text("bun test"));
+});
+
 test("the install an after step says it made: its last line of the form, else nothing", () => {
   expect(installedOf("land-install: built\nkeel-land-installed: page\n")).toBe("page");
   expect(installedOf("keel-land-installed: engine\nkeel-land-installed: none")).toBe("none");

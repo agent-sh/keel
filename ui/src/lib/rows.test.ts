@@ -278,3 +278,12 @@ test("a rewind can still be undone after what agents report, and not after a pro
   ev("user", { text: "a new message" });
   expect(undoable(all.slice(from))).toBe(false);
 });
+
+test("an empty reply has no row of its own: the harness's word that asks again does", () => {
+  const from = all.length;
+  ev("user", { text: "go" });
+  ev("assistant", { blocks: [], missed: { kind: "empty" } });
+  ev("user", { text: "[harness] Your last reply was empty.", origin: "harness", nudge: "empty" });
+  ev("assistant", { blocks: [{ type: "text", text: "<function=Read>" }], missed: { kind: "text_call", tool: "Read" } });
+  expect(flat(buildRows(undefined, all.slice(from), nextSiblings(undefined, all).map, false, input)).map((r) => r.kind)).toEqual(["user", "harness", "assistant"]);
+});

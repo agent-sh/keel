@@ -79,6 +79,21 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+/// Where the daemon is, and where the pages in the windows came from. The two differ while it is
+/// away: its lock is gone then, and the address looked at is the default one.
+struct At {
+    url: String,
+    loaded: String,
+}
+
+impl At {
+    /// The link is `link` at `url`. Whether the pages are of another address than the daemon that is up.
+    fn told(&mut self, link: &Link, url: &str) -> bool {
+        self.url = url.to_string();
+        *link == Link::Up && self.loaded != url
+    }
+}
+
 struct Shell {
     app: gtk::Application,
     place: Where,
@@ -86,7 +101,7 @@ struct Shell {
     /// What draws the page: the only part that names an engine (view.rs).
     engine: RefCell<Box<dyn Engine>>,
     link: RefCell<Link>,
-    url: RefCell<String>,
+    at: RefCell<At>,
     main: RefCell<Option<Rc<dyn View>>>,
     others: RefCell<Vec<Rc<dyn View>>>,
     tray: RefCell<Option<Tray>>,
@@ -198,8 +213,8 @@ impl Shell {
         self.engine.borrow().open(opening, Rc::new(|win, ask| with_shell(|s| s.asked(win, ask))))
     }
 
-    /// The Qt engine's program cannot draw here (it stopped before it drew anything, or keeps
-    /// stopping soon after it is started). The app draws its windows itself from now on, each
+    /// The Qt engine's program cannot draw here (it stopped before it drew anything, keeps
+    /// stopping soon after it is started, or cannot be started again). The app draws its windows itself from now on, each
     /// in the place it was asked for.
     fn fall_back(self: &Rc<Self>) {
         let engine: Box<dyn Engine> = Box::new(window::WebKit::new(&self.app, &prefs::dir(), |path| with_shell(|s| s.note_done("download", serde_json::json!({ "to": path })))));
@@ -228,10 +243,11 @@ impl Shell {
 
     /// Puts a window on what the daemon's state allows: the page, or the calm page while it is away.
     fn fill(&self, win: &Rc<dyn View>) {
-        let (link, url) = (self.link.borrow().clone(), self.url.borrow().clone());
+        let (link, url) = (self.link.borrow().clone(), self.at.borrow().url.clone());
         if link == Link::Up {
             if win.showing() != Showing::App {
                 win.load(&url, &win.wanted());
+                self.at.borrow_mut().loaded = url;
                 self.note_done("load", serde_json::json!({ "window": if win.is_main() { "main" } else { "session" }, "path": win.wanted() }));
             }
         } else if win.showing() != Showing::App {
@@ -379,7 +395,7 @@ impl Shell {
             Ask::Note(what, v) => self.note_done(what, v),
             // The daemon answers and its page keeps failing: the calm page says so, between the tries.
             Ask::Failing => {
-                let (link, url) = (self.link.borrow().clone(), self.url.borrow().clone());
+                let (link, url) = (self.link.borrow().clone(), self.at.borrow().url.clone());
                 self.note_done("away", serde_json::json!({ "failing": true, "refused": false, "note": "" }));
                 win.away(&self.prefs.borrow().look, &Away { link, starting: false, url, note: String::new(), refused: false, failing: true });
             }
@@ -420,9 +436,8 @@ impl Shell {
     fn told(self: &Rc<Self>, e: Event) {
         match e {
             Event::Link { link, url } => {
-                let moved = *self.url.borrow() != url;
+                let moved = self.at.borrow_mut().told(&link, &url);
                 *self.link.borrow_mut() = link.clone();
-                *self.url.borrow_mut() = url.clone();
                 if link == Link::Up {
                     self.starting.set(false);
                     self.note.borrow_mut().clear();
@@ -466,6 +481,11 @@ impl Shell {
                     self.refill();
                     self.show_tray();
                 }
+            }
+            Event::Stranger(why) => {
+                self.note_done("stranger", serde_json::json!({ "there": why.is_some() }));
+                *self.note.borrow_mut() = why.unwrap_or_default();
+                self.refill();
             }
             Event::Withdraw(key) => {
                 if let Some(n) = self.notifier.borrow().as_ref() {
@@ -598,7 +618,9 @@ fn engine_for(app: &gtk::Application, asked: Option<&str>, devtools: bool) -> Bo
     let dir = prefs::dir();
     let downloaded = |path: &std::path::Path| with_shell(|s| s.note_done("download", serde_json::json!({ "to": path })));
     if asked != Some("webkit") {
-        match qt::Qt::start(&dir, &instance::bus_name(), devtools, |what, v| with_shell(|s| s.note_done(what, v)), || with_shell(|s| s.fall_back())) {
+        // (On the next turn of the loop: the engine may be asked for a window or a question while it learns this.)
+        let give_up = || { glib::idle_add_local_once(|| with_shell(|s| s.fall_back())); };
+        match qt::Qt::start(&dir, &instance::bus_name(), devtools, |what, v| with_shell(|s| s.note_done(what, v)), give_up) {
             Some(engine) => return Box::new(engine),
             None if asked == Some("qt") => eprintln!("keel-desktop: Qt WebEngine is not there to draw the page (keel-desktop-qt beside the app, and the distribution's Qt WebEngine): using the system web view"),
             None => {}
@@ -655,7 +677,7 @@ fn main() -> glib::ExitCode {
             prefs: RefCell::new(prefs),
             engine: RefCell::new(engine),
             link: RefCell::new(Link::Down),
-            url: RefCell::new(daemon::find(&place).url),
+            at: RefCell::new(At { url: daemon::find(&place).url, loaded: String::new() }),
             main: RefCell::new(None),
             others: RefCell::new(Vec::new()),
             tray: RefCell::new(None),
@@ -728,6 +750,19 @@ fn main() -> glib::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The review's cases: a daemon found on an address of its own came back on the default one and the
+    // page stayed on the dead address; and one that came back where it was had its pages loaded again.
+    #[test]
+    fn the_pages_are_loaded_again_only_when_the_daemon_is_up_somewhere_else() {
+        let (own, default) = ("http://127.0.0.1:48000", daemon::DEFAULT_URL);
+        let mut at = At { url: own.into(), loaded: own.into() };
+        assert!(!at.told(&Link::Restarting, default) && !at.told(&Link::Down, default));
+        assert!(!at.told(&Link::Up, own));
+        assert!(!at.told(&Link::Restarting, default));
+        assert!(at.told(&Link::Up, default));
+        assert_eq!(at.url, default);
+    }
 
     // The review's case: "Quit and Stop the Daemon" stopped a running turn without a word.
     #[test]

@@ -1,6 +1,6 @@
 import { copyOrSay } from "../../lib/copy.ts";
 import { Dialog } from "@base-ui/react/dialog";
-import { Check, CircleAlert, CircleCheck, CircleDashed, CircleSlash, Copy, ExternalLink, KeyRound, ListChecks, Pause, Play, Plus, Repeat, ShieldCheck, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, CircleCheck, CircleDashed, CircleSlash, Copy, ExternalLink, KeyRound, ListChecks, Pause, Play, Plus, Repeat, ShieldCheck, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { auto, autoState, inMs, openSession, useAuto, type LoopRecord, type RunRecord } from "../../lib/automation.ts";
 import { api, reportError, useStore, failed, workspaces } from "../../lib/store.ts";
@@ -208,7 +208,8 @@ function When({ preview, zone }: { preview: ReturnType<typeof previewSchedule>; 
   );
 }
 
-function NewLoop({ onDone }: { onDone: (id: string) => void }) {
+// `onUse`: the form was entered (also when it shows by itself, with no loop to show): it stays until it is left.
+function NewLoop({ onDone, onUse }: { onDone: (id: string) => void; onUse: () => void }) {
   const [schedule, setSchedule] = useState("1h");
   const [prompt, setPrompt] = useState("");
   const [name, setName] = useState("");
@@ -247,6 +248,7 @@ function NewLoop({ onDone }: { onDone: (id: string) => void }) {
     <form
       className="k-loop-form flex flex-col gap-3 p-5"
       data-testid="new-loop"
+      onFocus={onUse}
       onSubmit={async (e) => {
         e.preventDefault();
         // The folder picker's path box is a form of its own, in a portal: its Enter is not this form's.
@@ -324,7 +326,7 @@ function LoopItem({ l, picked, onPick }: { l: LoopRecord; picked: boolean; onPic
       data-testid="loop-item"
       data-waits={waits ? "" : undefined}
       onClick={onPick}
-      onKeyDown={(e) => e.key === "Enter" && onPick()}
+      onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && onPick()}
       className={cn("group flex cursor-default items-center gap-2 rounded-lg px-2.5 py-2 outline-none hover:bg-hover", picked && "k-picked")}
     >
       {waits ? <span className="grid size-2 shrink-0 place-items-center"><Mark w="need" /></span> : <span className={cn("size-2 shrink-0 rounded-full", l.last_status === "running" ? "bg-st-work animate-pulse-dot" : l.enabled ? (l.last_status === "failed" ? "bg-danger" : "bg-ok") : "bg-line-strong")} />}
@@ -336,7 +338,8 @@ function LoopItem({ l, picked, onPick }: { l: LoopRecord; picked: boolean; onPic
           {l.last_ms ? ` · ran ${ago(l.last_ms)}` : ""}
         </div>
       </div>
-      <span className="hidden items-center group-hover:flex">
+      {/* Shown on hover, from the keyboard once the row has the focus, and always where nothing hovers. */}
+      <span className="hidden items-center group-hover:flex group-focus-within:flex touch:flex">
         {/* A run that waits for the owner goes on when they answer: another run would only be refused. */}
         {!waits && <IconButton title="Run now" onClick={() => act(auto.runLoop(l.id))}><Play className="size-3.5" /></IconButton>}
         {/* The gate command now, and the prompt when it says so: the run by hand above never asks the gate. */}
@@ -355,6 +358,8 @@ export function LoopsPanel({ open, onOpenChange }: { open: boolean; onOpenChange
   const loops = useMemo(() => Object.values(all).sort((a, b) => Number(b.enabled) - Number(a.enabled) || b.created - a.created), [all]);
   const [sel, setSel] = useState<string | "new" | null>(null);
   const current = sel === "new" ? null : loops.find((l) => l.id === sel) ?? loops[0];
+  // On a phone one of the two shows: the list, or what was picked in it (the form, when there is no loop to list).
+  const detail = sel === "new" || !loops.length || current?.id === sel;
   const act = (p: Promise<unknown>) => p.catch(reportError);
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -372,7 +377,7 @@ export function LoopsPanel({ open, onOpenChange }: { open: boolean; onOpenChange
             <Dialog.Close className="k-surface-close" aria-label="Close"><X /></Dialog.Close>
           </div>
           <div className="flex min-h-0 flex-1">
-            <div className="flex w-80 shrink-0 flex-col border-r border-line">
+            <div className={cn("flex w-80 shrink-0 flex-col border-r border-line max-md:w-full max-md:border-r-0", detail && "max-md:hidden")}>
               <div className="min-h-0 flex-1 overflow-y-auto p-2" data-testid="loop-list">
                 {loops.length === 0 && <Empty>No loops yet.</Empty>}
                 {loops.map((l) => <LoopItem key={l.id} l={l} picked={current?.id === l.id} onPick={() => setSel(l.id)} />)}
@@ -388,9 +393,10 @@ export function LoopsPanel({ open, onOpenChange }: { open: boolean; onOpenChange
                 </button>
               </div>
             </div>
-            <div className="flex min-w-0 flex-1 flex-col">
+            <div className={cn("flex min-w-0 flex-1 flex-col max-md:overflow-y-auto", !detail && "max-md:hidden")}>
+              {loops.length > 0 && <button type="button" data-testid="loops-back" onClick={() => setSel(null)} className="k-btn mx-5 mt-3 self-start md:hidden"><ArrowLeft /> Loops</button>}
               {/* Keyed by the loop: the history of the loop picked before is never shown under this one. */}
-              {sel === "new" || !current ? <NewLoop onDone={setSel} /> : <History key={current.id} loop={current} />}
+              {sel === "new" || !current ? <NewLoop onDone={setSel} onUse={() => setSel("new")} /> : <History key={current.id} loop={current} />}
             </div>
           </div>
         </Dialog.Popup>

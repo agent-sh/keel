@@ -1,20 +1,22 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { adding } from "../lib/in-turn.ts";
 import { composing } from "../lib/keys.ts";
 import { api, failed, reportError } from "../lib/store.ts";
 import { Empty, Group, SettingRow } from "./settings/kit.tsx";
+import { useSettings } from "./StoragePanel.tsx";
 
 type Candidate = { namespace: string; why: string; count?: number };
 
 // Settings > Safety > Your accounts: the namespaces whose repositories and packages the agent may write to without
 // asking you. A push, comment, review, release or publish beyond them is yours alone, in every mode.
 export function AccountsCard() {
-  const [list, setList] = useState<string[] | null>(null);
+  const [settings, patch] = useSettings();
   const [typed, setTyped] = useState("");
   const [found, setFound] = useState<Candidate[] | null>(null);
   const [note, setNote] = useState("");
-  useEffect(() => { api<{ settings: { accounts?: { namespaces?: string[] } } }>("/api/settings").then((r) => setList(r.settings.accounts?.namespaces ?? [])).catch(reportError); }, []);
-  const save = (next: string[]) => api<{ settings: { accounts: { namespaces: string[] } } }>("/api/settings", { method: "PATCH", body: JSON.stringify({ accounts: { namespaces: next } }) })
-    .then((r) => { setList(r.settings.accounts.namespaces); setNote(""); return true; })
+  const names = (s: Record<string, any>): string[] => s.accounts?.namespaces ?? [];
+  const save = (next: (now: string[]) => string[]) => patch((s) => ({ accounts: { namespaces: next(names(s)) } }))
+    .then(() => { setNote(""); return true; })
     .catch((e) => { setNote(failed(e, { at: "AccountsCard" })); return false; });
   const look = () => api<{ candidates: Candidate[] }>("/api/accounts/candidates").then((r) => { setFound(r.candidates); setNote(r.candidates.length ? "" : "Nothing new in your git remotes, gh sign-in or .npmrc."); }).catch(reportError);
   // The login and the organizations the owner's gh sign-in administers: reads of GitHub, at this press only.
@@ -22,8 +24,9 @@ export function AccountsCard() {
     setFound((f) => [...(f ?? []).filter((c) => !r.candidates.some((x) => x.namespace === c.namespace)), ...r.candidates]);
     setNote(r.note || (r.candidates.length ? "" : "Nothing new in your GitHub sign-in."));
   }).catch(reportError);
-  if (!list) return null;
-  const add = async (ns: string) => { if (ns.trim() && await save([...list, ns.trim()])) { setTyped(""); setFound((f) => f && f.filter((c) => c.namespace !== ns)); } };
+  if (!settings) return null;
+  const list = names(settings);
+  const add = async (ns: string) => { if (ns.trim() && await save((now) => adding(now, ns.trim()))) { setTyped(""); setFound((f) => f && f.filter((c) => c.namespace !== ns)); } };
   return (
     <Group title="Your accounts" testid="accounts-card">
         <SettingRow
@@ -45,7 +48,7 @@ export function AccountsCard() {
               {list.map((n) => (
                 <li key={n} className="flex items-center gap-2 text-ui">
                   <span className="min-w-0 flex-1 truncate font-mono">{n}</span>
-                  <button type="button" className="text-caption text-faint hover:text-danger" onClick={() => save(list.filter((x) => x !== n)).catch(reportError)}>Remove</button>
+                  <button type="button" className="text-caption text-faint hover:text-danger" onClick={() => save((now) => now.filter((x) => x !== n)).catch(reportError)}>Remove</button>
                 </li>
               ))}
             </ul>

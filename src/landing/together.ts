@@ -43,7 +43,7 @@ import type { Store } from "../core/store.ts";
 import { pool } from "../tools/heavy.ts";
 import { git as worktreeGit } from "../worktree/manager.ts";
 import type { Overlaps } from "../worktree/overlap-scan.ts";
-import { brokenText, carried, commandOf, due, meetOf, fastChecks, graphOf, hubsOf, hunksOf, IMPORT_PATHS, noTestFiles, pairKey, pairTests, redText, relatedPairs, setupLineOf, testMatcher, verdictOf, type Graph, type Related, type Res, type Side, type Verdict } from "./pairs.ts";
+import { brokenText, carried, commandOf, due, meetOf, fastChecks, graphOf, hubsOf, hunksOf, IMPORT_PATHS, noTestFiles, pairKey, pairTests, redText, relatedPairs, setupLineOf, stepsFor, testMatcher, unmade, verdictOf, type Graph, type Related, type Res, type Side, type Verdict } from "./pairs.ts";
 import { readTail } from "./queue.ts";
 import { importLines, readTree } from "./repo-map.ts";
 import { readLand } from "./rules.ts";
@@ -94,8 +94,9 @@ export type TogetherDeps = {
   broken: (message: string) => void;
   // Who a session is for a note: its agent's id and title, when it is an agent's.
   agentOf: (sessionId: string) => { id: string; title: string } | undefined;
+  // `sessions`: the ones whose sandboxes the command is held by, all of them.
   // `shown`: folders outside the folder that the command may read (the base's packages linked into it), read-only.
-  confine: (argv: string[], sessionId: string | null, folder: string, shown?: string[]) => string[];
+  confine: (argv: string[], sessions: string[], folder: string, shown?: string[]) => string[];
   env: (sessionId: string | null) => Record<string, string>;
 };
 
@@ -122,11 +123,15 @@ const killGroup = (pid: number) => { try { process.kill(-pid, "SIGKILL"); } catc
 process.on("exit", () => { for (const g of groups) killGroup(g); });
 
 // `rules`: a print of what the base names for the pairs (the checks' commands and the setup): a broken
-// repository is held until its base or this changes.
-type Job = { id: string; repo: string; base: string; baseTip: string; rules: string; a: Side; b: Side; rel: Related; who: string | null; checks: Check[]; setup?: string; timeoutMs: number };
+// repository is held until its base or this changes. `under`: both sides' sessions (their parents, for agents): the
+// pair's tree holds the code of both.
+type Job = { id: string; repo: string; base: string; baseTip: string; rules: string; a: Side; b: Side; rel: Related; who: string | null; under: string[]; checks: Check[]; setup?: string; timeoutMs: number };
 type Step = { check: Check; command: string };
 // (`text`: the end of the output, where a host's run has no log file here.)
 type Ran = Res & { ms: number; answered?: true; log?: string; text?: string };
+
+// What a row keeps of its runs.
+const runsText = (all: { on: string; ran: Ran[] }[]) => JSON.stringify(all.map((x) => ({ on: x.on, ran: x.ran.map((r) => ({ check: r.check, exit: r.exit, ms: r.ms, names: r.names.slice(0, 20), ...(r.answered ? { answered: true } : {}), ...(r.log ? { log: r.log } : {}) })) })));
 
 export class Together {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -273,9 +278,9 @@ export class Together {
       if (!due(sa, sb, now, quietMs)) { next = Math.min(next, Math.max(sa, sb) + quietMs - now); continue; }
       // The pair's last green run, at other heads: its answer stands when no step since touched where they meet.
       if (await this.carry(repo, a, b, baseTip, print, meetOf(a, b, g, rel.tests), rel)) continue;
-      const holder = owners.get(a.branch) ?? owners.get(b.branch) ?? null;
+      const under = [...new Set([a, b].flatMap((s) => { const h = owners.get(s.branch); return h ? [this.store.session(h)?.parent_id ?? h] : []; }))];
       this.stats.due++;
-      this.line.push({ id, repo, base: short(baseRef), baseTip, rules: print, a, b, rel, who: holder ? this.store.session(holder)?.parent_id ?? holder : null, checks, ...(rules.setup ? { setup: rules.setup } : {}), timeoutMs: rules.timeoutMs });
+      this.line.push({ id, repo, base: short(baseRef), baseTip, rules: print, a, b, rel, who: under[0] ?? null, under, checks, ...(rules.setup ? { setup: rules.setup } : {}), timeoutMs: rules.timeoutMs });
     }
     // A pair waiting for its heads to be still is looked at again when they will have been.
     if (next < Infinity) {
@@ -460,22 +465,30 @@ export class Together {
       let v = verdictOf(together);
       if (v.state !== "green") {
         if (await gone()) return;
-        const red = steps.filter((s) => together.some((r) => r.check === s.check.name && r.exit !== 0));
-        const a = await runner.run(built.a, red);
-        const b = await runner.run(built.b, red);
-        all.push({ on: j.a.branch, ran: a }, { on: j.b.branch, ran: b });
+        // A tree the checks could not be made ready for says nothing of either side: an error of the run.
+        const unready = (on: string, ran: Ran[], names: Set<string>) => {
+          all.push({ on, ran });
+          const r = unmade(ran, names);
+          if (r) set({ state: "error", error: `${MISSING}${r.check} failed for ${on}, exit ${r.exit ?? "stopped"}`.slice(0, 400), runs: runsText(all), ended: Date.now(), place: runner.place });
+          return !!r;
+        };
+        const red = new Set(together.filter((r) => r.exit !== 0).map((r) => r.check));
+        const a = await runner.run(built.a, stepsFor(steps, red));
+        if (unready(j.a.branch, a, red)) return;
+        const b = await runner.run(built.b, stepsFor(steps, red));
+        if (unready(j.b.branch, b, red)) return;
         v = verdictOf(together, { a, b });
         if (v.state === "red") {
           if (await gone()) return;
-          const broke = v.checks;
-          const again = await runner.run(built.together, steps.filter((s) => broke.some((c) => c.name === s.check.name)));
-          all.push({ on: "together again", ran: again });
+          const broke = new Set(v.checks.map((c) => c.name));
+          const again = await runner.run(built.together, stepsFor(steps, broke));
+          if (unready("together again", again, broke)) return;
           v = verdictOf(together, { a, b }, again);
         }
       }
       // A side red alone is named by its branch.
       const said = v.state === "own" ? v.checks.map((c) => ({ name: c.name, branch: c.branch === "a" ? j.a.branch : c.branch === "b" ? j.b.branch : "both" })) : "checks" in v ? v.checks : [];
-      set({ state: v.state, checks: JSON.stringify(said), runs: JSON.stringify(all.map((x) => ({ on: x.on, ran: x.ran.map((r) => ({ check: r.check, exit: r.exit, ms: r.ms, names: r.names.slice(0, 20), ...(r.answered ? { answered: true } : {}), ...(r.log ? { log: r.log } : {}) })) }))), place: runner.place, ended: Date.now() });
+      set({ state: v.state, checks: JSON.stringify(said), runs: runsText(all), place: runner.place, ended: Date.now() });
       if (v.state === "broken") {
         // Red alone on both sides because the checks could not start (a package, a type file, a program is not there):
         // the setup's, said with its first line; else the base or the setup is red.
@@ -629,7 +642,7 @@ class LocalRunner implements Runner {
     const common = repoOf(this.dir)?.common ?? top;
     const env = tempEnv(this.d.env(this.j.who));
     // (A link is made only where the session's own sandbox reads what it points at; else the cache's, or an install.)
-    const readable = (p: string) => readsIn((argv) => this.d.confine(argv, this.j.who, this.dir, this.shown), p, this.dir);
+    const readable = (p: string) => readsIn((argv) => this.d.confine(argv, this.j.under, this.dir, this.shown), p, this.dir);
     for (const dir of new Set(this.j.checks.map((c) => c.dir))) {
       if (dir === "*") continue;
       const got = await packagesFor({ scratch: this.dir, checkDir: dir, sources: [top], path: env.PATH ?? process.env.PATH ?? "", common, again: false, readable, how: "pairs" }, async (cwd, command) => {
@@ -678,7 +691,7 @@ class LocalRunner implements Runner {
     try {
       writeSync(fd, `$ ${command}\n`);
       const low = ["nice", "-n", "10", ...(Bun.which("ionice") ? ["ionice", "-c2", "-n7"] : [])];
-      const argv = this.d.confine([...low, "bash", "-c", command], this.j.who, cwd, this.shown);
+      const argv = this.d.confine([...low, "bash", "-c", command], this.j.under, cwd, this.shown);
       // What the landing queue gives its commands (queue.ts sh): the repository, for a setup that links from it.
       const p = Bun.spawn(argv, { cwd, env: { ...tempEnv(this.d.env(this.j.who)), KEEL_LAND_REPO: this.j.repo, KEEL_PAIR: "1", CI: "1" }, stdin: "ignore", stdout: fd, stderr: fd, detached: true });
       pid = p.pid;
@@ -757,7 +770,8 @@ class HostRunner implements Runner {
       ...(setup ? [`bash -c "$(echo ${b64(setup)} | base64 -d)" > "$w.setup.log" 2>&1 || { e=$?; echo "@@keel-pair setup $e"; tail -n 40 "$w.setup.log"; rm -f "$w.setup.log"; exit 0; }`, `rm -f "$w.setup.log"`] : []),
       ...steps.flatMap((s, i) => [
         `( cd "$w/${s.check.dir === "." ? "" : s.check.dir}" && CI=1 KEEL_PAIR=1 timeout ${secs} nice -n 10 bash -c "$(echo ${b64(s.command)} | base64 -d)" ) > "$w.log" 2>&1; e=$?`,
-        `echo "@@keel-pair ${i} $e"; tail -n 200 "$w.log"; echo "@@keel-pair-end ${i}"; rm -f "$w.log"`,
+        // (The end marker starts a line of its own, whatever the output ends in.)
+        `echo "@@keel-pair ${i} $e"; tail -n 200 "$w.log"; printf '\\n@@keel-pair-end ${i}\\n'; rm -f "$w.log"`,
       ]),
     ];
     const out: Ran[] = steps.map((s) => ({ check: s.check.name, exit: null, names: [], ms: 0 }));

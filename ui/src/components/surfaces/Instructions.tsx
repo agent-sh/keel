@@ -104,6 +104,7 @@ export default function Instructions() {
               <FileEditor name="as the prompt reads it" text={file.loaded} readOnly="what the session gets" testid="instruction-loaded" />
             ) : (
               <FileEditor
+                file={file.path}
                 name={base(file.path)}
                 text={file.text}
                 onSave={(t) => save(file.path, t)}
@@ -120,7 +121,7 @@ export default function Instructions() {
                 ? "Your own instructions, read first in every session, whatever the folder. The place Codex keeps as ~/.codex/AGENTS.md and Claude Code as ~/.claude/CLAUDE.md."
                 : "This folder's AGENTS.md, the name Codex and OpenCode read. Every session reads it, and the folder's CLAUDE.md files beside it."}
             />
-            <FileEditor name={base(blank.path)} text={""} onSave={async (t) => { await save(blank.path, t); setSel(blank.path); }} />
+            <FileEditor file={blank.path} name={base(blank.path)} text={""} onSave={async (t) => { await save(blank.path, t); setSel(blank.path); }} />
           </>
         ) : <Blank title="No instruction files">Pick a folder above.</Blank>}
       </Ledger>

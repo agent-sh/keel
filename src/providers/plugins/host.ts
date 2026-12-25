@@ -177,6 +177,7 @@ export class PluginProcess {
     if (!this.providers.some((p) => !p.unusable)) return this.stop("no provider declaration keel-bun can use");
     await this.listModels();
     await this.readStatus();
+    if (this.stopping) return;
     this.state = "ready";
     this.readyAt = Date.now();
     this.onChange?.();
@@ -233,6 +234,7 @@ export class PluginProcess {
   }
 
   call(method: string, params: object, timeoutMs: number): Promise<any> {
+    if (this.stopping && method !== "shutdown") return Promise.reject(new ProviderError("network", `plugin ${this.entry.id} is stopped`));
     const id = this.nextId++;
     return new Promise((res, rej) => {
       const t = setTimeout(() => {
@@ -259,7 +261,8 @@ export class PluginProcess {
     let buf = "";
     let tooLong = false;
     await pumpText(proc.stdout, (t) => {
-      if (tooLong) return;
+      // (A process already replaced can still write: what it says is no longer the plugin's.)
+      if (tooLong || this.proc !== proc) return;
       buf += t;
       let nl: number;
       while ((nl = buf.indexOf("\n")) >= 0) {
@@ -269,8 +272,9 @@ export class PluginProcess {
       }
       if (buf.length > 32 * 1024 * 1024) tooLong = true;
     }, "plugin stdout").catch((e) => this.capture(e, { plugin: this.entry.id, at: "stdout" }));
+    if (this.proc !== proc) return;
     if (tooLong) return this.violation("a line over 32 MiB", true);
-    if (this.proc === proc && !this.stopping) this.crashed("its output ended");
+    if (!this.stopping) this.crashed("its output ended");
   }
 
   private async readStderr(proc: Subprocess<"pipe", "pipe", "pipe">) {
@@ -347,9 +351,18 @@ export class PluginProcess {
 
   // ---- requests ----
 
-  private async slot() {
-    if (this.inFlight < this.limit) { this.inFlight++; return; }
-    await new Promise<void>((res) => this.queue.push(res));
+  private async slot(signal: AbortSignal) {
+    if (this.inFlight >= this.limit) {
+      let go = () => {};
+      const turn = new Promise<void>((res) => this.queue.push((go = res)));
+      await unlessAborted(turn, signal).catch((e) => {
+        const i = this.queue.indexOf(go);
+        // Handed a slot as it was stopped: the next in line gets it.
+        if (i >= 0) this.queue.splice(i, 1);
+        else this.queue.shift()?.();
+        throw e;
+      });
+    }
     this.inFlight++;
   }
   private release() {
@@ -361,9 +374,9 @@ export class PluginProcess {
   async *request(o: {
     provider: PluginProviderDecl; model: string; sessionId: string; operation: string; headers: Record<string, string>; body: object; signal: AbortSignal;
   }): AsyncGenerator<SseEvent> {
-    if (this.state === "starting") await this.ready;
+    if (this.state === "starting") await unlessAborted(this.ready, o.signal);
     if (this.state !== "ready") throw new ProviderError("network", `plugin ${this.entry.id} is ${this.state.replace("_", " ")}${this.reason ? `: ${this.reason}` : ""}`);
-    await this.slot();
+    await this.slot(o.signal);
     const requestId = `r-${Date.now().toString(36)}-${(this.nextId++).toString(36)}`;
     const ch = new Channel<Msg>();
     this.requests.set(requestId, ch);
@@ -375,6 +388,7 @@ export class PluginProcess {
     };
     o.signal.addEventListener("abort", cancel, { once: true });
     try {
+      if (o.signal.aborted) throw new ProviderError("cancelled", "cancelled");
       await this.call("request/start", {
         request_id: requestId,
         provider: o.provider.id,
@@ -433,10 +447,7 @@ export class PluginProcess {
     // Already on its way to a restart: a second cause of the same end starts no second one.
     if (this.stopping || this.state === "restarting") return;
     const at = this.state === "starting" ? "start" : undefined;
-    for (const [, p] of this.pending) { clearTimeout(p.t); p.rej(new ProviderError("network", `plugin ${this.entry.id} ${why}`)); }
-    this.pending.clear();
-    for (const [, ch] of this.requests) ch.fail(new ProviderError("network", `plugin ${this.entry.id} ${why}`));
-    this.requests.clear();
+    this.failAll(why);
     this.kill();
     if (this.readyAt && Date.now() - this.readyAt > 60_000) this.delay = 1000;
     this.readyAt = 0;
@@ -447,6 +458,15 @@ export class PluginProcess {
     this.restartTimer = setTimeout(() => { this.restartTimer = null; this.start(); }, this.delay);
     this.delay = Math.min(this.delay * 2, 60_000);
     this.onChange?.();
+  }
+
+  // Every call and request in flight fails: its process is gone, or going.
+  private failAll(why: string) {
+    const error = () => new ProviderError("network", `plugin ${this.entry.id} ${why}`);
+    for (const [, p] of this.pending) { clearTimeout(p.t); p.rej(error()); }
+    this.pending.clear();
+    for (const [, ch] of this.requests) ch.fail(error());
+    this.requests.clear();
   }
 
   private kill() {
@@ -463,6 +483,7 @@ export class PluginProcess {
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.state = "stopped";
     this.reason = reason;
+    this.failAll(`stopped${reason ? `: ${reason}` : ""}`);
     if (this.proc) this.call("shutdown", {}, 5000).catch(() => {}).finally(() => this.kill());
     this.onChange?.();
   }
@@ -471,6 +492,15 @@ export class PluginProcess {
     this.stopping = true;
     try { this.proc?.kill("SIGKILL"); } catch {}
   }
+}
+
+// A wait before the request is sent, given up when the turn is stopped.
+export async function unlessAborted<T>(wait: Promise<T>, signal: AbortSignal): Promise<T> {
+  const stopped = Promise.withResolvers<never>();
+  const stop = () => stopped.reject(new ProviderError("cancelled", "cancelled"));
+  if (signal.aborted) stop();
+  signal.addEventListener("abort", stop, { once: true });
+  try { return await Promise.race([wait, stopped.promise]); } finally { signal.removeEventListener("abort", stop); }
 }
 
 function pluginError(p: any): ProviderError {

@@ -219,6 +219,7 @@ test("add an OpenAI-compatible endpoint, test it, probe it, price it, use it", a
     await page.goto("/settings/providers");
     await page.locator(`[data-testid="provider-row"][data-provider="${id}"]`).getByTestId("provider-edit").click();
     await page.getByTestId("add-provider").getByTestId("provider-remove").click();
+    await page.getByTestId("confirm").getByRole("button", { name: "Remove", exact: true }).click();
     await expect(page.locator(`[data-testid="provider-row"][data-provider="${id}"]`)).toHaveCount(0);
     expect((await request.get(`/api/providers/endpoints/${id}`)).status()).toBe(404);
 
@@ -391,4 +392,116 @@ test("a found server that is set up opens its own settings, another a new form",
     await request.delete(`/api/providers/endpoints/${id}?forget_key=1`);
     fake.server.close();
   }
+});
+
+// A save of a model's details writes what was changed in the form: what the owner said before stays, with the fields the
+// form does not show.
+test("a model's price is saved without losing the owner's window and other words", async ({ page, request }) => {
+  const fake = await startPaged("anthropic");
+  const id = "lab-kept-e2e";
+  const url = `/api/providers/endpoints/${id}`;
+  const own = { context: 262144, output: 32768, reasoning: true };
+  const said = async () => (await (await request.get(url)).json()).config.model?.[PAGE_ONE];
+  try {
+    expect((await request.put(url, { data: { config: { label: "Lab kept", wire: "anthropic_messages", base_url: fake.url, auth: "none", model: { [PAGE_ONE]: own } } } })).ok()).toBe(true);
+    await page.goto("/settings/providers");
+    const row = page.locator(`[data-testid="provider-row"][data-provider="${id}"]`);
+    await row.getByTestId("provider-models-toggle").click();
+    const m = row.locator(`[data-testid="provider-model"][data-model="${id}:${PAGE_ONE}"]`);
+    await m.getByTestId("model-edit").click();
+    await m.getByTestId("model-price-input").fill("0.5");
+    await m.getByTestId("model-price-output").fill("2");
+    await m.getByTestId("model-editor-save").click();
+    await expect(m.getByTestId("model-price")).toHaveText("$0.5 / $2");
+    expect(await said()).toEqual({ ...own, price: { input: 0.5, output: 2 } });
+    // Saved again with nothing changed, then with the window cleared.
+    await m.getByTestId("model-edit").click();
+    await m.getByTestId("model-editor-save").click();
+    await expect(m.getByTestId("model-editor")).toHaveCount(0);
+    expect(await said()).toEqual({ ...own, price: { input: 0.5, output: 2 } });
+    await m.getByTestId("model-edit").click();
+    await m.getByLabel("Window").fill("");
+    await m.getByTestId("model-editor-save").click();
+    await expect(m.getByTestId("model-editor")).toHaveCount(0);
+    expect(await said()).toEqual({ output: 32768, reasoning: true, price: { input: 0.5, output: 2 } });
+  } finally {
+    await request.delete(url);
+    fake.server.close();
+  }
+});
+
+test("a new provider does not replace the one that has its id", async ({ page, request }) => {
+  const id = "lab-taken-e2e";
+  const url = `/api/providers/endpoints/${id}`;
+  try {
+    expect((await request.put(url, { data: { config: { label: "The first", base_url: "http://127.0.0.1:9/v1", auth: "none" }, create: true } })).ok()).toBe(true);
+    const again = await request.put(url, { data: { config: { label: "The second", base_url: "http://127.0.0.1:10/v1", auth: "none" }, create: true } });
+    expect(again.status()).toBe(409);
+    expect((await again.json()).error).toContain(`${id} is set up already`);
+    expect((await (await request.get(url)).json()).config.label).toBe("The first");
+    await page.goto("/settings/providers");
+    await page.getByTestId("providers-add").click();
+    const dlg = page.getByTestId("add-provider");
+    await dlg.locator('[data-start="blank"]').click();
+    await dlg.getByTestId("provider-base-url").fill("http://127.0.0.1:10/v1");
+    await dlg.getByTestId("provider-id").fill(id);
+    await expect(dlg.getByTestId("provider-id-taken")).toContainText(`${id} is set up already`);
+    await expect(dlg.getByTestId("provider-save")).toBeDisabled();
+    await shoot(page, "add-provider-13-id-taken");
+    await dlg.getByTestId("provider-id").fill(`${id}-2`);
+    await expect(dlg.getByTestId("provider-id-taken")).toHaveCount(0);
+    await expect(dlg.getByTestId("provider-save")).toBeEnabled();
+  } finally {
+    await request.delete(url);
+  }
+});
+
+test("removing a provider asks first", async ({ page, request }) => {
+  const id = "lab-remove-e2e";
+  const url = `/api/providers/endpoints/${id}`;
+  try {
+    expect((await request.put(url, { data: { config: { label: "Lab remove", base_url: "http://127.0.0.1:9/v1", auth: "none" } } })).ok()).toBe(true);
+    await page.goto("/settings/providers");
+    const row = page.locator(`[data-testid="provider-row"][data-provider="${id}"]`);
+    await row.getByTestId("provider-edit").click();
+    const dlg = page.getByTestId("add-provider"), ask = page.getByTestId("confirm");
+    await dlg.getByTestId("provider-remove").click();
+    await expect(ask).toContainText("Remove Lab remove?");
+    await expect(ask).toContainText("keyring");
+    await shoot(page, "add-provider-14-remove-asks");
+    await ask.getByRole("button", { name: "Cancel" }).click();
+    await expect(ask).toHaveCount(0);
+    // The dialog it was asked from is still there, and so is the provider.
+    await expect(dlg.getByTestId("provider-remove")).toBeEnabled();
+    expect((await request.get(url)).ok()).toBe(true);
+    await dlg.getByTestId("provider-remove").click();
+    await ask.getByRole("button", { name: "Remove", exact: true }).click();
+    await expect(dlg).toHaveCount(0);
+    await expect(row).toHaveCount(0);
+    expect((await request.get(url)).status()).toBe(404);
+  } finally {
+    await request.delete(url);
+  }
+});
+
+test("on a phone the starting points and the form take the whole width in turn", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/settings/providers");
+  await page.getByTestId("providers-add").click();
+  const dlg = page.getByTestId("add-provider");
+  await expect(dlg.getByTestId("provider-starts")).toBeVisible();
+  await dlg.locator('[data-start="blank"]').click();
+  await expect(dlg.getByTestId("provider-starts")).toBeHidden();
+  for (const field of ["provider-id", "provider-base-url", "provider-models"]) expect((await dlg.getByTestId(field).boundingBox())!.width).toBeGreaterThan(200);
+  expect(await dlg.getByTestId("provider-form").evaluate((el) => [...el.querySelectorAll("*")].every((n) => n.getBoundingClientRect().right <= window.innerWidth))).toBe(true);
+  await shoot(page, "add-provider-15-phone");
+  await dlg.getByTestId("provider-starts-back").click();
+  await expect(dlg.getByTestId("provider-form")).toBeHidden();
+  await dlg.locator('[data-start="ollama"]').click();
+  await expect(dlg.getByTestId("provider-label")).toHaveValue("Ollama");
+  // Beside each other again where there is room.
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await expect(dlg.getByTestId("provider-starts")).toBeVisible();
+  await expect(dlg.getByTestId("provider-form")).toBeVisible();
+  await expect(dlg.getByTestId("provider-starts-back")).toBeHidden();
 });

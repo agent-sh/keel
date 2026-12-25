@@ -2,11 +2,10 @@
 // read aloud. Each is the browser's own where it has one, else a speech model one of the providers lists.
 import { useEffect } from "react";
 import { browserVoices, chooseListen, chooseSay, loadSpeechModels, recognizerCtor, setPrefs, usePrefs, useSpeechModels, voicesOf, type Way } from "../lib/speech.ts";
-import { SILENCE_MS } from "../lib/talk-core.ts";
 import { commandKeys } from "../lib/keys.ts";
 import { Seg } from "./Seg.tsx";
 import { Select } from "./Select.tsx";
-import { Group, Notice, Page, SettingRow, Status } from "./settings/kit.tsx";
+import { Group, Notice, NumberField, Page, SettingRow, Status } from "./settings/kit.tsx";
 
 const WAYS: { value: Way; label: string }[] = [{ value: "auto", label: "Automatic" }, { value: "browser", label: "Browser" }, { value: "model", label: "A model" }];
 
@@ -34,8 +33,7 @@ export function SpeechSettings() {
         </SettingRow>
         <SettingRow label="Silence that ends a message" hint="In a conversation, quiet this long after you spoke sends it.">
           <label className="flex items-center gap-2 text-ui text-muted">
-            <input type="number" min={400} max={10000} step={100} className="k-field k-field-sm w-24" aria-label="Silence in milliseconds" data-testid="speech-silence"
-              value={p.silenceMs} onChange={(e) => setPrefs({ silenceMs: Math.min(10000, Math.max(400, Number(e.target.value) || SILENCE_MS)) })} />
+            <NumberField min={400} max={10000} step={100} className="k-field k-field-sm w-24" label="Silence in milliseconds" testid="speech-silence" value={p.silenceMs} onSave={(silenceMs) => setPrefs({ silenceMs })} />
             ms
           </label>
         </SettingRow>

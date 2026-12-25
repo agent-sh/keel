@@ -316,6 +316,35 @@ test("a standing rule does not cover it, and Read only still refuses the command
   expect(how(decide({ kind: "shell", command: "git push origin main", cwd: "/w/fork" }, { ...facts("ask"), rules: [rule] }))).toBe("allow");
 });
 
+test("asking to leave the sandbox keeps the write beyond his accounts the owner's, in every mode", () => {
+  for (const mode of ["ask", "auto-edits", "auto", "full-auto"] as const) for (const command of ["git push https://github.com/them/lib.git main", "gh issue create -R them/lib -t a -b b"]) {
+    const plain = run(command, "/w/own", mode) as { ask: { account?: string; mine?: string; why: string } };
+    const d = decide({ kind: "shell", command, cwd: "/w/own", escalate: true }, { ...facts(mode), sandboxed: true }) as typeof plain;
+    expect([mode, command, d.ask.account, d.ask.mine]).toEqual([mode, command, plain.ask.account, plain.ask.mine]);
+    expect(d.ask.account).toBe("github.com/them/lib");
+    expect(d.ask.why).toContain("asks to run outside the sandbox");
+    expect(d.ask.why).toContain(plain.ask.why);
+  }
+  // Without such a write, Full auto settles it as before.
+  expect(how(decide({ kind: "shell", command: "make", cwd: "/w/own", escalate: true }, { ...facts("full-auto"), sandboxed: true }))).toBe("ask-high");
+});
+
+test("a program named by a variable leaves what is the owner's alone his, with both reasons", () => {
+  const ask = (command: string, mode: Mode) => (run(command, "/w/own", mode) as { ask: { account?: string; mine?: string; ownerOnly?: true; why: string } }).ask;
+  const pairs = [
+    ["G=git; $G push https://github.com/them/lib.git main", "git push https://github.com/them/lib.git main"],
+    ["G=gh; $G issue create -R them/lib -t a -b b", "gh issue create -R them/lib -t a -b b"],
+    ["T=tee; echo x | $T .git/hooks/pre-commit", "echo x | tee .git/hooks/pre-commit"],
+  ] as const;
+  for (const mode of ["ask", "auto", "full-auto"] as const) for (const [named, typed] of pairs) {
+    const a = ask(named, mode), b = ask(typed, mode);
+    expect([mode, named, a.account, a.mine, a.ownerOnly]).toEqual([mode, named, b.account, b.mine, b.ownerOnly]);
+    if (b.ownerOnly) expect(a.why.endsWith(`; and ${b.why}`)).toBe(true);
+  }
+  expect(ask(pairs[0][0], "full-auto").account).toBe("github.com/them/lib");
+  expect(ask(pairs[2][0], "auto").ownerOnly).toBe(true);
+});
+
 test("what the rules cannot place asks: a folder they cannot follow, an answer that is late, a name with an expansion", () => {
   const f = facts("ask");
   expect(how(decide({ kind: "shell", command: "cd $X && git push", cwd: "/w/own" }, f))).toBe("account");
@@ -904,4 +933,24 @@ test("an ssh name is asked once at a time, and an answer that came late is not a
     forgetHosts();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a line that is too long to read, or holds a command that is never allowed, keeps its account write", () => {
+  const judged = (command: string, mode: Mode, agent = false) => {
+    const d = decide({ kind: "shell", command, cwd: ws }, facts(mode, agent));
+    return "deny" in d ? "deny" : "allow" in d ? "allow" : d.ask.account === undefined ? "ask" : "account";
+  };
+  const long = "true;".repeat(PARTS_MAX + 4);
+  const padded = `${long} git push https://github.com/other/x main`, deleting = "rm -rf ~; gh issue create -R other/x -t a -b b";
+  for (const mode of ["ask", "auto-edits", "auto", "full-auto"] as Mode[]) {
+    expect([mode, judged(padded, mode), judged(padded, mode, true)]).toEqual([mode, "account", "deny"]);
+    // (Auto refuses the delete to everyone.)
+    expect([mode, judged(deleting, mode), judged(deleting, mode, true)]).toEqual([mode, mode === "auto" ? "deny" : "account", "deny"]);
+    // With no such write, and with one of the owner's own, each is what it was.
+    expect([mode, judged(`${long} ls`, mode), judged("rm -rf ~; gh issue create -R me/x -t a -b b", mode)]).toEqual([mode, "ask", mode === "auto" ? "deny" : "ask"]);
+  }
+  expect(judged(padded, "read-only")).toBe("deny");
+  const d = decide({ kind: "shell", command: deleting, cwd: ws }, facts("full-auto"));
+  const why = "ask" in d ? d.ask.why : "";
+  expect([why?.includes("deletes"), why?.includes("other/x"), "ask" in d && d.ask.risk]).toEqual([true, true, "high"]);
 });

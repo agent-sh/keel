@@ -19,7 +19,7 @@ export const pluginUnitRoutes: RouteModule = (deps) => {
   const mcp = () => (globalThis as { __keelMcp?: McpManager }).__keelMcp;
   const installer = new Installer({
     mcpTaken: (except) => mcp()?.takenNames(except) ?? new Set(),
-    setServers: (id, servers) => mcp()?.setPluginServers(id, servers),
+    setServers: (id, servers, fresh) => mcp()?.setPluginServers(id, servers, fresh),
   });
   installer.startAll();
   const cwdOf = (req: Request, b?: Record<string, any>) => String(b?.cwd || new URL(req.url).searchParams.get("cwd") || deps.workspace);

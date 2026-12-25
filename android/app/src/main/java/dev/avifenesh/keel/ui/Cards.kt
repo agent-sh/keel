@@ -48,6 +48,7 @@ import dev.avifenesh.keel.ago
 import dev.avifenesh.keel.Hub
 import dev.avifenesh.keel.Route
 import dev.avifenesh.keel.Ui
+import dev.avifenesh.keel.Wire
 import dev.avifenesh.keel.nextAfterAnswer
 
 /** What a closed card says, in the quiet ink of a state at rest: a denial or a dismissal is the owner's own answer, not a failure. */
@@ -182,7 +183,7 @@ fun CardView(act: androidx.fragment.app.FragmentActivity, c: Card, title: String
                     val ready = c.questions.isNotEmpty() && answers.values.all { it.isNotEmpty() }
                     Row(horizontalArrangement = Arrangement.spacedBy(S.sm)) {
                         Btn(if (busy) "Sending" else "Answer", {
-                            act("once", answers.mapValues { (id, v) -> if (c.questions.first { it.id == id }.multi) v else v.first() })
+                            act("once", answers.mapValues { (id, v) -> Wire.answerOf(c.questions.first { it.id == id }.multi, v) })
                         }, Tone.NEED, enabled = ready && !busy, tag = "answer-${c.id}")
                         Btn("Dismiss", { act("deny", null) }, Tone.QUIET, enabled = !busy, tag = "dismiss-${c.id}")
                     }

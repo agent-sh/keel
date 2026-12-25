@@ -7,7 +7,7 @@
 // is rewritten: a summary is a new event, the old branch stays.
 import { timed } from "../../admin/stall.ts";
 import type { Message, Session, StoredEvent } from "../../core/types.ts";
-import { checkpointAt, contextTokens, headMoved, checkpointData, settle, STATEMENTS_FORMAT } from "../../engine/compact.ts";
+import { checkpointAt, contextTokens, headMoved, checkpointData, settle, STATEMENTS_FORMAT, tellsStory } from "../../engine/compact.ts";
 import { runningData } from "../../engine/running.ts";
 import { warmUntil } from "../../admin/telemetry.ts";
 import { registerHooks } from "../../engine/hooks.ts";
@@ -220,7 +220,7 @@ export const convoRoutes: RouteModule = ({ store, bus, engine, providers, errors
           return json({ error: `the summary call failed: ${rec.message}`, error_id: rec.id }, 502);
         }
         const written = textOf(res.blocks);
-        if (res.stop === "refusal" || !written) return bad("the model wrote no summary", 502);
+        if (res.stop === "refusal" || !tellsStory(written)) return bad("the model wrote no summary", 502);
         // The later part's statements, checked against what was said in it (the earlier part stays verbatim).
         const summary = b.direction === "from" ? settle(line, written).summary : written;
         if (engine.isRunning(s.id)) return bad("a turn started meanwhile: summarize when it has ended", 409);

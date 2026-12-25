@@ -1,6 +1,9 @@
 // The landing queue: branches a session (the owner, a coordinator) queues to
 // land on their repository's base. A pass of a repository takes the entries
-// queued then, in order (rules.ts buildOrder), and builds each in a worktree
+// queued then whose sessions run under the same sandbox and network rules as
+// the first's (the others are the next pass's: no session's code is checked
+// or pushed under another's rules), in order (rules.ts buildOrder), and builds
+// each in a worktree
 // of Keel's own: on the base and the entries ahead of it that passed, by
 // rebase (or a merge commit, when the repository's rules ask for one). The
 // repository's named checks run on that exact tree, answered from the check
@@ -104,7 +107,7 @@ export type Entry = {
   tip: string; state: EntryState; step: string | null; built: string | null; landed: string | null;
   why: string | null; log: string | null; batch: string | null; owed: number; created: number; updated: number;
   tries: number; agent: string | null; agent_task: number | null; sent_tip: string | null;
-  owner_tip: string | null; owner_via: string | null;
+  owner_tip: string | null; owner_via: string | null; moved: number;
 };
 export type QueueView = { repo: string | null; base: string | null; entries: Entry[]; running: boolean; rules?: { checks: string[]; push?: string; after?: string; after_held?: string; method: string; problems: string[] } };
 
@@ -124,6 +127,8 @@ export type QueueDeps = {
   confine: (argv: string[], sessionId: string | null, folder: string) => string[];
   env: (sessionId: string | null) => Record<string, string>;
   mayPush: (sessionId: string | null) => string | undefined;
+  // The sandbox and network rules the session's commands run under, as a key: entries of one key share a pass.
+  bounds?: (sessionId: string | null) => string;
   agents?: AgentDeps;
   landed?: (l: Landing) => Promise<void>;
   // What a push would send to a public place under the owner's name that holds private words or could not be read
@@ -162,6 +167,8 @@ type Sg = (args: string[], env?: Record<string, string>) => Promise<{ code: numb
 
 // (A UUIDv7's random part: the same each run under a fixed world, src/core/fixed-world.ts.)
 const newId = () => `lq-${Bun.randomUUIDv7().replace(/-/g, "").slice(-18)}`;
+// The session an entry's commands and its push are for: who queued it, else (the owner did) who holds the branch.
+const whoOf = (e: Entry) => e.queued_by ?? e.holder;
 const short = (b: string) => b.replace(/^refs\/(heads|remotes\/[^/]+)\//, "");
 const plural = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 // A time limit as it is said: seconds under a minute, else whole minutes up.
@@ -182,13 +189,17 @@ export class LandingQueue {
   private viewers = new Map<string, Set<string>>();
   // How often each entry was built again because the base moved under it.
   private moves = new Map<string, number>();
-  // Entries that conflicted with an entry ahead of them only, and wait for it to land (once each).
+  // Entries that conflicted with an entry ahead of them only, and wait for it to land (once each, and again when the base moved under that one).
   private deferred = new Set<string>();
   // Entries whose agent's end is being read.
   private deciding = new Set<string>();
   // Rebase tasks being made and sent, outside a pass (idle waits for them too).
   private sending = new Set<Promise<unknown>>();
   private track(p: Promise<unknown>) { const t = p.catch((x) => this.d.error(x, "landing rebase task")).finally(() => this.sending.delete(t)); this.sending.add(t); }
+
+  // Settled once what the daemon before this one left was read (recoverIn). No pass, no rebase task of an entry just
+  // queued and no agent's end is worked on before: recover reads every entry being built as cut, and drops every worktree.
+  private recovered: Promise<void> = Promise.resolve();
 
   // The owner's pins of the repositories' after steps (src/landing/land-pin.ts).
   readonly afterPins: AfterPins;
@@ -197,11 +208,20 @@ export class LandingQueue {
     store.migrate(SCHEMA);
     this.afterPins = new AfterPins(store);
     for (const [c, t] of RESOLVE_COLUMNS) if (!store.columnExists("landing_queue", c)) store.migrate(`ALTER TABLE landing_queue ADD COLUMN ${c} ${t}`);
+    // Whether the branch had more commits when it landed than the tip that was checked: the outcome says they did not land.
+    if (!store.columnExists("landing_queue", "moved")) store.migrate("ALTER TABLE landing_queue ADD COLUMN moved INTEGER NOT NULL DEFAULT 0");
     // Which install the after step said it made (installedOf in rules.ts): what the work board counts as running.
     if (!store.columnExists("landing_batches", "after_install")) store.migrate("ALTER TABLE landing_batches ADD COLUMN after_install TEXT");
   }
 
   private get dir() { return join(this.store.stateDir, "landing"); }
+
+  // Recovers after `ms`, and holds this queue's own work until that ended.
+  recoverIn(ms: number) {
+    this.recovered = new Promise((done) => {
+      setTimeout(() => void this.recover().catch((e) => this.d.error(e, "landing recover")).finally(done), ms).unref?.();
+    });
+  }
 
   // After a start: what a cut pass left is read against the base (an entry
   // the base holds landed), worktrees it left are removed, old entries go,
@@ -213,20 +233,22 @@ export class LandingQueue {
       const base = await this.baseOf(e.repo).catch(() => null);
       const holds = !!e.built && !!base && (await git(e.repo, ["merge-base", "--is-ancestor", e.built, base], { read: true })).code === 0;
       if (holds) {
-        this.set(e.id, { state: "landed", step: null, landed: e.built, owed: e.queued_by ? 1 : 0 });
+        this.set(e.id, { state: "landed", step: null, landed: e.built, moved: await this.movedOn(e.repo, e.branch, e.tip), owed: e.queued_by ? 1 : 0 });
         landedIn.set(e.batch ?? "", [...(landedIn.get(e.batch ?? "") ?? []), e]);
       } else this.set(e.id, { state: "queued", step: null, built: null });
     }
     // A batch cut between its move and its after step, or while the step ran (its entries are landed then): the step
-    // is owed no more, and the outcome says so. No pass runs before this, so every such batch was cut.
+    // is owed no more, and the outcome says so. No pass runs before this (recoverIn), so every such batch was cut.
     for (const batch of landedIn.keys()) this.store.db.query("UPDATE landing_batches SET after_exit = -2 WHERE id = ? AND after IS NOT NULL AND after_exit IS NULL").run(batch);
     this.store.db.query("UPDATE landing_batches SET after_exit = -2 WHERE after IS NOT NULL AND after_exit IS NULL AND to_sha IS NOT NULL AND EXISTS (SELECT 1 FROM landing_queue q WHERE q.batch = landing_batches.id AND q.state = 'landed')").run();
+    // The same for its push: while a batch holds the remote's name alone, how the push went was not written.
+    for (const b of this.store.db.query<{ id: string; push: string }, []>("SELECT id, push FROM landing_batches WHERE push IS NOT NULL AND push NOT LIKE '{%' AND EXISTS (SELECT 1 FROM landing_queue q WHERE q.batch = landing_batches.id AND q.state = 'landed')").all()) this.store.db.query("UPDATE landing_batches SET push = ? WHERE id = ?").run(JSON.stringify({ remote: b.push, cut: true } satisfies Push), b.id);
     for (const r of this.store.db.query<{ repo: string }, []>("SELECT DISTINCT repo FROM landing_queue").all()) await this.dropScratch(r.repo).catch((e) => this.d.error(e, "landing recover"));
     this.prune();
     // An agent's task the stop cut before it was sent is built again; one that was sent is read when the agent ends (or now, if it has).
     for (const e of this.store.db.query<Entry, []>("SELECT * FROM landing_queue WHERE state = 'resolving'").all()) {
       if (!e.agent) this.set(e.id, { state: "queued", step: null, tries: Math.max(0, e.tries - 1) });
-      else await this.agentEnded(e.agent).catch((x) => this.d.error(x, "landing recover"));
+      else await this.readEnd(e.agent).catch((x) => this.d.error(x, "landing recover"));
     }
     for (const r of this.store.db.query<{ repo: string }, []>("SELECT DISTINCT repo FROM landing_queue WHERE state = 'queued'").all()) this.schedule(r.repo, 0);
     for (const r of this.store.db.query<{ queued_by: string }, []>("SELECT DISTINCT queued_by FROM landing_queue WHERE owed = 1 AND queued_by IS NOT NULL").all()) this.d.owed(r.queued_by);
@@ -398,7 +420,7 @@ export class LandingQueue {
   run(repo: string): Promise<void> {
     const cur = this.running.get(repo);
     if (cur) { this.again.add(repo); return cur; }
-    const p = this.pass(repo).catch((e) => this.d.error(e, "landing pass")).finally(() => {
+    const p = this.recovered.then(() => this.pass(repo)).catch((e) => this.d.error(e, "landing pass")).finally(() => {
       this.running.delete(repo);
       this.changedFor(repo);
       if (this.again.delete(repo)) void this.run(repo);
@@ -429,7 +451,7 @@ export class LandingQueue {
     this.d.changed([...ids]);
   }
 
-  private set(id: string, f: Partial<Pick<Entry, "state" | "step" | "built" | "landed" | "why" | "log" | "batch" | "owed" | "tip" | "holder" | "tries" | "agent" | "agent_task" | "sent_tip" | "owner_tip" | "owner_via">>) {
+  private set(id: string, f: Partial<Pick<Entry, "state" | "step" | "built" | "landed" | "why" | "log" | "batch" | "owed" | "tip" | "holder" | "tries" | "agent" | "agent_task" | "sent_tip" | "owner_tip" | "owner_via" | "moved">>) {
     const keys = Object.keys(f);
     if (!keys.length) return;
     this.store.db.query(`UPDATE landing_queue SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated = ? WHERE id = ?`).run(...(Object.values(f) as any[]), Date.now(), id);
@@ -448,13 +470,19 @@ export class LandingQueue {
     if (root) this.d.failed(root.session, { cls: clsOf(why), message: failureText(l, base), ...(root.ref ? { ref: root.ref } : {}) });
   }
 
-  private pass(repo: string): Promise<void> {
-    return during("task", () => this.passOf(repo), "the landing queue's pass");
-  }
-  private async passOf(repo: string) {
+  private async pass(repo: string): Promise<void> {
     this.prune();
-    const entries = this.store.db.query<Entry, [string]>("SELECT * FROM landing_queue WHERE repo = ? AND state = 'queued' ORDER BY pos").all(repo);
-    if (!entries.length) return;
+    const queued = this.store.db.query<Entry, [string]>("SELECT * FROM landing_queue WHERE repo = ? AND state = 'queued' ORDER BY pos").all(repo);
+    if (!queued.length) return;
+    const bounds = (e: Entry) => this.d.bounds?.(whoOf(e)) ?? "";
+    const first = bounds(queued[0]!);
+    const entries = queued.filter((e) => bounds(e) === first);
+    await during("task", () => this.passOf(repo, entries), "the landing queue's pass");
+    if (entries.length < queued.length) this.again.add(repo);
+  }
+  private async passOf(repo: string, listed: Entry[]) {
+    // One taken out since the pass read it is no longer the pass's (remove answers for every entry still queued).
+    const still = () => listed.filter((e) => this.entry(e.id)?.state === "queued");
     const w = locate(repo);
     const base = await this.baseOf(repo);
     const batch = newId().replace(/^lq-/, "lb-");
@@ -462,7 +490,7 @@ export class LandingQueue {
     const leave = (e: Entry, why: string, log?: string) => this.leave(e, why, baseName, batch, log);
     const finish = (o?: Outcome, checks: string[] = []) => this.finish(repo, baseName, batch, o, checks);
     if (!w || !base) {
-      for (const e of entries) leave(e, !w ? "the repository is gone" : "the repository has no base branch to land on");
+      for (const e of still()) leave(e, !w ? "the repository is gone" : "the repository has no base branch to land on");
       return finish();
     }
     const from = (await git(repo, ["rev-parse", "-q", "--verify", base], { read: true })).out.trim();
@@ -471,6 +499,9 @@ export class LandingQueue {
     let problem = "problem" in plan ? plan.problem : r!.rules.problems[0];
     // The push goes to a remote the repository names, never to a path or address of the rules' own.
     if (!problem && r!.rules.push && (await git(repo, ["remote", "get-url", "--push", r!.rules.push], { read: true })).code !== 0) problem = `land.push names ${r!.rules.push}, which is not a remote of the repository`;
+    // Nothing is awaited between this reading and the entries being marked, or leaving.
+    const entries = still();
+    if (!entries.length) return;
     if (problem) {
       for (const e of entries) leave(e, `the repository's landing rules are not usable: ${problem}`);
       return finish();
@@ -519,6 +550,7 @@ export class LandingQueue {
         await sg(["checkout", "-q", "--detach", "--force", tip]);
         await sg(["clean", "-q", "-fd"]);
         const built = await this.apply(sg, rules.method, tip, bt, ident, e.branch);
+        if ("failed" in built) { leave(e, `git could not ${rules.method} it onto ${baseName}${ahead.length ? ` with ${ahead.join(", ")} ahead of it` : ""} (${built.failed}): settle it on the branch and queue it again`); continue; }
         if ("conflict" in built) {
           const to = await this.conflicted(e, { sg, scratch, ident, base, baseName, from, bt, ahead, method: rules.method, checks: checks.map((c) => c.check.name), batch });
           if (to !== "leave") continue;
@@ -553,10 +585,10 @@ export class LandingQueue {
       }
       outcome = { repo, base: baseName, from, to: tip, landed: [], left: [], checks: checks.map((c) => c.check.name) };
       for (const p of passed) {
-        const cur = (await git(repo, ["rev-parse", "-q", "--verify", `refs/heads/${p.e.branch}`], { read: true })).out.trim();
-        this.set(p.e.id, { state: "landed", step: null, landed: p.at, owed: p.e.queued_by && this.store.session(p.e.queued_by) ? 1 : 0 });
+        const moved = await this.movedOn(repo, p.e.branch, p.tip);
+        this.set(p.e.id, { state: "landed", step: null, landed: p.at, moved, owed: p.e.queued_by && this.store.session(p.e.queued_by) ? 1 : 0 });
         this.moves.delete(p.e.id);
-        outcome.landed.push({ branch: p.e.branch, tip: p.tip, at: p.at, ...(cur && cur !== p.tip ? { moved: true as const } : {}) });
+        outcome.landed.push({ branch: p.e.branch, tip: p.tip, at: p.at, ...(moved ? { moved: true as const } : {}) });
       }
       // The checkout that followed the base: the pins of its instruction files move with what landed, where it is vouched for.
       const followed = this.d.landed ? await this.checkoutOf(repo, base) : undefined;
@@ -566,6 +598,8 @@ export class LandingQueue {
       }
       // Pushed after the base moved here: a remote never holds what this repository does not.
       if (rules.push) outcome.push = await this.push(repo, rules.push, base, tip, who, readTip === tip);
+      // Written before the after step, which may stop this daemon: the outcome told after that still says how the push went.
+      if (outcome.push) this.store.db.query("UPDATE landing_batches SET push = ? WHERE id = ?").run(JSON.stringify(outcome.push), batch);
       if (rules.after) {
         const a = await this.after(repo, base, tip, from, passed.map((p) => p.e.branch), batch, who, rules.timeoutMs, landText(rules, r!.named), outcome.push);
         if ("held" in a) outcome.afterHeld = a.held;
@@ -585,6 +619,12 @@ export class LandingQueue {
     }
   }
 
+  // Whether the branch is at another commit than the tip that was checked (one that is gone is not).
+  private async movedOn(repo: string, branch: string, tip: string): Promise<0 | 1> {
+    const cur = (await git(repo, ["rev-parse", "-q", "--verify", `refs/heads/${branch}`], { read: true })).out.trim();
+    return cur && cur !== tip ? 1 : 0;
+  }
+
   // The base moved under the pass: what passed is built again, unless it was too often.
   private moved(list: Entry[], base: string, batch: string, repo: string) {
     for (const e of list) {
@@ -593,6 +633,8 @@ export class LandingQueue {
       this.moves.set(e.id, k);
       this.set(e.id, { state: "queued", step: null, built: null, why: `${base} moved during the check; built again` });
     }
+    // What waits for them to land has not had its turn yet: it waits again (BASE_MOVES bounds how often).
+    for (const r of this.store.db.query<{ id: string }, [string]>("SELECT id FROM landing_queue WHERE repo = ? AND state = 'queued'").all(repo)) this.deferred.delete(r.id);
     this.again.add(repo);
   }
 
@@ -615,7 +657,8 @@ export class LandingQueue {
         return "later";
       }
     }
-    const stop = await this.stopOf(p.sg, p.scratch, p.from, p.bt, p.ident);
+    // (A rebase git refuses with no conflict gives an agent nothing to settle: the entry leaves, told, and the pass goes on.)
+    const stop = await this.stopOf(p.sg, p.scratch, p.from, p.bt, p.ident).catch(() => undefined);
     if (!stop) return "leave"; // (it rebases clean onto the base alone, and conflicts with what is ahead: it was deferred once already)
     this.track(this.task(e, to, stop, { base: p.base, baseName: p.baseName, from: p.from, tip: p.bt, method: p.method, checks: p.checks }));
     return "agent";
@@ -624,6 +667,7 @@ export class LandingQueue {
   // An entry the forecast found conflicting when it was queued: its rebase is tried in a worktree of the
   // queue's own, and its agent gets the task; when it rebases clean after all, it waits for a pass.
   private async early(id: string) {
+    await this.recovered;
     const e = this.entry(id);
     if (!e || e.state !== "resolving" || e.agent) return;
     try {
@@ -631,6 +675,7 @@ export class LandingQueue {
       const base = await this.baseOf(e.repo);
       const from = base ? (await git(e.repo, ["rev-parse", "-q", "--verify", base], { read: true })).out.trim() : "";
       const stop = to && base && from ? await this.probe(e.repo, from, e.tip) : undefined;
+      if (this.entry(id)?.state !== "resolving") return; // taken out meanwhile
       if (!to || !base || !stop) { this.set(id, { state: "queued", step: null }); this.changedFor(e.repo); this.schedule(e.repo, 0); return; }
       const method = (await this.rulesOf(e.repo, base, from))?.rules.method ?? "rebase";
       await this.task(e, to, stop, { base, baseName: short(base), from, tip: e.tip, method, checks: await this.checkNames(e.repo, base, from) });
@@ -683,6 +728,7 @@ export class LandingQueue {
   // Sends the entry's agent its rebase task (try `tries + 1`). The entry waits as resolving until the agent ends.
   private async task(e: Entry, to: Taker, stop: Stop, at: { base: string; baseName: string; from: string; tip: string; method: "rebase" | "merge"; checks: string[] }) {
     const tries = e.tries + 1;
+    if (this.entry(e.id)?.state === "removed") return; // taken out while its conflict was read
     this.set(e.id, { state: "resolving", step: `its agent is being sent a rebase task onto ${at.baseName} (try ${tries} of ${TRIES})`, built: null, why: null, tries, agent: null, agent_task: null, sent_tip: at.tip, tip: at.tip });
     this.changedFor(e.repo);
     const baseSubject = (await git(e.repo, ["log", "-1", "--format=%s", at.from], { read: true })).out.trim();
@@ -718,6 +764,10 @@ export class LandingQueue {
   // An agent's turn ended: an entry whose rebase task it had goes back in the queue, gets another
   // task, or goes to the session that started the agent (src/landing/resolve.ts afterTask).
   async agentEnded(agentId: string) {
+    await this.recovered;
+    await this.readEnd(agentId);
+  }
+  private async readEnd(agentId: string) {
     const rows = this.store.db.query<Entry, [string]>("SELECT * FROM landing_queue WHERE state = 'resolving' AND agent = ?").all(agentId);
     for (const e of rows) {
       if (this.deciding.has(e.id)) continue;
@@ -750,6 +800,7 @@ export class LandingQueue {
     if (next.kind === "again" && now && from && base) {
       const to = this.d.agents?.who(e);
       const stop = to ? await this.probe(e.repo, from, now) : undefined;
+      if (this.entry(e.id)?.state !== "resolving") return; // taken out meanwhile
       if (to && stop) {
         await this.task({ ...e, tip: now }, to, stop, { base, baseName, from, tip: now, method: (await this.rulesOf(e.repo, base, from))?.rules.method ?? "rebase", checks: await this.checkNames(e.repo, base, from) });
         return;
@@ -802,8 +853,8 @@ export class LandingQueue {
 
   // Builds `branchTip` on `tip`: a fast-forward when it holds `tip`, else its
   // commits rebased onto it (or a merge commit). Its commits that `tip` holds
-  // as patches are left out by the rebase.
-  private async apply(sg: (args: string[], env?: Record<string, string>) => Promise<{ code: number; out: string; err: string }>, method: "rebase" | "merge", tip: string, branchTip: string, ident: Record<string, string>, branch: string): Promise<{ at: string } | { conflict: string[] }> {
+  // as patches are left out by the rebase. `failed`: git's words when it refused with no conflict.
+  private async apply(sg: (args: string[], env?: Record<string, string>) => Promise<{ code: number; out: string; err: string }>, method: "rebase" | "merge", tip: string, branchTip: string, ident: Record<string, string>, branch: string): Promise<{ at: string } | { conflict: string[] } | { failed: string }> {
     const ff = (await sg(["merge-base", "--is-ancestor", tip, branchTip])).code === 0;
     const head = async () => (await sg(["rev-parse", "HEAD"])).out.trim();
     if (ff) { await sg(["checkout", "-q", "--detach", "--force", branchTip]); return { at: await head() }; }
@@ -813,7 +864,7 @@ export class LandingQueue {
     if (r.code === 0) return { at: await head() };
     const files = (await sg(["diff", "--name-only", "--diff-filter=U"])).out.split("\n").filter(Boolean);
     await sg(method === "merge" ? ["merge", "--abort"] : ["rebase", "--abort"]);
-    if (!files.length && !/conflict/i.test(r.out + r.err)) throw new Error(`git ${method}: ${tailOf(r.err || r.out, 3, 300)}`);
+    if (!files.length && !/conflict/i.test(r.out + r.err)) return { failed: tailOf(r.err || r.out, 3, 300) };
     return { conflict: files };
   }
 
@@ -1000,7 +1051,7 @@ export class LandingQueue {
       try { push = b?.push?.startsWith("{") ? JSON.parse(b.push) : undefined; } catch {}
       const o: Outcome = {
         repo: es[0]!.repo, base: b?.base ?? "the base", from: b?.from_sha ?? "", to: b?.to_sha ?? "", checks: b ? JSON.parse(b.checks) : [],
-        landed: es.filter((e) => e.state === "landed").map((e) => ({ branch: e.branch, tip: e.tip, at: e.landed ?? "" })),
+        landed: es.filter((e) => e.state === "landed").map((e) => ({ branch: e.branch, tip: e.tip, at: e.landed ?? "", ...(e.moved ? { moved: true as const } : {}) })),
         left: es.filter((e) => e.state === "left").map((e) => ({ branch: e.branch, why: e.why ?? "", ...(e.log ? { log: e.log } : {}) })),
         ...(push ? { push } : {}),
         ...(b && b.after_exit === -2 ? { afterCut: true as const } : b && b.after_exit === -3 ? { afterHeld: b.after_log ?? "" } : b && b.after_exit !== null ? { after: { exit: b.after_exit === -1 ? null : b.after_exit, log: b.after_log ?? "" } } : {}),
@@ -1025,6 +1076,7 @@ function clsOf(why: string): string {
   if (m) return `${m[1]} ${m[2] === "failed on it" ? "failed" : "wrote files"}`;
   if (/^\S+ was not moved/.test(why)) return "base not moved";
   if (/^\S+ moved while/.test(why)) return "base kept moving";
+  if (why.startsWith("git could not")) return "git refused";
   if (why.startsWith("the queue's setup")) return "setup failed";
   if (why.startsWith("the repository's landing rules")) return "rules";
   return "other";

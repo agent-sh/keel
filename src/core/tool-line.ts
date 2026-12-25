@@ -16,6 +16,9 @@ export const KINDS: Record<string, ToolKind> = {
   Skill: "skill", skill: "skill", activate_skill: "skill", search_tool: "mcp", search_tools: "mcp", ToolSearch: "mcp", mcp_call: "mcp", use_tool: "mcp", keel__run_on: "shell", keel__session_send: "other", keel__sessions_list: "other", keel__machines_list: "other", keel__send_files: "other",
 };
 export const toolKind = (name: string): ToolKind => KINDS[name] ?? (name.includes("__") ? "mcp" : "other");
+// A field of a call's input as text: a model can send a number, a list or an object where a tool takes
+// words. A refused call is stored as it was sent, and its line is still drawn.
+export const asText = (v: unknown): string => (typeof v === "string" ? v : v == null ? "" : JSON.stringify(v));
 export const shortPath = (p: string, cwd?: string) => (cwd && p.startsWith(cwd + "/") ? p.slice(cwd.length + 1) : p.replace(/^\/home\/[^/]+/, "~"));
 
 // A tool call as one line of what it does: "Running bun test", "Editing src/a.ts".
@@ -75,6 +78,13 @@ export function gptShellStatus(text: string): { exit?: number; session?: string 
   return { exit: exit === undefined ? undefined : Number(exit), session: status[2] };
 }
 
+// What Keel writes at the start of a command's result that is another each run: the wait for a slot (waitedLine,
+// src/tools/heavy.ts), first or after the line or lines a family leads with, and the id and the time of a GPT run
+// (execResult, src/tools/gpt.ts).
+const WAITED = /^((?:Command: [\s\S]*?\nOutput: |(?:Exit code|Signal|Killed|Command) [^\r\n]*\n)?)\[Waited [\dms ]{1,20} for a heavy-command slot [^\r\n]*\]\n/;
+const GPT_RUN = /^Chunk ID: [^\r\n]*\nWall time: [^\r\n]*\n(?=Process )/;
+export const withoutRunLines = (text: string): string => text.replace(WAITED, "$1").replace(GPT_RUN, "");
+
 export function gptShellBody(text: string): string {
   return gptShellStatus(text) ? text.replace(/^[\s\S]*?\r?\n(?:Final output|Output):(?:\r?\n|$)/, "") : text;
 }
@@ -88,11 +98,11 @@ export function toolLine(name: string, input: any, cwd?: string): string {
   }
   const arg =
     k === "shell" ? input.cmd ?? input.command
-    : k === "read" || k === "edit" || k === "write" ? shortPath(input.target_file ?? input.file_path ?? "", cwd)
-    : k === "search" || k === "glob" ? input.pattern
-    : k === "list" ? shortPath(input.dir_path ?? input.path ?? "", cwd)
-    : k === "web" ? input.query
-    : k === "fetch" ? input.url
+    : k === "read" || k === "edit" || k === "write" ? shortPath(asText(input.target_file ?? input.file_path), cwd)
+    : k === "search" || k === "glob" ? asText(input.pattern)
+    : k === "list" ? shortPath(asText(input.dir_path ?? input.path), cwd)
+    : k === "web" ? asText(input.query)
+    : k === "fetch" ? asText(input.url)
     : k === "ask" ? "" : name;
   // A command the model described reads by its description: what it is for, not how it is spelled.
   if (k === "shell" && typeof input.description === "string" && input.description.trim()) return input.description.trim();

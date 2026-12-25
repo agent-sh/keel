@@ -2,13 +2,14 @@
 // the test sets: a turn cut at a chosen point and a restart on the same state
 // folder cannot be made to happen on cue from the page.
 import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
 import { getConcealer, setConcealer } from "../core/conceal.ts";
 import { Store } from "../core/store.ts";
-import { alertHook, flush, lostAtExit, setDeps } from "./core.ts";
+import { alertHook, deliver, flush, isPending, lostAtExit, SEND_AGAIN, setDeps } from "./core.ts";
 import * as pace from "./pace.ts";
 import * as activity from "./activity.ts";
 import * as loops from "./loops.ts";
@@ -725,6 +726,47 @@ test("the server a loop waits on is told to the daemon, and again when it connec
   expect(loops.watchesServer("orders")).toBe(false);
 });
 
+test("a run whose prompt could not be stored is sent again with what rode beside it, and the runs after it go", async () => {
+  fresh();
+  const s = session();
+  const { loop } = loops.create({ session_id: s.id, schedule: "1m", prompt: "tick" });
+  deliver(s.id, "[harness] a notice", { kind: "harness" }, { ride: true });
+  const send = engine.send, again = SEND_AGAIN.ms;
+  engine.send = () => { throw new Error("database or disk is full"); };
+  SEND_AGAIN.ms = 20;
+  try {
+    at(loop.next_ms!);
+    loops.tick();
+    expect(sent).toHaveLength(0);
+    expect(isPending(s.id, (m) => m.kind === "loop")).toBe(true);
+    engine.send = send;
+    await Bun.sleep(60);
+  } finally { engine.send = send; SEND_AGAIN.ms = again; }
+  expect(sent.map((x) => [x.text.includes("tick"), x.text.includes("a notice")])).toEqual([[true, true]]);
+  end(s.id);
+  expect(started(loop.id)).toHaveLength(1);
+  // A refusal is the session's answer: it is not sent again.
+  engine.send = () => { throw Object.assign(new Error("another harness runs it"), { status: 409 }); };
+  try {
+    deliver(s.id, "[harness] refused", { kind: "harness" });
+    expect(isPending(s.id, () => true)).toBe(false);
+  } finally { engine.send = send; }
+});
+
+test("an input after a failed send that went with a later one waits its own moment, not the retry's", async () => {
+  fresh();
+  const s = session();
+  const send = engine.send;
+  engine.send = () => { throw new Error("database or disk is full"); };
+  try { deliver(s.id, "one", { kind: "harness" }); } finally { engine.send = send; }
+  const before = sent.length;
+  deliver(s.id, "two", { kind: "harness" });
+  end(s.id);
+  deliver(s.id, "three", { kind: "harness" }, { coalesceMs: 20 });
+  await Bun.sleep(100);
+  expect(sent.slice(before).map((x) => x.text)).toEqual(["one\n\ntwo", "three"]);
+});
+
 test("a scheduled run that waited for the session's pace when the daemon stopped goes after the restart, not skipped", () => {
   fresh();
   const s = session();
@@ -765,3 +807,130 @@ test("a run that waited for the pace past its next run's due time is closed at t
   expect(sent).toHaveLength(0);
   expect(skipped(loop.id)).toEqual(["the daemon stopped before the session was free"]);
 });
+
+// --- two loops whose prompts one turn runs
+
+// Both loops' prompts wait for a busy session and go in one turn, `first` stored first.
+const together = (first: string, second: string, o: { id: string; t0: number }) => {
+  running.add(o.id);
+  for (const id of [first, second]) loops.runNow(id);
+  at(o.t0);
+  running.delete(o.id);
+  flush(o.id);
+  // The later prompt's run starts later on the clock.
+  store.db.run("UPDATE loop_runs SET started_ms = started_ms + 1 WHERE loop_id = ? AND ended_ms IS NULL", [second]);
+  step(o.id, 5);
+};
+
+for (const autoFirst of [true, false]) {
+  test(`a self-paced loop names its next run in a turn it shares with another loop, its prompt ${autoFirst ? "first" : "last"}`, () => {
+    const t0 = Date.now();
+    at(t0);
+    fresh();
+    const s = session();
+    const { loop: auto } = loops.create({ session_id: s.id, schedule: "auto", prompt: "pace yourself" });
+    const { loop: every } = loops.create({ session_id: s.id, schedule: "5m", prompt: "tick" });
+    together(autoFirst ? auto.id : every.id, autoFirst ? every.id : auto.id, { id: s.id, t0 });
+    expect([started(auto.id).length, started(every.id).length]).toEqual([1, 1]);
+    expect(loops.startsLoop(s.id, { prompt: "pace yourself" })).toBe(false);
+    expect(loops.scheduleNext(s.id, { delay_seconds: 600, prompt: "pace yourself" })).toContain("600 s after this one ends");
+    end(s.id);
+    expect(loops.get(auto.id)).toMatchObject({ enabled: true, next_ms: t0 + 600_000 });
+    expect(loops.list(s.id)).toHaveLength(2);
+  });
+}
+
+test("a loop whose run shares a turn with a later one is still running: no second run is queued, and a request waits", () => {
+  const t0 = Date.now();
+  at(t0);
+  const { s, loop, key } = hook({ min_interval_seconds: 10 });
+  const { loop: every } = loops.create({ session_id: s.id, schedule: "5m", prompt: "tick" });
+  const { loop: last } = loops.create({ session_id: s.id, schedule: "5m", prompt: "tock" });
+  running.add(s.id);
+  loops.webhook(key, "one");
+  together(every.id, last.id, { id: s.id, t0 });
+  expect(started(loop.id)).toHaveLength(1);
+  at(t0 + 60_000);
+  expect(loops.start(loops.get(every.id)!, t0 + 60_000)).toBeUndefined();
+  expect(skipped(every.id)).toEqual(["the previous run was still going"]);
+  expect(() => loops.runNow(every.id)).toThrow("already running");
+  loops.webhook(key, "two");
+  expect(loops.runs(loop.id)).toHaveLength(1); // kept with the loop, not queued as a run
+  end(s.id);
+  expect(sent.at(-1)!.text).toContain("two");
+  expect(started(loop.id)).toHaveLength(2);
+});
+
+// --- a self-paced loop whose runs do not finish
+
+test("a self-paced loop whose runs fail goes on until the third, and the owner's stops do not end it", () => {
+  const t0 = Date.now();
+  at(t0);
+  fresh();
+  const run = (id: string, sid: string, reason: string) => { loops.runNow(id); step(sid, 5); end(sid, reason); return loops.get(id)!; };
+  const s = session();
+  const { loop } = loops.create({ session_id: s.id, schedule: "auto", prompt: "pace yourself" });
+  for (const fails of [1, 2]) expect(run(loop.id, s.id, "error")).toMatchObject({ enabled: true, fails, next_ms: t0 + 1_200_000 });
+  expect(run(loop.id, s.id, "error")).toMatchObject({ enabled: false, disabled_reason: "paused after 3 runs in a row that failed or did not finish" });
+  const o = session();
+  const { loop: stopped } = loops.create({ session_id: o.id, schedule: "auto", prompt: "pace yourself" });
+  for (let i = 0; i < 2; i++) expect(run(stopped.id, o.id, "interrupted")).toMatchObject({ enabled: true, fails: 0 });
+  // Two finished runs that named none still end it.
+  expect(run(stopped.id, o.id, "end_turn")).toMatchObject({ enabled: true });
+  expect(run(stopped.id, o.id, "end_turn")).toMatchObject({ enabled: false, disabled_reason: "two runs in a row named no next delay" });
+});
+
+// --- a signed delivery sent again
+
+test("a signed delivery refused while the loop is paused runs when it is sent again after, once", () => {
+  const t0 = Date.now();
+  at(t0);
+  fresh();
+  const s = session();
+  const { loop, hook_key, hook_secret } = loops.create({ session_id: s.id, schedule: "webhook", prompt: "handle it", signed: true });
+  const post = (id: string) => loops.webhook(hook_key!, "{}", new Headers({ "x-github-delivery": id, "x-hub-signature-256": `sha256=${createHmac("sha256", hook_secret!).update("{}").digest("hex")}` }));
+  const turn = (on: boolean) => void loops.update(loop.id, { enabled: on });
+  turn(false);
+  expect(post("d1").status).toBe(200);
+  turn(true);
+  post("d1");
+  expect(started(loop.id)).toHaveLength(1);
+  step(s.id, 5);
+  post("d1");
+  expect(skipped(loop.id)).toHaveLength(2);
+  expect(skipped(loop.id)).toContain("a delivery it had already taken was sent again");
+  // One that waited behind the run and was dropped by a pause was not taken either.
+  at(t0 + 60_000);
+  post("d2");
+  turn(false);
+  turn(true);
+  end(s.id);
+  expect(started(loop.id)).toHaveLength(1);
+  post("d2");
+  expect(started(loop.id)).toHaveLength(2);
+});
+
+// --- a request that comes while the run before it waits for the session
+
+for (const kind of ["webhook", "mcp"] as const) {
+  test(`a newer ${kind} event runs after the earlier run that still waits for the session's turn`, () => {
+    const t0 = Date.now();
+    at(t0);
+    const web = kind === "webhook" ? hook() : undefined;
+    const { s, loop } = web ?? eventLoop("on orders acme/tick");
+    const event = (body: string) => web ? void loops.webhook(web.key, body) : loops.mcpEvent(from, "acme/tick", { body });
+    running.add(s.id); // the owner's long turn
+    event("first");
+    at(t0 + 3600_000);
+    event("second");
+    expect(sent).toHaveLength(0);
+    running.delete(s.id);
+    flush(s.id);
+    step(s.id, 5);
+    end(s.id);
+    step(s.id, 5);
+    end(s.id);
+    expect(sent.map((x) => x.text)).toEqual([expect.stringContaining("first"), expect.stringContaining("second")]);
+    expect(skipped(loop.id)).toEqual([]);
+  });
+}

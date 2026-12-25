@@ -274,13 +274,14 @@ export function entrySource(e: MarketEntry, marketRoot: string, pluginRoot?: str
 
 // What a plugin runs on the machine, one line each, as the owner is asked
 // about it. Every part of a hook or a server that decides what runs or what
-// it is given is its own line, as written: a hook's command and arguments,
-// the address an http hook posts to with each header and each variable it
-// may read; a server's command and arguments, its folder, each variable it
+// it is given is its own line, as written: a hook's command and arguments
+// with each variable it is passed, the address an http hook posts to with
+// each header and each variable it may read; a server's command and arguments, its folder, each variable it
 // is set or passed, its address, each header (a ${VAR} shown as the
 // variable's name, never its value) and a headers helper, a command of its
 // own run at each connect. The same lines are the same consent.
-export type Run = { kind: "hook"; event: string; matcher?: string; what: string } | { kind: "mcp"; name: string; what: string };
+// `of`: the skill or command whose frontmatter holds the hook: it runs in a session from its first use there.
+export type Run = { kind: "hook"; event: string; matcher?: string; of?: string; what: string } | { kind: "mcp"; name: string; what: string };
 const words = (c: string, a?: unknown) => [c, ...(Array.isArray(a) ? a.map(String) : [])].join(" ");
 const entries = (v: unknown): [string, string][] => (v && typeof v === "object" && !Array.isArray(v) ? Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, typeof x === "string" ? x : JSON.stringify(x)]) : []);
 const names = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
@@ -299,20 +300,20 @@ export function serverRuns(c: Record<string, unknown>): string[] {
   return out;
 }
 export function hookRuns(h: any): string[] {
-  if (h?.type === "command") return [words(String(h.command ?? ""), h.args)];
+  if (h?.type === "command") return [words(String(h.command ?? ""), h.args), ...names(h.allowedEnvVars).map((n) => `gets ${n} from Keel's environment`)];
   if (h?.type === "http") return [`sends each event to ${h.url}`, ...entries(h.headers).map(([k, v]) => `with the header ${k}: ${v}`), ...names(h.allowedEnvVars).map((n) => `with ${n} from Keel's environment`)];
   if (h?.type === "mcp_tool") return [`calls the tool ${h.tool} of the MCP server ${h.server}${h.input !== undefined ? ` with ${JSON.stringify(h.input)}` : ""}`];
   return [];
 }
-export function runsOf(hooks: HookGroups, mcp: Record<string, Record<string, unknown>>): Run[] {
+export function runsOf(hooks: HookGroups, mcp: Record<string, Record<string, unknown>>, of?: string): Run[] {
   const out: Run[] = [];
   for (const [event, groups] of Object.entries(hooks)) for (const g of groups) for (const h of g.hooks ?? []) {
-    for (const what of hookRuns(h)) out.push({ kind: "hook", event, ...(g.matcher ? { matcher: g.matcher } : {}), what });
+    for (const what of hookRuns(h)) out.push({ kind: "hook", event, ...(g.matcher ? { matcher: g.matcher } : {}), ...(of ? { of } : {}), what });
   }
   for (const [name, c] of Object.entries(mcp)) for (const what of serverRuns(c)) out.push({ kind: "mcp", name, what });
   return out;
 }
-export const runLine = (r: Run) => (r.kind === "hook" ? `hook on ${r.event}${r.matcher ? ` (${r.matcher})` : ""}: ${r.what}` : `MCP server ${r.name}: ${r.what}`);
+export const runLine = (r: Run) => (r.kind === "hook" ? `hook on ${r.event}${r.matcher ? ` (${r.matcher})` : ""}${r.of ? `, once ${r.of} is used` : ""}: ${r.what}` : `MCP server ${r.name}: ${r.what}`);
 // A line as the owner reads it: the plugin's folders filled in (the key is of the lines as written).
 export const fillLine = (line: string, vars: { root: string; data: string }) => fill(line, vars) as string;
 // What the owner agreed to: the lines, in order. The same lines are the same consent.

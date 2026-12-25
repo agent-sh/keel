@@ -224,3 +224,15 @@ test("telemetry: a session's open is timed, cold then warm, and the panel shows 
   await request.delete("/api/sessions/" + a);
   await request.delete("/api/sessions/" + b);
 });
+
+test("telemetry: a change that was not saved leaves the recording switch as it is", async ({ page }) => {
+  await page.route("**/api/settings", (r) => (r.request().method() === "PATCH" ? r.fulfill({ status: 409, json: { error: "settings.json cannot be read" } }) : r.continue()));
+  await page.goto("/settings/telemetry");
+  const panel = page.getByTestId("telemetry-panel");
+  await expect(panel.getByRole("radio", { name: "Record", exact: true })).toBeChecked();
+  // The page tells the daemon of the failure after the switch was settled.
+  const told = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/errors") && (r.postData() ?? "").includes("cannot be read"));
+  await panel.getByRole("radio", { name: "Do not record" }).click();
+  await told;
+  await expect(panel.getByRole("radio", { name: "Record", exact: true })).toBeChecked({ timeout: 1_000 });
+});

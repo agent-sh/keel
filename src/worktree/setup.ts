@@ -15,15 +15,15 @@ import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, 
 import { basename, dirname, join } from "node:path";
 import { registerSettings, settings } from "../admin/settings.ts";
 import type { Store } from "../core/store.ts";
-import { coveredFiles, linksOut, pinDigest, pinKey, projectRoot } from "../integrations/hooks.ts";
+import { COVER_OVER, coveredFiles, linksOut, pinDigest, pinKey, projectRoot } from "../integrations/hooks.ts";
 import { contains, realOf } from "../core/paths.ts";
 import { registerVars, sessionScope, toolEnv } from "../tools/jobs.ts";
 
-export type SetupState = "ok" | "failed" | "held" | "skipped";
+export type SetupState = "ok" | "failed" | "held" | "running" | "skipped";
 // What a setup came to, kept with the worktree: shown on its chip and on the agent's card.
 // `ms`: wall time (0 when nothing ran); `note`: why it failed, was held or skipped, or what it left out;
 // `log`: the file its output is in; `env`: the file the accepted variables were written to once the setup ended (read for the
-// session's later commands); `pending`: held until the head of a pull request is trusted, and run then.
+// session's later commands); `pending`: not run yet (the head of a pull request waits for trust, or a move brings the work first), or running.
 export type SetupOutcome = { state: SetupState; ms: number; steps: number; note?: string; log?: string; env?: string; pending?: boolean };
 
 export const SETUP_FILE = join(".keel", "worktree.json");
@@ -57,7 +57,7 @@ export function parseSetup(text: string): SetupSpec {
 }
 
 // A repository's file as it is on disk now, with the digest a pin holds.
-export type SetupFile = SetupSpec & { path: string; root: string; text: string; sha256: string; covers: string[]; links: string[] };
+export type SetupFile = SetupSpec & { path: string; root: string; text: string; sha256: string; covers: string[]; links: string[]; over: boolean };
 export function readSetup(cwd: string): SetupFile | null {
   const root = projectRoot(cwd);
   const path = join(root, SETUP_FILE);
@@ -66,15 +66,23 @@ export function readSetup(cwd: string): SetupFile | null {
   const spec = parseSetup(text);
   // The scripts the commands run from .keel/ are part of what is pinned (as for a hook's commands).
   const groups = { setup: [{ hooks: spec.commands.map((command) => ({ type: "command" as const, command })) }] };
-  const covers = coveredFiles(root, groups as any).filter((f) => f !== path);
+  const { files, over } = coveredFiles(root, groups as any);
+  const covers = files.filter((f) => f !== path);
   // A .keel/ or a file that is a link out of the repository is not pinned by what the owner read: the target changes without the pin knowing.
   const outside = [join(root, ".keel"), path].filter((f) => { try { return lstatSync(f).isSymbolicLink() && !contains(realOf(root), realOf(f)); } catch { return false; } });
-  return { ...spec, path, root, text, sha256: pinDigest(text, root, covers), covers: covers.map((f) => f.slice(root.length + 1)), links: [...outside, ...linksOut(root, covers)].map((f) => f.slice(root.length + 1)) };
+  return { ...spec, path, root, text, sha256: pinDigest(text, root, covers), covers: covers.map((f) => f.slice(root.length + 1)), links: [...outside, ...linksOut(root, covers)].map((f) => f.slice(root.length + 1)), over };
 }
 
 // Why a tree's files do not run: the head of a pull request from a fork that nobody the repository trusts wrote (src/safety/head-trust.ts,
 // which fills this where that is built; the same hold the hooks file is under). Nothing here until it is.
-export const headHeld: { of?: (path: string) => { why?: string } | undefined } = {};
+export const headHeld: {
+  of?: (path: string) => { why?: string } | undefined;
+  // A worktree made from a held head's commits holds the same files: `from` names the held tree a new one at `commit` is
+  // made from (the workspace's own, or another whose branch holds it; `apart`: the commit, when none of the
+  // head's is under it), and `carry` holds the new tree as that one is.
+  from?: (workspace: string, commit: string) => Promise<{ path: string; apart?: string } | undefined>;
+  carry?: (from: { path: string; apart?: string }, to: { path: string; sessionId: string; commit: string }) => void;
+} = {};
 export const HEAD_HELD = "this folder is the head of a pull request from a fork, which nobody the repository trusts wrote: the owner trusts the head on the session's chip first";
 
 export class SetupPins {
@@ -93,6 +101,7 @@ export class SetupPins {
     const problems = [...f.problems];
     if (headHeld.of?.(f.root)) problems.unshift(HEAD_HELD);
     if (f.links.length) problems.push(`${f.links.join(", ")} ${f.links.length > 1 ? "are links" : "is a link"} out of the repository or of .keel/: the pin cannot hold what ${f.links.length > 1 ? "they run" : "it runs"}`);
+    if (f.over) problems.push(COVER_OVER);
     if (f.text.length > SETUP_SHOWN_MAX) problems.push(`the file is longer than Keel shows whole (${SETUP_SHOWN_MAX} characters), so it cannot be pinned`);
     const refused = problems.some((p) => !p.endsWith("is not read"));
     return { path, exists: true, state: refused ? "refused" : !pin ? "new" : pin === f.sha256 ? "pinned" : "changed", text: f.text.slice(0, SETUP_SHOWN_MAX), sha256: f.sha256, commands: f.commands, covers: f.covers, problems };
@@ -114,6 +123,8 @@ export const setupHook: {
   // `skip`: why none may run; no wrap: the session's commands run unconfined.
   confine?: (sessionId: string, path: string, tool: string) => { wrap?: (argv: string[]) => string[]; skip?: string };
   told?: (sessionId: string, o: SetupOutcome, cause: string) => void;
+  // Files .worktreeinclude names that a new worktree did not get: its checkout has something of its own there.
+  notCopied?: (sessionId: string, files: string[]) => void;
   // The file of variables a session's worktree setup chose.
   envOf?: (sessionId: string) => string | undefined;
   // The head of a pull request was trusted by the owner (src/safety/head-trust.ts calls this where it records that): a setup

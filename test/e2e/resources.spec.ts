@@ -1,7 +1,7 @@
 import { expect, test } from "./isolate.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { HAIKU, ask, scrollsSideways, shoot } from "./shots.ts";
+import { HAIKU, answerBeats, ask, scrollsSideways, shoot } from "./shots.ts";
 
 // Feature: Settings > Resources shows the daemon and the processes it started,
 // a command a session's tool runs in the background is booked to that session,
@@ -99,7 +99,10 @@ test("the daemon tile distinguishes physical footprint from resident bytes and a
 
 // The panel reads the daemon every five seconds. With a slow answer and a
 // hidden tab: one request at a time, none while hidden, and one at once when
-// the tab shows again. The page's clock is driven by the test.
+// the tab shows again. The page's clock is driven by the test: seconds of it pass in
+// milliseconds, and a page that hears its daemon takes such a jump for a silent link and
+// gives up its reads (store.ts cutReads), the panel's among them. So the socket here never
+// says a word: only the panel gives up a read of its own.
 test("the resources panel waits for a slow answer and rests while hidden", async ({ page }) => {
   let started = 0, flying = 0, most = 0;
   let hold: Promise<void> | undefined;
@@ -111,15 +114,16 @@ test("the resources panel waits for a slow answer and rests while hidden", async
     most = Math.max(most, ++flying);
     const answer = await route.fetch();
     await hold;
+    await route.fulfill(every === undefined ? { response: answer } : { response: answer, json: { ...(await answer.json()), interval_ms: every } });
     flying--;
-    if (every === undefined) return route.fulfill({ response: answer });
-    await route.fulfill({ response: answer, json: { ...(await answer.json()), interval_ms: every } });
   });
+  await page.routeWebSocket(/\/ws$/, () => {});
   const visibility = (state: "hidden" | "visible") => page.evaluate((s) => {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => s });
     Object.defineProperty(document, "hidden", { configurable: true, get: () => s === "hidden" });
     document.dispatchEvent(new Event("visibilitychange"));
   }, state);
+  await answerBeats(page);
   await page.clock.install();
   await page.goto("/settings/resources");
   const panel = page.getByTestId("resources-panel");
@@ -128,12 +132,13 @@ test("the resources panel waits for a slow answer and rests while hidden", async
   await expect.poll(() => flying).toBe(0);
   const base = started;
 
-  // The next answer is slow: the ticks that pass meanwhile start nothing more.
+  // The next answer is slow: the ticks that pass meanwhile start nothing more. (Up to five seconds
+  // of the first run come after its tick: with ten more the read is not yet given up at fifteen.)
   let release!: () => void;
   hold = new Promise<void>((r) => (release = r));
   await page.clock.runFor(5000);
   await expect.poll(() => started).toBe(base + 1);
-  await page.clock.runFor(11_000);
+  await page.clock.runFor(10_000);
   await page.waitForTimeout(300);
   expect([started, most]).toEqual([base + 1, 1]);
   every = 77_000;
@@ -153,21 +158,24 @@ test("the resources panel waits for a slow answer and rests while hidden", async
   await expect.poll(() => started).toBe(base + 2);
   await expect(panel).toContainText("every 33 s");
   // And the five-second reads go on.
-  await expect.poll(() => flying).toBe(0);
+  every = 44_000;
   await page.clock.runFor(5000);
   await expect.poll(() => started).toBe(base + 3);
+  await expect(panel).toContainText("every 44 s");
   expect(most).toBe(1);
   // A request that never gets an answer is given up after fifteen seconds: the reads go on.
-  await expect.poll(() => flying).toBe(0);
   lost = true;
+  const gaveUp = page.waitForEvent("requestfailed", (r) => /\/api\/resources\?/.test(r.url()));
   await page.clock.runFor(5000);
   await expect.poll(() => started).toBe(base + 4);
   await page.clock.runFor(10_000);
   await page.waitForTimeout(300);
   expect(started).toBe(base + 4);
   every = 55_000;
-  await page.clock.runFor(10_000);
-  await expect.poll(() => started).toBeGreaterThan(base + 4);
+  await page.clock.runFor(5000);
+  await gaveUp;
+  await page.clock.runFor(5000);
+  await expect.poll(() => started).toBe(base + 5);
   await expect(panel).toContainText("every 55 s");
   await page.clock.resume();
   await shoot(page, "resources-03-polling");

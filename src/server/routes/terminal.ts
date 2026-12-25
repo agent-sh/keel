@@ -8,7 +8,7 @@ import { isAbsolute, resolve } from "node:path";
 import { contains } from "../../core/paths.ts";
 import { SessionMap } from "../../core/session-map.ts";
 import type { Session, StoredEvent } from "../../core/types.ts";
-import { LinkError } from "../../fleet/link.ts";
+import { answerJson, LinkError } from "../../fleet/link.ts";
 import { addNotice, cleanTerm } from "../../tools/jobs.ts";
 import { commandOf } from "../../core/command.ts";
 import { jobOfCall, listJobs, logPath, moveOne, ownerNote, ownerRun, readJobLog, stopOne, TAIL, type TermJob } from "../../tools/terminal.ts";
@@ -126,7 +126,7 @@ export const terminalRoutes: RouteModule = (deps) => {
   async function onPeer(s: Session, op: string, extra: Record<string, unknown> = {}, timeout?: number): Promise<any> {
     const m = placed(s)!;
     const r = await fleet!.hands(m.id, "/api/fleet/hands/terminal", { method: "POST", body: JSON.stringify({ op, session: s.id, root: m.workspace_root, ...extra }), timeout, idempotent: op !== "run" && op !== "stop" && op !== "background" });
-    const b = (await r.json().catch(() => ({}))) as any;
+    const b = await answerJson(r);
     if (!r.ok || b.error) throw Object.assign(new Error(b.error ?? `HTTP ${r.status}`), { status: r.status === 200 ? 400 : r.status });
     return b;
   }
@@ -229,13 +229,22 @@ export const terminalRoutes: RouteModule = (deps) => {
         if (!contains(root, cwd)) return json({ error: `${cwd} is outside the session's directory` }, 400);
         if (m) {
           const r = await onPeer(s, "run", { command, cwd });
+          const unread = () => addNotice(s.id, `The owner ran \`${command.slice(0, 200)}\` in ${cwd} on ${m.name} from the terminal pane; how it ended could not be read.`);
           // The far daemon runs it; this one waits for its end to tell the model.
+          // A link that drops meanwhile is asked again, after a pause that grows to a minute.
           (async () => {
-            for (let i = 0; i < 144; i++) { // 12 hours of 5-minute waits at most
-              const w = await onPeer(s, "wait", { job: r.job.id }, 6 * 60_000);
+            const until = Date.now() + 12 * 3_600_000;
+            for (let pause = 1000; Date.now() < until; ) {
+              // (An answer cut on its way reads as none: it holds no log path either.)
+              const w = await onPeer(s, "wait", { job: r.job.id }, 6 * 60_000).catch((e) => { if (e instanceof LinkError) return {}; throw e; });
               if (w.job && !w.job.running) return tell(s, w.job, `${m.name}:${w.log ?? ""}`);
+              if (w.job) { pause = 1000; continue; }
+              if (w.log) break; // the machine answers, and knows no such command any more
+              await Bun.sleep(pause);
+              pause = Math.min(pause * 2, 60_000);
             }
-          })().catch((e) => { if (!(e instanceof LinkError)) errors.capture("server", e, { at: "terminal owner run", machine: m.id }); });
+            unread();
+          })().catch((e) => { errors.capture("server", e, { at: "terminal owner run", machine: m.id }); unread(); });
           return json({ job: r.job }, 201);
         }
         const job = ownerRun(spillRoot, s.id, command, cwd, (j) => tell(s, j, logPath(spillRoot, s.id, j.id)));

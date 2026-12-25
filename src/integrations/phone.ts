@@ -83,16 +83,16 @@ export function exchange(socket: string, request: object, signal?: AbortSignal, 
     const timer = limitMs ? setTimeout(() => end(() => reject(new Error(`no answer in ${Math.round(limitMs / 1000)} s`))), limitMs) : undefined;
     signal?.addEventListener("abort", onAbort, { once: true });
     c.on("connect", () => c.write(JSON.stringify(request) + "\n"));
+    const read = (line: string) => end(() => {
+      try { resolve(JSON.parse(line)); } catch (e) { reject(new Error(`the gateway's answer is not JSON: ${(e as Error).message}`)); }
+    });
     c.on("data", (d) => {
       buf += d.toString();
       const i = buf.indexOf("\n");
-      if (i < 0) return;
-      const line = buf.slice(0, i);
-      end(() => {
-        try { resolve(JSON.parse(line)); } catch (e) { reject(new Error(`the gateway's answer is not JSON: ${(e as Error).message}`)); }
-      });
+      if (i >= 0) read(buf.slice(0, i));
     });
-    c.on("end", () => end(() => (buf.trim() ? resolve(JSON.parse(buf)) : reject(new Error("the gateway closed the connection without an answer")))));
+    // (A gateway that stopped while it wrote leaves part of an answer.)
+    c.on("end", () => (buf.trim() ? read(buf) : end(() => reject(new Error("the gateway closed the connection without an answer")))));
     c.on("error", (e) => end(() => reject(e)));
   });
 }

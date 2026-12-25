@@ -18,7 +18,9 @@ fi
 # or a scratch folder for everything else it would reach on the machine (gh, the
 # other harnesses' stores, the MCP registry, tacit, mail, voice, the phone, ssh).
 # The list is scripts/scratch-env.ts, the same one a spec's own daemon gets;
-# each name is kept when already set.
+# each name is kept when already set. Keys saved in the owner's Keel are not read
+# (KEEL_KEYRING_SERVICE is a scratch one): a provider's key comes from the
+# environment, the Bedrock file above or cred-get.
 standins=$(bun "$(dirname "$0")/../scripts/scratch-env.ts" "$DEV")
 eval "$standins"
 cd "$(dirname "$0")/.."
@@ -26,8 +28,9 @@ cd "$(dirname "$0")/.."
 if [ -n "${KEEL_BIN:-}" ]; then
   exec "$KEEL_BIN" serve --bind "127.0.0.1:$PORT" --state-dir "$DEV/state" --workspace "$DEV/ws"
 fi
-# Lanes add dependencies; a stale node_modules breaks the bundle at load.
-bun install --silent
+# Lanes add dependencies; a stale node_modules breaks the bundle at load. Never through a link to another checkout's.
+# (KEEL_DEV_INSTALLED: scripts/smoke.sh installed them, or was told they are there.)
+[ -n "${KEEL_DEV_INSTALLED:-}" ] || bun scripts/packages.ts
 # The launcher starts the daemon and stays with whichever daemon holds the state
 # (one that restarted itself is a new process): imported stylesheets reload too,
 # and a source file that went missing and came back (see scripts/dev-watch.ts).

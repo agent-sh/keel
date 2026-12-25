@@ -3,17 +3,28 @@
 // once cannot both get it, and it ends with the process however it dies, so
 // there is no stale claim to take over. Kept per process: a hot reload has it.
 import { Database } from "bun:sqlite";
-import { mkdirSync, realpathSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 const CLAIM = "daemon.claim";
 const claims: Map<string, Database> = ((globalThis as any).__keelClaims ??= new Map());
 
+// The state folder, made for its owner alone, and one that was open to others closed to them: it holds every
+// conversation, and SQLite makes the store's files readable to whoever can enter it. Done on the folder, so no
+// file of the store is touched. (A folder shared by design, as /tmp, and one of another account are left as they are.)
+export function ownStateDir(stateDir: string) {
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  try {
+    const st = statSync(stateDir);
+    if (st.uid === process.getuid?.() && st.mode & 0o077 && !(st.mode & 0o1000)) chmodSync(stateDir, st.mode & 0o700);
+  } catch {} // a file system with no modes
+}
+
 export const hasClaim = (stateDir: string) => claims.has(stateDir);
 
 export function claimState(stateDir: string): { release: () => void } | null {
   if (claims.has(stateDir)) return { release: () => {} };
-  mkdirSync(stateDir, { recursive: true });
+  ownStateDir(stateDir);
   const db = new Database(join(stateDir, CLAIM), { create: true });
   try {
     db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");

@@ -22,15 +22,36 @@
 // Research: ~/.cache/keel-work/bun/research/sandbox-network-and-secrets.md
 // (Claude Code's sandbox runtime and Codex's managed proxy take the same
 // shape: a private namespace and a bridge over a unix socket).
+import { dlopen, FFIType } from "bun:ffi";
 import { lookup } from "node:dns/promises";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import { addressBytes, addressText, carried, internalBytes } from "../core/hosts.ts";
-import { chunks } from "../core/proc.ts";
+import { chunks, readText } from "../core/proc.ts";
 import { takeTag } from "./egress-count.ts";
 import type { ReadOpts, View } from "./sandbox-view.ts";
+
+// When `from` of a pipe pair closes, `to` still holds bytes that came from it: they are written out, then `to` is
+// closed. One that takes nothing for a minute (`quiet`), whatever it sends meanwhile, is closed as it is. (Set after the
+// pipes: they pause `to` as `from` goes.)
+export function flushTo(from: Socket, to: Socket, quiet = 60_000) {
+  from.on("close", () => {
+    if (to.destroyed) return;
+    if (to.writableFinished) return void to.destroy();
+    to.once("finish", () => to.destroy());
+    let left = Infinity;
+    const slow = setInterval(() => {
+      const now = from.readableLength + to.writableLength;
+      if (now < left) left = now; else to.destroy();
+    }, quiet);
+    slow.unref();
+    to.once("close", () => clearInterval(slow));
+    if (!from.readableLength) to.end();
+    to.resume();
+  });
+}
 
 // ---- the relay: the program that runs inside the sandbox ----
 
@@ -38,13 +59,13 @@ import type { ReadOpts, View } from "./sandbox-view.ts";
 // own runtime (bun, or the keel binary as bun) inside the sandbox.
 //   relay.js listen SOCKET          prints the port it listens on, then relays
 //   relay.js connect SOCKET HOST PORT   ssh's ProxyCommand: stdin and stdout through a CONNECT
-//   relay.js into SOCKET PORT PID   the other direction (run by the daemon inside the sandbox's network
+//   relay.js into SOCKET PORT PID HOST   the other direction (run by the daemon inside the sandbox's network
 //                                   namespace): listens on SOCKET and passes connections to the sandbox's
-//                                   own 127.0.0.1:PORT, for as long as process PID lives
-function relay() {
+//                                   own HOST:PORT (127.0.0.1 or ::1), for as long as process PID lives
+function relay(flushed: typeof flushTo) {
   // (No import here: the function's own text is the program.)
   const net = process.getBuiltinModule("node:net") as typeof import("node:net");
-  const [mode, sock, host, port] = process.argv.slice(2) as [string, string, string?, string?];
+  const [mode, sock, host, port, own] = process.argv.slice(2) as [string, string, string?, string?, string?];
   // The call the command runs for (KEEL_EGRESS_TAG, set by the daemon): said before each connection, so the
   // proxy's ledger names the call (src/safety/egress.ts).
   const tag = /^[0-9a-z]{1,40}$/.test(process.env.KEEL_EGRESS_TAG ?? "") ? `KEEL-TAG ${process.env.KEEL_EGRESS_TAG}\r\n` : "";
@@ -64,11 +85,11 @@ function relay() {
       dial((s) => {
         s.on("error", () => c.destroy());
         c.on("error", () => s.destroy());
-        c.on("close", () => s.destroy());
-        s.on("close", () => c.destroy());
         if (tag) s.write(tag);
         c.pipe(s);
         s.pipe(c);
+        flushed(c, s);
+        flushed(s, c);
       }, () => c.destroy());
     });
     server.listen(0, "127.0.0.1", () => {
@@ -100,7 +121,10 @@ function relay() {
         process.stdin.pipe(s);
       };
       s.on("data", onData);
-      s.on("close", () => process.exit(0));
+      // (What came is written out first: what waits in the socket, then what waits in the output. The end of the output
+      // is waited for: an empty write is said to be done while the pipe still has to take what came before it.)
+      const done = () => process.stdout.end(() => process.exit(0));
+      s.on("close", () => { if (s.readableLength) s.once("end", done); else done(); });
       s.on("error", () => process.exit(1));
     }, (e) => { process.stderr.write(`keel: the sandbox's proxy is not reachable: ${e.message}\n`); process.exit(1); });
     return;
@@ -110,22 +134,22 @@ function relay() {
     try { fs.rmSync(sock, { force: true }); } catch {}
     const server = net.createServer((c) => {
       c.on("error", () => {});
-      const s = net.createConnection({ host: "127.0.0.1", port: Number(host) });
+      const s = net.createConnection({ host: own ?? "127.0.0.1", port: Number(host) });
       s.on("error", () => c.destroy());
-      c.on("close", () => s.destroy());
-      s.on("close", () => c.destroy());
       c.pipe(s);
       s.pipe(c);
+      flushed(c, s);
+      flushed(s, c);
     });
     server.listen(sock, () => process.stdout.write("ready\n"));
     // The sandbox's process is gone: so is its server, and this ends.
     setInterval(() => { if (!fs.existsSync(`/proc/${port}`)) { try { fs.rmSync(sock, { force: true }); } catch {} process.exit(0); } }, 2000);
     return;
   }
-  process.stderr.write("usage: relay listen SOCKET | relay connect SOCKET HOST PORT | relay into SOCKET PORT PID\n");
+  process.stderr.write("usage: relay listen SOCKET | relay connect SOCKET HOST PORT | relay into SOCKET PORT PID HOST\n");
   process.exit(2);
 }
-export const RELAY_JS = `(${relay.toString()})();\n`;
+export const RELAY_JS = `(${relay.toString()})(${flushTo.toString()});\n`;
 
 // Where things are inside every sandbox with the network on.
 // (Under /tmp, which every sandbox gets as an empty folder of its own: a place bubblewrap can make mount points in.)
@@ -315,14 +339,16 @@ export function startProxy(path: string, o: { policy?: () => Policy; refused?: (
       if (rest.length) up.write(rest);
       c.pipe(up);
       up.pipe(c);
+      flushTo(c, up);
+      flushTo(up, c);
     });
     up.on("error", (e: NodeJS.ErrnoException) => {
       if (!connected) ended("failed", `could not connect${e.code ? ` (${e.code})` : ""}`);
       if (connected) return void c.destroy();
       if (!c.destroyed && c.writable) refuse(c, "502 Bad Gateway", `Keel's sandbox proxy could not connect to ${host}:${port}${e.code ? ` (${e.code})` : ""}.`);
     });
-    up.on("close", () => { clearTimeout(slow); c.destroy(); ended(connected ? "sent" : "failed", connected ? undefined : "no answer"); });
-    c.on("close", () => { clearTimeout(slow); up.destroy(); ended(connected ? "sent" : "failed", connected ? undefined : "the command left first"); });
+    up.on("close", () => { clearTimeout(slow); if (!connected) c.destroy(); ended(connected ? "sent" : "failed", connected ? undefined : "no answer"); });
+    c.on("close", () => { clearTimeout(slow); if (!connected) up.destroy(); ended(connected ? "sent" : "failed", connected ? undefined : "the command left first"); });
   };
   rmSync(path, { force: true });
   server.listen(path);
@@ -456,13 +482,27 @@ export function refusedSince(dir: string, since: number): Refusal[] {
 // A sandboxed command's server listens on the sandbox's own loopback. The
 // daemon reaches it for the session's portal by running the relay inside
 // that network namespace (nsenter(1): the namespace belongs to the same
-// user, so no privilege is needed): the relay listens on a unix socket in
+// user, so no privilege is needed; it is entered by the user namespace that
+// owns it, ownerOf): the relay listens on a unix socket in
 // the scope's folder and passes connections to the sandbox's port, and a
 // listener here on this machine's loopback passes connections to that
-// socket. `pid`: a process inside the sandbox (the one that listens).
+// socket. `pid`: a process inside the sandbox (the one that listens). `host`: the loopback address it listens on there.
 const reaches = new Map<string, Promise<number>>();
-export function reachInto(dir: string, pid: number, port: number, ns: string): Promise<number> {
-  const key = `${ns}:${port}`;
+// The user namespace a network namespace belongs to, as an open file: only from there may it be entered. bwrap puts
+// a command it gives a /dev in a second user namespace, inside the one its network namespace belongs to, so the
+// command's own is not it. (ioctl_ns(2): node has no ioctl.)
+const NS_GET_USERNS = 0xb701;
+function ownerOf(pid: number): number {
+  const lib = dlopen("libc.so.6", { ioctl: { args: [FFIType.i32, FFIType.u64, FFIType.i32], returns: FFIType.i32 } });
+  const net = openSync(`/proc/${pid}/ns/net`, "r");
+  try {
+    const fd = lib.symbols.ioctl(net, NS_GET_USERNS, 0);
+    if (fd < 0) throw new Error("the kernel does not say which user namespace the sandbox's network belongs to");
+    return fd;
+  } finally { closeSync(net); lib.close(); }
+}
+export function reachInto(dir: string, pid: number, port: number, ns: string, host = "127.0.0.1"): Promise<number> {
+  const key = `${ns}:${host}:${port}`;
   const have = reaches.get(key);
   if (have) return have;
   const made = (async () => {
@@ -470,19 +510,29 @@ export function reachInto(dir: string, pid: number, port: number, ns: string): P
     if (!nsenter) throw new Error("nsenter (util-linux) is not installed: the portal cannot reach a server inside a sandbox");
     const into = join(dir, "in");
     mkdirSync(into, { recursive: true, mode: 0o700 });
-    const sock = join(into, `${ns.replace(/\W+/g, "")}-${port}.sock`);
+    const sock = join(into, `${ns.replace(/\W+/g, "")}-${port}${host === "::1" ? "-6" : ""}.sock`);
     const files = relayFiles(dirname(dir));
-    const p = Bun.spawn([nsenter, "-t", String(pid), "-U", "-n", "--preserve-credentials", process.execPath, files.relay, "into", sock, String(port), String(pid)], { stdout: "pipe", stderr: "ignore", stdin: "ignore", env: { ...process.env, BUN_BE_BUN: "1" } as Record<string, string> });
+    const owner = ownerOf(pid);
+    const p = (() => {
+      try {
+        return Bun.spawn([nsenter, "--user=/proc/self/fd/3", `--net=/proc/${pid}/ns/net`, "--preserve-credentials", process.execPath, files.relay, "into", sock, String(port), String(pid), host], { stdio: ["ignore", "pipe", "pipe", owner], env: { ...process.env, BUN_BE_BUN: "1" } as Record<string, string> });
+      } finally { closeSync(owner); }
+    })();
+    const said = readText(p.stderr, "nsenter");
     const ready = await Promise.race([readFirstLine(p.stdout), Bun.sleep(5_000).then(() => "")]);
-    if (ready.trim() !== "ready") { p.kill(); throw new Error("the relay did not start inside the sandbox"); }
+    if (ready.trim() !== "ready") {
+      p.kill();
+      const why = (await said).trim();
+      throw new Error(`the relay did not start inside the sandbox${why ? `: ${why}` : ""}`);
+    }
     const local = createServer((c) => {
       c.on("error", () => {});
       const s = createConnection(sock);
       s.on("error", () => c.destroy());
-      c.on("close", () => s.destroy());
-      s.on("close", () => c.destroy());
       c.pipe(s);
       s.pipe(c);
+      flushTo(c, s);
+      flushTo(s, c);
     });
     await new Promise<void>((done, fail) => { local.once("error", fail); local.listen(0, "127.0.0.1", done); });
     local.unref();

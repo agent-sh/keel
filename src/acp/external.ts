@@ -49,8 +49,8 @@ import { addedText, Book, foreground, legacyPermission, negotiated, PromptKeys, 
 import type { AgentStatus, ExternalInfo, StopBy } from "../automation/agents.ts";
 import type { TurnStatus } from "../core/types.ts";
 
-// Terminals for the agent, when the gate runs: `answered` is told each command the agent asked about and was allowed.
-export type Terminals = { answered(sessionId: string, command: string): void };
+// Terminals for the agent, when the gate runs: `answered` is told each command the agent asked about and was allowed, and the folder it was judged in.
+export type Terminals = { answered(sessionId: string, command: string, cwd: string): void };
 
 type Json = any;
 export const ACP_PREFIX = "acp:";
@@ -91,7 +91,7 @@ export function classOf(tc: Json, cwd: string): CallClass {
     case "execute": {
       // An argument list is quoted word by word: joined bare, a word with a quote or a space would read as other words.
       const command = shellText(raw) ?? (typeof tc.title === "string" ? tc.title : "");
-      return command ? { kind: "shell", command } : { kind: "other" };
+      return command ? { kind: "shell", command, ...(typeof raw.cwd === "string" && raw.cwd ? { cwd: atCwd(cwd, raw.cwd) } : {}) } : { kind: "other" };
     }
     default:
       return { kind: "other" };
@@ -140,7 +140,8 @@ export function resultOf(tc: Json, terminal: (id: string) => string | undefined 
   return { type: "tool_result", tool_use_id: tc.toolCallId, content: out.length ? out : tc.status === "cancelled" ? "Cancelled." : failed ? "Failed." : "Done.", is_error: failed || undefined };
 }
 
-// The owner's words since the agent last answered: the user events after the last turn_end.
+// The owner's words since the agent last answered: the user events after the last turn_end (but one whose words were
+// never sent: `unsent`).
 export function promptOf(events: readonly StoredEvent[]): Json[] {
   return promptParts(events).blocks;
 }
@@ -149,7 +150,7 @@ export function promptOf(events: readonly StoredEvent[]): Json[] {
 // sent again after a restart is made of the events it was first made of, and no restart note).
 export function promptParts(events: readonly StoredEvent[], only?: ReadonlySet<number>): { blocks: Json[]; seqs: number[] } {
   let from = events.length;
-  if (!only) while (from > 0 && events[from - 1]!.kind !== "turn_end") from--;
+  if (!only) while (from > 0 && (events[from - 1]!.kind !== "turn_end" || events[from - 1]!.data?.unsent)) from--;
   else from = 0;
   const blocks: Json[] = [];
   const seqs: number[] = [];
@@ -194,7 +195,9 @@ export const optionFor = (options: Json[], allow: boolean): string | undefined =
   (options.find((o) => o.kind === (allow ? "allow_once" : "reject_once")) ?? options.find((o) => (allow ? ALLOW : REJECT).includes(o.kind)))?.optionId;
 
 // `choices`: what the agent's session offers now (its setup result, then its updates).
-type Live = { agent: AcpAgent; conn: AcpConnection; acpSession: string; sid: string; caps: Json; choices: AgentChoices; missed?: string; turn?: TurnState;
+// `under`: the sandbox and network its process was started with. `cost`: the running total the agent last reported on
+// this connection; `billed`: how much of its conversation's total the session's usage holds (kept in acp_links).
+type Live = { agent: AcpAgent; under?: string; cost?: number; billed?: number | null; conn: AcpConnection; acpSession: string; sid: string; caps: Json; choices: AgentChoices; missed?: string; turn?: TurnState;
   // The children the agent announced on this connection, by their ids in its conversation; and the session messages
   // it sent in chunks that are not whole yet.
   children: Map<string, Child>;
@@ -226,13 +229,15 @@ type TurnState = {
   calls: Map<string, Json>;   // toolCallId -> merged tool call
   stored: Set<string>;        // calls whose tool_use is stored
   done: Set<string>;          // calls whose result is stored
-  cost?: number;              // the agent's cumulative cost when the turn began
-  lastCost?: number;
   last?: string;              // the newest reply text stored
   watch?: Watch;              // v2: what ends this turn (an idle state), told by the agent's state updates
   ended?: (r: { stop: string; error?: { code?: number; message?: string } }) => void;
   seen?: Set<string>;         // v2: the user messages the agent reported for this prompt (a recognized retry reports none)
 };
+
+// Why a call the agent left open ended with its turn.
+const CUT = "Interrupted by the user while this tool ran.";
+const UNFINISHED = "The agent ended its turn without finishing this call.";
 
 const STEP = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[([ xX])\]\s+)?(.+?)\s*$/;
 // The steps of a Markdown plan: its checklist, bullet and numbered lines (a
@@ -269,13 +274,16 @@ export class AcpRunner {
 
   // `confine`: how the agent's process starts, with what Keel gives it besides its own folders (the served tools' folder
   // and the program that reaches it). `shell`: terminals for the agent; with none it gets no terminal.
+  // `under`: the session's sandbox and network now, as one word: an agent started under another is started again.
   constructor(private store: Store, private agents: AcpAgents, private judge: Judge, private capture: (e: unknown, ctx: Json) => void,
     private confine: (s: Session, agent: AcpAgent, give: Give) => AgentConfinement = (_s, a) => ({ argv: [a.run!.command, ...a.run!.args], confined: false, note: `${a.name} runs unconfined.`, writable: [] }),
-    private shell?: Terminals, private kids?: ChildHost) {
+    private shell?: Terminals, private kids?: ChildHost, private under: (s: Session) => string | undefined = () => undefined) {
     // (No agent of an earlier daemon runs now: the folders it served tools in go.)
     try { clearServed(store.stateDir); } catch (e) { capture(e, { at: "acp served tools" }); }
     this.keys = new PromptKeys(store.db);
-    store.migrate("CREATE TABLE IF NOT EXISTS acp_links (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, agent TEXT NOT NULL, acp_session TEXT NOT NULL, ts INTEGER NOT NULL)");
+    store.migrate("CREATE TABLE IF NOT EXISTS acp_links (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, agent TEXT NOT NULL, acp_session TEXT NOT NULL, ts INTEGER NOT NULL, cost REAL)");
+    // (NULL: a conversation from before the column, of which it is not known what was billed.)
+    if (!store.columnExists("acp_links", "cost")) store.migrate("ALTER TABLE acp_links ADD COLUMN cost REAL");
   }
 
   // (A child the agent announced is shown from its session: the agent runs it, not a turn of Keel's.)
@@ -287,8 +295,14 @@ export class AcpRunner {
   private async connect(s: Session, io: ExternalIO): Promise<Live> {
     const id = agentOf(s.model);
     const have = this.live.get(s.id);
-    if (have && have.conn.alive && have.agent.id === id) return have;
-    if (have) { have.conn.close(); this.live.delete(s.id); }
+    if (have && have.conn.alive && have.agent.id === id && have.under === this.under(s)) return have;
+    if (have) {
+      // (It ends before the next one starts: that one takes up the same conversation.)
+      this.live.delete(s.id);
+      this.closeLive(have);
+      await have.conn.finish(2_000);
+      have.conn.close();
+    }
     const pending = this.starting.get(s.id);
     if (pending) return pending;
     const p = this.open(s, id, io).finally(() => this.starting.delete(s.id));
@@ -299,8 +313,8 @@ export class AcpRunner {
   private async open(s: Session, id: string, io: ExternalIO): Promise<Live> {
     const agent = this.agents.get(id);
     if (!agent?.run) throw Object.assign(new Error(`the ACP agent ${id} is not installed here`), { expected: true });
-    // Keel's tools, served on a socket of the session's own: a server that cannot listen leaves the agent without them, said once.
-    const live = { agent, acpSession: "", sid: s.id, caps: {}, choices: {}, offered: new Set<string>(), terms: new AcpTerminals(this.store.stateDir), closed: new AbortController(), children: new Map(), chunks: new Map(), v: 1, book: new Book(), texts: new Map(), pending: new Map() } as Live;
+    // Keel's tools, served on a socket of the connection's own: a server that cannot listen leaves the agent without them, said once.
+    const live = { agent, under: this.under(s), acpSession: "", sid: s.id, caps: {}, choices: {}, offered: new Set<string>(), terms: new AcpTerminals(this.store.stateDir), closed: new AbortController(), children: new Map(), chunks: new Map(), v: 1, book: new Book(), texts: new Map(), pending: new Map() } as Live;
     const served = new ServedTools(this.store.stateDir, s.id, {
       list: () => this.offer(s, live),
       call: (name, args, callId) => live.turn
@@ -339,11 +353,12 @@ export class AcpRunner {
         }
       } else init = await conn.request("initialize", this.initV1());
       live.caps = (live.v === 2 ? init?.capabilities : init?.agentCapabilities) ?? {};
-      const link = this.store.db.query<{ agent: string; acp_session: string }, [string]>("SELECT agent, acp_session FROM acp_links WHERE session_id = ?").get(s.id);
+      const link = this.store.db.query<{ agent: string; acp_session: string; cost: number | null }, [string]>("SELECT agent, acp_session, cost FROM acp_links WHERE session_id = ?").get(s.id);
       const mcp = live.served ? [live.v === 2 ? v2Server(live.served.config()) : live.served.config()] : [];
       const base = { cwd: s.workspace, mcpServers: mcp };
       if (link && link.agent === id) {
         // The same conversation again after a restart: resumed without replay where offered, else loaded (its replay is not stored again).
+        live.billed = link.cost;
         try {
           let r: Json;
           if (live.v === 2) { live.acpSession = link.acp_session; r = await conn.request("session/resume", { ...base, sessionId: link.acp_session }); }
@@ -364,8 +379,9 @@ export class AcpRunner {
           throw e;
         }
         live.acpSession = String(r.sessionId);
+        live.cost = live.billed = undefined;
         this.setup(live, r);
-        this.store.db.run("INSERT OR REPLACE INTO acp_links (session_id, agent, acp_session, ts) VALUES (?, ?, ?, ?)", [s.id, id, live.acpSession, Date.now()]);
+        this.store.db.run("INSERT OR REPLACE INTO acp_links (session_id, agent, acp_session, ts, cost) VALUES (?, ?, ?, ?, 0)", [s.id, id, live.acpSession, Date.now()]);
       }
     } catch (e) {
       live.conn?.close();
@@ -461,7 +477,15 @@ export class AcpRunner {
     // (A server that connected or changed since the agent listed Keel's tools: it is told to list them again.)
     void live.served?.refresh().catch((e) => this.capture(e, { session: s.id, at: "acp served tools" }));
     await this.settleChoices(live, s, io);
-    const t: TurnState = { io, session: s, text: "", thinking: "", calls: new Map(), stored: new Set(), done: new Set(), cost: live.turn?.lastCost };
+    // Stopped while the agent started: nothing is sent to it, now or (a prompt an earlier restart cut) at the next
+    // turn. Cut by a restart (no one stopped it), the words go with the turn that goes on after it.
+    if (io.signal.aborted) {
+      io.status({ kind: "idle" });
+      if (!io.stopper?.()) return { reason: "interrupted", extra: { unsent: true } };
+      this.keys.clear(s.id);
+      return { reason: "interrupted" };
+    }
+    const t: TurnState = { io, session: s, text: "", thinking: "", calls: new Map(), stored: new Set(), done: new Set() };
     live.turn = t;
     // (The owner's Stop also stops what its terminals still run.)
     const cancel = () => {
@@ -479,16 +503,18 @@ export class AcpRunner {
       const stopped = new Promise<Json>((res) => io.signal.addEventListener("abort", () => setTimeout(() => res({ stopReason: "cancelled", forced: true }), 10_000), { once: true }));
       const r = await Promise.race([answer, stopped]);
       if (r?.forced) { live.conn.close(); this.live.delete(s.id); }
-      this.flush(t);
+      this.endWork(live, t, r?.stopReason === "cancelled" ? CUT : UNFINISHED);
       this.kidsOutlive(live);
-      // Calls the agent never finished end with the turn.
-      for (const [cid, tc] of t.calls) if (!t.done.has(cid)) this.finish(t, { ...tc, status: "failed", content: [{ type: "content", content: { type: "text", text: r?.stopReason === "cancelled" ? "Interrupted by the user while this tool ran." : "The agent ended its turn without finishing this call." } }] });
       const usage = emptyUsage();
       const u = r?.usage;
       if (u) { usage.input = Number(u.inputTokens ?? 0); usage.output = Number(u.outputTokens ?? 0); usage.cache_read = Number(u.cachedReadTokens ?? 0); usage.cache_write = Number(u.cachedWriteTokens ?? 0); }
-      if (t.lastCost !== undefined) usage.cost = Math.max(0, t.lastCost - (t.cost ?? 0));
+      this.bill(live, usage);
       const stop = String(r?.stopReason ?? "end_turn");
       return { reason: stop === "max_turn_requests" ? "max_steps" : stop === "cancelled" ? "interrupted" : stop, usage };
+    } catch (e) {
+      // The agent failed or its process ended: what it said and began until then is kept.
+      this.endWork(live, t, io.signal.aborted ? CUT : "The agent failed before finishing this call.");
+      throw e;
     } finally {
       io.signal.removeEventListener("abort", cancel);
       live.turn = undefined;
@@ -513,7 +539,7 @@ export class AcpRunner {
     const before = live.fg?.state;
     let r = await this.submit(live, s, io, t, sub, resent, before);
     // What the owner typed after the prompt that was sent again is a prompt of its own.
-    if (resent && !r.cut && r.stop !== "cancelled") {
+    if (resent && !r.cut && r.stop !== "cancelled" && !io.signal.aborted) {
       const have = new Set(sub.seqs);
       const rest = promptParts(events.filter((e) => !have.has(e.seq) && e.data?.origin !== "restart"));
       if (rest.blocks.length) {
@@ -524,11 +550,10 @@ export class AcpRunner {
     }
     // A prompt that was stopped or answered with an end is finished; a try the connection cut stays, to be sent again.
     if (!r.cut) this.keys.clear(s.id);
-    this.flush(t);
-    for (const [cid, tc] of t.calls) if (!t.done.has(cid) && !live.book.isBackground(cid)) this.finish(t, { ...tc, status: "failed", content: [{ type: "content", content: { type: "text", text: r.stop === "cancelled" ? "Interrupted by the user while this tool ran." : "The agent ended its turn without finishing this call." } }] });
+    this.endWork(live, t, r.stop === "cancelled" ? CUT : UNFINISHED);
     if (r.stop === "error") throw Object.assign(new Error(r.error?.message ?? `${live.agent.name} reported an error`), r.error?.code === -32000 ? { expected: true } : {});
     const usage = emptyUsage();
-    if (t.lastCost !== undefined) usage.cost = Math.max(0, t.lastCost - (t.cost ?? 0));
+    this.bill(live, usage);
     return { reason: turnStop(r.stop), usage, ...(r.messageId ? { extra: { acp_message_id: r.messageId } } : {}) };
   }
 
@@ -581,6 +606,12 @@ export class AcpRunner {
       io.signal.removeEventListener("abort", onAbort);
       t.watch = undefined; t.ended = undefined;
     }
+  }
+
+  // A turn is over: its last words are stored, and the calls the agent never finished end with it (but v2's background work).
+  private endWork(live: Live, t: TurnState, why: string) {
+    this.flush(t);
+    for (const [cid, tc] of t.calls) if (!t.done.has(cid) && !live.book.isBackground(cid)) this.finish(t, { ...tc, status: "failed", content: [{ type: "content", content: { type: "text", text: why } }] });
   }
 
   // Text and thinking so far as one assistant event, with the calls that follow it.
@@ -710,12 +741,31 @@ export class AcpRunner {
     // The agent changed a choice itself, in a turn or between them: what is current follows it.
     if (u.sessionUpdate === "config_option_update" && Array.isArray(u.configOptions)) live.choices = withOptions(live.choices, u.configOptions);
     if (u.sessionUpdate === "current_mode_update" && live.choices.modes?.via === "mode" && typeof u.currentModeId === "string") live.choices.modes = { ...live.choices.modes, current: u.currentModeId };
+    if (u.sessionUpdate === "usage_update" && typeof u.cost?.amount === "number" && (!u.cost.currency || u.cost.currency === "USD")) {
+      // (A conversation resumed by an agent that counts from zero again reports less than what is billed of it.)
+      // (Where what was billed is not known, the first total told is where the count starts.)
+      if (live.billed === null) this.billedTo(live, u.cost.amount);
+      else if (live.cost === undefined && u.cost.amount < (live.billed ?? 0)) live.billed = 0;
+      live.cost = u.cost.amount;
+    }
     if (!t) return;
     this.apply(t, u, (live.plans ??= new Map()));
   }
 
+  // What the agent's running total grew by since it was last billed, as the turn's cost. (The total holds its
+  // children's: a child's own is never added to it.)
+  private bill(live: Live, usage: Usage) {
+    if (live.cost === undefined) return;
+    usage.cost = Math.max(0, live.cost - (live.billed ?? 0));
+    if (usage.cost) this.billedTo(live, live.cost);
+  }
+  private billedTo(live: Live, total: number) {
+    live.billed = total;
+    this.store.db.run("UPDATE acp_links SET cost = ? WHERE session_id = ?", [total, live.sid]);
+  }
+
   // One update of a session's work as keel events (the turn's own, or a child's).
-  private apply(t: TurnState, u: Json, plans: Map<string, Json[]>, child = false) {
+  private apply(t: TurnState, u: Json, plans: Map<string, Json[]>) {
     switch (u.sessionUpdate) {
       case "agent_message_chunk":
         if (u.content?.type === "text") { t.text += u.content.text; t.io.delta("text", 1, u.content.text); t.io.status({ kind: "idle" }); }
@@ -727,7 +777,8 @@ export class AcpRunner {
         const tc = { ...u };
         t.calls.set(tc.toolCallId, tc);
         // A call announced before its input (some agents send it in the next update) is stored once it says what it does.
-        if (described(tc)) this.flush(t, [tc]);
+        // (One the agent asked permission for before it announced it is stored already.)
+        if (!t.stored.has(tc.toolCallId) && described(tc)) this.flush(t, [tc]);
         t.io.status({ kind: "tool", since: Date.now(), names: [asToolUse(tc).name] });
         if (tc.status === "completed" || tc.status === "failed") this.finish(t, tc);
         break;
@@ -759,12 +810,6 @@ export class AcpRunner {
         break;
       }
       case "usage_update":
-        // (A session's cost holds its descendants': a child's own is never added to its parent's.)
-        if (!child && u.cost && typeof u.cost.amount === "number" && (!u.cost.currency || u.cost.currency === "USD")) {
-          if (t.cost === undefined) t.cost = t.lastCost ?? 0;
-          t.lastCost = u.cost.amount;
-        }
-        break;
       case "config_option_update":
       case "current_mode_update":
       case "session_info_update":
@@ -937,7 +982,7 @@ export class AcpRunner {
   // The child's own work, as the keel events of its session.
   private kidUpdate(c: Child, u: Json) {
     c.turn.session = this.store.session(c.session) ?? c.turn.session;
-    this.apply(c.turn, u, (c.plans ??= new Map()), true);
+    this.apply(c.turn, u, (c.plans ??= new Map()));
   }
 
   // A session message: what its recipient's transcript shows of it. A parent's words to a child are the child's task
@@ -1078,7 +1123,7 @@ export class AcpRunner {
         const verdict = await this.judge(s, { id: tc.toolCallId ?? crypto.randomUUID(), name: `acp__${live.agent.id}__${tc.kind ?? "other"}`, cls, input: asToolUse(tc).input, signal });
         if (signal.aborted) return { outcome: { outcome: "cancelled" } };
         // (An allowed command the agent then runs in a terminal of Keel's is not asked about again.)
-        if (!verdict && cls.kind === "shell") this.shell?.answered(s.id, cls.command);
+        if (!verdict && cls.kind === "shell") this.shell?.answered(s.id, cls.command, cls.cwd ?? s.workspace);
         const optionId = optionFor(options, !verdict);
         return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
       }

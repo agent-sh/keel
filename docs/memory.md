@@ -33,6 +33,8 @@ now leaves the import's copies of the Claude and Codex files out of that file.
 
 Every file either chain can load from a repository is under the trust pin, as `AGENTS.md` and `CLAUDE.md` are: `CLAUDE.local.md`, `.claude/CLAUDE.md`, `.claude/AGENTS.md`, `AGENTS.override.md` and the Codex config's fallback names. A new one is pinned on first sight (or waits for the owner when he asked to review new files); a changed one loads as the text last trusted until he trusts it in the session's Trust panel. The names are listed once, in `src/safety/instruction-files.ts`, which the chains, the trust scan and the read of a pull request head's base branch all use.
 
+A repository's instruction file that is a link out of the repository is not loaded, and neither is an instruction file or an `@` import, from anywhere, that is or links to a file holding credentials (`unloadable` in `src/safety/trust.ts`). The prompt names such a file with the reason, a refused import keeps its line, and no pin is made. The owner's own files (Keel's, Claude Code's and Codex's user files) may link to where he keeps them.
+
 ## The owner's store (tacit)
 
 The store stays on top as before: its facts arrive at a session start, with a prompt and with a

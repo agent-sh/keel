@@ -506,12 +506,13 @@ export const actions = {
   interrupt: (id: string) => api(`/api/sessions/${id}/interrupt`, { method: "POST", body: JSON.stringify({ by: "owner" }) }),
   patch: async (id: string, body: Partial<Omit<Session, "settings">> & { settings?: Record<string, unknown> }) => {
     const r = await api<{ session: Session }>(`/api/sessions/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+    const session = localize(id, r.session).session;
     // A reply that comes after a newer change (from another tab, or a later edit here) does not
     // undo it: the row's revision orders them (two saves in one millisecond too). The head
     // follows the events, which may have moved it since the reply was made.
     const cur = state.sessions[id];
-    if (!cur || (r.session.rev ?? 0) > (cur.rev ?? 0)) set({ sessions: { ...state.sessions, [id]: cur ? { ...r.session, head: cur.head } : r.session } });
-    return r.session;
+    if (!cur || (session.rev ?? 0) > (cur.rev ?? 0)) set({ sessions: { ...state.sessions, [id]: cur ? { ...session, head: cur.head } : session } });
+    return session;
   },
   // `leaf`: show the newest end of the branch below the event (a version
   // switch); without it the event itself becomes the head (undo a clear).
@@ -527,9 +528,10 @@ export const actions = {
     const r = await api<{ session: Session; prompt_text?: string; prompt_images?: PromptBlock[] }>(`/api/sessions/${id}/fork`, {
       method: "POST", body: JSON.stringify({ event_id: eventId, before: !!opts.before, title: opts.title || undefined, worktree: opts.worktree ? {} : undefined }),
     });
-    set({ sessions: { ...state.sessions, [r.session.id]: r.session } });
-    if (r.prompt_text !== undefined || r.prompt_images) seedComposer(r.prompt_text ?? "", r.session.id, { blocks: r.prompt_images });
-    return r.session;
+    const session = localize(id, r.session).session; // made on the machine that holds its source
+    set({ sessions: { ...state.sessions, [session.id]: session } });
+    if (r.prompt_text !== undefined || r.prompt_images) seedComposer(r.prompt_text ?? "", session.id, { blocks: r.prompt_images });
+    return session;
   },
   compact: (id: string, focus?: string) => api(`/api/sessions/${id}/compact`, { method: "POST", body: JSON.stringify({ focus }) }),
   clear: (id: string) => api<{ undo_head_event_id: string }>(`/api/sessions/${id}/clear`, { method: "POST" }),
@@ -1253,6 +1255,10 @@ function onClose(ws: WebSocket) {
   // Already not heard (it had gone silent): the tries go on.
   if (state.connected || !downTimer) lose("closed");
 }
+// Since when the page has asked for a daemon it never heard, once that is no slow start any more: its try was refused, or
+// nothing at all answered for a while. (`downSince` is of a daemon the page has lost.)
+export const unheardSince = (now = Date.now()) =>
+  !opened && !state.connected && downFrom && now - downFrom >= (trying.refused ? 2_000 : 10_000) ? downFrom : null;
 export function connect() {
   startLate();
   downFrom = Date.now();

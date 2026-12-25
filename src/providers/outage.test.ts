@@ -9,6 +9,7 @@ import { Bus } from "../core/bus.ts";
 import { ErrorTracker } from "../core/errors.ts";
 import { Store } from "../core/store.ts";
 import { Engine } from "../engine/turn.ts";
+import { EndpointProvider } from "./endpoint.ts";
 import { Providers } from "./registry.ts";
 import type { Provider } from "./types.ts";
 import { retryable } from "../engine/retry.ts";
@@ -700,3 +701,36 @@ test("a broker's expired credential is retried once after it had time to renew; 
     server.stop(true);
   }
 }, 15_000);
+
+// The models an endpoint's configuration names are offered while its listing fails, which is no answer of the server.
+test("an endpoint that names its models is down until it answers, and one with no listing is tried by a request", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-named-"));
+  let up = false;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("no such route", { status: 404 }) });
+  const free = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const closed = free.port;
+  await free.stop(true);
+  const port = () => (up ? server.port : closed);
+  class Moved extends EndpointProvider { override get listUrl() { return `http://127.0.0.1:${port()}/v1/models`; } }
+  const providers = new Providers(root, { providers: [new Moved({ id: "named", base_url: `http://127.0.0.1:${closed}/v1`, models: ["m1"] })], capture: () => {} });
+  providers.catalog.load = async () => {};
+  Object.assign((providers.outages as any).t, FAST);
+  const told: string[] = [];
+  providers.outages.listen({ open: () => told.push("open"), close: () => told.push("close") });
+  try {
+    let released = false;
+    const wait = providers.outages.wait("named", gone(), never, { session: "s1" }).then(() => { released = true; });
+    for (let i = 0; i < 100 && !told.length; i++) await Bun.sleep(20);
+    await Bun.sleep(100);
+    expect({ told, released }).toEqual({ told: ["open"], released: false });
+    expect(providers.current().map((m) => m.model)).toEqual(["m1"]);
+    // A refresh by hand reads the same fallback: the outage goes on.
+    await providers.refresh("named");
+    expect(providers.outages.active("named")).toBe(true);
+    up = true;
+    await wait;
+    expect(providers.outages.active("named")).toBe(true);
+    providers.outages.answered("named");
+    expect(told).toEqual(["open", "close"]);
+  } finally { providers.shutdown(); server.stop(true); rmSync(root, { recursive: true, force: true }); }
+}, 10_000);

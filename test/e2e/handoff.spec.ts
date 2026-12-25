@@ -77,3 +77,25 @@ test("handoff and worktree pruning", async ({ page, request }) => {
   const errorsAfter = (await (await request.get("/api/errors")).json()).errors.length;
   expect(errorsAfter).toBe(errorsBefore);
 });
+
+// The number of worktrees kept is saved when the field is left, never on the way to another number: an empty field
+// is no number, and a 0 there removes the archived sessions' worktrees at the next sweep.
+test("an emptied Keep field goes back to the saved number", async ({ page, request }) => {
+  const saved = async () => (await (await request.get("/api/worktrees/settings")).json()).keep as number;
+  await request.put("/api/worktrees/settings", { data: { keep: 7 } });
+  const puts: string[] = [];
+  page.on("request", (r) => { if (r.method() === "PUT" && r.url().endsWith("/api/worktrees/settings")) puts.push(r.postData() ?? ""); });
+  await page.goto("/settings/safety");
+  const keep = page.getByTestId("worktree-keep");
+  await expect(keep).toHaveValue("7");
+  await keep.fill("");
+  await expect(keep).toHaveValue("");
+  await keep.press("Tab");
+  await expect(keep).toHaveValue("7");
+  await keep.fill("");
+  await keep.pressSequentially("12");
+  await keep.press("Enter");
+  await expect.poll(saved).toBe(12);
+  await expect(keep).toHaveValue("12");
+  expect(puts).toEqual([JSON.stringify({ keep: 12 })]);
+});

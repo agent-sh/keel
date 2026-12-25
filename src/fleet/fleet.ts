@@ -9,12 +9,12 @@ import type { Frame, Session } from "../core/types.ts";
 import type { SessionState } from "../core/watch.ts";
 import { type Facts, type MachineRow, meta, migrate } from "./db.ts";
 import { freeCores, localFacts, VERSION } from "./facts.ts";
-import { CONNECT_MS, freePort, LinkError, linkFetch, linkJson, listenerUids, loopbackUrl, newKey, whyUnreached, type Peer } from "./link.ts";
+import { answerJson, answers, CONNECT_MS, freePort, LinkError, linkFetch, linkJson, listenerUids, loopbackUrl, newKey, whyUnreached, type Peer } from "./link.ts";
 import { place, type Place, type Rule, type Want } from "./placement.ts";
 import { groupOf, hostGroups, plainAlias, SSH_BASE, SSH_ONE_SHOT, sshProgram, type HostGroup } from "./sshconfig.ts";
 import { loginCommand, parseProbe, PROBE_SCRIPT, SshLink } from "./sshlink.ts";
 import { join } from "node:path";
-import { chunks, readText, outputOf } from "../core/proc.ts";
+import { alive, chunks, readText, outputOf } from "../core/proc.ts";
 
 export type DaemonLink = { state: "linked" | "offline" | "connecting" | "none"; reason?: string; daemon_id?: string; server_name?: string; version?: string; retry_at_ms?: number };
 
@@ -124,7 +124,7 @@ export class Fleet {
   // The same, read as JSON; an answer that is not ok is a LinkError with its words and its status.
   async handsJson<T = any>(id: string, path: string, init: RequestInit & { timeout?: number; idempotent?: boolean } = {}): Promise<T> {
     const r = await this.hands(id, path, init);
-    const body = (await r.json().catch(() => ({}))) as any;
+    const body = (await answerJson(r)) as any;
     if (!r.ok) throw Object.assign(new LinkError(body.error ?? `HTTP ${r.status}`), { status: r.status });
     return body as T;
   }
@@ -325,15 +325,16 @@ export class Fleet {
   // ---- reaching a machine's daemon
 
   private async tunnel(m: MachineRow): Promise<Tunnel> {
-    const have = this.tunnels.get(m.id);
-    if (have) {
-      const t = await have.catch(() => null);
-      if (t && t.proc.exitCode === null) return t;
-      this.tunnels.delete(m.id);
+    // One tunnel at a time for a machine: whoever comes while it opens waits for that one, and of those who find
+    // it ended the first opens the next and the others wait for it. (An opening that failed has left the map.)
+    for (let have; (have = this.tunnels.get(m.id)); ) {
+      const t = await have;
+      if (alive(t.proc)) return t;
+      if (this.tunnels.get(m.id) === have) this.tunnels.delete(m.id);
     }
     const p = this.openTunnel(m);
     this.tunnels.set(m.id, p);
-    p.catch(() => this.tunnels.delete(m.id));
+    p.catch(() => { if (this.tunnels.get(m.id) === p) this.tunnels.delete(m.id); });
     return p;
   }
 
@@ -350,15 +351,17 @@ export class Fleet {
     proc.exited.then(() => openTunnels.delete(proc));
     const deadline = Date.now() + CONNECT_MS + 5000;
     while (Date.now() < deadline) {
-      if (proc.exitCode !== null) {
+      if (!alive(proc)) {
         const err = (await readText(proc.stderr)).trim().split("\n").pop();
-        throw new LinkError(`ssh -L to ${m.ssh_host} ended: ${err || `exit ${proc.exitCode}`}`);
+        throw new LinkError(`ssh -L to ${m.ssh_host} ended: ${err || proc.signalCode || `exit ${proc.exitCode}`}`);
       }
       const uids = listenerUids(port);
       if (uids?.length) {
         if (uids.some((u) => u !== process.getuid!())) { proc.kill(); throw new LinkError(`another user listens on 127.0.0.1:${port}`); }
         return { proc, port };
       }
+      // No /proc here: ssh takes the port or ends (ExitOnForwardFailure), so one that answers while it runs is its own.
+      if (uids === null && (await answers(port)) && alive(proc)) return { proc, port };
       await Bun.sleep(150);
     }
     proc.kill();
@@ -468,10 +471,18 @@ export class Fleet {
       if (this.stopped) return m; // its store may be closed by now
       const reason = (e as Error).message;
       this.set(id, { state: "offline", reason, checked_ms: Date.now() });
-      this.links.set(id, { state: "offline", reason });
-      if (!(e instanceof LinkError)) this.errors.capture("server", e, { at: "fleet check", machine: id });
+      // A relay waiting to be opened again goes on waiting: its next try is what finds the machine back.
       const r = this.relays.get(id);
-      if (r) { clearTimeout(r.timer); r.retry = 0; r.cut = undefined; r.retryAt = undefined; }
+      if (r) { r.retry = 0; r.cut = undefined; }
+      this.links.set(id, { state: "offline", reason, retry_at_ms: r?.retryAt });
+      if (!(e instanceof LinkError)) this.errors.capture("server", e, { at: "fleet check", machine: id });
+      // Its stream still runs: the machine is there and only this measurement failed. Nothing else would ask again, so it is measured again.
+      if (r?.live) {
+        clearTimeout(r.timer);
+        r.timer = setTimeout(() => {
+          if (this.relays.get(id) === r && r.live && this.row(id)?.state === "offline") this.check(id).catch((e) => this.errors.capture("server", e, { at: "fleet check", machine: id }));
+        }, relayRetry(Date.now() - (this.row(id)?.offline_since ?? Date.now())));
+      }
     }
     this.emitMachines();
     return this.row(id)!;

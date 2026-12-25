@@ -3,10 +3,12 @@
 // <session id>/subagents/. Records chain by parentUuid; the branch shown is the
 // chain from the newest record back; a compaction's boundary record has no
 // parent and names the record it follows (logicalParentUuid), so the chain
-// goes on through it, and its summary is a checkpoint in the copy.
+// goes on through it, and its summary is a checkpoint in the copy. A reply
+// that made several calls is several records, each result under its own call's:
+// the chain holds one of them, and Replies puts the others back beside it.
 import { readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { Builder, clip, resultText, typedWords, type Found, type Read } from "./types.ts";
+import { Builder, clip, itemsOf, lastHeld, resultText, typedWords, type Found, type Older, type Read } from "./types.ts";
 import { damageNotes, headTail, readLines, scanBack, scanFor } from "./files.ts";
 import { ownerEnv, ownerHome } from "../../core/paths";
 
@@ -231,15 +233,62 @@ export class ClaudeConvert {
   }
 }
 
+const blocksOf = (r: any, type: string): any[] => (Array.isArray(r?.message?.content) ? r.message.content.filter((b: any) => b?.type === type) : []);
+
+// The records of one reply that the chain of parents passes by. `join` takes a chain and the records it was
+// found in (in file order) and gives the chain with them, each in its place in the file: the reply's other
+// assistant records (the same message id, under a record of the reply) and the results of its calls that the
+// chain does not hold. It keeps the last reply, so a chain that comes in parts goes on from it.
+class Replies {
+  private msg: string | undefined;
+  private open = new Set<string>(); // its calls with no result yet
+  // The records of the last reply and what follows them: a record under any of them goes on from it.
+  members = new Set<string>();
+  join(chain: any[], all: any[]): any[] {
+    const at = new Map<any, number>(all.map((r, i) => [r, i]));
+    const chained = new Set<string>(chain.map((r) => r.uuid));
+    const answered = new Set<string>(chain.flatMap((r) => blocksOf(r, "tool_result").map((b) => b.tool_use_id)));
+    const out: any[] = [];
+    const add = (r: any) => {
+      out.push(r);
+      this.members.add(r.uuid);
+      for (const b of blocksOf(r, "tool_use")) this.open.add(b.id);
+      for (const b of blocksOf(r, "tool_result")) this.open.delete(b.tool_use_id);
+    };
+    let i = 0;
+    const beside = (to: number) => {
+      for (; i < to; i++) {
+        const r = all[i];
+        if (!r.uuid || chained.has(r.uuid) || !this.members.has(parentOf(r) ?? "")) continue;
+        const results = r.type === "user" ? blocksOf(r, "tool_result") : [];
+        if (r.type === "assistant" ? this.msg !== undefined && r.message?.id === this.msg : results.length && results.every((b) => this.open.has(b.tool_use_id) && !answered.has(b.tool_use_id))) add(r);
+        else if (r.type !== "assistant" && r.type !== "user") this.members.add(r.uuid);
+      }
+    };
+    for (const r of chain) {
+      beside(at.get(r) ?? 0);
+      const prompt = r.type === "user" && !r.isMeta && !blocksOf(r, "tool_result").length;
+      if (prompt || (r.type === "assistant" && (r.message?.id === undefined || r.message.id !== this.msg))) {
+        this.msg = prompt ? undefined : r.message?.id;
+        this.members.clear();
+        this.open.clear();
+      }
+      add(r);
+    }
+    beside(all.length);
+    return out;
+  }
+}
+
 // The branch of a transcript followed as the file grows. Records are pushed as
 // they are read; `advance` gives the records the newest leaf adds to the
-// branch, in order, when that leaf chains back to the branch's last leaf.
-// Only records after that leaf are kept (a child is written after its parent,
+// branch, in order, when that leaf chains back to the branch's last leaf (or
+// to a record of the reply it belongs to: another call's result). Only records after that leaf are kept (a child is written after its parent,
 // so nothing before it can join the branch). A leaf that does not chain back
 // (the owner rewound and went on from an earlier message) says so: the caller
 // reads the file again from its start.
 export class ClaudeChain {
-  private leaf: string | undefined;
+  private replies = new Replies();
   private after: any[] = [];
   push(records: any[]) {
     for (const r of records) if (r?.uuid) this.after.push(r);
@@ -251,20 +300,20 @@ export class ClaudeChain {
     for (let i = 0; i <= at; i++) byId.set(this.after[i].uuid, this.after[i]);
     const seg: any[] = [];
     const seen = new Set<string>();
-    let reached = this.leaf === undefined;
+    const { members } = this.replies;
+    let reached = !members.size;
     for (let r: any = this.after[at]; r && !seen.has(r.uuid); ) {
       seen.add(r.uuid);
       seg.push(r);
       const up = parentOf(r);
-      if (this.leaf !== undefined && up === this.leaf) { reached = true; break; }
+      if (up && members.has(up)) { reached = true; break; }
       r = up ? byId.get(up) : undefined;
     }
     // The branch's start (the first leaf) chains to nothing it holds; a later leaf must reach the last one.
     if (!reached) return "rewound";
-    seg.reverse();
-    this.leaf = this.after[at].uuid;
+    const joined = this.replies.join(seg.reverse(), this.after.slice(0, at + 1));
     this.after = this.after.slice(at + 1);
-    return seg;
+    return joined;
   }
 }
 
@@ -299,10 +348,20 @@ export async function readClaude(path: string): Promise<Read> {
   const conv = new ClaudeConvert();
   const b = conv.b;
   const notes: string[] = [];
-  for (const r of chain) conv.push(r, st.mtimeMs);
+  // The chain alone, as it was read before Replies (Read.older).
+  const alone = new ClaudeConvert(), to: NonNullable<Older["to"]> = [];
+  const size = () => { const e = alone.b.events.at(-1); return `${alone.b.events.length} ${e && itemsOf(e)}`; };
+  const joined = new Replies().join(chain, records);
+  for (const r of joined) {
+    conv.push(r, st.mtimeMs);
+    if (joined.length === chain.length || !seen.has(r.uuid)) continue;
+    const was = size();
+    alone.push(r, st.mtimeMs);
+    if (size() !== was) to[alone.b.events.length - 1] = { items: b.events.length, last: lastHeld(b.events.at(-1)) };
+  }
   const compactions = conv.compactions;
   if (compactions) notes.push(`Claude Code compacted this conversation ${compactions === 1 ? "once" : `${compactions} times`}: all of it is here, and the model reads from the last summary on, as it did there.`);
   notes.push(...damageNotes(lines));
   if (b.counts.thoughts_dropped) notes.push(`${b.counts.thoughts_dropped} thinking block${b.counts.thoughts_dropped === 1 ? " is" : "s are"} not carried: signatures belong to the model that wrote them.`);
-  return { found, events: b.events, counts: b.counts, notes };
+  return { found, events: b.events, counts: b.counts, notes, ...(joined.length > chain.length ? { older: { events: alone.b.events, to } } : {}) };
 }

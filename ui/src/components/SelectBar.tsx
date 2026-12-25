@@ -9,7 +9,7 @@ import { auto, stopHere } from "../lib/automation.ts";
 import { popupShown } from "../lib/overlay.ts";
 import { clearSelection, keepSelected, useSelection } from "../lib/select.ts";
 import { archive, archiveMany, pin } from "../lib/sessops.ts";
-import { actions, getState, reportError, useStore } from "../lib/store.ts";
+import { actions, failed, getState, reportError, useStore } from "../lib/store.ts";
 import { useSessionStates } from "../lib/watch.ts";
 import { STATE_WORD } from "../../../src/core/state-words.ts";
 
@@ -22,6 +22,13 @@ export function SelectBar() {
   const states = useSessionStates(list);
   const [text, setText] = useState<string | null>(null);
   const field = useRef<HTMLInputElement>(null);
+  const [sending, setSending] = useState(false);
+  // The sessions that did not take the last message, and why.
+  const [missed, setMissed] = useState("");
+  // The send ids of a message some sessions did not take: sent to them again it goes under the same ones, so one
+  // that has it (its answer was lost) does not get it twice. They go with the field: the same words written anew
+  // are another message.
+  const kept = useRef({ body: "", ids: new Map<string, string>() });
   // A session that left (deleted) is no longer marked.
   useEffect(() => { keepSelected((id) => !!getState().sessions[id]); }, [sessions]);
   // Escape lets go of the rows, unless a menu or a dialog has it.
@@ -37,7 +44,7 @@ export function SelectBar() {
     return () => removeEventListener("keydown", key);
   }, [picked.size, text]);
   useEffect(() => { if (!picked.size) setText(null); }, [picked.size]);
-  useEffect(() => { if (text === "") field.current?.focus(); }, [text]);
+  useEffect(() => { if (text === "") field.current?.focus(); if (text === null) { setMissed(""); kept.current = { body: "", ids: new Map() }; } }, [text]);
   if (!list.length) return null;
 
   const n = list.length;
@@ -46,12 +53,28 @@ export function SelectBar() {
   const allPinned = list.every((s) => !!s.settings.pinned_ms);
   const done = (what: string) => { announce(what); clearSelection(); };
   const run = (f: () => Promise<unknown>, what: string) => void f().then(() => done(what), reportError);
-  const send = () => {
+  const send = async () => {
     const body = (text ?? "").trim();
-    if (!body) return;
+    if (!body || sending) return;
+    if (kept.current.body !== body) kept.current = { body, ids: new Map() };
+    const { ids } = kept.current;
+    for (const s of list) if (!ids.has(s.id)) ids.set(s.id, crypto.randomUUID());
+    setSending(true);
     // A queued message waits behind what the session is doing: it never steers a turn.
-    run(() => Promise.all(list.map((s) => actions.send(s.id, body, { mode: "queue" }))), `Queued for ${n} sessions`);
-    setText(null);
+    const got = await Promise.allSettled(list.map((s) => actions.send(s.id, body, { mode: "queue", client_id: ids.get(s.id)! })));
+    setSending(false);
+    const not: string[] = [];
+    let why = "";
+    got.forEach((r, i) => {
+      if (r.status === "fulfilled") return void ids.delete(list[i]!.id);
+      not.push(list[i]!.title || "New session");
+      why = failed(r.reason, { at: "SelectBar" });
+    });
+    if (!not.length) { done(`Queued for ${n} sessions`); return; }
+    // Those that took it are let go; the words and the rest stay, to be sent again.
+    const took = new Set(list.filter((s) => !ids.has(s.id)).map((s) => s.id));
+    keepSelected((id) => !took.has(id));
+    setMissed(`${took.size ? `Queued for ${took.size}. ` : ""}Not taken by ${not.join(", ")}: ${why}`);
   };
   const act = "k-sel-act";
   return (
@@ -67,10 +90,11 @@ export function SelectBar() {
       )}
       {text !== null ? (
         <>
-        <form className="k-sel-send" data-testid="sel-send-form" onSubmit={(e) => { e.preventDefault(); send(); }}>
-          <input ref={field} className="k-sel-field" data-testid="sel-field" aria-label={`Message queued into each of ${n} sessions`} placeholder="Message to all" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setText(null); } }} />
-          <button type="submit" className={act} data-testid="sel-send-go" disabled={!text.trim()} title={text.trim() ? `Queue “${words(text)}” in each of ${n}` : "Write the message first"}>Send to {n}</button>
+        <form className="k-sel-send" data-testid="sel-send-form" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+          <input ref={field} className="k-sel-field" data-testid="sel-field" aria-label={`Message queued into each of ${n} sessions`} placeholder="Message to all" value={text} readOnly={sending} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setText(null); } }} />
+          <button type="submit" className={act} data-testid="sel-send-go" disabled={!text.trim() || sending} title={text.trim() ? `Queue “${words(text)}” in each of ${n}` : "Write the message first"}>Send to {n}</button>
         </form>
+        {missed && <p className="k-sel-missed" data-testid="sel-missed" role="alert">{missed}</p>}
         {/* What goes, and to how many, before it is sent. */}
         {text.trim() && <p className="k-sel-note" data-testid="sel-preview">Queued in each of {n}: “{words(text)}”</p>}
         </>

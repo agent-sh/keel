@@ -63,7 +63,8 @@ const socketKind = (ws: Bun.ServerWebSocket<any>) => (ws.data && typeof ws.data 
 
 export type Deps = { store: Store; bus: Bus; engine: Engine; providers: Providers; errors: ErrorTracker; workspace: string;
   // Set only for a serving daemon's start. Tool and automation routes provide the recovery; session requests and
-  // the startup hooks wait for it rather than treating a previous daemon's commands as missing.
+  // the startup hooks wait for it rather than treating a previous daemon's commands as missing. (A request goes on
+  // while the recovery itself waits for the store to take writes: Store.awaited.)
   boot?: { jobs?: Promise<void> };
 };
 
@@ -246,7 +247,9 @@ export function serve(deps: Deps, opts: { hostname: string; port: number; develo
         const refused = await admit(req, srv);
         if (refused) return refused;
         if (deps.boot?.jobs && routeOf(req) !== "GET /api/daemon") {
-          await deps.boot.jobs;
+          // (A recovery that waits for the store to take writes, on a full disk, does not hold the request: sessions
+          // are read, cards answered and the daemon stopped meanwhile.)
+          await Promise.race([deps.boot.jobs, store.awaited()]);
           // A drain or a write hold can have started while the request waited.
           const nowRefused = await admit(req, srv);
           if (nowRefused) return nowRefused;
@@ -466,15 +469,26 @@ export function serve(deps: Deps, opts: { hostname: string; port: number; develo
           if (moving) { const why = crossTo(moving.id, "turn"); if (why) return bad(why, 409); }
           // A model switch keeps only what the new model takes (an effort or a
           // speed it does not list is dropped, as the profile POST does).
-          let settings = moving ? carrySettings(s.settings, moving) : s.settings;
-          // Brought back from the archive, a session that moved to another harness is Keel's again: it forgets where it went.
-          if (body.archived === false && s.archived && settings.moved) { settings = { ...settings }; delete settings.moved; }
-          if (body.settings) {
-            settings = { ...settings };
-            for (const [k, v] of Object.entries(body.settings)) {
+          // Asked again of the row at the write: what was merged into its settings while the change was checked, or
+          // while its turn was stopped (the marks of that turn's end), is kept.
+          const back = body.archived === false && s.archived;
+          const changed = (now: Session["settings"]): Session["settings"] => {
+            const settings = moving ? carrySettings(now, moving) : { ...now };
+            // Brought back from the archive, a session that moved to another harness is Keel's again: it forgets where it went.
+            if (back) delete settings.moved;
+            for (const [k, v] of Object.entries(body.settings ?? {})) {
               if (v === null || v === "") delete (settings as any)[k];
               else (settings as any)[k] = v;
             }
+            // When the switch moved, kept for the numbers the menu compares (before it was turned on, and since).
+            if (body.settings?.owner_compact_by_price !== undefined && (settings.owner_compact_by_price === true) !== (now.owner_compact_by_price === true)) {
+              if (settings.owner_compact_by_price) { settings.owner_compact_by_price_on_ms = Date.now(); delete settings.owner_compact_by_price_off_ms; }
+              else settings.owner_compact_by_price_off_ms = Date.now();
+            }
+            return settings;
+          };
+          const settings = changed(s.settings);
+          if (body.settings) {
             const info = moving ?? (await providers.models()).find((m) => m.id === s.model);
             if (body.settings.effort && settings.effort && info && !info.efforts.includes(settings.effort)) return bad(`${info.name} does not take effort ${settings.effort}`);
             if (settings.fallback !== undefined) {
@@ -489,11 +503,6 @@ export function serve(deps: Deps, opts: { hostname: string; port: number; develo
             if (settings.compact_by_price !== undefined && typeof settings.compact_by_price !== "boolean") return bad("compact_by_price is true or false");
             if (settings.owner_compact_by_price !== undefined && typeof settings.owner_compact_by_price !== "boolean") return bad("owner_compact_by_price is true or false");
             if (body.settings.owner_compact_by_price !== undefined && s.parent_id) return bad("owner_compact_by_price is for a session the owner talks to; an agent compacts by price with its tree (compact_by_price)");
-            // When the switch moved, kept for the numbers the menu compares (before it was turned on, and since).
-            if (body.settings.owner_compact_by_price !== undefined && (settings.owner_compact_by_price === true) !== (s.settings.owner_compact_by_price === true)) {
-              if (settings.owner_compact_by_price) { settings.owner_compact_by_price_on_ms = Date.now(); delete settings.owner_compact_by_price_off_ms; }
-              else settings.owner_compact_by_price_off_ms = Date.now();
-            }
             for (const k of ["owner_compact_by_price_on_ms", "owner_compact_by_price_off_ms"] as const) if (body.settings[k] !== undefined) return bad(`${k} is kept by the daemon when the switch moves`);
             if (settings.compact_share !== undefined && !(typeof settings.compact_share === "number" && settings.compact_share > 0 && settings.compact_share <= 1)) return bad("compact_share is a share of the window above 0 and at most 1");
             if (settings.cache_plan !== undefined && typeof settings.cache_plan !== "boolean") return bad("cache_plan is true or false");
@@ -522,8 +531,9 @@ export function serve(deps: Deps, opts: { hostname: string; port: number; develo
           }
           const core = body.title !== undefined || body.model !== undefined || body.archived !== undefined || body.settings !== undefined;
           // A title the owner gives is theirs: no made title replaces it (src/engine/title.ts).
-          const patch = { title: body.title?.trim(), ...(body.title !== undefined ? { title_by: "" as const } : {}), archived: body.archived, settings };
-          let next = moving ? await commitSwitch(store, bus, providers, s, moving, patch, { running: engine.isRunning(s.id) }) : core ? store.updateSession(s.id, { ...patch, model: body.model }) : s;
+          const patch = { title: body.title?.trim(), ...(body.title !== undefined ? { title_by: "" as const } : {}), archived: body.archived };
+          let next = moving ? await commitSwitch(store, bus, providers, s, moving, patch, changed, { running: engine.isRunning(s.id) })
+            : core ? store.updateSession(s.id, { ...patch, model: body.model, ...(body.settings || back ? { settings: changed((store.session(s.id) ?? s).settings) } : {}) }) : s;
           for (const p of mine) await p.apply(next, body);
           next = store.session(s.id)!;
           bus.emit({ t: "session", session: next });

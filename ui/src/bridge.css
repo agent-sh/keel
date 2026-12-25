@@ -540,6 +540,7 @@
 .k-sel-head { display: flex; align-items: center; gap: 0.5rem; }
 .k-sel-count { flex: 1; min-width: 0; font-weight: 600; color: var(--fg); }
 .k-sel-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-micro); color: var(--muted); }
+.k-sel-missed { max-height: 6rem; overflow-y: auto; overflow-wrap: anywhere; font-size: var(--text-micro); color: var(--danger); }
 .k-sel-acts { display: flex; flex-wrap: wrap; gap: 0.125rem 0.25rem; }
 .k-sel-act { display: inline-flex; align-items: center; gap: 0.3125rem; height: var(--spacing-ctl-sm); padding: 0 0.5rem; border-radius: var(--radius-sm); font-size: var(--text-caption); font-weight: 400; white-space: nowrap; color: var(--fg); }
 .k-sel-act svg { width: 0.875rem; height: 0.875rem; color: var(--muted); }

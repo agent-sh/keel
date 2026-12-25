@@ -28,6 +28,12 @@ test("checks that all passed end the watch, unless it stays; running ones are wa
   expect(decide(watch(), look(pr({ statusCheckRollup: [{ name: "build", status: "IN_PROGRESS" }] })), NOW).do).toBe("wait");
 });
 
+test("passing checks do not end it while GitHub has not said whether the branch conflicts", () => {
+  expect(decide(watch(), look(pr({ mergeable: "UNKNOWN" })), NOW).do).toBe("wait");
+  expect(decide(watch({ head_at: NOW - 130_000 }), look(pr({ mergeable: "UNKNOWN", statusCheckRollup: [] })), NOW).do).toBe("wait");
+  expect(decide(watch(), look(pr({ mergeable: "CONFLICTING" })), NOW)).toMatchObject({ do: "fix", why: ["conflict"] });
+});
+
 test("no checks at all end it only after the grace", () => {
   expect(decide(watch({ head_at: NOW - 5_000 }), look(pr({ statusCheckRollup: [] })), NOW).do).toBe("wait");
   expect(decide(watch({ head_at: NOW - 130_000 }), look(pr({ statusCheckRollup: [] })), NOW)).toMatchObject({ do: "end", end: "green" });

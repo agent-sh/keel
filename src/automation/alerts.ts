@@ -135,6 +135,7 @@ CREATE TABLE IF NOT EXISTS alert_far (machine TEXT PRIMARY KEY, ts INTEGER NOT N
 CREATE INDEX IF NOT EXISTS alerts_approval_id ON alerts(json_extract(data, '$.approval_id')) WHERE kind = 'approval';
 CREATE INDEX IF NOT EXISTS alerts_call_id ON alerts(json_extract(data, '$.call_id')) WHERE kind = 'question';
 CREATE INDEX IF NOT EXISTS alerts_plan_id ON alerts(json_extract(data, '$.plan_id')) WHERE kind = 'question';
+CREATE INDEX IF NOT EXISTS alerts_secret_id ON alerts(json_extract(data, '$.secret_id')) WHERE kind = 'question';
 -- A server's change of tools is told once, however many entries of the same server list it (raise).
 CREATE INDEX IF NOT EXISTS alerts_mcp_change ON alerts(json_extract(data, '$.mcp_change')) WHERE kind = 'mcp';
 CREATE TABLE IF NOT EXISTS alert_far_reads (machine TEXT NOT NULL, alert TEXT NOT NULL, PRIMARY KEY (machine, alert));`);
@@ -441,10 +442,24 @@ export function retry(id: string): Alert | undefined {
   return next;
 }
 
-const DECISION: Partial<Record<AlertKind, string>> = { approval: "approval_id", question: "call_id" };
+// The alerts whose handoff to a channel a stopped daemon left unsettled (a push held for the next slot of the hour),
+// handed to it again: the channel's module calls this once as it starts. Not an ask of this daemon's, whose card is
+// raised again by itself.
+export function resumeDelivery(channel: string, since: number) {
+  try {
+    if (!channels.get(channel)?.available()) return;
+    const rows = D().store.db.query<Row, [number, string]>("SELECT * FROM alerts WHERE read = 0 AND ts > ? AND json_extract(delivery, ?) = 'pending' ORDER BY ts, id").all(since, `$.${channel}.state`);
+    for (const a of rows.map(toAlert)) if (!ASK_KINDS.includes(a.kind) || a.data?.far) deliverTo(a, [channel]);
+  } catch (e) {
+    capture(e, { at: "alert delivery resumed", channel });
+  }
+}
+
+// The card an alert tells of: what waits under it is one decision (a plan or a secret is asked for as a question, with an id of its own).
+const DECISION: Partial<Record<AlertKind, string[]>> = { approval: ["approval_id"], question: ["call_id", "plan_id", "secret_id"] };
 // A decision's key as the text of its JSON path: written in the statement (a bound path cannot use the
-// card's index: alerts_approval_id, alerts_call_id), one fixed text a key.
-const KEY_PATH: Record<string, string> = { approval_id: "'$.approval_id'", call_id: "'$.call_id'", plan_id: "'$.plan_id'" };
+// card's index: alerts_approval_id, alerts_call_id, alerts_plan_id, alerts_secret_id), one fixed text a key.
+const KEY_PATH: Record<string, string> = { approval_id: "'$.approval_id'", call_id: "'$.call_id'", plan_id: "'$.plan_id'", secret_id: "'$.secret_id'" };
 // The session a question's alert was asked in (an agent's own, under its parent's inbox row).
 const ASKED_IN = "COALESCE(json_extract(data, '$.open_session'), session_id, far_session)";
 
@@ -462,7 +477,7 @@ const ASKED_IN = "COALESCE(json_extract(data, '$.open_session'), session_id, far
 // session goes on, and the inbox lists it with one retry to let through.
 const INTERRUPTS = new Set(["desktop", "push"]);
 export const LONG_TURN_MS = 5 * 60_000;
-const waits = (a: Pick<Alert, "kind" | "session_id" | "data" | "read">) => (a.data?.far ? !a.read : stillOpen(a));
+export const waits = (a: Pick<Alert, "kind" | "session_id" | "data" | "read">) => (a.data?.far ? !a.read : stillOpen(a));
 // A word about a machine is a notice, not a failure of work: it stays in the inbox too.
 const routine = (kind: AlertKind, data: unknown, st: AlertSettings) =>
   kind === "snooze_over" || kind === "refused" || kind === "machine"
@@ -653,8 +668,9 @@ function file(x: Filing): Alert | undefined {
     if (st.completion === "never") return undefined;
     if (st.completion === "background" && watching(sid, x.from)) return undefined;
   }
-  const key = DECISION[kind];
-  const decision = key ? (data as Record<string, unknown> | undefined)?.[key] : undefined;
+  const ids = data as Record<string, unknown> | undefined;
+  const key = DECISION[kind]?.find((k) => ids?.[k]);
+  const decision = key && ids![key];
   // A decision raised again (a daemon restart puts its card back, a redelivery) is the same wait: its row
   // keeps the time it was first asked, so its age is one everywhere and does not start again at a restart.
   // Of the same origin only: an id another daemon names is that daemon's, and never stands for,
@@ -988,7 +1004,8 @@ export function readLoopFailures(sessionId: string, loopId: string) {
 inboxCounts.get = unreadCounts;
 
 // The notifications held back while the owner attended a session: each goes to its channels once
-// they no longer attend it, if it is still unread and (an ask) its card still waits. Nothing is
+// they no longer attend it, if it is still unread and (an ask) its card still waits; a global snooze
+// holds them until it ends, as any alert's. Nothing is
 // read from the table while none is held (after a start that is not known, so the first look reads).
 let withheldMaybe = true;
 let withheldAt = 0;
@@ -998,6 +1015,7 @@ export function tickWithheld(now = Date.now()) {
   if (!withheldMaybe || now - withheldAt < 3000) return;
   withheldAt = now;
   try {
+    if (snooze.activeGlobal()) return;
     const db = D().store.db;
     // Told in the order of the next-look queue: the costliest wait first (src/core/wait-rank.ts).
     const held = rankWaiting(db.query<Row, []>("SELECT * FROM alerts WHERE read = 0 AND json_extract(data, '$.withheld') IS NOT NULL").all().map(toAlert), (a) => ({ id: a.id, ts: a.ts, wait: a.data?.wait }));
@@ -1022,8 +1040,7 @@ export function tickWithheld(now = Date.now()) {
 // waits, none held back (attended, not yet sent) and none while alerts are snoozed. The reminders'
 // candidates (src/automation/reminders.ts).
 export function openAsks(): Alert[] {
-  const g = snooze.global();
-  if (g && g.until_ms && g.until_ms > Date.now()) return [];
+  if (snooze.activeGlobal()) return [];
   const rows = D().store.db.query<Row, []>("SELECT * FROM alerts WHERE read = 0 AND far_id IS NULL AND kind IN ('approval', 'question') ORDER BY ts, id").all();
   return rows.map(toAlert).filter((a) => !a.data?.withheld && !a.data?.far && !!a.session_id && waits(a));
 }
@@ -1477,6 +1494,16 @@ export function onTurnEnd(sessionId: string, reason: string, opts: { subagent: b
     return;
   }
   if (reason === "max_tokens") { raise("failed", sessionId, `Cut off: ${title}`, "The reply reached the model's output limit."); return; }
+  if (reason === "no_answer") {
+    if (!opts.loopRun) raise("failed", sessionId, `No answer: ${title}`, String(evs.findLast((e) => e.kind === "note" && e.data.kind === "no_answer")?.data.text ?? "The model gave no answer."), { cls: "no_answer" });
+    return;
+  }
+  if (reason === "looping") {
+    const said = evs.findLast((e) => e.kind === "assistant");
+    const text = ((said?.data.blocks ?? []) as any[]).filter((b) => b.type === "text").map((b) => b.text).join(" ");
+    if (!opts.loopRun) raise("failed", sessionId, `Stopped repeating itself: ${title}`, plainLine(text) || "The turn kept repeating the same steps.", { cls: "looping", ...(said ? { event_id: said.id } : {}) });
+    return;
+  }
   // The model declined the turn: it did not finish, and it is not filed as finished. What it said, when it said anything.
   if (reason === "refusal") {
     if (opts.loopRun) return;

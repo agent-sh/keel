@@ -93,20 +93,20 @@ export function readLand(v: unknown): LandRules {
 
 // One check as the queue runs it: its command line and what the ledger knows the run by.
 export type ToRun = { check: Check; command: string; dir: string };
+// The checks a landing runs: the ones land.checks names, else every named check of the work tree in one folder, with no
+// words added.
+export const landChecks = (rules: LandRules, named: readonly Check[]): { name: string; args: string[] }[] =>
+  rules.checks ?? named.filter((c) => c.tree.kind === "work" && c.dir !== "*").map((c) => ({ name: c.name, args: [] }));
 // The checks an entry must pass, from the repository's named checks. A name
 // the repository does not name, or words for a check that takes none, is a
 // problem: nothing lands until the rules are right.
 export function checksToRun(rules: LandRules, named: readonly Check[], home: string): { run: ToRun[] } | { problem: string } {
   const words = (c: Check) => c.run.split(" ").map((r) => (r === "~" || r.startsWith("~/") ? home + r.slice(1) : r.replace(/^\$HOME(?=\/|$)/, home)));
   const one = (c: Check, args: string[]): ToRun => ({ check: c, command: [...words(c), ...args].join(" "), dir: c.dir });
-  if (!rules.checks) {
-    const all = named.filter((c) => c.tree.kind === "work" && c.dir !== "*");
-    if (!all.length) return { problem: "the repository names no check the queue can run (.keel/checks.json), so nothing is known to pass" };
-    return { run: all.map((c) => one(c, [])) };
-  }
-  if (!rules.checks.length) return { problem: "land.checks is empty, so nothing is known to pass" };
+  const checks = landChecks(rules, named);
+  if (!checks.length) return { problem: rules.checks ? "land.checks is empty, so nothing is known to pass" : "the repository names no check the queue can run (.keel/checks.json), so nothing is known to pass" };
   const run: ToRun[] = [];
-  for (const { name, args } of rules.checks) {
+  for (const { name, args } of checks) {
     const c = named.find((x) => x.name === name);
     if (!c) return { problem: `land.checks names ${name}, which .keel/checks.json does not name` };
     if (args.length && !c.args) return { problem: `land.checks gives ${name} words of its own, and ${name} takes none` };
@@ -141,9 +141,9 @@ const short = (sha: string) => sha.slice(0, 9);
 export type Left = { branch: string; why: string; log?: string };
 export type Landed = { branch: string; tip: string; at: string; moved?: true };
 // `push`: how the push went when the repository asks for one (pushed, refused with git's words, or
-// not made and why). `after`: the after-land step's run; `afterCut`: it was owed and a stop came first;
+// not made and why; `cut`: a stop came before how it went was known). `after`: the after-land step's run; `afterCut`: it was owed and a stop came first;
 // `afterHeld`: why it did not run (the owner's pin does not hold it as it is).
-export type Push = { remote: string; ok: true } | { remote: string; ok: false; err: string } | { remote: string; skipped: string };
+export type Push = { remote: string; ok: true } | { remote: string; ok: false; err: string } | { remote: string; skipped: string } | { remote: string; cut: true };
 export type Outcome = { repo: string; base: string; from: string; to: string; landed: Landed[]; left: Left[]; checks: string[]; push?: Push; after?: { exit: number | null; log: string }; afterCut?: true; afterHeld?: string };
 
 // Why an entry left, in one line: what failed, on what, and what to do.
@@ -173,6 +173,7 @@ export function outcomeText(o: Outcome, own: (branch: string) => boolean = () =>
     const p = o.push;
     lines.push(`- Landed on ${o.base}: ${o.landed.map((l) => `${l.branch} (as ${short(l.at)})`).join(", ")}. ${o.base} moved ${short(o.from)} to ${short(o.to)}, a fast-forward to the commit ${o.checks.join(", ")} passed on${p && "ok" in p && p.ok ? `, and was pushed to ${p.remote}` : ""}.`);
     if (p && "skipped" in p) lines.push(`- It was not pushed to ${p.remote}: ${p.skipped}. ${o.base} moved here only; push it by hand once that is settled.`);
+    else if (p && "cut" in p) lines.push(`- Whether it was pushed to ${p.remote} is not known: the daemon stopped after the move, before the push ended. Compare ${p.remote} with ${o.base} and push it by hand if it is behind.`);
     else if (p && !p.ok) lines.push(`- The push to ${p.remote} was refused (${p.err}): ${o.base} moved here, and ${p.remote} is behind it. Push it again once that is fixed.`);
     const moved = o.landed.filter((l) => l.moved);
     if (moved.length) lines.push(`- ${moved.map((l) => l.branch).join(", ")} moved while ${moved.length === 1 ? "it was" : "they were"} checked: what came after the checked tip is not landed; queue ${moved.length === 1 ? "it" : "them"} again.`);

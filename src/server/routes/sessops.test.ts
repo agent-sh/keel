@@ -81,7 +81,7 @@ describe("a summary is bound to the branch it was written from", async () => {
     const held = new Promise<void>((r) => (release = r));
     const hold = async () => { started(); await held; };
     (engine as any).ask = async () => { await hold(); return answer; };
-    (engine as any).step = async () => ({ info: { id: "p:m" } });
+    (engine as any).step = async () => ({ info: { id: "p:m", context: 200_000 }, provider: {}, tools: [] });
     (engine as any).call = async () => { await hold(); return answer; };
     const deps = { store, bus, engine, providers: {}, errors } as any;
     const routes = { ...(convoRoutes(deps) as any), ...(turnRoutes(deps) as any) };
@@ -94,6 +94,13 @@ describe("a summary is bound to the branch it was written from", async () => {
     return { store, engine, s, ua, ab, out, release, post, input };
   };
   for (const direction of ["from", "up_to"] as const) {
+    test(`${direction}: a summary with no story replaces nothing`, async () => {
+      const t = setup(), before = t.input();
+      (t.engine as any).ask = async () => ({ ...answer, blocks: [{ type: "text", text: '## Statements\n- owner: "A QUESTION"\n\n## Story\n' }] });
+      const r = await t.post("summarize", { direction, event_id: t.ua.id });
+      expect([r.status, ((await r.json()) as any).error]).toEqual([502, "the model wrote no summary"]);
+      expect(t.input()).toBe(before);
+    });
     test(`${direction}: unchanged head applies the summary`, async () => {
       const t = setup();
       const pending = t.post("summarize", { direction, event_id: t.ua.id });

@@ -14,6 +14,7 @@ import { geminiTools } from "../tools/gemini.ts";
 import { applyPatchTool, gptTools } from "../tools/gpt.ts";
 import type { Tool } from "../tools/types.ts";
 import { Gate, landing, workspaceBins } from "./gate.ts";
+import { ownFolders } from "./sandbox-view.ts";
 import { classify, decide, pathsNamed, unspeltCredentials, type CallClass, type Mode } from "./policy.ts";
 
 const ws = "/w/repo", home = "/home/u", config = ["/home/u/.config/keel-bun", "/w/repo/scripts/guard.sh"];
@@ -761,4 +762,48 @@ test("a download's output options are judged as a redirect to the same path", ()
   // Reading the page, or sending a file, writes nothing: a page to the output, the bin, or a name in the folder.
   for (const line of ["curl -s https://github.com/o/r/x", "curl -s -o /dev/null https://github.com/o/r/x", "wget -qO- https://github.com/o/r/x", "wget -O - https://github.com/o/r/x", "curl -s -d @/home/u/.bashrc https://github.com/o/r/x", "curl -b /home/u/.bashrc https://github.com/o/r/x", "wget --post-file=/home/u/.bashrc https://github.com/o/r/x", "curl -H -o https://github.com/o/r/x"])
     expect([line, verdicts(line)[3]]).not.toEqual([line, "ask-high"]);
+});
+
+test("a folder's edit grant covers no git metadata below it, and what runs code there is the owner's alone", () => {
+  const rules = (pattern: string) => [{ id: "r", kind: "edit" as const, pattern, scope: ws, lifetime: "always" as const, created: 0 }];
+  const edit = (path: string, mode: Mode, pattern = ws) => how(decide({ kind: "edit", paths: [join(ws, path)] }, facts(mode, { rules: rules(pattern) })));
+  for (const mode of ["ask", "auto-edits"] as Mode[]) {
+    for (const path of [".git/hooks/x", ".git/config", ".git/config.worktree", ".git/info/attributes", ".git/commondir", "vendor/.git", ".git/modules/lib/hooks/post-checkout", ".git/modules/lib/config", ".git/modules/a/b/config.worktree", ".git/worktrees/w/hooks/x", ".git/worktrees/w/config.worktree"])
+      expect([mode, path, edit(path, mode)]).toEqual([mode, path, "owner"]);
+    expect([mode, edit(".git/info/exclude", mode), edit(".git/info/exclude", mode, join(ws, ".git/info")), edit("src/a.ts", mode), edit(".github/CODEOWNERS", mode)]).toEqual([mode, "ask-low", "allow", "allow", "allow"]);
+  }
+  // Commands that work with a submodule or drop a repository are asked about for no new reason.
+  for (const command of ["git submodule update --init", "git -C vendor/lib fetch", "cat .git/modules/lib/config", "ls .git/worktrees"])
+    expect([command, how(decide({ kind: "shell", command, cwd: ws }, facts("ask")))]).not.toEqual([command, "owner"]);
+  expect(how(decide({ kind: "shell", command: "rm -rf vendor/.git", cwd: ws }, facts("ask")))).not.toBe("owner");
+  expect(how(decide({ kind: "shell", command: "cp hook .git/modules/lib/hooks/post-checkout", cwd: ws }, facts("ask")))).toBe("owner");
+});
+
+test("a tool's write is judged by the path it names, spaces, relative steps and a shell's characters in it too", async () => {
+  const [stateDir] = ownFolders() as [string]; // (the one this process has: other files may have moved it)
+  const root = mkdtempSync(join(tmpdir(), "keel-ws-"));
+  const workspace = join(root, "my project");
+  mkdirSync(join(workspace, "a b"), { recursive: true });
+  const g = new Gate(new Store(mkdtempSync(join(tmpdir(), "keel-state-"))), new Bus(), () => false);
+  const session = { id: "s1", workspace } as Session;
+  const tool = { name: "files__write", readOnly: false, description: "", input_schema: { type: "object", properties: {} }, run: async () => ({ content: "" }) } as Tool;
+  const run = async (input: object) => {
+    const stop = new AbortController();
+    const out = g.check(session, { id: crypto.randomUUID(), tool, input, ctx: { sessionId: "s1", cwd: workspace, signal: stop.signal, spillDir: workspace, seen: new Map() } });
+    const opened = async () => { while (!stop.signal.aborted && !g.approvals({ session: "s1", pending: true }).length) await Bun.sleep(2); return "card" as const; };
+    const r = await Promise.race([out, opened()]);
+    stop.abort();
+    await out;
+    return r === "card" ? r : "deny" in r ? "deny" : "runs";
+  };
+  const up = "../".repeat(workspace.split("/").length + 2);
+  g.setPerm("s1", { mode: "full-auto", sandbox: "off", network: true });
+  for (const path of [`${stateDir}/keel.token`, `${workspace}/a b/${up}${stateDir.slice(1)}/keel.token`, `${up}${stateDir.slice(1)}/keel.token`, `${root}/x*?/../${up}${stateDir.slice(1)}/keel.token`])
+    expect([path, await run({ path, content: "x" })]).toEqual([path, "deny"]);
+  expect(await run({ edits: [{ filePath: `${up}${stateDir.slice(1)}/keel.token` }] })).toBe("deny");
+  expect(await run({ path: "notes.txt" })).toBe("runs");
+  g.setPerm("s1", { mode: "ask" });
+  g.addRule(session, "tool", tool.name, "always");
+  for (const path of [`${workspace}/.git/hooks/pre-commit`, ".git/hooks/pre-commit", "a b/../.git/hooks/pre-commit"]) expect([path, await run({ path })]).toEqual([path, "card"]);
+  for (const input of [{ path: "src/a b.ts" }, { note: ".git/hooks/pre-commit runs the tests" }, { path: `${workspace}/notes.txt` }]) expect([input, await run(input)]).toEqual([input, "runs"]);
 });

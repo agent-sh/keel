@@ -192,9 +192,60 @@ impl Recovery {
     }
 }
 
+/// The place a window was told to go to before its page listened. A document hears nothing
+/// before its own first word to the app, so the place is said again at that word. (It is said at
+/// once all the same: a page from before that word never speaks it.)
+#[derive(Default)]
+pub struct Going {
+    listens: bool,
+    next: Option<(String, bool)>,
+}
+
+impl Going {
+    /// A document that has said nothing yet is in the window.
+    pub fn starts(&mut self) {
+        self.listens = false;
+    }
+
+    /// The window is told to go to `path` (`clicked`: see `View::go`).
+    pub fn go(&mut self, path: &str, clicked: bool) {
+        if !self.listens {
+            self.next = Some((path.to_string(), clicked));
+        }
+    }
+
+    /// The window is to be loaded at a place instead: the newer word counts.
+    pub fn elsewhere(&mut self) {
+        self.next = None;
+    }
+
+    /// The page's own first word. The place it is still to be told.
+    pub fn speaks(&mut self) -> Option<(String, bool)> {
+        self.listens = true;
+        self.next.take()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The review's case: a notification clicked with no window open left the new window on the start page.
+    #[test]
+    fn a_place_told_before_the_page_listens_is_told_again_when_it_does() {
+        let mut g = Going::default();
+        g.go("/s/a", false);
+        g.go("/s/b", true);
+        assert_eq!(g.speaks(), Some(("/s/b".into(), true)));
+        // It listens: what it is told now it hears, once.
+        g.go("/s/c", true);
+        assert_eq!(g.speaks(), None);
+        // Another document, and a newer word on where it is loaded.
+        g.starts();
+        g.go("/s/d", true);
+        g.elsewhere();
+        assert_eq!(g.speaks(), None);
+    }
 
     #[test]
     fn a_page_that_keeps_failing_is_asked_for_less_and_less_often() {

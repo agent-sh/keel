@@ -1,14 +1,16 @@
 // OAuth sign-in for HTTP MCP servers, per the MCP authorization spec:
 // protected-resource metadata (RFC 9728) found from the 401's
-// WWW-Authenticate header or the well-known paths, authorization-server
-// metadata (RFC 8414 / OIDC discovery) with the issuer checked, a client from
-// the config or dynamic registration (RFC 7591), PKCE S256, the resource
+// WWW-Authenticate header or the well-known paths with the resource checked,
+// authorization-server metadata (RFC 8414 / OIDC discovery) with the issuer
+// checked, a client from the config or dynamic registration (RFC 7591), PKCE S256, the resource
 // parameter (RFC 8707), and the iss check on the redirect (RFC 9207).
 // The client, in the spec's order: the config's, then a Client ID Metadata Document (the owner's published
 // https URL, when the authorization server says it supports them), then dynamic registration (RFC 7591).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeOwnFile } from "../core/ownfile.ts";
+import { textWithin } from "../core/proc.ts";
+import { RenewalFailed } from "./retry.ts";
 
 type Client = { client_id: string; client_secret?: string; redirect_uri: string };
 type Tokens = { access_token: string; refresh_token?: string; expires_at?: number; scope?: string; token_type?: string };
@@ -20,9 +22,12 @@ type PendingSignIn = { again?: boolean; server: string; verifier: string; issuer
 export type Forgotten = ServerAuth & { tokens: Tokens };
 type File = { servers: Record<string, ServerAuth>; clients: Record<string, Client>; pending: Record<string, PendingSignIn> };
 
+// The token endpoint's answer was no: a 4xx, or an OAuth error by its name. Asked again it says the same, unlike a
+// request that got no answer, a server error (5xx) or one asked to wait (408, 429).
+class Refused extends Error {}
 // The authorization server does not know the client Keel presented (RFC 6749 5.2 invalid_client, or a registration
 // the service retired: HTTP 410). The cached registration is dropped when this is told; the next sign-in registers anew.
-class ClientGone extends Error {}
+class ClientGone extends Refused {}
 
 // A sign-in's redirect came back with a registration the server had retired. `again` is true when the sign-in was
 // already the second try: it is told to the owner, never started a third time.
@@ -32,12 +37,15 @@ export class ClientRefused extends Error {
 
 export type OAuthConfig = { client_id?: string; client_secret_env?: string; scopes?: string[] };
 
+// The most of an answer that is read here (metadata, a registration, tokens: each a few KB).
+const ANSWER_MAX = 1 << 20;
+
 const b64url = (b: ArrayBuffer | Uint8Array) => Buffer.from(b instanceof Uint8Array ? b : new Uint8Array(b)).toString("base64url");
 const rand = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
 
 // The refresh under way per token file and server, shared by every store of
 // the same file.
-const refreshing = new Map<string, Promise<string | undefined>>();
+const refreshing = new Map<string, Promise<void>>();
 
 export class OAuthStore {
   private path: string;
@@ -62,8 +70,15 @@ export class OAuthStore {
     writeOwnFile(this.path, JSON.stringify(f, null, 2), { mode: 0o600, prev: false });
   }
 
-  signedIn(server: string) {
-    return !!this.read().servers[server]?.tokens;
+  // What a server's name holds is for the address it was signed in at: a name that points elsewhere now (its entry was
+  // edited, or its source changed) is not signed in, and the tokens are never sent there.
+  private held(server: string, url: string): ServerAuth | undefined {
+    const a = this.read().servers[server];
+    return a?.tokens && covers(a.resource, url) ? a : undefined;
+  }
+
+  signedIn(server: string, url: string) {
+    return !!this.held(server, url);
   }
 
   // Both forget the tokens at once and hand back what they held: `revoke` of it
@@ -117,8 +132,8 @@ export class OAuthStore {
   // it, so a rotating refresh token is never sent twice. What the refresh
   // brings is written only if the server still holds the tokens it was made
   // from: a sign-out, a removal or a newer sign-in while it was out wins.
-  async token(server: string): Promise<string | undefined> {
-    const a = this.read().servers[server];
+  async token(server: string, url: string): Promise<string | undefined> {
+    const a = this.held(server, url);
     if (!a?.tokens) return undefined;
     if (!a.tokens.expires_at || a.tokens.expires_at - Date.now() > 60_000) return a.tokens.access_token;
     if (!a.tokens.refresh_token) return a.tokens.access_token;
@@ -128,10 +143,15 @@ export class OAuthStore {
       p = this.refresh(server, a, a.tokens).finally(() => refreshing.delete(key));
       refreshing.set(key, p);
     }
-    return p;
+    try { await p; } catch (e) {
+      // A token that is still good, or a sign-in made meanwhile, goes out as it is.
+      const now = this.held(server, url)?.tokens;
+      if (now?.expires_at && now.expires_at <= Date.now()) throw e;
+    }
+    return this.held(server, url)?.tokens?.access_token;
   }
 
-  private async refresh(server: string, a: ServerAuth, from: Tokens): Promise<string | undefined> {
+  private async refresh(server: string, a: ServerAuth, from: Tokens): Promise<void> {
     let t: Tokens;
     try {
       t = await tokenRequest(a.token_endpoint, a.client, {
@@ -140,19 +160,19 @@ export class OAuthStore {
         resource: a.resource,
       });
     } catch (e) {
+      if (!(e instanceof Refused)) throw new RenewalFailed(`the sign-in could not be renewed at ${new URL(a.token_endpoint).origin}: ${(e as Error).message}`);
       // A refused refresh means a new sign-in; the 401 that follows says so. A client the server no longer knows
       // is dropped, so that sign-in registers anew.
       if (e instanceof ClientGone) this.dropClient(a.client.client_id);
-      return this.read().servers[server]?.tokens?.access_token;
+      return;
     }
     const f = this.read();
     const now = f.servers[server];
     const same = now?.tokens && now.token_endpoint === a.token_endpoint
       && now.tokens.access_token === from.access_token && now.tokens.refresh_token === from.refresh_token;
-    if (!same) return now?.tokens?.access_token;
+    if (!same) return;
     now.tokens = { ...t, refresh_token: t.refresh_token ?? from.refresh_token };
     this.write(f);
-    return now.tokens.access_token;
   }
 
   // Forget the registrations made with this client id (never a client the config names: it is not in the file).
@@ -168,10 +188,14 @@ export class OAuthStore {
   async begin(server: string, url: string, wwwAuthenticate: string | null, redirectUri: string, cfg: OAuthConfig = {}, again = false): Promise<string> {
     const challenge = parseWwwAuthenticate(wwwAuthenticate);
     const prm = await protectedResource(url, challenge.resource_metadata);
+    // RFC 9728 3.3: metadata for another resource is not used. Its token would be for that service, and go to this server.
+    if (prm?.resource && !covers(prm.resource, url)) throw new Error(`the server at ${canonicalResource(url)} says it is ${prm.resource}: it was not signed in to, since the token would be for that address`);
     const issuer = prm?.authorization_servers?.[0] ?? new URL(url).origin;
     const as = await authServerMetadata(issuer);
+    // The owner's browser opens this address, from a page of the daemon's own: a web page and nothing else.
+    const auth = new URL(as.authorization_endpoint);
+    if (auth.protocol !== "https:" && auth.protocol !== "http:") throw new Error(`${as.issuer} names a sign-in page that is not a web address (${auth.protocol})`);
     const resource = prm?.resource ?? canonicalResource(url);
-    const f = this.read();
     // One client per server (and issuer and redirect): removing the server forgets it.
     const key = `${server} ${as.issuer} ${redirectUri}`;
     let client: Client | undefined = cfg.client_id
@@ -183,7 +207,8 @@ export class OAuthStore {
       cimdWhy = await metadataProblem(this.metadataUrl(), redirectUri);
       if (!cimdWhy) client = { client_id: this.metadataUrl(), redirect_uri: redirectUri };
     }
-    client ??= f.clients[key];
+    client ??= this.read().clients[key];
+    const registers = !client;
     if (!client) {
       if (!as.registration_endpoint && cimdWhy) throw new Error(`${as.issuer} wants a client metadata document, and Keel's cannot be used: ${cimdWhy}`);
       if (!as.registration_endpoint) throw new Error(`${as.issuer} offers no client registration; set oauth.client_id for this server in mcp.json`);
@@ -200,10 +225,9 @@ export class OAuthStore {
         }),
         signal: AbortSignal.timeout(20_000),
       });
-      if (!r.ok) throw new Error(`client registration at ${as.issuer} failed: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
-      const reg: any = await r.json();
+      if (!r.ok) throw new Error(`client registration at ${as.issuer} failed: HTTP ${r.status} ${(await textWithin(r, ANSWER_MAX)).slice(0, 200)}`);
+      const reg: any = JSON.parse(await textWithin(r, ANSWER_MAX));
       client = { client_id: reg.client_id, client_secret: reg.client_secret, redirect_uri: redirectUri };
-      f.clients[key] = client; // credentials are bound to the issuer that made them
     }
     const verifier = rand(48);
     const state = rand(24);
@@ -218,11 +242,13 @@ export class OAuthStore {
       resource,
     });
     if (scope) q.set("scope", scope);
+    // Read only now, after the last wait: what a refresh, a sign-out or another sign-in wrote meanwhile stays.
+    const f = this.read();
+    if (registers) f.clients[key] = client; // credentials are bound to the issuer that made them
     // drop stale sign-ins (older than 15 minutes)
     for (const [k, p] of Object.entries(f.pending)) if (Date.now() - p.at > 15 * 60_000) delete f.pending[k];
     f.pending[state] = { server, verifier, issuer: as.issuer, token_endpoint: as.token_endpoint, revocation_endpoint: as.revocation_endpoint ?? "", resource, client, at: Date.now(), ...(again ? { again } : {}) };
     this.write(f);
-    const auth = new URL(as.authorization_endpoint);
     for (const [k, v] of q) auth.searchParams.set(k, v);
     return auth.toString();
   }
@@ -277,12 +303,13 @@ const revokeRequest = (endpoint: string, client: Client, token: string, hint: st
 
 async function tokenRequest(endpoint: string, client: Client, params: Record<string, string>): Promise<Tokens> {
   const r = await clientPost(endpoint, client, params);
-  const text = await r.text();
+  const text = await textWithin(r, ANSWER_MAX);
   let d: any;
   try { d = JSON.parse(text); } catch { d = Object.fromEntries(new URLSearchParams(text)); }
   if (!r.ok || !d.access_token) {
     const why = `token request failed: HTTP ${r.status} ${d.error ?? ""} ${d.error_description ?? ""}`.trim();
-    throw new (r.status === 410 || d.error === "invalid_client" ? ClientGone : Error)(why);
+    const later = r.status >= 500 || r.status === 408 || r.status === 429;
+    throw new (r.status === 410 || d.error === "invalid_client" ? ClientGone : later && !/^(invalid_|unauthorized_)/.test(d.error) ? Error : Refused)(why);
   }
   return {
     access_token: d.access_token,
@@ -307,6 +334,16 @@ const canonicalResource = (url: string) => {
   return u.toString().replace(/\/$/, "");
 };
 
+// Whether a token for `resource` is one for the server at `url`: the same origin, and its path or a parent of it
+// (many servers name their origin alone).
+function covers(resource: string, url: string): boolean {
+  try {
+    const r = new URL(resource), u = new URL(url);
+    const dir = (p: string) => p.replace(/\/*$/, "/");
+    return r.origin === u.origin && dir(u.pathname).startsWith(dir(r.pathname));
+  } catch { return false; }
+}
+
 // Why the owner's client metadata document cannot be offered ("" when it can): the draft's checks a client makes
 // of its own document (it is JSON, its client_id is its URL, it lists the redirect), so the owner is told here and not by
 // the authorization server's error page. A loopback redirect matches with any port (RFC 8252 7.3).
@@ -329,7 +366,7 @@ async function metadataProblem(url: string, redirectUri: string): Promise<string
 async function getJson(url: string): Promise<any | null> {
   try {
     const r = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
-    return r.ok ? await r.json() : null;
+    return r.ok ? JSON.parse(await textWithin(r, ANSWER_MAX)) : null;
   } catch {
     return null;
   }

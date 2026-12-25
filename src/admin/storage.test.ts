@@ -5,7 +5,7 @@ import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, mock, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
@@ -14,7 +14,7 @@ import { Store } from "../core/store.ts";
 import { attachmentPath, saveAttachment, setAttachmentsRoot } from "../engine/attachments.ts";
 import { adminCommands } from "../cli/admin.ts";
 import { mobileCommands } from "../cli/mobile.ts";
-import { patchSettings } from "./settings.ts";
+import { loadSettings, patchSettings } from "./settings.ts";
 import { HASH_CHUNK, hashFile, REPORT_MAX_AGE_MS, restore, shownReport, Storage, undoCutRestore, verify } from "./storage.ts";
 
 // These tests write a database of their own to disk; under a disk stall of a
@@ -192,6 +192,14 @@ test("a delta without its full backup is refused, and the next backup is whole a
     // Five are kept, and the full backup they are read over with them.
     expect(storage.backups().map((b) => b.reason)).toEqual(["delta 5", "delta 4", "delta 3", "delta 2", "delta 1", "full"]);
 
+    // A copy kept elsewhere (docs/backup-and-restore.md): the delta with its full backup beside it restores, alone it does not.
+    const away = join(root, "away"), kept = deltas.at(-1)!;
+    cpSync(kept.path, join(away, kept.name), { recursive: true });
+    expect((await restoredBy(join(away, kept.name), join(root, "from-away"))).said).toContain(`the pages that changed since the backup ${full.name}, and that one is gone`);
+    cpSync(full.path, join(away, full.name), { recursive: true });
+    expect(await restoredBy(join(away, kept.name), join(root, "from-away"))).toMatchObject({ code: 0 });
+    expect(textsOf(join(root, "from-away")).at(-1)).toBe("more 5".padEnd(12));
+
     const dst = join(root, "dst");
     const live = new Store(dst);
     live.createSession({ model: "p:m", workspace: root, title: "in use" });
@@ -364,6 +372,31 @@ test("a backup carries the config folder, and a restore puts it back where it is
 // A file that did not change shares the previous backup's copy. A copy that
 // was changed inside a backup since is not shared again: the next backup
 // holds the live file and checks out, where it used to carry the damage on.
+test("a backup holds no MCP server's sign-in, and a restore leaves the one that is there", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-backup-"));
+  try {
+    const src = new Store(join(root, "src"));
+    src.createSession({ model: "p:m", workspace: root, title: "kept" });
+    writeFileSync(join(src.stateDir, "mcp-oauth.json"), "then");
+    writeFileSync(join(src.stateDir, "mcp-pins.json"), "{}");
+    const b = await new Storage(src, {} as any, new Bus(), {} as any).backup("test");
+    src.db.close();
+    expect([existsSync(join(b.path, "mcp-oauth.json")), existsSync(join(b.path, "mcp-pins.json"))]).toEqual([false, true]);
+    expect(readFileSync(join(b.path, "manifest.json"), "utf8")).not.toContain("mcp-oauth");
+    // One an earlier keel made holds the file: it is not put back.
+    writeFileSync(join(b.path, "mcp-oauth.json"), "then");
+    const dst = join(root, "dst");
+    restore(dst, b.path);
+    expect(existsSync(join(dst, "mcp-oauth.json"))).toBe(false);
+    writeFileSync(join(dst, "mcp-oauth.json"), "now");
+    const r = restore(dst, b.path);
+    expect(readFileSync(join(dst, "mcp-oauth.json"), "utf8")).toBe("now");
+    expect(existsSync(join(r.aside, "mcp-oauth.json"))).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a config copy damaged inside one backup is not linked into the next", async () => {
   const root = mkdtempSync(join(tmpdir(), "keel-backup-"));
   const config = join(root, "config");
@@ -481,6 +514,42 @@ test("a backup carries uploaded files and a restore reads as the backup did", as
     writeFileSync(join(b.path, "attachments", ref.id, "note.txt"), "other");
     expect(verify(b.path).ok).toBe(false);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a restore replaces an uploaded file an earlier restore left cut, and backups made after it restore", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-backup-"));
+  try {
+    const src = new Store(join(root, "src"));
+    setAttachmentsRoot(src.stateDir);
+    const bytes = new TextEncoder().encode("depot ledger 7781 ".repeat(400));
+    const ref = saveAttachment(bytes, "note.txt", "text/plain");
+    const s = src.createSession({ model: "p:m", workspace: root });
+    src.append(s.id, "user", { text: "read it", attachments: [ref] });
+    const b = await new Storage(src, {} as any, new Bus(), {} as any).backup("test");
+    src.db.close();
+    const dst = join(root, "dst"), file = join(dst, "attachments", ref.id, "note.txt");
+    // The copy fails: no file has the content's name, and nothing is left on its way in.
+    fault = (to) => to.includes("/attachments/");
+    expect(() => restore(dst, b.path)).toThrow("the restore failed and the state is as it was");
+    fault = null;
+    expect([existsSync(file), readdirSync(join(dst, "attachments", ".tmp"))]).toEqual([false, []]);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, bytes.slice(0, 10));
+    expect(restore(dst, b.path).ok).toBe(true);
+    expect(hashFile(file)).toBe(ref.id);
+    expect(readdirSync(join(dst, "attachments", ".tmp"))).toEqual([]);
+    // A whole one is left as it is.
+    const ino = statSync(file).ino;
+    restore(dst, b.path);
+    expect(statSync(file).ino).toBe(ino);
+    const back = new Store(dst);
+    const again = await new Storage(back, {} as any, new Bus(), {} as any).backup("after");
+    back.db.close();
+    expect(restore(join(root, "dst2"), again.path).ok).toBe(true);
+  } finally {
+    fault = null;
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -608,6 +677,33 @@ test("the storage report adds up to du of the state folder and is measured again
 
 // A caller not shown the sessions another harness runs (a linked machine, a session's command) is told the
 // counts and sizes of Keel's own sessions only.
+test("the storage report measures with a du that has no -b, and fails with its reason when du gives no sizes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-du-"));
+  const spawn = Bun.spawn, platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  try {
+    // As the du of macOS: -b is no option of it.
+    const real = Bun.which("du")!;
+    writeFileSync(join(root, "du"), `#!/bin/sh\nfor a in "$@"; do case "$a" in --) break;; -*b*) echo "du: invalid option -- b" >&2; exit 64;; esac; done\nexec ${real} "$@"\n`, { mode: 0o755 });
+    (Bun as any).spawn = (cmd: string[], o: any) => spawn(cmd[0] === "du" ? [join(root, "du"), ...cmd.slice(1)] : cmd, o);
+    const store = new Store(join(root, "s"));
+    mkdirSync(join(store.stateDir, "logs"));
+    writeFileSync(join(store.stateDir, "logs/a.log"), "x".repeat(300_000));
+    const storage = new Storage(store, {} as any, new Bus(), { capture: () => {} } as any);
+    store.migrate("ALTER TABLE sessions ADD COLUMN parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE");
+    if (platform.value !== "darwin") await expect(storage.report(true)).rejects.toThrow("du: invalid option -- b");
+    Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+    const r = await storage.report(true);
+    expect(r.logs_bytes).toBeGreaterThanOrEqual(300_000);
+    expect(r.logs_bytes).toBeLessThan(400_000);
+    expect(r.total_bytes).toBeGreaterThan(r.logs_bytes);
+    store.db.close();
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    (Bun as any).spawn = spawn;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the storage report counts an outside session for the owner only", async () => {
   const root = mkdtempSync(join(tmpdir(), "keel-storage-outside-"));
   try {
@@ -650,6 +746,63 @@ test("cleanup skips a family whose subagent started working after the list", asy
     expect(removed).toEqual([]);
     expect(r.skipped[0]!.why).toContain("child");
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cleanup leaves a session the owner took up while the ones before it were deleted, or while its commands were stopped", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-cleanup-"));
+  try {
+    const store = new Store(join(root, "s"));
+    store.migrate("ALTER TABLE sessions ADD COLUMN parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE");
+    const old = Date.now() - 40 * 86_400_000;
+    const ids = ["first", "second", "third"].map((title, i) => {
+      const s = store.createSession({ model: "p:m", workspace: root, title });
+      store.db.run("UPDATE sessions SET archived = 1, updated = ? WHERE id = ?", [old + i, s.id]);
+      return s.id;
+    });
+    const [first, second, third] = ids as [string, string, string];
+    const takeUp = (id: string) => { if (!store.session(id)?.archived) return; store.updateSession(id, { archived: false }); store.append(id, "user", { text: "again" }); };
+    // The second is taken up while the first closes; the third while its own commands are being stopped.
+    const closing = async (of: string[], work: () => Promise<unknown>) => { if (of[0] === first) takeUp(second); if (of[0] === third) queueMicrotask(() => takeUp(third)); return work(); };
+    const storage = new Storage(store, { isRunning: () => false, interrupt: async () => {}, whileClosing: closing } as any, new Bus(), {} as any);
+    const r = await storage.cleanup(30, storage.candidates(30));
+    expect(r.deleted).toEqual([first]);
+    expect(r.skipped).toEqual([{ id: second, why: "no longer archived that long" }, { id: third, why: "no longer archived that long" }]);
+    expect([second, third].map((id) => store.events(id).map((e) => e.data.text))).toEqual([["again"], ["again"]]);
+    expect(store.session(first)).toBeUndefined();
+    store.db.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an archive policy edited into settings.json by hand that is not days archives and deletes nothing, and is named", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-policy-"));
+  try {
+    const store = new Store(join(root, "s"));
+    store.migrate("ALTER TABLE sessions ADD COLUMN parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE");
+    const old = store.createSession({ model: "p:m", workspace: root, title: "archived" }), idle = store.createSession({ model: "p:m", workspace: root, title: "idle" });
+    store.db.run("UPDATE sessions SET archived = 1, updated = ? WHERE id = ?", [Date.now() - 40 * 86_400_000, old.id]);
+    store.db.run("UPDATE sessions SET updated = ? WHERE id = ?", [Date.now() - 40 * 86_400_000, idle.id]);
+    const captured: string[] = [];
+    const storage = new Storage(store, { isRunning: () => false, interrupt: async () => {}, whileClosing: (_: string[], f: () => unknown) => f() } as any, new Bus(), { capture: (_s: string, e: Error) => void captured.push(e.message) } as any);
+    const policy = (v: unknown) => {
+      writeFileSync(join(store.stateDir, "settings.json"), JSON.stringify({ archive: { archive_idle_days: v, delete_archived_days: v } }));
+      loadSettings(store.stateDir, () => {});
+      return storage.applyPolicy();
+    };
+    for (const bad of [-1, 0.5, 0.01, true, "30"]) {
+      expect([bad, await policy(bad)]).toEqual([bad, { archived: 0, deleted: 0 }]);
+      expect(captured.splice(0)).toEqual(["archive_idle_days", "delete_archived_days"].map((n) => expect.stringContaining(`archive.${n} is ${JSON.stringify(bad)}`)));
+    }
+    expect(await policy(null)).toEqual({ archived: 0, deleted: 0 });
+    expect(captured).toEqual([]);
+    expect(await policy(30)).toEqual({ archived: 1, deleted: 1 });
+    store.db.close();
+  } finally {
+    loadSettings(process.env.KEEL_STATE_DIR!, () => {});
+    patchSettings({ backup: { recent: 5, days: 0 } });
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -1148,6 +1301,47 @@ test("the day's check reads every kept backup again in turn, and finds one that 
   }
 }, 60_000);
 
+test("a restore of a checked backup leaves its check behind: backups of the restored state are checked themselves and restore", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-backup-"));
+  try {
+    const src = new Store(join(root, "src"));
+    const s = src.createSession({ model: "p:m", workspace: root, title: "kept" });
+    for (let i = 0; i < 300; i++) src.append(s.id, "user", { text: "x".repeat(3000) });
+    const first = new Storage(src, {} as any, new Bus(), {} as any);
+    const b = await first.backup("first");
+    await first.checkBackups(true);
+    expect(existsSync(join(b.path, "checked.json"))).toBe(true);
+    first.stopChecks();
+    src.db.close();
+    const dst = join(root, "dst");
+    restore(dst, b.path);
+    expect(existsSync(join(dst, "checked.json"))).toBe(false);
+
+    // A state an earlier keel restored holds the file: it is in no backup made from here on.
+    writeFileSync(join(dst, "checked.json"), readFileSync(join(b.path, "checked.json")));
+    const back = new Store(dst);
+    const storage = new Storage(back, {} as any, new Bus(), {} as any);
+    await storage.backup("full");
+    back.append(s.id, "user", { text: "more" });
+    const delta = await storage.backup("delta");
+    expect(existsSync(join(delta.path, "checked.json"))).toBe(false);
+    expect(storage.backups().find((x) => x.name === delta.name)).toMatchObject({ kind: "delta", checked: "pages" });
+    expect(await storage.checkBackups(true)).toMatchObject({ failed: [], store_ok: true });
+    for (const x of storage.backups()) expect(verify(x.path).ok).toBe(true);
+
+    // A backup that carries one from before, listed in its manifest, restores after its own check too.
+    const mf = join(delta.path, "manifest.json");
+    const m = JSON.parse(readFileSync(mf, "utf8"));
+    m.files.push({ name: "checked.json", bytes: 2, sha256: createHash("sha256").update("{}").digest("hex") });
+    writeFileSync(mf, JSON.stringify(m));
+    expect(restore(join(root, "again"), delta.path).ok).toBe(true);
+    storage.stopChecks();
+    back.db.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
 test("the first storage report of a start is answered from the report kept with the store, and its numbers are the full read's", async () => {
   const root = mkdtempSync(join(tmpdir(), "keel-storage-report-"));
   try {
@@ -1388,6 +1582,37 @@ test("a restart waits behind a compare the daemon is making, and not behind the 
     await due;
     expect("owed" in during ? during.owed : "made").toMatch(/^(a full backup was being made when the restart asked for its own|made)$/);
     expect(captured).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The delta that has grown is often the one a restart waited on, and the process that made it is gone.
+test("the full backup due after a grown delta is made by the daemon that starts next", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keel-backup-"));
+  try {
+    const src = new Store(join(root, "src"));
+    const s = src.createSession({ model: "p:m", workspace: root, title: "kept" });
+    const say = (t: string) => src.append(s.id, "user", { text: t.padEnd(12) + "x".repeat(3000) });
+    for (let i = 0; i < 300; i++) say(`one ${i}`);
+    const storage = new Storage(src, {} as any, new Bus(), {} as any);
+    await storage.backup("asked for");
+    for (let i = 0; i < 20; i++) say(`two ${i}`);
+    storage.grownPages = 4;
+    expect(await storage.backupQuick("before a restart")).toMatchObject({ kind: "delta" });
+    await storage.checkBackups();
+
+    const started = new Storage(src, {} as any, new Bus(), {} as any);
+    started.checkLeft();
+    expect((started as any).checkTimer).toBeDefined();
+    started.stopChecks();
+    (started as any).stopped = false;
+    await (started as any).later();
+    expect(started.backups().map((b) => [b.reason, b.kind])).toEqual([["a new full backup", "full"], ["before a restart", "delta"], ["asked for", "full"]]);
+    // Made once: nothing is due after it.
+    await (started as any).later();
+    expect(started.backups()).toHaveLength(3);
+    src.db.close();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

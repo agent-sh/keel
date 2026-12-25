@@ -254,7 +254,7 @@ export class AgyConvert {
   // A call left without a result when the conversation moves on gets one, so the history stays well formed for the
   // next model.
   close(ts: number) {
-    for (const id of this.waiting.splice(0)) this.b.result({ tool_use_id: id, content: "No result was recorded for this call.", is_error: true }, ts);
+    for (const id of this.waiting.splice(0)) this.b.result({ tool_use_id: id, content: "No result was recorded for this call.", is_error: true, open: true }, ts);
   }
 
   private step(r: any, ts: number) {

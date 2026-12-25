@@ -26,6 +26,7 @@
 //   args   more words after it are allowed; each set of words is a check run of its own;
 //   dir    the folder it runs in, from the repository's top ("." by default; "*": any);
 //   cache  false: every run is recorded, none is answered from an earlier one
+//          (a pair check also runs it on each tree before the later checks it runs there: src/landing/pairs.ts stepsFor)
 //          (a check that reads more than the files: a server, the network);
 //   tree   what it checks: the work tree of the folder it runs in (the default),
 //          `{ "folder": N }` the work tree of the folder its Nth argument names,

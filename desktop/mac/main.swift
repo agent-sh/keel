@@ -13,6 +13,22 @@ import WebKit
             else { page.window?.title = fallback }
         }
     }
+
+    /// A line over a view that has no page to show; nil takes it away.
+    private(set) var notice: NSTextField?
+    func say(_ text: String?) {
+        notice?.removeFromSuperview()
+        notice = text.map { NSTextField(wrappingLabelWithString: $0) }
+        guard let notice else { return }
+        notice.alignment = .center
+        notice.font = .systemFont(ofSize: 15)
+        notice.drawsBackground = true
+        notice.backgroundColor = .windowBackgroundColor
+        notice.setAccessibilityIdentifier("keel-window-status")
+        notice.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(notice)
+        NSLayoutConstraint.activate([notice.centerXAnchor.constraint(equalTo: centerXAnchor), notice.centerYAnchor.constraint(equalTo: centerYAnchor), notice.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.8)])
+    }
 }
 
 @MainActor final class KeelApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
@@ -279,7 +295,27 @@ import WebKit
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if webView === mainView && (error as NSError).code != NSURLErrorCancelled { ready = false; status(error.localizedDescription, failed: true) }
+        let error = error as NSError
+        guard error.code != NSURLErrorCancelled else { return }
+        if webView === mainView { ready = false; status(error.localizedDescription, failed: true) }
+        // (A load this app refused or turned into a download fails in WebKit's own domain: the page stays.)
+        else if let page = webView as? PageView, error.domain == NSURLErrorDomain { reopen(page) }
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { (webView as? PageView)?.say(nil) }
+
+    // A window of its own whose page did not load says so, and loads its place once the daemon answers.
+    private func reopen(_ page: PageView) {
+        guard page.notice == nil else { return }
+        page.say("Keel is not reachable. This window opens when it is back.")
+        Task {
+            while page.notice != nil, let child = extraWindows.first(where: { $0.window.contentView === page }) {
+                try? await Task.sleep(for: .seconds(1))
+                guard !page.isLoading, let daemon, let url = URL(string: place(of: child, at: daemon.base) ?? child.opening, relativeTo: daemon.base)?.absoluteURL,
+                      (try? await daemon.isRunning()) == true else { continue }
+                page.load(URLRequest(url: url))
+            }
+        }
     }
 
     private func tell(_ body: [String: Any]) {

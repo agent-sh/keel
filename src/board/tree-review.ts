@@ -123,7 +123,7 @@ export class TreeReview {
       if (!from) return { mergeBase: null, parsed: { files: [], lines: 0, cut: false }, error: mb.err.trim().split("\n").at(-1) || "no merge base with the base" };
       const attrs = await this.d.noAttrs(repo);
       const opts = [...attrs, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
-      const num = await this.git(repo, [...opts, "--numstat", "-z", from, head]);
+      const num = await this.git(repo, [...opts, "--raw", "--no-abbrev", "--numstat", "-z", from, head]);
       if (num.code !== 0) return { mergeBase: from, parsed: { files: [], lines: 0, cut: false }, error: num.err.trim().split("\n").at(-1) || "git diff failed" };
       const counts = numstat(num.out);
       let total = 0;
@@ -139,6 +139,8 @@ export class TreeReview {
         for (const c of counts) if (!have.has(c.path)) parsed.files.push({ path: c.path, status: c.binary ? "B" : "M", added: c.added, removed: c.removed, hunks: [], cut: true });
         parsed.cut = true;
       }
+      const blobs = blobsOf(num.out);
+      for (const f of parsed.files) if (f.status === "B" || f.cut || !f.hunks.length) f.blob = blobs.get(f.path);
       return { mergeBase: from, parsed };
     })();
     this.diffs.set(key, p);
@@ -218,13 +220,13 @@ export class TreeReview {
     // Areas from every changed path of every branch.
     const area = areasOf([...new Set(diffs.flatMap((d) => d.files.map((f) => f.path)))]);
     // What each branch changes in each area, as one mark: its files and their changed lines, not where they
-    // sit. A decision holds while the mark it was made on does, so a rebase that changes nothing there keeps it.
+    // sit (the blob of a file whose lines are not here). A decision holds while the mark it was made on does, so a rebase that changes nothing there keeps it.
     const marks = new Map<string, Map<string, string>>();
     for (const d of diffs) {
       const parts = new Map<string, string[]>();
       for (const f of d.files) {
         const k = area.get(f.path)!;
-        parts.set(k, [...(parts.get(k) ?? []), `${f.path}\0${f.status}\0${f.added}\0${f.removed}\0${f.hunks.map((h) => h.lines.join("\n")).join("\0")}`]);
+        parts.set(k, [...(parts.get(k) ?? []), `${f.path}\0${f.status}\0${f.added}\0${f.removed}\0${f.hunks.map((h) => h.lines.join("\n")).join("\0")}${f.blob ? `\0${f.blob}` : ""}`]);
       }
       for (const [k, ps] of parts) marks.set(k, (marks.get(k) ?? new Map()).set(d.branch, Bun.hash(ps.sort().join("\x01")).toString(36)));
     }
@@ -371,6 +373,11 @@ function overlapNote(ov: Overlap, pairs: TreePair[], order: Order): string {
   const first = [...ov.branches].sort((x, y) => (steps.get(x) ?? 99) - (steps.get(y) ?? 99))[0]!;
   const rest = ov.branches.filter((b) => b !== first);
   return `Would conflict when landing (git merge-tree): ${first} lands first, then ${namesLine(rest)} ${rest.length === 1 ? "is" : "are"} rebased onto it by ${rest.length === 1 ? "its agent" : "their agents"}${approx}.`;
+}
+
+// The new mode and blob of each file of a `git diff --raw --no-abbrev -z`, by its path (other formats' records are passed over).
+export function blobsOf(out: string): Map<string, string> {
+  return new Map([...out.matchAll(/(?:^|\0):\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\0([^\0]+)(?=\0)/g)].map((m) => [m[3]!, `${m[1]} ${m[2]}`]));
 }
 
 // `git diff --numstat -z`: added, removed and the path a file ("-" counts for a binary).

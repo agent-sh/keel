@@ -7,6 +7,9 @@
 // hot reload). A read that stops early cancels the stream instead, which
 // closes it (a child then sees EPIPE rather than blocking on a full pipe).
 
+// Whether a child still runs. One a signal ended has no exit code, only a signal.
+export const alive = (p: Pick<Bun.Subprocess, "exitCode" | "signalCode">) => p.exitCode === null && p.signalCode === null;
+
 type Pipe = ReadableStream<Uint8Array> | number | null | undefined;
 
 // Each chunk as it comes, until the stream ends; leaving the loop early
@@ -23,6 +26,20 @@ export async function* chunks(s: ReadableStream<Uint8Array>): AsyncGenerator<Uin
   } finally {
     if (!ended) r.cancel().catch(() => {});
   }
+}
+
+// A body held to a bound: past `max` bytes the read stops, the stream is cancelled and TooLarge is thrown.
+export class TooLarge extends Error {
+  constructor(what: string, max: number) { super(`${what} was too large to read: more than ${max} bytes`); }
+}
+export async function textWithin(res: Response, max: number, what = "the answer"): Promise<string> {
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  if (res.body) for await (const c of chunks(res.body)) {
+    if ((n += c.length) > max) throw new TooLarge(what, max);
+    parts.push(c);
+  }
+  return new TextDecoder().decode(Buffer.concat(parts));
 }
 
 // As chunks(), and it ends when `stop` settles: the reader is cancelled there, so a pipe that a process further

@@ -14,7 +14,7 @@ import { setDeps } from "../../automation/core.ts";
 import * as agents from "../../automation/agents.ts";
 import * as alerts from "../../automation/alerts.ts";
 import { setAttachmentsRoot } from "../../engine/attachments.ts";
-import { ask, answer, askFor } from "../../tools/interact.ts";
+import { allPendingQuestions, ask, answer, askFor } from "../../tools/interact.ts";
 import wire from "./contract/wire.json";
 import { answersText, approvalMessage, canonicalMessage, sha256Hex } from "./sig.ts";
 import { MobileStore } from "./store.ts";
@@ -27,6 +27,7 @@ import { landCard } from "../../board/card.ts";
 import { startJob, stopJob } from "../../tools/jobs.ts";
 import { alertPush } from "../../server/routes/mobile.ts";
 import { Gate, type Approval } from "../../safety/gate.ts";
+import { MODES } from "../../safety/policy.ts";
 import { planRoutes, plansWaiting } from "../../server/routes/plan.ts";
 import { Checkpoints } from "../../safety/checkpoints.ts";
 import { searchRoutes } from "../../server/routes/search.ts";
@@ -128,7 +129,8 @@ const landingsStub = {
   land: async (key: string, fp: string) => (landAsked.push(`land ${key} ${fp}`), fp === landNow.fp ? { entry: { id: "lq-1", state: "queued", why: null }, warnings: [], card: landNow } : { status: 409, error: "Its facts changed since it was shown. Read the card again before deciding.", card: landNow }),
   back: async (key: string, fp: string, text: string) => (landAsked.push(`back ${key} ${fp} ${text}`), fp === landNow.fp ? { sent: { waits: true, held: false }, card: landNow } : { status: 409, error: "gone", card: null }),
 };
-const routes: any = mobileApi({ store, bus, engine, providers, errors: tracker, workspace: dir, mobile, gate: () => gate, changed() {}, checkpoints: () => ckpts, landings: landingsStub,
+let phonesLeft = 0;
+const routes: any = mobileApi({ phoneLeft: () => void phonesLeft++, store, bus, engine, providers, errors: tracker, workspace: dir, mobile, gate: () => gate, changed() {}, checkpoints: () => ckpts, landings: landingsStub,
   fleetMachines: async () => fleetRows, startFleetSession: async (b: any) => fleetStart(b),
   away: () => awayDigest, awaySeen: () => { awayDigest = null; }, ownerSeen: (ms: number) => void seenAt.push(ms),
   search: (r: Request) => searchGet()(r), helper: () => helper, live: () => liveStatus([{ title: "Review", running: true, since: 1795195000500, needs: 0 }]) } as any);
@@ -664,6 +666,23 @@ describe("landings", () => {
     expect(await call("POST", `${path}/back`, { fp: "old", text: "again" })).toMatchObject({ status: 409, body: { error: "gone", card: null } });
     expect((await call("POST", `${path}/merge`, { fp: landNow.fp })).status).toBe(400);
     expect((await call("POST", `${path}/land`, {})).status).toBe(400);
+    // From a phone with no screen lock the words reach only an agent in a mode where every tool call asks.
+    const agent = session("The branch's agent");
+    store.db.query("INSERT INTO agents (id, parent_id, session_id, title, type, model, background, status, created) VALUES ('ag1', ?, ?, 'Fix the retry delay', 'general-purpose', 'm', 1, 'completed', 1)").run(session("Mobile round").id, agent.id);
+    store.db.query("UPDATE mobile_devices SET nolock = 1 WHERE id = ?").run(dev.device_id);
+    try {
+      landAsked.length = 0;
+      const said: Record<string, number> = {};
+      for (const { id: mode } of MODES) {
+        gate.setPerm(agent.id, { mode });
+        said[mode] = (await call("POST", `${path}/back`, { fp: landNow.fp, text: `In ${mode}.` })).status;
+      }
+      expect(said).toEqual({ ask: 200, plan: 200, "read-only": 200, reviewer: 403, "auto-edits": 403, auto: 403, "full-auto": 403 });
+      expect(landAsked.length).toBe(3);
+    } finally {
+      store.db.query("UPDATE mobile_devices SET nolock = 0 WHERE id = ?").run(dev.device_id);
+      store.db.query("DELETE FROM agents WHERE id = 'ag1'").run();
+    }
     // A key that is not a valid percent-encoding is a bad request, not a failure of the daemon.
     landAsked.length = 0;
     expect((await call("POST", "/v1/landings/s-root.%E0%A4%A/back", { fp: landNow.fp, text: "words" })).status).toBe(400);
@@ -753,6 +772,30 @@ describe("start", () => {
       expect(sent.at(-1)).toMatchObject({ id: far.id, text: "Run the tests there" });
       expect((await call("POST", "/v1/chats", { machine: "m_9" })).body.error).toBe("no such machine");
     } finally { fleetStart = () => Response.json({ error: "no fleet in this test" }, { status: 409 }); }
+  });
+
+  test("a start sent again under its id is the session already made, with its message sent once", async () => {
+    const before = sent.length, n = store.sessions().length;
+    const start = (b: any) => call("POST", "/v1/chats", { text: "Fix it", client_id: "start-1", ...b });
+    // Again after a lost answer, and again while the first is still being made.
+    const [a, b] = await Promise.all([start({}), start({})]);
+    const c = await start({});
+    expect([a.status, b.body.chat.id, c.body.chat.id]).toEqual([200, a.body.chat.id, a.body.chat.id]);
+    expect([store.sessions().length - n, sent.length - before]).toEqual([1, 1]);
+    expect(store.events(a.body.chat.id).filter((e) => e.kind === "user").length).toBe(1);
+    // The id names one start: another one under it is refused, as is one over the limit.
+    expect((await start({ text: "Something else" })).status).toBe(409);
+    expect((await start({ client_id: "x".repeat(201) })).status).toBe(400);
+    expect(store.sessions().length - n).toBe(1);
+    // A session made whose message was not stored: the message goes into that session.
+    sendBreaks = true;
+    await expect(start({ client_id: "start-2" })).rejects.toThrow("the daemon stopped here");
+    sendBreaks = false;
+    const again = (await start({ client_id: "start-2" })).body.chat;
+    expect([store.sessions().length - n, store.events(again.id).filter((e) => e.kind === "user").length]).toEqual([2, 1]);
+    // Without an id each is a start of its own.
+    await start({ client_id: undefined }); await start({ client_id: undefined });
+    expect(store.sessions().length - n).toBe(4);
   });
 });
 
@@ -935,6 +978,24 @@ describe("plans", () => {
       expect((await signedApprove(`plan-${s.id}.call-plan-3`, { choice: "once", seen: "whole" })).status).toBe(200);
     } finally { store.db.query("UPDATE mobile_devices SET nolock = 0 WHERE id = ?").run(dev.device_id); }
   });
+});
+
+test("a phone with no screen lock prompts only sessions in a mode where every tool call asks", async () => {
+  store.db.query("UPDATE mobile_devices SET nolock = 1 WHERE id = ?").run(dev.device_id);
+  try {
+    const said: Record<string, number[]> = {};
+    for (const mode of MODES.map((m) => m.id)) {
+      const s = session(`No lock, ${mode}`);
+      gate.setPerm(s.id, { mode });
+      const sentTo = (await call("POST", `/v1/chats/${s.id}/messages`, { text: "go on", client_id: `nolock-${mode}` })).status;
+      gate.setDefaultMode(mode);
+      said[mode] = [sentTo, (await call("POST", "/v1/chats", { text: "start", client_id: `nolock-new-${mode}`, model: "fx:default", workspace: dir })).status];
+    }
+    expect(said).toEqual({ ask: [200, 200], plan: [200, 200], "read-only": [200, 200], reviewer: [403, 403], "auto-edits": [403, 403], auto: [403, 403], "full-auto": [403, 403] });
+  } finally {
+    gate.setDefaultMode("ask");
+    store.db.query("UPDATE mobile_devices SET nolock = 0 WHERE id = ?").run(dev.device_id);
+  }
 });
 
 describe("questions", () => {
@@ -1168,6 +1229,44 @@ async function openStream(since?: number, held?: string) {
 }
 const texts = (messages: any[], sid: string) => messages.filter((m) => m.chat_id === sid && m.kind !== "deleted").map((m) => m.content);
 
+describe("the rows of a hello", () => {
+  test("a chat's events are read once: a second hello reads none, and a chat that went on is read back to where it was", async () => {
+    const parent = session("Rows parent");
+    const s = session("Rows");
+    store.db.query("UPDATE sessions SET parent_id = ? WHERE id = ?").run(parent.id, s.id);
+    store.append(s.id, "user", { text: "Task:\ngo", kind: "task", agent_id: "ag1" });
+    store.append(s.id, "turn_start", {});
+    for (let i = 0; i < 30; i++) store.append(s.id, "tool_result", { results: [{ type: "tool_result", tool_use_id: `t${i}`, content: "x".repeat(4000) }] });
+    const read: string[] = [];
+    const event = store.event;
+    store.event = (id: string) => (read.push(id), event.call(store, id));
+    try {
+      const hello = async () => { read.length = 0; return (await call("GET", `/v1/sync?since=${mobile.globalSeq()}`)).body.chats.find((c: any) => c.id === s.id); };
+      const row = await hello();
+      expect(row).toMatchObject({ status: "failed", preview: "Task from Rows parent" });
+      expect(read.length).toBeGreaterThan(30);
+      expect(await hello()).toEqual(row);
+      expect(read).toEqual([]);
+      const st = await openStream(mobile.globalSeq());
+      await st.read((f) => f.length > 0);
+      await st.close();
+      expect(read).toEqual([]);
+      // It went on: its new events are read, no other chat's and none of those before them.
+      const said = store.append(s.id, "assistant", { blocks: [{ type: "text", text: "All **done**" }], stop: "end_turn" });
+      const end = store.append(s.id, "turn_end", { reason: "end_turn" });
+      expect(await hello()).toMatchObject({ status: "done", preview: "All done", last_role: "agent", preview_id: said.id });
+      expect(read).toEqual([end.id, said.id]);
+      const err = store.append(s.id, "error", { message: "the provider said no\nmore" });
+      expect(await hello()).toMatchObject({ status: "failed", failure: "the provider said no", preview: "All done" });
+      expect(read).toEqual([err.id]);
+      // The owner went back to an earlier point, and the parent was named anew: both rows are read again.
+      store.updateSession(s.id, { head: store.events(s.id).find((e) => e.kind === "turn_start")!.id });
+      store.updateSession(parent.id, { title: "Renamed" });
+      expect(await hello()).toMatchObject({ status: "failed", preview: "Task from Renamed" });
+    } finally { delete (store as any).event; }
+  });
+});
+
 describe("the event stream", () => {
   test("a stream that falls behind says resync instead of dropping silently", async () => {
     const st = await openStream();
@@ -1183,6 +1282,24 @@ describe("the event stream", () => {
     expect(st.frames.some((x) => x.type === "resync")).toBe(true);
     // An app that names no cursor gets no catch-up in the stream.
     expect(st.frames.filter((x) => x.type === "hello").map((x) => "sync" in x)).toEqual([false]);
+  });
+
+  test("a phone whose stream showed work or a wait is said to have left once it ends", async () => {
+    const at = phonesLeft;
+    // Nothing ran while it was open: the app has nothing to put up.
+    const idle = await openStream();
+    await idle.read((f) => f.length >= 1);
+    await idle.close();
+    expect(idle.frames[0].working).toEqual([]);
+    expect(phonesLeft).toBe(at);
+    // A turn started while it was open.
+    const s = session("Runs");
+    const st = await openStream();
+    bus.emit({ t: "session", session: { ...store.session(s.id)!, phase: "working" } } as any);
+    await st.read((f) => f.some((x) => x.type === "working" && x.working));
+    expect(phonesLeft).toBe(at);
+    await st.close();
+    expect(phonesLeft).toBe(at + 1);
   });
 
   test("a stream that fell behind catches up on the same stream once the phone reads again", async () => {
@@ -1554,6 +1671,7 @@ describe("the wire contract", () => {
       bus.emit({ t: "event", event: ev } as any);
       bus.emit({ t: "session", session: store.session(s.id)! } as any);
       bus.emit({ t: "delta", session_id: parent.id, kind: "text", index: 0, text: " build" } as any);
+      bus.emit({ t: "status", session_id: parent.id, status: { kind: "retry", message: "HTTP 529" } } as any);
       take("resolved", (await approve(`q-${s.id}.call-w`, { choice: "once", answers: { build: "Debug", checks: ["Unit", "by hand"] } })).body);
       const res = store.append(s.id, "tool_result", { results: [{ type: "tool_result", tool_use_id: "call-w", content: "answered" }] });
       bus.emit({ t: "event", event: res } as any);
@@ -1571,7 +1689,7 @@ describe("the wire contract", () => {
     await st.close();
     const SHAPE: Record<string, string> = { message: "message_frame", chat: "chat_frame" };
     for (const f of st.frames) take(SHAPE[f.type] ?? f.type, f);
-    expect(new Set(st.frames.map((f) => f.type))).toEqual(new Set(["hello", "message", "chat", "working", "delta", "approval", "chat_reset", "chat_removed", "error_changed", "seq"]));
+    expect(new Set(st.frames.map((f) => f.type))).toEqual(new Set(["hello", "message", "chat", "working", "delta", "draft_cleared", "approval", "chat_reset", "chat_removed", "error_changed", "seq"]));
     expect(st.frames.filter((f) => f.type === "error_changed").map((f) => f.gone)).toContain(true);
 
     // Catch-ups that say more than events: a branch that changed, a cursor that cannot be caught up from.
@@ -1614,6 +1732,11 @@ describe("the wire contract", () => {
     await Bun.sleep(0);
     expect(a.answer()).toEqual({ build: { picked: ["Debug"] }, checks: { picked: ["Unit", "Integration"] } });
     expect(b.answer().build.picked).toEqual([]);
+    // A choice of one with words typed beside it: both are taken.
+    const c = asks(s.id, "call-z");
+    expect((await approve(`q-${s.id}.call-z`, { choice: "once", answers: { build: ["Debug", "but only for the new tables"], checks: ["Unit"] } })).status).toBe(200);
+    await Bun.sleep(0);
+    expect(c.answer()).toEqual({ build: { picked: ["Debug"], other: "but only for the new tables" }, checks: { picked: ["Unit"] } });
   });
 });
 
@@ -1687,6 +1810,23 @@ describe("pairing", () => {
     expect((await me(again.body.token)).status).toBe(200);
     expect((await pair(code)).status).toBe(403);
     expect((await me(again.body.token)).status).toBe(200);
+  });
+
+  test("a pairing request is small: a large one is not read, and what is no pairing request is held back after a few", async () => {
+    const post = async (address: string, body: BodyInit, headers: Record<string, string> = {}): Promise<number> =>
+      (await routes["/v1/pair"].POST(new Request("http://x/v1/pair", { method: "POST", body, headers }), { requestIP: () => ({ address }) })).status;
+    const big = `{"a":"${"x".repeat(2 << 20)}"}`;
+    expect(await post("10.0.0.20", big, { "content-length": String(big.length) })).toBe(413);
+    // One that says no size is read to the limit and no further.
+    let read = 0;
+    const endless = new ReadableStream<Uint8Array>({ pull(c) { read += 16_384; if (read > 8 << 20) c.close(); else c.enqueue(new Uint8Array(16_384)); } });
+    expect(await post("10.0.0.20", endless)).toBe(413);
+    expect(read).toBeLessThan(1 << 20);
+    const said: number[] = [];
+    for (let i = 0; i < 12; i++) said.push(await post("10.0.0.21", '{"a":[{},{}]}'));
+    expect(said).toEqual([...Array(10).fill(400), 429, 429]);
+    // Another phone still pairs.
+    expect((await pair(mobile.createPairCode(600))).status).toBe(200);
   });
 
   test("a phone that unpairs is told the daemon revoked it, and is refused from then on", async () => {
@@ -1832,6 +1972,30 @@ test("the phone gets nothing of an outside session: no row, no message, no frame
   expect((await call("GET", `/v1/chats/${out.id}/messages`)).status).toBe(404);
 });
 
+test("a question another harness asks in a session answered in place opens and closes its card on an open stream", async () => {
+  const out = session("Asked CANARY-ASK");
+  store.updateSession(out.id, { outside: { harness: "codex", source_id: "src-ask", state: "working", since: Date.now(), files: 0, failures: 0 } });
+  const asks = (id: string) => askFor({ callId: "codex-c1", sessionId: out.id, signal: new AbortController().signal, questionChanged: () => bus.emit({ t: "questions", pending: allPendingQuestions() }) } as any,
+    { id, from: "Codex", message: "Codex asks", questions: [{ id: "color", question: "Which color?", options: [{ label: "Blue" }, { label: "Green" }] }] });
+  const id = (ask: string) => `q-${out.id}.codex-c1-${ask}`;
+  // One waits already as the stream opens: the catch-up has it, and no frame says it again.
+  const before = asks("ask-0");
+  const st = await openStream(mobile.globalSeq());
+  answer(out.id, "codex-c1", { color: { picked: ["Green"] } }, false, "ask-0");
+  await before;
+  const got = asks("ask-1");
+  await st.read((f) => f.some((x) => x.type === "approval" && x.approval.id === id("ask-1")));
+  answer(out.id, "codex-c1", { color: { picked: ["Blue"] } }, false, "ask-1");
+  expect(await got).toEqual({ color: { picked: ["Blue"] } });
+  await st.read((f) => f.some((x) => x.type === "approval" && x.approval.id === id("ask-1") && x.approval.state !== "pending"));
+  await st.close();
+  expect(st.frames[0].sync.approvals.filter((a: any) => a.chat_id === out.id).map((a: any) => [a.id, a.state])).toEqual([[id("ask-0"), "pending"]]);
+  // Its cards and nothing else of the session.
+  expect(st.frames.slice(1).map((f) => [f.type, f.approval?.id, f.approval?.state])).toEqual([["approval", id("ask-0"), "approved"], ["approval", id("ask-1"), "pending"], ["approval", id("ask-1"), "approved"]]);
+  expect(st.frames[2].approval.questions[0]).toMatchObject({ question: "Which color?", options: ["Blue", "Green"] });
+  expect(JSON.stringify(st.frames)).not.toContain("CANARY-ASK");
+});
+
 // A reply that streams is kept as the turn's draft for a phone that connects in the middle of it: of a session the
 // phone is shown only, never of one Keel answers in place for another harness.
 test("the phone's drafts hold the reply a session of its own streams, never one of another harness's", async () => {
@@ -1844,6 +2008,18 @@ test("the phone's drafts hold the reply a session of its own streams, never one 
   expect(drafts.find((d) => d.chat_id === mine.id)?.text).toBe("mine so far");
   expect(JSON.stringify(drafts)).not.toContain("CANARY-DRAFT");
   expect(drafts.some((d) => d.chat_id === out.id)).toBe(false);
+});
+
+test("a reply started again after a retry clears what the phone holds of the abandoned one, never another harness's", async () => {
+  const s = session("Retried"), out = session("Codex retried");
+  store.updateSession(out.id, { outside: { harness: "codex", source_id: "src-retry", state: "working", since: Date.now(), files: 0, failures: 0 } });
+  const st = await openStream(mobile.globalSeq());
+  const says = (id: string, text: string) => bus.emit({ t: "delta", session_id: id, kind: "text", index: 0, text } as any);
+  const retried = (id: string) => bus.emit({ t: "status", session_id: id, status: { kind: "retry", message: "the stream broke" } } as any);
+  says(s.id, "Hello wor"); retried(out.id); retried(s.id); says(s.id, "Hello world");
+  await st.read((f) => f.some((x) => x.type === "delta" && x.delta === "Hello world"));
+  await st.close();
+  expect(st.frames.slice(1).map((f) => [f.type, f.chat_id, f.delta])).toEqual([["delta", s.id, "Hello wor"], ["draft_cleared", s.id, undefined], ["delta", s.id, "Hello world"]]);
 });
 
 // Whether a session's reply streams to the phone is kept per session, and its session frame asks again: a session

@@ -41,6 +41,28 @@ test("the subset of JSON Schema servers use is checked, and what is not checked 
   expect(schemaProblems({ next: { next: {} } }, { $ref: "#" })).toEqual([]);
 });
 
+test("a branch that passes with a rule not checked here is undecided: no result is wrong for it", () => {
+  const day = { type: "string", format: "date" }, id = { type: "string", format: "uuid" };
+  for (const [value, schema] of [
+    ["2026-01-01", { oneOf: [day, id] }],
+    ["2026-01-01", { oneOf: [{ $ref: "#/$defs/day" }, { allOf: [id] }], $defs: { day } }],
+    ["x", { not: id }],
+    ["x", { not: { not: { not: id } } }],
+    [{ day: "x" }, { not: { properties: { day } } }],
+    ["aaab", { not: { type: "string", pattern: "(a+)+b" } }],
+    [{ afoob: 1 }, { type: "object", patternProperties: { "^.*foo.*$": { type: "number" } }, additionalProperties: false }],
+    [{ ["k".repeat(3000)]: 1 }, { type: "object", patternProperties: { "^k": { type: "number" } }, additionalProperties: false }],
+    [{ p: "s" }, { type: "object", properties: { p: { $ref: "#name" } }, $defs: { n: { $anchor: "name", type: "string" } } }],
+    [{ p: "s" }, { type: "object", properties: { p: { not: { $ref: "other.json" } } } }],
+  ] as [unknown, any][]) expect([schema, schemaProblems(value, schema)]).toEqual([schema, []]);
+  // What is decided is still said: two plain matches, one beside an undecided branch, a branch that fails before its unchecked rule.
+  expect(schemaProblems("x", { oneOf: [{ type: "string" }, { minLength: 1, description: "any" }, day] })).toEqual(["$: matches 2 of the schemas it must take exactly one of"]);
+  expect(schemaProblems(3, { oneOf: [day, id] })).toEqual(["$: matches none of the 2 schemas it must take one of (expected string, got number; expected string, got number)"]);
+  expect(schemaProblems("x", { not: { type: "string" } })).toEqual(["$: matches a schema it must not"]);
+  expect(schemaProblems(3, { not: { anyOf: [day, { type: "number" }] } })).toEqual(["$: matches a schema it must not"]);
+  expect(schemaProblems({ b: 1 }, { type: "object", patternProperties: { "^a": {} }, additionalProperties: false })).toEqual(['$: "b" is not a property this schema allows']);
+});
+
 test("conforming structured content reaches the model once, as its JSON", async () => {
   const data = { temperature: 22.5, conditions: "cloudy" };
   const r = { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }, { type: "text" as const, text: "Updated a minute ago." }], structuredContent: data };

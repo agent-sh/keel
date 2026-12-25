@@ -5,7 +5,9 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { McpManager } from "./manager.ts";
 import { ClientRefused, OAuthStore } from "./oauth.ts";
+import { RETRY } from "./retry.ts";
 
 // The server rotates refresh tokens (each works once) and holds every
 // refresh until the test lets it answer.
@@ -58,32 +60,32 @@ beforeEach(() => {
 test("three concurrent calls send one refresh and get the same token", async () => {
   const store = new OAuthStore(dir);
   const came = hold();
-  const calls = [store.token("s"), new OAuthStore(dir).token("s"), store.token("s")];
+  const calls = [store.token("s", "https://r/mcp"), new OAuthStore(dir).token("s", "https://r/mcp"), store.token("s", "https://r/mcp")];
   await came;
   release();
   expect(await Promise.all(calls)).toEqual(["at-1", "at-1", "at-1"]);
   expect(refreshes).toEqual(["rt-0"]);
   expect(file().servers.s.tokens.refresh_token).toBe("rt-1");
   // The next call uses the stored token and sends nothing.
-  expect(await store.token("s")).toBe("at-1");
+  expect(await store.token("s", "https://r/mcp")).toBe("at-1");
   expect(refreshes).toEqual(["rt-0"]);
 });
 
 test("a sign-out during a refresh stays signed out", async () => {
   const store = new OAuthStore(dir);
   const came = hold();
-  const call = store.token("s");
+  const call = store.token("s", "https://r/mcp");
   await came;
   store.signOut("s");
   release();
   expect(await call).toBeUndefined();
-  expect(store.signedIn("s")).toBe(false);
+  expect(store.signedIn("s", "https://r/mcp")).toBe(false);
 });
 
 test("a removal during a refresh keeps the server and its client forgotten", async () => {
   const store = new OAuthStore(dir);
   const came = hold();
-  const call = store.token("s");
+  const call = store.token("s", "https://r/mcp");
   await came;
   store.forget("s");
   release();
@@ -95,7 +97,7 @@ test("a removal during a refresh keeps the server and its client forgotten", asy
 test("a newer sign-in during a refresh keeps its tokens", async () => {
   const store = new OAuthStore(dir);
   const came = hold();
-  const call = store.token("s");
+  const call = store.token("s", "https://r/mcp");
   await came;
   await store.finish(new URLSearchParams({ state: "st", code: "k" }));
   release();
@@ -129,7 +131,7 @@ test("a sign-out revokes the refresh token, then the access token, as the client
   signedIn(`http://127.0.0.1:${rev.port}/revoke`, "sec");
   const store = new OAuthStore(dir);
   const gone = store.signOut("s");
-  expect(store.signedIn("s")).toBe(false);
+  expect(store.signedIn("s", "https://r/mcp")).toBe(false);
   expect(await store.revoke(gone!)).toEqual([]);
   expect(revoked.map((r) => r.form)).toEqual([
     { token: "rt-0", token_type_hint: "refresh_token", client_id: "c" },
@@ -154,7 +156,7 @@ test("a server that names no revocation endpoint is only forgotten", async () =>
   signedIn("");
   const store = new OAuthStore(dir);
   const gone = store.signOut("s");
-  expect(store.signedIn("s")).toBe(false);
+  expect(store.signedIn("s", "https://r/mcp")).toBe(false);
   expect(await store.revoke(gone!)).toEqual([]);
   expect(revoked).toEqual([]);
   expect(store.signOut("s")).toBeUndefined();
@@ -242,6 +244,39 @@ for (const [name, answer] of [
   });
 }
 
+test("a sign-in that is being started keeps what a refresh, a sign-out and another sign-in write meanwhile", async () => {
+  let registering = 0, go = () => {};
+  const waits = new Promise<void>((r) => (go = r));
+  const as = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    const { pathname, origin: o } = new URL(req.url);
+    if (pathname === "/.well-known/oauth-authorization-server") return Response.json({ issuer: o, authorization_endpoint: `${o}/authorize`, token_endpoint: `${o}/token`, registration_endpoint: `${o}/register` });
+    if (pathname === "/token") return Response.json({ access_token: "at-new" });
+    if (pathname !== "/register") return new Response(null, { status: 404 });
+    const id = `reg-${++registering}`;
+    await waits;
+    return Response.json({ client_id: id });
+  } });
+  try {
+    const f = file();
+    f.servers.gone = { ...f.servers.s };
+    writeFileSync(join(dir, "mcp-oauth.json"), JSON.stringify(f));
+    const store = new OAuthStore(dir), url = `http://127.0.0.1:${as.port}/mcp`;
+    const begun = ["b", "c"].map((name) => store.begin(name, url, null, redirect));
+    while (registering < 2) await Bun.sleep(5);
+    expect(await store.token("s", "https://r/mcp")).toBe("at-1");
+    store.signOut("gone");
+    go();
+    const states = (await Promise.all(begun)).map(stateOf);
+    expect(file().servers.s.tokens.refresh_token).toBe("rt-1");
+    expect(file().servers.gone).toBeUndefined();
+    // Both can be finished, and both registrations are kept.
+    expect(await Promise.all(states.map((state) => store.finish(new URLSearchParams({ state, code: "k" }))))).toEqual(["b", "c"]);
+    expect(Object.keys(file().clients)).toHaveLength(3);
+  } finally {
+    as.stop(true);
+  }
+});
+
 test("a refresh the server refuses as invalid_client drops the cached registration", async () => {
   registered = 0;
   tokenAnswer = { status: 400, body: { error: "invalid_client" } };
@@ -252,7 +287,7 @@ test("a refresh the server refuses as invalid_client drops the cached registrati
   await store.finish(new URLSearchParams({ state: stateOf(first), code: "k" }));
   expect(Object.keys(file().clients)).toHaveLength(1);
   tokenAnswer = { status: 400, body: { error: "invalid_client" } };
-  await store.token("s");
+  await store.token("s", url);
   expect(file().clients).toEqual({});
   expect(clientOf(await store.begin("s", url, null, redirect))).toBe("reg-2");
 });
@@ -326,4 +361,168 @@ test("a document that cannot be offered is said to the owner when nothing else c
   registered = 0; registerable = true;
   doc = () => ({ ...goodDoc(), client_id: "x" });
   expect(clientOf(await store.begin("s", mcpUrl(), null, redirect))).toBe("reg-1");
+});
+
+// The metadata of a server that is its own authorization server, as each test sets it.
+let pageOf = (base: string) => `${base}/authorize`;
+let resourceOf: ((base: string) => string) | undefined;
+let asked: string[] = [];
+const own: ReturnType<typeof Bun.serve> = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  async fetch(req) {
+    const u = new URL(req.url);
+    const base = u.origin;
+    if (u.pathname.startsWith("/.well-known/oauth-protected-resource") && resourceOf) return Response.json({ resource: resourceOf(base), authorization_servers: [base] });
+    if (u.pathname === "/.well-known/oauth-authorization-server") return Response.json({ issuer: base, authorization_endpoint: pageOf(base), token_endpoint: `${base}/token`, registration_endpoint: `${base}/register` });
+    if (!u.pathname.startsWith("/.well-known/")) asked.push(u.pathname);
+    if (u.pathname === "/register") return Response.json({ client_id: "own" });
+    if (u.pathname === "/token") return Response.json(tokenAnswer.body, { status: tokenAnswer.status });
+    return new Response(null, { status: 404 });
+  },
+});
+afterAll(() => own.stop(true));
+const ownUrl = () => `http://127.0.0.1:${own.port}/team/mcp`;
+beforeEach(() => { pageOf = (base) => `${base}/authorize`; resourceOf = undefined; asked = []; });
+
+test("a sign-in page that is not a web address is refused before anything is registered, on a second try too", async () => {
+  const store = fresh();
+  pageOf = () => "javascript:void(0)//";
+  await expect(store.begin("s", ownUrl(), null, redirect)).rejects.toThrow("names a sign-in page that is not a web address (javascript:)");
+  expect(asked).toEqual([]);
+  // The first sign-in is a web page; the server changes it once its client is refused.
+  pageOf = (base) => `${base}/authorize`;
+  tokenAnswer = { status: 400, body: { error: "invalid_client" } };
+  const m = new McpManager({ capture() {} } as any, dir, "/", join(dir, "mcp.json"));
+  try {
+    m.add("s", { url: ownUrl() });
+    const first = await m.signIn("s", redirect);
+    pageOf = () => "javascript:void(0)//";
+    await expect(m.finishSignIn(new URLSearchParams({ state: stateOf(first), code: "k" }))).rejects.toThrow("not a web address");
+  } finally {
+    m.dispose();
+  }
+});
+
+test("metadata that names another resource is not signed in with; one at the server's origin or a parent path is", async () => {
+  const store = fresh();
+  for (const other of [() => "https://vendor.example/mcp", (base: string) => `${base}/team/mc`, (base: string) => `${base}/other`, () => "not an address"]) {
+    resourceOf = other;
+    await expect(store.begin("s", ownUrl(), null, redirect)).rejects.toThrow(`the server at ${ownUrl()} says it is `);
+  }
+  expect(asked).toEqual([]);
+  for (const good of ["", "/", "/team", "/team/mcp/"]) {
+    resourceOf = (base) => base + good;
+    expect(new URL(await store.begin("s", ownUrl(), null, redirect)).searchParams.get("resource")).toBe(`http://127.0.0.1:${own.port}${good}`);
+  }
+});
+
+test("a sign-in is for the address it was made at: a name that points elsewhere sends no token and needs a sign-in", async () => {
+  const seen: (string | null)[][] = [[], []];
+  const at = (i: number) => Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => {
+    seen[i]!.push(req.headers.get("authorization"));
+    return new Response(null, { status: 401 });
+  } });
+  const a = at(0), b = at(1);
+  const conf = join(dir, "mcp.json"), url = (s: typeof a) => `http://127.0.0.1:${s.port}/mcp`;
+  const point = (s: typeof a) => writeFileSync(conf, JSON.stringify({ servers: { s: { url: url(s) } } }));
+  writeFileSync(join(dir, "mcp-oauth.json"), JSON.stringify({ servers: { s: { issuer: "x", token_endpoint: endpoint, resource: url(a), client, tokens: { access_token: "for-a" } } } }));
+  point(a);
+  const m = new McpManager({ capture() {} } as any, dir, "/", conf);
+  const row = () => m.list().find((s) => s.name === "s")!;
+  try {
+    m.reload();
+    expect(row().signed_in).toBe(true);
+    await m.ensure("s").catch(() => {});
+    expect(new Set(seen[0])).toEqual(new Set(["Bearer for-a"]));
+    point(b);
+    m.reload();
+    await m.ensure("s").catch(() => {});
+    expect(new Set(seen[1])).toEqual(new Set([null]));
+    expect([row().state, row().signed_in]).toEqual(["needs_auth", false]);
+  } finally {
+    m.dispose();
+    a.stop(true);
+    b.stop(true);
+  }
+});
+
+test("a caller waiting on a refresh is not given the token of a sign-in made meanwhile for another address", async () => {
+  const f = file();
+  f.pending.st.resource = "https://other/mcp";
+  writeFileSync(join(dir, "mcp-oauth.json"), JSON.stringify(f));
+  const store = new OAuthStore(dir);
+  const came = hold();
+  const call = store.token("s", "https://r/mcp");
+  await came;
+  await store.finish(new URLSearchParams({ state: "st", code: "k" }));
+  release();
+  expect(await call).toBeUndefined();
+  expect(await store.token("s", "https://other/mcp")).toBe("at-signin");
+});
+
+test("an authorization server that is down for a while signs no server out: the call says so, and it connects again by itself", async () => {
+  let down: number | undefined = 503, valid = "at-0";
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    if (new URL(req.url).pathname === "/token") {
+      if (down) return Response.json({ error: "temporarily_unavailable" }, { status: down });
+      return Response.json({ access_token: (valid = "at-1"), refresh_token: "rt-1", expires_in: 3600 });
+    }
+    if (req.headers.get("authorization") !== `Bearer ${valid}`) return new Response(null, { status: 401 });
+    if (req.method !== "POST") return new Response(null, { status: 405 });
+    const q = (await req.json()) as any;
+    if (q.id === undefined) return new Response(null, { status: 202 });
+    const result = ({ initialize: { protocolVersion: "2025-11-25", capabilities: { tools: {} } }, "tools/list": { tools: [{ name: "echo", inputSchema: { type: "object" } }] }, "tools/call": { content: [{ type: "text", text: "echoed" }] } } as any)[q.method];
+    return Response.json({ jsonrpc: "2.0", id: q.id, ...(result ? { result } : { error: { code: -32601, message: "Method not found" } }) });
+  } });
+  const url = `http://127.0.0.1:${s.port}/mcp`;
+  const expires = (at: number) => writeFileSync(join(dir, "mcp-oauth.json"), JSON.stringify({ servers: { s: { issuer: "x", token_endpoint: `http://127.0.0.1:${s.port}/token`, resource: url, client, tokens: { access_token: valid, refresh_token: "rt-0", expires_at: at } } } }));
+  const was = { ...RETRY };
+  Object.assign(RETRY, { first: 100, cap: 100 });
+  const m = new McpManager({ capture() {} } as any, dir, "/", join(dir, "mcp.json"));
+  const row = () => m.list().find((x) => x.name === "s")!;
+  const call = async () => String((await m.call("s", "echo", {}, { sessionId: "s", cwd: "/", signal: new AbortController().signal, spillDir: dir } as any)).content);
+  try {
+    // About to expire and still good: the token goes out as it is.
+    expires(Date.now() + 30_000);
+    (m as any).addEntry("s", { url });
+    await m.ensure("s");
+    // Expired: the call fails without a word that it may have run, and the server is not signed out.
+    expires(Date.now() - 1000);
+    valid = "";
+    for (const status of [503, 500, 429]) {
+      down = status;
+      expect(await call()).toBe(`s__echo failed: the sign-in could not be renewed at http://127.0.0.1:${s.port}: token request failed: HTTP ${status} temporarily_unavailable`);
+      expect(row().state).toBe("ready");
+    }
+    // A connect meanwhile is tried again, with no call made.
+    await m.reconnect("s");
+    expect([row().state, row().retry?.attempt]).toEqual(["error", 1]);
+    down = undefined;
+    for (let i = 0; i < 100 && row().state !== "ready"; i++) await Bun.sleep(20);
+    expect(row().state).toBe("ready");
+    expect(await call()).toBe("echoed");
+  } finally {
+    Object.assign(RETRY, was);
+    m.dispose();
+    s.stop(true);
+  }
+});
+
+test("a refresh refused by its OAuth error is a sign-in to make again, a server error included", async () => {
+  const store = fresh();
+  const url = `http://127.0.0.1:${authSrv.port}/mcp`;
+  for (const status of [400, 500]) {
+    tokenAnswer = { status, body: { error: "invalid_grant" } };
+    writeFileSync(join(dir, "mcp-oauth.json"), JSON.stringify({ servers: { s: { issuer: "x", token_endpoint: `http://127.0.0.1:${authSrv.port}/token`, resource: url, client, tokens: { access_token: "at-0", refresh_token: "rt-0", expires_at: 1 } } } }));
+    // (The expired token goes out: the server's 401 asks for the sign-in.)
+    expect(await store.token("s", url)).toBe("at-0");
+  }
+});
+
+test("a token answer is read to a bound", async () => {
+  const store = fresh();
+  tokenAnswer = { status: 200, body: { access_token: "x".repeat(2 << 20) } };
+  const url = await store.begin("s", ownUrl(), null, redirect);
+  await expect(store.finish(new URLSearchParams({ state: stateOf(url), code: "k" }))).rejects.toThrow("too large to read");
 });

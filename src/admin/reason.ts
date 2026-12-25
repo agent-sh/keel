@@ -21,7 +21,8 @@ const printable = (l: string) => l
   .replace(/\r+$/, "").replace(/^.*\r/, "").replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, "").trim();
 const lines = (t: string) => own(t).split("\n").map(printable).filter(Boolean);
 // Lines the shell tools write around the output: no cause is in them.
-const NOISE = /^(Shell cwd was reset to .*|\[\.\.\. \d+ characters cut \.\.\.\]|\(empty\)|\(no output\))$/;
+// (A cut's line has had several forms, and stored results keep theirs.)
+const NOISE = /^(Shell cwd was reset to .*|\[\.\.\. \d+ (?:characters|chars|bytes) cut\b.* \.\.\.\]|\(empty\)|\(no output\))$/;
 // How a shell result says the command ended: Claude's Bash leads with it, Gemini's ends with it.
 // A command the kernel killed for memory says so on a line of its own (src/tools/job-slice.ts memoryWords): the lead.
 const HEAD = /^(Exit code -?\d+|Killed by \w+|Killed for memory: .*|Command (was|did) .*)$/;

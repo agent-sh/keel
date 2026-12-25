@@ -120,3 +120,33 @@ test("a push beyond the owner's namespaces is his to allow, in every mode", asyn
   const states = await Promise.all(second.map(async (id) => ((await (await request.get(`/api/sessions/${id}/approvals?all`)).json()).approvals as { state: string; why?: string }[])));
   expect(states.flat().filter((a) => a.state === "denied" && (a.why ?? "").includes("An agent's write"))).toHaveLength(1);
 });
+
+// Each press changes the list the save before it left: two presses in one answer's time are both kept.
+test("two accounts taken or removed before the first save answers are both kept, and a double press is one", async ({ page, request }) => {
+  const names = async () => (await (await request.get("/api/settings")).json()).settings.accounts.namespaces as string[];
+  const before = await names();
+  try {
+    await request.patch("/api/settings", { data: { accounts: { namespaces: [] } } });
+    const two = ["github.com/one-e2e", "github.com/two-e2e"];
+    await page.route("**/api/accounts/candidates", (r) => r.fulfill({ json: { candidates: two.map((namespace) => ({ namespace, why: "a remote" })) } }));
+    let open = () => {};
+    let gate = Promise.resolve();
+    const hold = () => { gate = new Promise((r) => (open = r)); };
+    await page.route("**/api/settings", async (r) => { if (r.request().method() === "PATCH") await gate; await r.continue(); });
+    await page.goto("/settings/safety");
+    const card = page.getByTestId("accounts-card");
+    await card.getByTestId("accounts-look").click();
+    hold();
+    for (const n of two) await card.locator(`[data-testid="accounts-take"][data-namespace="${n}"]`).dblclick();
+    open();
+    await expect(card.getByTestId("accounts-take")).toHaveCount(0);
+    expect(await names()).toEqual(two);
+    hold();
+    for (const n of two) await card.getByTestId("accounts-list").locator("li", { hasText: n }).getByRole("button", { name: "Remove" }).click();
+    open();
+    await expect(card.getByTestId("accounts-empty")).toBeVisible();
+    expect(await names()).toEqual([]);
+  } finally {
+    await request.patch("/api/settings", { data: { accounts: { namespaces: before } } });
+  }
+});

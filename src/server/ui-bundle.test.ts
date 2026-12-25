@@ -13,7 +13,7 @@ const made: string[] = [];
 afterEach(() => { for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
 const state = () => { const d = mkdtempSync(join(tmpdir(), "keel-ui-")); made.push(d); return d; };
-const open = (dir: string, errors: Error[] = []) => new UiBundles(dir, API, { version: "embedded", built: 1 }, (e) => errors.push(e));
+const open = (dir: string, errors: Error[] = [], api = API) => new UiBundles(dir, api, { version: "embedded", built: 1 }, (e) => errors.push(e));
 const bundle = (version: number, title: string, extra: Record<string, string> = {}) => {
   const files = { "index.html": `<html><head><title>${title}</title></head></html>`, [`chunk-${version}.js`]: `console.log(${JSON.stringify(title)})`, ...extra };
   return new Bun.Archive({ ...files, "manifest.json": JSON.stringify({ format: 1, version, api: API, files: Object.keys(files) }) }, { compress: "gzip" }).bytes();
@@ -59,6 +59,18 @@ test("rollback follows an install already in flight", async () => {
   expect(kept(ui)).toEqual(["100", 100, undefined]);
   expect((await served(ui)).title).toBe("first");
   expect(kept(open(dir))).toEqual(kept(ui));
+});
+
+test("rollback under other daemon sources gives the embedded page, not a bundle built for the ones before", async () => {
+  const dir = state();
+  const before = open(dir);
+  await before.install(await bundle(100, "first"));
+  await before.install(await bundle(200, "second"));
+  const ui = open(dir, [], "bbbbbbbbbbbbbbbb");
+  expect(ui.active.source).toBe("embedded");
+  await ui.rollback();
+  expect(ui.active).toEqual({ source: "embedded", version: "embedded" });
+  expect((await served(ui)).title).toBe("embedded");
 });
 
 test("install waits for async fsync before publishing the new bundle", async () => {

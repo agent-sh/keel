@@ -3,7 +3,7 @@ import { anchorOf } from "./tree.ts";
 import { keyShaped, keyShapedDeep } from "./conceal.ts";
 import { BARE_INDEX_SQL, bareBy, hasBareIndex, INDEX_NOW_ROWS } from "./bare-index.ts";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, renameSync, rmSync } from "node:fs";
 import { constants } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -14,9 +14,10 @@ import { memoryLimits } from "./cgroup.ts";
 import { forgetSession } from "./session-map.ts";
 import { asker, asking } from "./asker.ts";
 import { labelled } from "./statement-label.ts";
-import { encodeOwed, OWED_FILE, OWED_FILE_MAX, OWED_V, owedLineKey, owedRefusal, owedSql, readOwed, type OwedLine, type OwedRecord, type OwedSql } from "./owed.ts";
+import { encodeOwed, OWED_FILE, OWED_FILE_MAX, OWED_V, owedLineKey, owedRefusal, owedSql, readOwed, type OwedLine, type OwedRead, type OwedRecord, type OwedSql } from "./owed.ts";
 import { fileFacts, openedLog, restLog, sealLog } from "./log-pages.ts";
 import { logHolders, logStartLine } from "./log-holders.ts";
+import { ownStateDir } from "./claim.ts";
 import { holdStore, logBytes, logPaths, storePath } from "./store-files.ts";
 import { Side } from "./side.ts";
 import { cardHead, egressHead, eventHead, link as sealed, ZERO } from "./seal.ts";
@@ -483,7 +484,10 @@ export class Store {
   // (the thread that does not return may hold it), and leaves the rest in
   // the file. The next start makes them before it reads anything else
   // (`applyOwed`), each once: an event is known by its id, a statement is
-  // one that can be made twice. Then the file is removed.
+  // one that can be made twice. Then the file is removed. A start that
+  // could not make them (its disk is still full) owes them itself, goes on
+  // with the same file (`oweAgain`), and stores no event before they are
+  // made (`makeEarlier`).
   refusing = false;
   // Set by the checkpoint thread's owner: a write of this connection waited for the write lock
   // and did not get it. True: the store takes no writes from here (the holder stands still).
@@ -507,14 +511,15 @@ export class Store {
   private inLockedOut = false;
   private flushing = false;
   private later: { what: string; write: () => void; records: OwedRecord[]; filed: boolean }[] = [];
-  // The file's writes, one after another; `journalFailed`: why one of them was not made.
+  // The file's writes, one after another.
   private journalled: Promise<void> = Promise.resolve();
-  private journalFailed?: string;
   private journalBytes = 0;
   private notes: OwedLine[] = [];
   // The key the file's lines are marked with, and this daemon's name in them.
   private owedKey!: Uint8Array;
-  private readonly life = Bun.randomUUIDv7();
+  private life = Bun.randomUUIDv7();
+  // Put before the next text of the file: a line's end, when the file was found with its last line cut.
+  private journalLead = "";
   // Records that were not kept in memory (over OWED_MAX) or not filed (the file is full), since it was last said.
   private unkept = { memory: 0, file: 0, said: false };
   private madeAtStop = 0;
@@ -525,9 +530,10 @@ export class Store {
       try { write(); return true; } catch (e) { if (!refusedWrite(e) && !((busyWrite(e) || diskFull(e)) && this.refusing)) throw e; }
     }
     if (this.later.length >= OWED_MAX) { this.unkept.memory++; this.sayUnkept(); return false; }
-    const filed = records.length ? this.journal(records.map((r) => ({ ...r, v: OWED_V, life: this.life, what }))) : false;
-    this.later.push({ what, write, records, filed });
-    if (records.length && !filed) { this.unkept.file++; this.sayUnkept(); }
+    const o = { what, write, records, filed: false };
+    o.filed = !!records.length && this.journal(records.map((r) => ({ ...r, v: OWED_V, life: this.life, what })), () => { o.filed = false; });
+    this.later.push(o);
+    if (records.length && !o.filed) { this.unkept.file++; this.sayUnkept(); }
     return false;
   }
   // Said once for each time the store takes no writes: the count is in the words when the daemon stops.
@@ -590,22 +596,30 @@ export class Store {
     this.notes.push(line);
     this.journalAppend(encodeOwed(this.owedKey, line));
   }
-  // False: the file is full, and these are not in it.
-  private journal(lines: OwedLine[]): boolean {
+  // False: the file is full, and these are not in it. `lost`: told when they could not be written to it after all.
+  private journal(lines: OwedLine[], lost: () => void): boolean {
     const text = lines.map((l) => encodeOwed(this.owedKey, l)).join("");
     if (this.journalBytes + text.length > OWED_FILE_MAX) return false;
-    this.journalAppend(text);
+    this.journalAppend(text, false, lost);
     return true;
   }
   // (Opened without following a link, made for its owner alone: the file is the daemon's.)
-  private journalAppend(text: string, replace = false) {
+  // (A disk with no room can take a part of a text and say no error: the rest is asked for, and a text that
+  // does not fit is taken back whole, so the next one starts on a line of its own.)
+  private journalAppend(text: string, replace = false, lost?: () => void) {
     this.journalBytes = (replace ? 0 : this.journalBytes) + text.length;
     const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | (replace ? constants.O_TRUNC : constants.O_APPEND);
     this.journalled = this.journalled.then(async () => {
       const f = await open(join(this.stateDir, OWED_FILE), flags, 0o600);
-      try { await f.write(text); } finally { await f.close(); }
+      try {
+        const { size } = await f.stat(), lead = replace ? "" : this.journalLead, bytes = Buffer.from(lead + text);
+        // (Until all of it is written the file's last line is a cut one, and stays that when the part cannot be taken back.)
+        this.journalLead = "\n";
+        try { for (let at = 0; at < bytes.length;) at += (await f.write(bytes, at)).bytesWritten; } catch (e) { await f.truncate(size); this.journalLead = lead; throw e; }
+        this.journalLead = "";
+      } finally { await f.close(); }
       this.journalSync();
-    }).catch((e) => { this.journalFailed ??= (e as Error).message; });
+    }).catch(() => { this.journalBytes -= text.length; lost?.(); });
   }
   // What was appended is synced, off the loop and beside the appends (one sync at a time; an append
   // never waits for it): on a disk that answers, an owed write is on the disk moments after it was
@@ -636,6 +650,7 @@ export class Store {
   refuse(on: boolean, failed: (e: unknown, what: string) => void = () => {}, budgetMs?: number) {
     this.refusing = on;
     if (on) return;
+    this.earlier = false;
     const until = budgetMs === undefined ? Infinity : Date.now() + budgetMs;
     let full = false;
     this.flushing = budgetMs !== undefined;
@@ -668,6 +683,7 @@ export class Store {
       }
       return;
     }
+    for (const go of this.waiting.splice(0)) go();
     this.phases.clear();
     this.unkept = { memory: 0, file: 0, said: false };
     // Nothing is owed any more: the file goes, or holds only the words for the next start.
@@ -678,10 +694,31 @@ export class Store {
     if (notes) this.journalAppend(notes, true);
     else {
       this.journalBytes = 0;
-      this.journalled = this.journalled.then(() => unlink(path)).then(() => { this.journalFailed = undefined; }, () => {});
+      this.journalled = this.journalled.then(() => unlink(path)).catch(() => {});
     }
   }
+  // Resolves when the store takes writes and what was owed is made: at once, or after `refuse(false)`.
+  async taken(): Promise<void> {
+    while (this.refusing) await new Promise<void>((r) => {
+      this.waiting.push(r);
+      for (const go of this.untaken.splice(0)) go();
+    });
+  }
+  // Resolves when something waits in `taken`: at once while it does. What waits for that work goes on by this.
+  async awaited(): Promise<void> {
+    if (!this.waiting.length) await new Promise<void>((r) => this.untaken.push(r));
+  }
+  private waiting: (() => void)[] = [];
+  private untaken: (() => void)[] = [];
   get owes(): number { return this.later.length; }
+  // Whether the end of the session's turn is among what is owed.
+  owesEnd(session: string): boolean {
+    return this.later.some((o) => o.records.some((r) => r.op === "event" && r.session === session && r.kind === "turn_end"));
+  }
+  // A card's record as its owed answer leaves it, while the table still has the one before.
+  owedCard(id: string): string | undefined {
+    for (const o of this.later.toReversed()) for (const r of o.records) if (r.op === "sql" && r.name === "approval" && r.params[0] === id) return String(r.params[3]);
+  }
   // `f` with no wait for a lock at all: what it cannot have at once it does not get.
   // The last thing the daemon does with its store, as its process exits: the log is read to its end
   // and closed with a number written into the store, so the process that starts next can follow it
@@ -719,7 +756,7 @@ export class Store {
       return { made, owed: 0, synced: true, lost: [] };
     }
     const path = join(this.stateDir, OWED_FILE);
-    const written = (await within(this.journalled.then(() => true), ms)) && !this.journalFailed;
+    const written = await within(this.journalled.then(() => true), ms);
     if (!written) return { made, owed: left.length, synced: false, lost: left.map((o) => o.what) };
     // (Off the loop and bounded: a sync is what this disk may never answer.)
     const synced = await within((async () => { const f = await open(path, constants.O_RDWR | constants.O_NOFOLLOW); try { await f.sync(); } finally { await f.close(); } return true; })().catch(() => false), ms);
@@ -763,46 +800,80 @@ export class Store {
     const records = read.lines.filter((r) => r.op !== "note");
     for (const r of read.lines) if (r.op === "note" && typeof r.text === "string") done.notes.push({ text: r.text.slice(0, 2000), at: Number(r.at) || 0 });
     if (records.length) console.log(`[store] applying ${records.length} write${records.length === 1 ? "" : "s"} the daemon before this one owed (${Math.round(read.bytes / 1024)} KB)`);
-    const known = this.db.query<{ n: number }, [string]>("SELECT 1 AS n FROM events WHERE id = ?");
-    // (A card's table is a module's: one that is not there yet has no card.)
-    const facts = {
-      session: (id: string) => !!this.db.query("SELECT 1 FROM sessions WHERE id = ?").get(id),
-      card: (id: string) => { try { return this.db.query<{ state: string; session_id: string; data: string }, [string]>("SELECT state, session_id, data FROM approvals WHERE id = ?").get(id) ?? undefined; } catch { return undefined; } },
-    };
     // (No checkpoint in this commit: a daemon that stopped with its disk not answering may have left
     // a long log, and copying it is the checkpoint thread's work once the daemon answers, not the start's.)
+    const ofFile = done.failed.length;
     const auto = this.db.query<{ wal_autocheckpoint: number }, []>("PRAGMA wal_autocheckpoint").get()?.wal_autocheckpoint ?? 1000;
     this.db.exec("PRAGMA wal_autocheckpoint = 0");
     try { this.db.transaction(() => {
       for (const r of records) {
         try {
-          const why = owedRefusal(r, facts);
-          if (why === "made") continue;
-          if (why) throw new Error(why);
-          // (A part of the whole: one that fails leaves the others made.)
-          this.db.transaction(() => {
-            if (r.op === "event") {
-              if (known.get(r.id)) return;
-              this.append(r.session, r.kind, r.data, undefined, r.at, r.id);
-            } else if (r.op === "sql") {
-              this.db.query(owedSql(r.name, r.v)!).run(...r.params);
-              if (r.name === "approval") this.sealCard(String(r.params[1]), String(r.params[3]));
-            }
-            done.made++;
-          })();
+          if (this.makeOwed(r)) done.made++;
         } catch (e) {
+          if (diskFull(e)) throw e; // none of them is made
           done.failed.push(`${typeof r.what === "string" ? r.what.slice(0, 80) : r.op}: ${(e as Error).message}`);
         }
       }
       // With them, in the one commit: this file is done with.
       this.nextOwedFile();
-    })(); } finally { this.db.exec(`PRAGMA wal_autocheckpoint = ${auto}`); this.readOwedKey(); }
+    })(); } catch (e) {
+      this.oweAgain(records, read);
+      done.made = 0;
+      done.failed.splice(ofFile, Infinity, `the file of owed writes could not be applied: ${(e as Error).message} (what it holds is still owed)`);
+      this.owedAtStart = done;
+      return;
+    } finally { this.db.exec(`PRAGMA wal_autocheckpoint = ${auto}`); this.readOwedKey(); }
     rmSync(path, { force: true });
     this.owedAtStart = done;
   }
+  // One write of the file, checked and made. False: it stands already.
+  private makeOwed(r: OwedLine): boolean {
+    // (A card's table is a module's: one that is not there yet has no card.)
+    const why = owedRefusal(r, {
+      session: (id) => !!this.db.query("SELECT 1 FROM sessions WHERE id = ?").get(id),
+      card: (id) => { try { return this.db.query<{ state: string; session_id: string; data: string }, [string]>("SELECT state, session_id, data FROM approvals WHERE id = ?").get(id) ?? undefined; } catch { return undefined; } },
+    });
+    if (why === "made") return false;
+    if (why) throw new Error(why);
+    // (A part of the whole: one that fails leaves the others made.)
+    return this.db.transaction(() => {
+      if (r.op === "event") {
+        if (this.db.query("SELECT 1 FROM events WHERE id = ?").get(r.id)) return false;
+        this.append(r.session, r.kind, r.data, undefined, r.at, r.id);
+      } else if (r.op === "sql") {
+        this.db.query(owedSql(r.name, r.v)!).run(...r.params);
+        if (r.name === "approval") this.sealCard(String(r.params[1]), String(r.params[3]));
+      }
+      return true;
+    })();
+  }
+  // The writes of a file this start could not apply, owed by this daemon from here: made before its own
+  // (`refuse(false)`), and kept in the file they are in, which its own lines join under the same name.
+  private oweAgain(records: OwedLine[], read: OwedRead) {
+    this.life = read.lines[0]?.life ?? this.life;
+    this.journalBytes = read.bytes;
+    if (read.torn) this.journalLead = "\n";
+    this.earlier = records.length > 0;
+    for (const r of records) {
+      this.later.push({ what: typeof r.what === "string" ? r.what.slice(0, 80) : r.op, records: [r as OwedRecord], filed: true, write: () => {
+        this.makeOwed(r);
+        if (r.op === "sql" && r.name === "hold") this.heldLate?.(String(r.params[0]), r.params[1] as string | null);
+      } });
+    }
+  }
+  // What an earlier daemon owed is made before the first event of this one, so a turn's end is not stored
+  // behind the turns after it, nor a stop's hold after what the owner sent since. With still no room for it
+  // the store takes no writes (`refuse`), so no event passes it by, in this process or for the next start.
+  private earlier = false;
+  makeEarlier() {
+    if (!this.earlier || this.refusing || this.db.inTransaction) return;
+    this.refuse(false, (e, what) => this.owedSaid?.(new Error(`A write the daemon before this one owed could not be made (${what}): ${(e as Error)?.message ?? e}`)));
+  }
+  // Set by the engine, which reads the holds once at its start: told of one that is made after that.
+  heldLate?: (session: string, by: string | null) => void;
 
   constructor(readonly stateDir: string) {
-    mkdirSync(stateDir, { recursive: true });
+    ownStateDir(stateDir);
     // From here this process holds locks on the store's files: nothing but SQLite opens them (store-files.ts).
     holdStore(stateDir);
     // A long log left by a daemon that did not stop cleanly is read whole by this open, before the
@@ -938,6 +1009,7 @@ export class Store {
   // also when the daemon is killed in between. A throw undoes them, and the
   // session's parsed events are read from the table again.
   atomic<T>(session_id: string, fn: () => T): T {
+    this.makeEarlier();
     try {
       return this.db.transaction(fn)();
     } catch (e) {
@@ -1086,6 +1158,7 @@ export class Store {
   // session's last activity is still now.
   // (`at`, `as`: the time and the id of an event that was owed: Store.orLater.)
   append(session_id: string, kind: EventKind, data: unknown, parent?: string | null, at?: number, as?: string): StoredEvent {
+    this.makeEarlier();
     data = this.redact(session_id, kind, data);
     const id = as ?? Bun.randomUUIDv7();
     const text = JSON.stringify(data);

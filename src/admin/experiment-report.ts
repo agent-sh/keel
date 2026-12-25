@@ -4,7 +4,7 @@
 // compute a running experiment's report (src/server/read-tasks.ts) while the loop goes on, and
 // src/admin/experiments.ts, which keeps the experiments' life (arms, assignment, stops), re-exports it all.
 import type { Database } from "bun:sqlite";
-import { diffInterval, labelBet, meanInterval, msprt, type Interval, type Unit } from "./stats.ts";
+import { diffInterval, labelBet, least, meanInterval, msprt, passDiff, passPower, type Interval, type Range, type Unit } from "./stats.ts";
 import { treeFigures, type TreeSpent, type TreeTurns } from "./tree-figures.ts";
 
 export const METRICS = {
@@ -63,7 +63,11 @@ export type Guard = { metric: Metric; mde: number; relative?: boolean };
 // at; a family's guard observation is read over its first `turns` turns, or
 // over `window_min` minutes from its assignment when fewer have ended.
 // `until_ms`: a live experiment ends by itself at this time with the sample it has (a trial of a setting sets it from the rate new trees start at).
-export type Stop = { sessions_per_arm?: number | null; alpha?: number; window_min?: number; turns?: number; reps?: number; tasks?: string[]; model?: string; until_ms?: number };
+// Offline: `reps`, the repetitions of each task; `ok_margin`, the drop of the pass rate a winner on another metric must rule out (Quality).
+export type Stop = { sessions_per_arm?: number | null; alpha?: number; window_min?: number; turns?: number; reps?: number; tasks?: string[]; model?: string; until_ms?: number; ok_margin?: number };
+export const REPS = 5;
+export const OK_MARGIN = 0.15;
+export const okMargin = (e: Pick<Experiment, "stop">) => e.stop.ok_margin ?? OK_MARGIN;
 export const WINDOW_MIN = 24 * 60;
 export const TURNS = 2;
 // The sample size a live template sets in advance: 64 session families per
@@ -104,11 +108,17 @@ export type GuardTest = { arm: string; metric: Metric; lr: number; reject: boole
 // Live: the evidence the stop rule reads (the average over `tests`), what it
 // stops at, and the families read and still open (not read yet).
 export type GuardState = { evidence: number; threshold: number; tests: number; window_min: number; turns: number; fixed: number; pending: number };
+// Offline, judged by another metric than the pass rate: how one variant's passes compare with the control's. The arm that
+// would win may be either, so both are judged: `worse`, it passes less often beyond chance; `holds`, a drop of `margin`
+// or more is ruled out; `open`, neither is shown. `pass`, `n`: passes and runs, the control's and the variant's.
+// `never`: tasks one of the two never passed and the other always did, over 3 runs or more each (an average hides them).
+export type PassState = "worse" | "holds" | "open";
+export type Quality = { arm: string; margin: number; pass: [number, number]; n: [number, number]; lo: number; hi: number; control: PassState; variant: PassState; tasks: number; never: { task: string; arm: string; n: [number, number] }[] };
 // `final_ms`: when the experiment stopped and this report was frozen.
 // `threshold`: the evidence a guard needs, 1 / alpha (live: the average over the tests).
 // `judged`: the primary metric's winner can be read (offline: always; live:
 // every arm that gets sessions has the families per arm set in advance).
-export type Report = { mode: Experiment["mode"]; unit: string; arms: ArmReport[]; effects: Effect[]; guards: GuardTest[]; threshold: number; judged: boolean; guard?: GuardState; decision: Decision; final_ms?: number };
+export type Report = { mode: Experiment["mode"]; unit: string; arms: ArmReport[]; effects: Effect[]; guards: GuardTest[]; threshold: number; judged: boolean; guard?: GuardState; quality?: Quality[]; decision: Decision; final_ms?: number };
 // A family's fixed guard observation: its mean of each metric over its window.
 export type Obs = { arm: string; m: Partial<Record<Metric, number>> };
 export type Live = { obs: Obs[]; pending: number };
@@ -151,7 +161,9 @@ export type Row = { arm: string; cluster: string; stratum?: string; family?: tru
 // Per-arm means with intervals, each arm's effect against the control, the
 // guards' tests, and what the data says now. `live`: a live experiment's
 // fixed guard observations, in the order they were fixed.
-export function report(e: Experiment, rows: Row[], live?: Live): Report {
+export function report(e: Experiment, all: Row[], live?: Live): Report {
+  // An offline run passed or it did not: a stored `ok` of another value (uploads were not always checked) is not known.
+  const rows = e.mode === "live" ? all : all.map((r) => (r.m.ok === undefined || r.m.ok === 0 || r.m.ok === 1 ? r : { ...r, m: { ...r.m, ok: undefined } }));
   const control = e.arms[0]!.name;
   const metrics = [...new Set([e.primary, ...e.guards.map((g) => g.metric), ...(Object.keys(METRICS) as Metric[])])];
   const units = (arm: string, m: Metric): Unit[] => rows.filter((r) => r.arm === arm && typeof r.m[m] === "number" && Number.isFinite(r.m[m]))
@@ -166,14 +178,49 @@ export function report(e: Experiment, rows: Row[], live?: Live): Report {
   for (const a of e.arms.slice(1)) for (const m of metrics) {
     const ua = units(control, m), ub = units(a.name, m);
     if (!ua.length || !ub.length) continue;
-    const diff = diffInterval(ua, ub);
+    const diff = e.mode === "offline" && m === "ok" ? passDiff(passes(ua), ua.length, passes(ub), ub.length) : diffInterval(ua, ub);
     effects.push({ arm: a.name, metric: m, diff, better: diff.significant ? !worse(m, diff.estimate) : null });
   }
   const seq = e.mode === "live" ? liveGuards(e, live?.obs ?? []) : undefined;
   const guards = seq?.guards ?? guardTests(e, rows);
   const guard = seq && { evidence: seq.evidence, threshold: seq.threshold, tests: seq.tests, window_min: e.stop.window_min ?? WINDOW_MIN, turns: e.stop.turns ?? TURNS, fixed: live?.obs.length ?? 0, pending: live?.pending ?? 0 };
   const judged = e.mode === "offline" || capReached(e, arms);
-  return { mode: e.mode, unit: e.mode === "live" ? `turn (resampled by ${e.unit === "agent" ? "agent tree" : "session family"})` : "run (resampled within task)", arms, effects, guards, threshold: 1 / (e.stop.alpha ?? ALPHA), judged, ...(guard ? { guard } : {}), decision: decide(e, effects, guards, arms) };
+  const quality = qualityOf(e, rows);
+  return { mode: e.mode, unit: e.mode === "live" ? `turn (resampled by ${e.unit === "agent" ? "agent tree" : "session family"})` : "run (resampled within task)", arms, effects, guards, threshold: 1 / (e.stop.alpha ?? ALPHA), judged, ...(guard ? { guard } : {}), ...(quality ? { quality } : {}), decision: decide(e, effects, guards, arms, quality) };
+}
+
+const passes = (units: { v: number }[]) => units.reduce((n, u) => n + u.v, 0);
+// Each variant's passes against the control's, for the variants both have runs of; undefined where the rule does not apply.
+function qualityOf(e: Experiment, rows: Row[]): Quality[] | undefined {
+  if (e.mode !== "offline" || e.primary === "ok" || !(e.guards.some((g) => g.metric === "ok") || rows.some((r) => r.m.ok !== undefined))) return undefined;
+  const margin = okMargin(e), control = e.arms[0]!.name;
+  const known = rows.flatMap((r) => (r.m.ok === undefined ? [] : [{ arm: r.arm, task: r.stratum, v: r.m.ok }]));
+  const tasks = [...new Set(known.flatMap((r) => r.task ?? []))];
+  const a = known.filter((r) => r.arm === control);
+  return e.arms.slice(1).flatMap(({ name }) => {
+    const b = known.filter((r) => r.arm === name);
+    if (!a.length || !b.length) return [];
+    const { lo, hi } = passDiff(passes(a), a.length, passes(b), b.length);
+    const never = tasks.flatMap((task) => {
+      const ta = a.filter((r) => r.task === task), tb = b.filter((r) => r.task === task), n: [number, number] = [ta.length, tb.length];
+      if (Math.min(...n) < 3) return [];
+      if (passes(ta) === ta.length && !passes(tb)) return [{ task, arm: name, n }];
+      return passes(tb) === tb.length && !passes(ta) ? [{ task, arm: control, n }] : [];
+    });
+    return [{ arm: name, margin, pass: [passes(a), passes(b)] as [number, number], n: [a.length, b.length] as [number, number], lo, hi,
+      control: passState({ lo: -hi, hi: -lo }, margin), variant: passState({ lo, hi }, margin), tasks: Math.max(1, tasks.length), never }];
+  });
+}
+// An arm's state from the interval of its pass rate minus the other's.
+export const passState = (d: Range, margin: number): PassState => (d.hi < 0 ? "worse" : d.lo > -margin ? "holds" : "open");
+
+// The repetitions of `tasks` tasks that give an 80% chance of an interval `accept` takes when the arms pass at pa and
+// pb, or null when no run set of up to MAX_RUNS an arm does. A page asks for it every few seconds while it shows an
+// offline report, so the sizes are searched, not scanned. (An exact chance need not rise at every step: "about".)
+export const POWER = 0.8;
+export const MAX_RUNS = 1000;
+export function repsFor(tasks: number, pa: number, pb: number, accept: (d: Range) => boolean): number | null {
+  return least(Math.max(1, Math.floor(MAX_RUNS / tasks)), (reps) => passPower(tasks * reps, pa, pb, accept) >= POWER);
 }
 
 // Live guards over the fixed family observations, in the order they were
@@ -250,15 +297,22 @@ function describe(a: Arm): string {
 // significantly worse wins; a guard regression loses its arm; the control
 // wins when every arm compared with it is significantly worse; otherwise the
 // result is inconclusive and the current path (the control) stays. A live
-// experiment has no winner before the sample size it set in advance.
-export function decide(e: Experiment, effects: Effect[], guards: Report["guards"], arms: ArmReport[]): Decision {
+// experiment has no winner before the sample size it set in advance. An
+// offline winner on another metric than the pass rate, control or variant,
+// must also be shown to pass as often as the arm it beats (Quality).
+export function decide(e: Experiment, effects: Effect[], guards: Report["guards"], arms: ArmReport[], quality?: Quality[]): Decision {
   const control = e.arms[0]!;
   const ts = Date.now();
+  const label = METRICS[e.primary].label, nothing = "Nothing proven: the variant does not ship, and the current path stays.";
+  const passed = (q: Quality) => `${q.arm} passed ${q.pass[1]} of ${q.n[1]} runs against ${q.pass[0]} of ${q.n[0]} (95% interval of the change ${fmtValue("ok", q.lo)} to ${fmtValue("ok", q.hi)})`;
+  // The variants that pass more often than the control.
+  const above = (quality ?? []).filter((q) => q.control === "worse");
+  const more = above.length ? ` ${control.name} fails more: ${above.map(passed).join("; ")}.` : "";
   const hurt = guards.find((g) => g.worse);
   if (hurt) {
     const a = e.arms.find((x) => x.name === hurt.arm)!;
     return { winner: control.name, verdict: "regression", ts,
-      text: `${hurt.arm} made ${METRICS[hurt.metric].label} worse (${e.mode === "live" ? "sequential evidence" : "likelihood ratio"} ${hurt.lr >= 1000 ? "above 1000" : hurt.lr.toFixed(1)}): ${control.name} stays.`,
+      text: `${hurt.arm} made ${METRICS[hurt.metric].label} worse (${e.mode === "live" ? "sequential evidence" : "likelihood ratio"} ${hurt.lr >= 1000 ? "above 1000" : hurt.lr.toFixed(1)}): ${control.name} stays.${more}`,
       remove: `Drop arm ${hurt.arm} (${describe(a)}).` };
   }
   if (e.mode === "live" && !capReached(e, arms)) {
@@ -270,53 +324,92 @@ export function decide(e: Experiment, effects: Effect[], guards: Report["guards"
         : n
         ? `No winner yet: ${METRICS[e.primary].label} is judged once, when every arm has ${n} ${unitWord(e)} (now: ${have}). Its interval is for a sample size set in advance; read sooner, at a moment picked from the data, it has no stated error rate.`
         : `No winner is named: this experiment set no sample size in advance (stop.sessions_per_arm), and an interval read at a moment picked from the data has no stated error rate. The intervals describe the data so far (${unitWord(e)}: ${have}).`,
-      remove: "Nothing proven: the variant does not ship, and the current path stays." };
+      remove: nothing };
   }
   // The arms the control is compared with.
   const compared = e.arms.slice(1).filter((a) => e.mode === "offline" || (a.weight ?? 1) > 0);
+  const drop = (names: string[]) => `${names.length > 1 ? "arms" : "arm"} ${names.map((n) => `${n} (${describe(e.arms.find((x) => x.name === n)!)})`).join(", ")}`;
+  // The variants that pass less often than the control: none of them wins, whatever it saves.
+  const failed = (quality ?? []).filter((q) => q.variant === "worse");
+  const fails = failed.map(passed).join("; "), failedArms = drop(failed.map((q) => q.arm));
+  const regression = (): Decision => ({ winner: control.name, verdict: "regression", ts, text: `${fails}: ${control.name} stays.`, remove: `Drop ${failedArms}.` });
+  if (failed.length && failed.length === compared.length) return regression();
+  // What a result about the other arms adds on them.
+  const also = failed.length ? ` ${fails}: dropped.` : "";
+  const kept = failed.length ? `Drop ${failedArms}; nothing else is removed by this result.` : "Nothing is removed by this result.";
+  const unless = (text: string) => (failed.length ? `Drop ${failedArms}; nothing else is proven, and the current path stays.` : text);
   // A winner is named only on a primary metric every unit of the arms has. A
   // unit without it (a cost with no price) is left out of the mean, and the
   // units that do have it are not a fair sample of their arm: which ones
-  // could be priced can depend on what the arm did.
+  // could be priced can depend on what the arm did. The same goes for whether
+  // a run passed, where the winner has to pass as often.
   // (A tree metric is read over a cohort fixed by assignment, whole when the sample is full.)
-  const lacking = TREE_METRICS.has(e.primary) ? [] : [control, ...compared].flatMap((a) => {
-    const r = arms.find((x) => x.arm === a.name), n = r?.metrics[e.primary]?.n ?? 0;
-    // (A metric read once a family is known for each family.)
-    const all = FAMILY_METRICS.has(e.primary) ? r?.clusters ?? 0 : r?.units ?? 0;
-    return r && n < all ? [`${n} of ${all} ${FAMILY_METRICS.has(e.primary) ? "families" : e.mode === "live" ? "turns" : "runs"} of ${a.name}`] : [];
-  });
-  if (lacking.length) {
+  for (const m of [e.primary, ...(quality ? ["ok" as const] : [])]) {
+    const lacking = TREE_METRICS.has(m) ? [] : [control, ...compared].flatMap((a) => {
+      const r = arms.find((x) => x.arm === a.name), n = r?.metrics[m]?.n ?? 0;
+      // (A metric read once a family is known for each family.)
+      const all = FAMILY_METRICS.has(m) ? r?.clusters ?? 0 : r?.units ?? 0;
+      return r && n < all ? [`${n} of ${all} ${FAMILY_METRICS.has(m) ? "families" : e.mode === "live" ? "turns" : "runs"} of ${a.name}`] : [];
+    });
+    if (!lacking.length) continue;
+    if (failed.length && !above.length) return regression();
     return { winner: null, verdict: "inconclusive", ts,
-      text: `No winner is named: ${METRICS[e.primary].label} is known for ${lacking.join(" and ")} only, and an arm is not judged on a part of it.`,
-      remove: "Nothing proven: the variant does not ship, and the current path stays." };
+      text: `No winner is named: ${METRICS[m].label} is known for ${lacking.join(" and ")} only, and an arm is not judged on a part of it.${more}${also}`,
+      remove: more ? kept : nothing };
   }
-  const primary = effects.filter((f) => f.metric === e.primary && f.better === true && !guards.some((g) => g.arm === f.arm && g.worse));
-  const best = primary.sort((x, y) => Math.abs(y.diff.estimate) - Math.abs(x.diff.estimate))[0];
+  const of = (arm: string) => quality?.find((q) => q.arm === arm);
+  // `cheap` is better, and neither shown to pass as often as the other arm nor to pass less often.
+  const unproven = (cheap: string, q: Quality): Decision => {
+    const rates = [q.pass[0] / q.n[0], q.pass[1] / q.n[1]] as const, [other, own] = cheap === q.arm ? rates : [rates[1], rates[0]];
+    const reps = repsFor(q.tasks, other, own, (d) => passState(d, q.margin) !== "open");
+    return { winner: null, verdict: "inconclusive", ts,
+      text: `${cheap} is better on ${label}, but it is not shown to pass as often: ${passed(q)}, and a drop of ${fmtValue("ok", q.margin)} or more is not ruled out. ${reps
+        ? `If the arms pass as often as here, a new experiment of about ${reps} ${reps === 1 ? "repetition" : "repetitions"} a task has an 80% chance to settle it, for or against.`
+        : `If the arms pass as often as here, no new experiment of up to ${MAX_RUNS} runs an arm is likely to settle it.`}${also}`,
+      remove: unless(nothing) };
+  };
+  // Tasks the winner never passed and the arm it beat always did. The result stands; the owner reads them before acting.
+  const never = (winner: string) => [...new Set((quality ?? []).flatMap((q) => q.never.filter((t) => t.arm === winner).map((t) => {
+    const [own, other] = winner === q.arm ? [t.n[1], t.n[0]] : t.n;
+    return ` It never passed ${t.task} (0 of ${own} against ${other} of ${other}).`;
+  })))].join("");
+  const better = effects.filter((f) => f.metric === e.primary && f.better === true && !failed.some((q) => q.arm === f.arm))
+    .sort((x, y) => Math.abs(y.diff.estimate) - Math.abs(x.diff.estimate));
+  const best = better.find((f) => (of(f.arm)?.variant ?? "holds") === "holds");
   if (best) {
     const a = e.arms.find((x) => x.name === best.arm)!;
+    const ahead = better.slice(0, better.indexOf(best)).map((f) => ` ${f.arm} is better still, but not shown to pass as often: ${passed(of(f.arm)!)}.`).join("");
     return { winner: best.arm, verdict: "won", ts,
-      text: `${best.arm} is better on ${METRICS[e.primary].label} by ${fmtValue(e.primary, Math.abs(best.diff.estimate))} (95% interval of the change ${fmtValue(e.primary, best.diff.lo)} to ${fmtValue(e.primary, best.diff.hi)}), with no guard worse.`,
+      text: `${best.arm} is better on ${label} by ${fmtValue(e.primary, Math.abs(best.diff.estimate))} (95% interval of the change ${fmtValue(e.primary, best.diff.lo)} to ${fmtValue(e.primary, best.diff.hi)}), with no guard worse.${never(best.arm)}${ahead}${also}`,
       remove: `Make ${describe(a)} the only path and remove what ${control.name} had (${describe(control)}).` };
   }
+  if (better.length) return unproven(better[0]!.arm, of(better[0]!.arm)!);
   // The control wins only against every arm it was compared with: one
   // variant that lost says nothing about one not measured yet or not told apart.
   const lost = effects.filter((f) => f.metric === e.primary && f.better === false && compared.some((a) => a.name === f.arm));
   const by = (f: Effect) => `${f.arm} is worse by ${fmtValue(e.primary, Math.abs(f.diff.estimate))} (95% interval of the change ${fmtValue(e.primary, f.diff.lo)} to ${fmtValue(e.primary, f.diff.hi)})`;
-  const drop = (fs: Effect[]) => fs.map((f) => `${f.arm} (${describe(e.arms.find((x) => x.name === f.arm)!)})`).join(", ");
   if (lost.length && lost.length === compared.length) {
+    if (above.length) return { winner: null, verdict: "inconclusive", ts,
+      text: `${control.name} is better on ${label} but fails more: ${above.map(passed).join("; ")}. No arm wins: it is a choice between them.${also}`,
+      remove: kept };
+    const open = quality?.find((q) => q.control === "open");
+    if (open) return unproven(control.name, open);
     return { winner: control.name, verdict: "won", ts,
-      text: `${control.name} is better on ${METRICS[e.primary].label}: ${lost.map(by).join("; ")}.`,
-      remove: `Drop ${lost.length > 1 ? "arms" : "arm"} ${drop(lost)}; ${control.name} stays as it is.` };
+      text: `${control.name} is better on ${label}: ${lost.map(by).join("; ")}.${never(control.name)}`,
+      remove: `Drop ${drop(lost.map((f) => f.arm))}; ${control.name} stays as it is.` };
   }
+  // The control does not win over a failing variant while another passes more often than it does.
+  if (failed.length && !above.length) return regression();
   if (lost.length) {
     const open = compared.filter((a) => !lost.some((f) => f.arm === a.name)).map((a) => `${a.name} ${effects.some((f) => f.metric === e.primary && f.arm === a.name) ? "does not differ beyond chance" : "is not measured yet"}`);
+    const can = drop(lost.map((f) => f.arm));
     return { winner: null, verdict: "inconclusive", ts,
-      text: `${lost.map(by).join("; ")} on ${METRICS[e.primary].label}, but ${open.join(" and ")}: no arm has won.`,
-      remove: `${lost.length > 1 ? "Arms" : "Arm"} ${drop(lost)} can be dropped; nothing else is proven, and the current path stays.` };
+      text: `${lost.map(by).join("; ")} on ${label}, but ${open.join(" and ")}: no arm has won.${more}${also}`,
+      remove: more ? kept : `${can[0]!.toUpperCase()}${can.slice(1)} can be dropped; nothing else is proven, and the current path stays.` };
   }
   return { winner: null, verdict: "inconclusive", ts,
-    text: `No arm differs from ${control.name} on ${METRICS[e.primary].label} beyond chance at this sample size.`,
-    remove: "Nothing proven: the variant does not ship, and the current path stays." };
+    text: `No arm differs from ${control.name} on ${label} beyond chance at this sample size.${more}${also}`,
+    remove: failed.length ? kept : nothing };
 }
 // A value in the metric's unit.
 export function fmtValue(m: Metric, v: number): string {

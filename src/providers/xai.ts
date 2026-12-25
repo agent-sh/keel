@@ -33,6 +33,7 @@ type Grant = {
   id_token?: string;
   expires_at_ms: number;
   obtained_at_ms: number;
+  signed_in_at_ms?: number; // the sign-in every renewal of it keeps
   surface: "api" | "cli_proxy";
   surface_confirmed?: boolean;
   client_version?: string;
@@ -93,6 +94,13 @@ export class XaiProvider implements Provider {
   private save(g: Grant) {
     // The owner's alone, and no previous copy: an older grant beside it would outlive a sign-out.
     writeOwnFile(this.file, JSON.stringify(g, null, 2), { mode: 0o600, prev: false });
+  }
+
+  // The grant on disk while it is still the one `from` was read from: the owner may sign out, or sign in again,
+  // while a request is in flight, and what that request learned is then not written.
+  private held(from: Grant): Grant | null {
+    const g = this.grant();
+    return g?.refresh_token === from.refresh_token ? g : null;
   }
 
   available() {
@@ -203,6 +211,7 @@ export class XaiProvider implements Provider {
       id_token: b.id_token ?? prev?.id_token,
       expires_at_ms: now + life,
       obtained_at_ms: now,
+      signed_in_at_ms: prev ? prev.signed_in_at_ms : now,
       surface: prev?.surface ?? "api",
       surface_confirmed: prev?.surface_confirmed,
       client_version: prev?.client_version,
@@ -212,10 +221,15 @@ export class XaiProvider implements Provider {
   async signOut(): Promise<boolean> {
     const g = this.grant();
     if (!g) return false;
-    await postForm("/oauth2/revoke", { token: g.refresh_token, token_type_hint: "refresh_token", client_id: CLIENT_ID }, [g.refresh_token]).catch(() => {});
+    // The file first: a renewal that ends while xAI is asked finds the grant gone.
     rmSync(this.file, { force: true });
     this.signIn = { state: "idle" };
+    await this.revoke(g.refresh_token);
     return true;
+  }
+
+  private async revoke(token: string) {
+    await postForm("/oauth2/revoke", { token, token_type_hint: "refresh_token", client_id: CLIENT_ID }, [token]).catch(() => {});
   }
 
   // ---- tokens ----
@@ -225,7 +239,13 @@ export class XaiProvider implements Provider {
     if (!g) throw new ProviderError("auth", "Grok: not signed in: sign in from the providers panel");
     if (!force && g.expires_at_ms - Date.now() > MARGIN) return g;
     this.refreshing ??= this.renew(g).finally(() => (this.refreshing = null));
-    return this.refreshing;
+    return this.refreshing.catch((e) => {
+      // The sign-in server fails for now: the token still works until it expires.
+      // (Not one the owner signed out meanwhile.)
+      const held = !force && (e as ProviderError).retryable && g.expires_at_ms > Date.now() ? this.held(g) : null;
+      if (held) return held;
+      throw e;
+    });
   }
 
   private async renew(before: Grant): Promise<Grant> {
@@ -243,15 +263,23 @@ export class XaiProvider implements Provider {
       // Never sent: the token is as it was, and the renewal is tried again when xAI can be reached.
       if ((e as ProviderError).kind === "unreachable") throw e;
       // The renewal may have reached xAI and rotated the token: never resend it.
-      this.save({ ...cur, refresh_lost: true });
+      const held = this.held(cur);
+      if (held) this.save({ ...held, refresh_lost: true });
       throw new ProviderError("auth", `Grok: the answer to a renewal was lost (${(e as Error).message}); the sign-in lasts until it expires`);
     }
     if (r.status >= 200 && r.status < 300 && r.json.access_token) {
-      const g = this.grantFrom(r.json, cur);
-      this.save(g);
-      return g;
+      const held = this.held(cur);
+      const g = this.grantFrom(r.json, held ?? cur);
+      if (held) { this.save(g); return g; }
+      // Signed out meanwhile: the renewed grant is ended too, and only a newer sign-in may go on.
+      await this.revoke(g.refresh_token);
+      const newer = this.grant();
+      if (newer) return newer;
+      throw new ProviderError("auth", "Grok: signed out while the sign-in was renewed: sign in from the providers panel");
     }
     if (r.status === 403) throw new ProviderError("quota", "Grok: xAI refused to renew the sign-in for this plan (HTTP 403)", 403);
+    // xAI's own fault or rate limit is no word on the sign-in.
+    if (r.status === 429 || r.status >= 500) throw new ProviderError(r.status === 429 ? "rate" : "server", `Grok: the sign-in could not be renewed for now (HTTP ${r.status})`, r.status);
     throw new ProviderError("auth", `Grok: the sign-in was revoked or used up (${r.json.error ?? r.status}): sign in again`, r.status);
   }
 
@@ -283,7 +311,11 @@ export class XaiProvider implements Provider {
   private moveToProxy(g: Grant, why: ProviderError): Grant | null {
     if (g.surface !== "api" || g.surface_confirmed || this.broker.value) return null;
     if (!(why.status === 401 || why.status === 403 || why.status === 402 || why.kind === "quota")) return null;
-    const next = { ...g, surface: "cli_proxy" as const };
+    // A renewal by another request meanwhile keeps the sign-in: its tokens are the ones that go on.
+    const now = this.grant();
+    const same = now && (now.refresh_token === g.refresh_token || (g.signed_in_at_ms !== undefined && now.signed_in_at_ms === g.signed_in_at_ms));
+    if (!same || (now.surface === "api" && now.surface_confirmed)) return null;
+    const next = { ...now, surface: "cli_proxy" as const };
     this.save(next);
     return next;
   }
@@ -317,7 +349,8 @@ export class XaiProvider implements Provider {
         };
       });
     if (!out.length) throw new ProviderError("server", "Grok: the plan's listing named no chat model");
-    if (!g.surface_confirmed) this.save({ ...g, surface_confirmed: true });
+    const held = g.surface_confirmed ? null : this.held(g);
+    if (held) this.save({ ...held, surface: g.surface, surface_confirmed: true });
     return out;
   }
 

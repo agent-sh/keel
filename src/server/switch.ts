@@ -82,11 +82,12 @@ export async function switchNote(providers: Providers, from: string, to: ModelIn
 }
 
 // Commits a validated model change: the session first, then its note, then
-// one event for each.
-export async function commitSwitch(store: Store, bus: Bus, providers: Providers, s: Session, info: ModelInfo, patch: Parameters<Store["updateSession"]>[1], o: { by?: SwitchBy; running?: boolean } = {}): Promise<Session> {
-  const effort = { from: s.settings.effort, to: patch.settings ? patch.settings.effort : s.settings.effort };
+// one event for each. `settings`: what the switch makes of the session's settings, asked of the row as it
+// stands at the write: what else was kept in them while the switch was checked stays.
+export async function commitSwitch(store: Store, bus: Bus, providers: Providers, s: Session, info: ModelInfo, patch: Omit<Parameters<Store["updateSession"]>[1], "settings">, settings: (now: SessionSettings) => SessionSettings, o: { by?: SwitchBy; running?: boolean } = {}): Promise<Session> {
+  const effort = { from: s.settings.effort, to: settings(s.settings).effort };
   const note = info.id !== s.model ? await switchNote(providers, s.model, info, { ...o, effort: effort.from ? effort : undefined }) : undefined;
-  const next = store.updateSession(s.id, { ...patch, model: info.id });
+  const next = store.updateSession(s.id, { ...patch, settings: settings((store.session(s.id) ?? s).settings), model: info.id });
   if (note) bus.emit({ t: "event", event: store.append(s.id, "note", note) });
   return next;
 }

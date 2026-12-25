@@ -3,7 +3,8 @@
 // policy, how long spilled output and usage records are kept (with what is
 // past it now, and when the daily cleanup next runs) and the backups.
 import { OUTSIDE_LABEL } from "../../../src/core/watch.ts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { inTurn } from "../lib/in-turn.ts";
 import { composing } from "../lib/keys.ts";
 import { api, reportError } from "../lib/store.ts";
 import { navigate } from "../lib/ui.ts";
@@ -31,12 +32,17 @@ type Candidate = { id: string; title: string; updated_ms: number; bytes: number;
 const count = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 const btn = "k-btn k-btn-lg shrink-0";
 
+// A patch that holds a whole list is a function of the settings as the save before it left them (lib/in-turn.ts).
+type Patch = Record<string, any> | ((now: Record<string, any>) => Record<string, any>);
 export const useSettings = () => {
   const [s, setS] = useState<Record<string, any> | null>(null);
+  const now = useRef<Record<string, any>>({});
+  const [turn] = useState(inTurn);
+  const took = useCallback((x: Record<string, any>) => { now.current = x; setS(x); }, []);
   const [unreadable, setUnreadable] = useState<string | undefined>();
-  useEffect(() => { api<{ settings: Record<string, any>; unreadable?: string }>("/api/settings").then((r) => (setS(r.settings), setUnreadable(r.unreadable))).catch(reportError); }, []);
-  const patch = useCallback((p: Record<string, any>) => api<{ settings: Record<string, any> }>("/api/settings", { method: "PATCH", body: JSON.stringify(p) }).then((r) => setS(r.settings)), []);
-  const reset = useCallback(() => api<{ settings: Record<string, any>; moved_to?: string }>("/api/settings/reset", { method: "POST" }).then((r) => (setS(r.settings), setUnreadable(undefined), r.moved_to)), []);
+  useEffect(() => { api<{ settings: Record<string, any>; unreadable?: string }>("/api/settings").then((r) => (took(r.settings), setUnreadable(r.unreadable))).catch(reportError); }, []);
+  const patch = useCallback((p: Patch) => turn(() => api<{ settings: Record<string, any> }>("/api/settings", { method: "PATCH", body: JSON.stringify(typeof p === "function" ? p(now.current) : p) }).then((r) => took(r.settings))), []);
+  const reset = useCallback(() => api<{ settings: Record<string, any>; moved_to?: string }>("/api/settings/reset", { method: "POST" }).then((r) => (took(r.settings), setUnreadable(undefined), r.moved_to)), []);
   return [s, patch, unreadable, reset] as const;
 };
 

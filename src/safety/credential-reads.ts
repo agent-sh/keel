@@ -12,7 +12,7 @@ import { contains } from "../core/paths.ts";
 import { credentialAt, credentialName, foreignAt, homeOf, placesOf, realPlaces, storesSaid, storesUnder, STORES, type Credential } from "./credentials.ts";
 import { innerLines, type Inner } from "./nested-shell.ts";
 import { codeGiven, laid, type Laid } from "./risk.ts";
-import { INTERPRETERS, name as baseName, printsHeld } from "./risk-words.ts";
+import { COPY_TAKES, INTERPRETERS, name as baseName, printsHeld } from "./risk-words.ts";
 import type { Made, Simple } from "./shell.ts";
 
 // A part whose output is sent to nothing: its text (the quoted strings out) sends its standard output to /dev/null
@@ -52,8 +52,7 @@ const COPIERS = new Set(["cp", "mv", "rsync", "ln", "install", "scp"]);
 const COPY_VALUED: Record<string, RegExp> = {
   cp: /^(-t|--target-directory|-S|--suffix)$/, mv: /^(-t|--target-directory|-S|--suffix)$/, ln: /^(-t|--target-directory|-S|--suffix)$/,
   install: /^(-t|--target-directory|-m|--mode|-o|--owner|-g|--group|-S|--suffix|--strip-program)$/,
-  scp: /^(-[cFiJloPS]|-D)$/,
-  rsync: /^(-e|--rsh|--exclude|--include|--exclude-from|--include-from|--files-from|-f|--filter|--rsync-path|--port|--bwlimit|--log-file|--temp-dir|-T|--compare-dest|--link-dest|--copy-dest|-M|--remote-option|--chmod|--chown|--usermap|--groupmap|--max-size|--min-size|--timeout|--contimeout|-B|--block-size|--modify-window|--out-format|--info|--debug|--partial-dir)$/,
+  ...COPY_TAKES,
 };
 const TARGETED = /^(?:-t|--target-directory(?:=.*)?|-[a-zA-Z]*t[a-zA-Z]*)$/;
 // The searchers: their first operand is the pattern unless one is given as an option.

@@ -20,6 +20,7 @@ test("a turn's sentence leads with who started it, then how it ended and what it
   expect(row({}, { reason: "refusal" }, 1)).toMatchObject({ tone: "failed", text: "Owner prompt: the model declined after 1 step" });
   expect(row({}, { reason: "interrupted", stopped_by: "parent" }, 2).text).toBe("Owner prompt, stopped by its parent after 2 steps");
   expect(row({}, { reason: "max_steps" }, 40).text).toBe("Owner prompt, ended at its step budget after 40 steps");
+  expect(row({}, { reason: "looping" }, 14).text).toBe("Owner prompt, ended for repeating itself after 14 steps");
   expect(turnRow({ start, opener: { kind: "subagent" }, running: true, steps: 4, tools: 3, failed_tools: 0 })).toMatchObject({ tone: "live", open: true, sub: "running", text: "Agent report: running, 4 steps so far" });
   // No end and not running: said as it is, never guessed.
   expect(row({}, null, 1).sub).toBe("open");
@@ -255,7 +256,7 @@ test("the text form: a line a row, with the ids that open its detail or that a c
 });
 
 test("a turn's outcome class is the one its telemetry row records", () => {
-  for (const reason of ["end_turn", "stop", "stop_sequence", "error", "interrupted", "restart", "max_steps", "max_tokens", "refusal", "tool_use", "pause_turn", "model_context_window_exceeded", "anything"]) {
+  for (const reason of ["end_turn", "stop", "stop_sequence", "error", "interrupted", "restart", "max_steps", "max_tokens", "no_answer", "looping", "refusal", "tool_use", "pause_turn", "model_context_window_exceeded", "anything"]) {
     for (const by of [undefined, null, "owner", "parent", "time_limit"]) expect(outcomeOf(reason, by)).toBe(recorded(reason, by));
   }
 });

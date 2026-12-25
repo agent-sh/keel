@@ -7,13 +7,14 @@
 // Mcp-Session-Id. We probe with server/discover and fall back to initialize on
 // any error that is not a recognized modern one, as the spec's dual-era client
 // section says. Most servers in use today are legacy.
-import { chunks, pumpLines, pumpText } from "../core/proc.ts";
+import { chunks, pumpLines, pumpText, textWithin, TooLarge } from "../core/proc.ts";
 import { CHANNEL_CAP, CHANNEL_METHOD } from "./channel.ts";
 import { APP_MIME, UI_EXTENSION } from "./apps.ts";
 import { SKILLS_EXTENSION } from "./skills.ts";
 import { vault } from "../safety/secrets.ts";
 import { maskProxy } from "./env.ts";
 import { LINE_MAX, responseId } from "../acp/rpc.ts";
+import { networkFailure } from "./retry.ts";
 
 export const MODERN_VERSION = "2026-07-28";
 export const LEGACY_VERSION = "2025-11-25";
@@ -161,12 +162,11 @@ function moved(res: Response, url: string): Error | undefined {
   void res.body?.cancel().catch(() => {});
   return new Error(`${new URL(url).origin} answered with a redirect${to}, which is not followed: a server's headers go only to the address given. Give the address it redirects to, if that is the server's own.`);
 }
-class StreamOverrun extends Error {}
 
-const pause = (ms: number, signal: AbortSignal) => new Promise<void>((res) => {
-  const end = () => { clearTimeout(t); signal.removeEventListener("abort", end); res(); };
-  const t = setTimeout(end, ms);
-  signal.addEventListener("abort", end, { once: true });
+export const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((res) => {
+  const end = () => { clearTimeout(t); signal?.removeEventListener("abort", end); res(); };
+  const t = setTimeout(end, Math.min(ms, 2 ** 31 - 1)); // a longer one would fire at once
+  signal?.addEventListener("abort", end, { once: true });
 });
 
 // `input`: the call takes the server's own requests. `hold` stops the request's timer while the owner is asked,
@@ -216,7 +216,14 @@ export class McpClient {
   get isClosed() { return this.closed; }
   // The server ended this client's session: it takes no new request, and a new session needs a new client.
   expired = false;
-  get inflight() { return this.pending.size; }
+  get inflight() { return this.pending.size + this.underway; }
+  // Calls under way as their caller sees them: one may have no request open (between two looks at its task, or while the
+  // owner answers what the server asked).
+  private underway = 0;
+  private async whole<T>(f: () => Promise<T>): Promise<T> {
+    this.underway++;
+    try { return await f(); } finally { this.underway--; this.settled(); }
+  }
 
   private nextId = 1;
   private pending = new Map<number | string, Pending>();
@@ -275,13 +282,22 @@ export class McpClient {
   }
 
   private async handshake(known?: "modern" | "legacy") {
-    if (known !== "legacy") await this.probe();
+    const answered = known === "legacy" || await this.probe();
     if (this.era === "modern") return;
-    const r = await this.rpc("initialize", {
-      protocolVersion: LEGACY_VERSION,
-      capabilities: offered(this.t, "legacy"),
-      clientInfo: CLIENT_INFO,
-    });
+    let r: any;
+    try {
+      r = await this.rpc("initialize", {
+        protocolVersion: LEGACY_VERSION,
+        capabilities: offered(this.t, "legacy"),
+        clientInfo: CLIENT_INFO,
+      });
+    } catch (e) {
+      // Refused by a server that was too slow for the probe: it is up now, and may be a modern one.
+      if (answered || !(e instanceof RpcError)) throw e;
+      await this.probe();
+      if ((this.era as string) === "modern") return;
+      throw e;
+    }
     this.version = r?.protocolVersion ?? LEGACY_VERSION;
     this.capabilities = r?.capabilities ?? {};
     this.instructions = r?.instructions;
@@ -290,7 +306,9 @@ export class McpClient {
     this.listen();
   }
 
-  private async probe() {
+  // Finds the era; false when the server said nothing in time.
+  private async probe(): Promise<boolean> {
+    let answered = true;
     // Probe for a modern server first; a short wait, since legacy servers often
     // answer an unknown method quickly and some never answer at all.
     try {
@@ -302,7 +320,7 @@ export class McpClient {
         this.capabilities = r.capabilities ?? {};
         this.instructions = r.instructions;
         this.serverInfo = r._meta?.["io.modelcontextprotocol/serverInfo"];
-        return;
+        return true;
       }
     } catch (e) {
       if (e instanceof AuthRequired) throw e;
@@ -314,8 +332,10 @@ export class McpClient {
         throw new Error(`the server speaks MCP ${Array.isArray(sup) ? sup.join(", ") : "versions"} only; keel speaks ${MODERN_VERSION} and ${LEGACY_VERSION}`);
       }
       // any other error (or none in time): a legacy server
+      answered = e instanceof RpcError;
     }
     this.era = "legacy";
+    return answered;
   }
 
   // ---- stdio ----
@@ -664,12 +684,12 @@ export class McpClient {
         // One event is held to a bound, whether it is one line with no end or
         // data lines with no blank line after them: this stream lives as long
         // as the client, and no timer of a request ends it.
-        if (held + buf.length > STREAM_EVENT_MAX) throw new StreamOverrun();
+        if (held + buf.length > STREAM_EVENT_MAX) throw new TooLarge("an event of the server", STREAM_EVENT_MAX);
       }
     };
     read().then(
       () => "the server closed its event stream",
-      (e) => (ac.signal.aborted ? "the connection is closed" : e instanceof StreamOverrun ? "the server sent an event too large to read" : `the event stream broke: ${(e as Error).message}`),
+      (e) => (ac.signal.aborted ? "the connection is closed" : e instanceof TooLarge ? "the server sent an event too large to read" : `the event stream broke: ${(e as Error).message}`),
     ).then((why) => {
       refused(new Error(why === "the connection is closed" && !this.endpoint && !this.closed ? `the event stream named no address for messages within ${Math.round(within / 1000)}s` : why));
       if (this.closed) return;
@@ -710,8 +730,8 @@ export class McpClient {
     return h;
   }
 
-  // POST one message; responses (JSON or an SSE stream) are dispatched.
-  private async post(msg: any, signal?: AbortSignal, authorize?: () => string | undefined): Promise<void> {
+  // POST one message; responses (JSON or an SSE stream) are dispatched. `st`: what the response's stream said, for a resume.
+  private async post(msg: any, signal?: AbortSignal, authorize?: () => string | undefined, st: SseState = { messages: 0 }): Promise<void> {
     const t = this.t as Extract<Transport, { kind: "http" }>;
     const headers = await this.headers(msg.method, msg.params);
     const deny = authorize?.();
@@ -756,7 +776,7 @@ export class McpClient {
     }
     const ctype = res.headers.get("content-type") ?? "";
     if (!res.ok) {
-      const text = await res.text().catch(() => "");
+      const text = await textWithin(res, LINE_MAX, "the server's answer").catch((e) => { if (e instanceof TooLarge) throw e; return ""; });
       let body: any;
       try { body = JSON.parse(text); } catch {}
       if (body?.error && msg.id !== undefined) {
@@ -768,14 +788,14 @@ export class McpClient {
     // The older transport answers on its stream: what an accepted POST says in
     // its body ("Accepted", an empty object) is no message.
     if (t.sse) return void res.body?.cancel().catch(() => {});
-    if (ctype.includes("text/event-stream")) return this.readSse(res, undefined, msg.id);
-    const text = await res.text();
+    if (ctype.includes("text/event-stream")) return this.readSse(res, st, msg.id);
+    const text = await textWithin(res, LINE_MAX, "the server's answer");
     if (text.trim()) this.dispatch(JSON.parse(text), msg.id);
   }
 
-  private async readSse(res: Response, st?: SseState, origin?: number | string) {
+  private async readSse(res: Response, st: SseState, origin?: number | string) {
     const dec = new TextDecoder();
-    let buf = "";
+    let rest = ""; // the line being read
     let data: string[] = [];
     let held = 0; // the bytes of the event being read
     const value = (line: string, name: string) => line.slice(name.length + 1).replace(/^ /, "");
@@ -784,24 +804,26 @@ export class McpClient {
       if (!data.length) return;
       let msg: unknown;
       try { msg = JSON.parse(data.join("\n")); } catch { return; } finally { data = []; held = 0; }
-      if (st) st.messages++;
+      st.messages++;
       try { this.dispatch(msg, origin); } catch {} // as before: a message that cannot be handled does not end the stream
     };
     for await (const chunk of chunks(res.body!)) {
-      buf += dec.decode(chunk, { stream: true });
-      let nl: number;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl).replace(/\r$/, "");
-        buf = buf.slice(nl + 1);
+      // Only what came is searched for a line's end: a long line is not read again at every chunk of it.
+      const lines = dec.decode(chunk, { stream: true }).split("\n");
+      lines[0] = rest + lines[0];
+      rest = lines.pop()!;
+      for (let line of lines) {
+        line = line.replace(/\r$/, "");
         if (line === "") event();
         else if (line.startsWith("data:")) {
           data.push(value(line, "data"));
           held += line.length;
-        } else if (st && line.startsWith("id:")) st.id = value(line, "id");
-        else if (st && line.startsWith("retry:") && /^\d+$/.test(value(line, "retry"))) st.retry = Number(value(line, "retry"));
+        } else if (line.startsWith("id:")) st.id = value(line, "id");
+        else if (line.startsWith("retry:") && /^\d+$/.test(value(line, "retry"))) st.retry = Number(value(line, "retry"));
       }
-      // A request's stream ends with its timer; the standalone one has this bound.
-      if (st && held + buf.length > STREAM_EVENT_MAX) throw new StreamOverrun();
+      // One event is held to a bound: an answer to what a stdio server's line may hold, the standalone stream to less.
+      const max = origin === undefined ? STREAM_EVENT_MAX : LINE_MAX;
+      if (held + rest.length > max) throw new TooLarge(origin === undefined ? "an event of the server" : "the server's answer", max);
     }
     event();
   }
@@ -829,38 +851,43 @@ export class McpClient {
     // (The older transport's own event stream carries what the server sends: there is no second one to open.)
     if (this.t.kind !== "http" || this.t.sse || this.era !== "legacy" || this.closed || this.stream) return;
     if (!c.tools?.listChanged && !c.prompts?.listChanged && !c.resources?.listChanged && !c.resources?.subscribe && !c.logging) return;
-    const url = this.t.url;
-    const ac = (this.stream = new AbortController());
-    const st: SseState = { messages: 0 };
-    void (async () => {
-      let failed = 0, quiet = 0, overrun = false;
-      while (!ac.signal.aborted) {
-        const before = st.messages;
-        try {
-          const h = await this.headers("", {});
-          delete h["content-type"];
-          delete h["mcp-method"];
-          h.accept = "text/event-stream";
-          if (st.id !== undefined) h["last-event-id"] = st.id;
-          // Bun ends a response that stays silent for five minutes; this one is silent by nature.
-          // (A redirect is not followed: it reads as no stream here, like any other answer below 500.)
-          const res = await fetch(url, { method: "GET", headers: h, signal: ac.signal, timeout: false, ...DIRECT } as RequestInit);
-          const stream = res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream");
-          if (!stream) {
-            void res.body?.cancel().catch(() => {});
-            if (res.status < 500) return;
-            throw new Error(`HTTP ${res.status}`);
-          }
-          failed = 0;
-          await this.readSse(res, st).catch((e) => { overrun = e instanceof StreamOverrun; }); // a cut stream is an ended one
-        } catch {
-          if (++failed > 2) return;
+    void this.follow({ messages: 0 }, (this.stream = new AbortController()).signal);
+  }
+
+  // Reads a stream by GET, again and again as above, until `signal` ends it or the server offers no more.
+  // `origin`: a request whose own response stream ended before its answer (2025-11-25 transports, Resumability and
+  // Redelivery: the server may close it once it gave an event ID, and the client comes back for the rest). It starts
+  // with the wait, and an event past the bound is thrown: it was the answer.
+  private async follow(st: SseState, signal: AbortSignal, origin?: number | string): Promise<void> {
+    const url = (this.t as Extract<Transport, { kind: "http" }>).url;
+    let failed = 0, quiet = 0;
+    for (let first = origin === undefined; ; first = false) {
+      if (!first) await pause(Math.max(st.retry ?? 0, Math.min(30_000, 1000 * 1.5 ** Math.max(0, quiet - 1))), signal);
+      if (signal.aborted) return;
+      const before = st.messages;
+      try {
+        const h = await this.headers("", {});
+        delete h["content-type"];
+        delete h["mcp-method"];
+        h.accept = "text/event-stream";
+        if (st.id) h["last-event-id"] = st.id;
+        // Bun ends a response that stays silent for five minutes; this one is silent by nature.
+        // (A redirect is not followed: it reads as no stream here, like any other answer below 500.)
+        const res = await fetch(url, { method: "GET", headers: h, signal, timeout: false, ...DIRECT } as RequestInit);
+        const stream = res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream");
+        if (!stream) {
+          void res.body?.cancel().catch(() => {});
+          if (res.status < 500) return;
+          throw new Error(`HTTP ${res.status}`);
         }
-        if (ac.signal.aborted || overrun) return;
-        quiet = st.messages > before ? 0 : quiet + 1;
-        await pause(Math.max(st.retry ?? 0, Math.min(30_000, 1000 * 1.5 ** Math.max(0, quiet - 1))), ac.signal);
+        failed = 0;
+        await this.readSse(res, st, origin).catch((e) => { if (e instanceof TooLarge) throw e; }); // a cut stream is an ended one
+      } catch (e) {
+        if (e instanceof TooLarge) { if (origin === undefined) return; throw e; }
+        if (++failed > 2) return;
       }
-    })();
+      quiet = st.messages > before ? 0 : quiet + 1;
+    }
   }
 
   // ---- requests ----
@@ -879,7 +906,7 @@ export class McpClient {
   // `ceilingMs` bounds the request whatever it reports (lifecycle: Timeouts
   // lets progress reset the clock, and a client should always enforce a
   // maximum); the owner's stop ends it at any time.
-  async rpc(method: string, params: any = {}, opt: { signal?: AbortSignal; timeoutMs?: number; timeoutText?: string; modern?: boolean; authorize?: () => string | undefined; input?: CallInput; progress?: () => void; ceilingMs?: number; ceilingText?: string } = {}): Promise<any> {
+  async rpc(method: string, params: any = {}, opt: { signal?: AbortSignal; timeoutMs?: number; timeoutText?: string; modern?: boolean; authorize?: (begun?: boolean) => string | undefined; input?: CallInput; progress?: () => void; ceilingMs?: number; ceilingText?: string } = {}): Promise<any> {
     const deny = opt.authorize?.();
     if (deny) throw new McpAuthorizationError(deny);
     if (this.closed) throw new Error("the connection is closed");
@@ -947,11 +974,16 @@ export class McpClient {
       // Over the older transport the POST is only accepted; the answer comes on the event stream.
       else if (this.t.sse) this.post(msg, ac.signal, opt.authorize).catch((e) => { if (this.pending.has(id)) fail(e); });
       else {
-        this.post(msg, ac.signal, opt.authorize).then(
-          // A stream that ended without our answer loses the request.
-          () => { if (this.pending.has(id)) fail(new Error(`${method}: the server closed the response without an answer`)); },
-          (e) => { if (this.pending.has(id)) fail(e); },
-        );
+        const st: SseState = { messages: 0 };
+        this.post(msg, ac.signal, opt.authorize, st)
+          // A legacy server's stream that ended, or was cut, after an event ID is taken up again from there.
+          .catch((e) => { if (!st.id || e instanceof TooLarge) throw e; })
+          .then(() => { if (st.id && this.era === "legacy" && !opt.modern && this.pending.has(id)) return this.follow(st, ac.signal, id); })
+          // One that ended without our answer loses the request.
+          .then(
+            () => { if (this.pending.has(id)) fail(new Error(`${method}: the server closed the response without an answer`)); },
+            (e) => { if (this.pending.has(id)) fail(e); },
+          );
       }
     });
   }
@@ -1009,18 +1041,18 @@ export class McpClient {
   complete(ref: { type: "ref/prompt"; name: string } | { type: "ref/resource"; uri: string }, argument: { name: string; value: string }, context?: Record<string, string>, signal?: AbortSignal) {
     return this.rpc("completion/complete", { ref, argument, ...(context && Object.keys(context).length ? { context: { arguments: context } } : {}) }, { signal });
   }
-  readResource(uri: string, signal?: AbortSignal) { return this.rounds("resources/read", { uri }, { signal }); }
-  getPrompt(name: string, args: Record<string, string> = {}, signal?: AbortSignal) { return this.rounds("prompts/get", { name, arguments: args }, { signal }); }
+  readResource(uri: string, signal?: AbortSignal) { return this.whole(() => this.rounds("resources/read", { uri }, { signal })); }
+  getPrompt(name: string, args: Record<string, string> = {}, signal?: AbortSignal) { return this.whole(() => this.rounds("prompts/get", { name, arguments: args }, { signal })); }
   // `ceilingMs`: the call's longest time however it reports progress (TOOL_CEILING_MS by default).
   // `taskSupport`: the tool's `execution.taskSupport` as it was listed.
-  callTool(name: string, args: unknown, signal?: AbortSignal, timeoutMs?: number, meta?: Record<string, unknown>, authorize?: () => string | undefined, input?: CallInput, ceilingMs = TOOL_CEILING_MS, taskSupport?: unknown): Promise<McpCallResult> {
+  callTool(name: string, args: unknown, signal?: AbortSignal, timeoutMs?: number, meta?: Record<string, unknown>, authorize?: (begun?: boolean) => string | undefined, input?: CallInput, ceilingMs = TOOL_CEILING_MS, taskSupport?: unknown): Promise<McpCallResult> {
     // 2025-11-25 tasks, Tool-Level Negotiation: a tool that requires a task is
     // called as one on a server that takes task-augmented calls. One that
     // only allows it is called plainly: Keel waits for the result either way,
     // and a plain call takes one request where a task takes three or more.
     // The server picks the task's lifetime (no `ttl`).
     const asTask = this.era === "legacy" && taskSupport === "required" && !!this.capabilities.tasks?.requests?.tools?.call;
-    return this.rounds("tools/call", { name, arguments: args ?? {}, ...(asTask ? { task: {} } : {}), ...(meta ? { _meta: meta } : {}) }, { signal, timeoutMs, authorize, input, progress: () => {}, ceilingMs }, asTask);
+    return this.whole(() => this.rounds("tools/call", { name, arguments: args ?? {}, ...(asTask ? { task: {} } : {}), ...(meta ? { _meta: meta } : {}) }, { signal, timeoutMs, authorize, input, progress: () => {}, ceilingMs }, asTask));
   }
 
   // A modern server asks for input by answering the request with
@@ -1030,8 +1062,11 @@ export class McpClient {
   // came (2026-07-28 basic/patterns/mrtr). A legacy server sends its
   // questions as requests of its own while the call is open (serverRequest).
   // `asTask`: the request asked a legacy server for a task (callTool).
+  // `authorize` is told when the server has answered the call once: what is sent after that goes on with work it began.
   private async rounds(method: string, params: Record<string, unknown>, opt: NonNullable<Parameters<McpClient["rpc"]>[2]>, asTask = false): Promise<any> {
-    let next = params;
+    let next = params, begun = false;
+    const check = opt.authorize;
+    if (check) opt = { ...opt, authorize: () => check(begun) };
     // One timeout for the whole call, however many rounds it takes: the time
     // the server works counts, the time the owner takes to answer does not.
     const whole = opt.timeoutMs ?? this.timeoutMs;
@@ -1046,6 +1081,7 @@ export class McpClient {
       // A progress report gives the call its whole time again, from the report on, up to its ceiling.
       const progress = opt.progress && (() => { began = Date.now(); left = whole; opt.progress!(); });
       const r = await this.rpc(method, next, { ...opt, progress, timeoutMs: left, ...(ceiling !== undefined ? { ceilingMs: ceiling, ceilingText: `${method} ran past its longest time, ${Math.round(opt.ceilingMs! / 1000)}s, while it reported progress` } : {}), ...(round > 1 ? { timeoutText: `${method} timed out after ${Math.round(whole / 1000)}s, in round ${round} of the call` } : {}) });
+      begun = true;
       left -= Date.now() - began;
       if (ceiling !== undefined) ceiling -= Date.now() - start;
       // A task in place of the result: a modern server's CreateTaskResult is
@@ -1067,8 +1103,8 @@ export class McpClient {
   // basic/utilities/tasks; the io.modelcontextprotocol/tasks extension for a
   // modern server). Keel looks at it with tasks/get at the interval the
   // server suggests (pollInterval, or the extension's pollIntervalMs), and
-  // at once when the server says it changed. Each request has the call's
-  // timeout; the whole wait has the call's ceiling, as a call that reports
+  // at once when the server says it changed. Each request but a waiting
+  // tasks/result has the call's timeout; the whole wait has the call's ceiling, as a call that reports
   // progress does, and ends at the owner's stop. A task Keel stops waiting
   // on before it ended is cancelled (tasks/cancel), as far as the server
   // takes that. Two looks are TASK_POLL_FLOOR_MS apart at least. A task that
@@ -1079,6 +1115,9 @@ export class McpClient {
   // and which answers when the task ends (as the reference SDK does). A
   // modern one lists them in the task (`inputRequests`), and the answers go
   // back with tasks/update, each request once.
+  // A request that failed on the road to the server (a gateway down, a reset,
+  // a timeout) says nothing of the task: it is made again, after waits that
+  // double to 30 s, up to the ceiling (an answer goes again under its key). The server's own error ends the wait.
   private async awaitTask(seed: any, method: string, opt: NonNullable<Parameters<McpClient["rpc"]>[2]>, ceilingMs?: number): Promise<any> {
     const id = seed?.taskId;
     if (typeof id !== "string" || !id) throw new Error(`${method}: the server answered with a task that has no id`);
@@ -1089,6 +1128,15 @@ export class McpClient {
     try { opt.input?.task?.(id); } catch { /* the call's note of its task is not the task */ }
     let wake = () => {};
     this.tasks.set(id, () => wake());
+    const lost = (e: unknown) => !this.closed && !(e instanceof RpcError) && networkFailure(e);
+    const ask = async (what: string, more = {}) => {
+      for (let wait = TASK_POLL_MS; ; wait = Math.min(30_000, wait * 2)) {
+        try { return await this.rpc(what, { taskId: id, ...more }, each); } catch (e) {
+          if (!lost(e) || Date.now() - start + wait >= ceiling) throw e;
+        }
+        await pause(wait, opt.signal);
+      }
+    };
     const answered = new Set<string>();
     let t = seed, ended = false;
     let looked = Date.now();
@@ -1096,19 +1144,24 @@ export class McpClient {
       for (;;) {
         if (TASK_DONE.has(t?.status)) break;
         const left = ceiling - (Date.now() - start);
-        if (left <= 0) throw new Error(`${method} ran past its longest time, ${Math.round(ceiling / 1000)}s, as a task its server worked on (the server's tool_max_secs sets it)`);
+        const past = `${method} ran past its longest time, ${Math.round(ceiling / 1000)}s, as a task its server worked on (the server's tool_max_secs sets it)`;
+        if (left <= 0) throw new Error(past);
         if (t?.status === "input_required" && !modern) {
-          const r = await this.rpc("tasks/result", { taskId: id }, { ...each, input: opt.input, ceilingMs: left });
-          ended = true;
-          return r;
+          // (It answers when the task ends: it has the task's time, not one request's.)
+          // (Lost on the road, the task is looked at again below, which says whether it still asks.)
+          try {
+            const r = await this.rpc("tasks/result", { taskId: id }, { ...each, input: opt.input, timeoutMs: Math.min(left, 2 ** 31 - 1), timeoutText: past });
+            ended = true;
+            return r;
+          } catch (e) { if (!lost(e)) throw e; }
         }
-        if (t?.status === "input_required") {
+        if (t?.status === "input_required" && modern) {
           const asked = Object.entries((t.inputRequests ?? {}) as Record<string, InputRequest>).filter(([k]) => !answered.has(k));
           if (asked.length && !opt.input) throw new Error(`the task asked for input (${asked.map(([, q]) => q?.method).join(", ")}), which only a tool call can gather`);
           if (asked.length) {
             const inputResponses: Record<string, unknown> = {};
             for (const [k, q] of asked) { inputResponses[k] = await opt.input!.ask({ method: String(q?.method), params: q?.params }); answered.add(k); }
-            await this.rpc("tasks/update", { taskId: id, inputResponses }, each);
+            await ask("tasks/update", { inputResponses });
           }
         }
         const every = Number(t?.pollInterval ?? t?.pollIntervalMs);
@@ -1125,10 +1178,10 @@ export class McpClient {
         wake = () => {};
         if (opt.signal?.aborted) throw new Error("cancelled");
         looked = Date.now();
-        t = await this.rpc("tasks/get", { taskId: id }, each);
+        t = await ask("tasks/get");
       }
       ended = true;
-      if (!modern) return await this.rpc("tasks/result", { taskId: id }, each);
+      if (!modern) return await ask("tasks/result");
       if (t.status === "completed") return t.result;
       if (t.status === "failed") throw new RpcError(typeof t.error?.code === "number" ? t.error.code : -32603, String(t.error?.message ?? t.statusMessage ?? "the task failed"), t.error?.data);
       throw new Error(`the server cancelled the task${t.statusMessage ? `: ${String(t.statusMessage)}` : ""}`);
@@ -1146,17 +1199,17 @@ export class McpClient {
   // `input`: what answers the task's questions (a call that went on in the background has none: it asks for input,
   // and the call fails saying so).
   resumeTask(taskId: string, o: { signal?: AbortSignal; timeoutMs?: number; ceilingMs?: number; input?: CallInput } = {}): Promise<any> {
-    return this.awaitTask({ taskId, status: "working" }, "tools/call", { signal: o.signal, timeoutMs: o.timeoutMs, input: o.input, ceilingMs: o.ceilingMs }, o.ceilingMs);
+    return this.whole(() => this.awaitTask({ taskId, status: "working" }, "tools/call", { signal: o.signal, timeoutMs: o.timeoutMs, input: o.input, ceilingMs: o.ceilingMs }, o.ceilingMs));
   }
 
   // Close once nothing waits on this client (a reload replaced it).
   retire() {
-    if (!this.pending.size) return this.close();
+    if (!this.inflight) return this.close();
     this.retiring = true;
   }
   private retiring = false;
   private settled() {
-    if (this.retiring && !this.pending.size) queueMicrotask(() => this.close());
+    if (this.retiring && !this.inflight) queueMicrotask(() => this.close());
   }
 
   close() {

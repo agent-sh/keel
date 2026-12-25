@@ -246,6 +246,26 @@ test("fleet: a secret goes to the other machine by name only", async ({ page, re
 // The rules of a machine record, at the API: the Machines page has no field
 // for a name or a daemon port yet. Two records point at a stand-in that pairs
 // with nobody, so nothing here touches a real link.
+test("fleet placement: a double press on Add rule makes one rule", async ({ page, request }) => {
+  const prevRules = (await (await request.get("/api/fleet/placement")).json()).rules;
+  await request.post("/api/fleet/placement", { data: { rules: [] } });
+  try {
+    await page.route("**/api/fleet/placement", async (r) => { if (r.request().method() === "POST") await new Promise((ok) => setTimeout(ok, 400)); await r.continue(); });
+    let saves = 0;
+    page.on("response", (r) => { if (r.request().method() === "POST" && r.url().endsWith("/api/fleet/placement")) saves++; });
+    await page.goto("/settings/machines");
+    await choose(page.getByLabel("Kind of work"), "run");
+    await choose(page.getByTestId("placement-machine"), "local");
+    await page.getByLabel("Note", { exact: true }).fill("commands stay here");
+    await page.getByTestId("placement-add").dblclick();
+    await expect.poll(() => saves).toBe(2);
+    await expect(page.getByTestId("placement-rule")).toHaveCount(1);
+    expect((await (await request.get("/api/fleet/placement")).json()).rules).toEqual([{ when: { kind: "run" }, machine: "local", note: "commands stay here" }]);
+  } finally {
+    await request.post("/api/fleet/placement", { data: { rules: prevRules } });
+  }
+});
+
 test("fleet machines: a rename keeps names unique", async ({ request }) => {
   const stub = createServer((_, res) => res.writeHead(404).end("{}"));
   await new Promise<void>((resolve, reject) => stub.once("error", reject).listen(0, "127.0.0.1", resolve));

@@ -3,6 +3,7 @@
 // that moved its branch is compared with the plan, and what it is owed rides its next model request.
 import { registerHooks } from "../../engine/hooks.ts";
 import { toMessages } from "../../engine/turn.ts";
+import * as agents from "../../automation/agents.ts";
 import { LanePlans, planText, type LaneIn } from "../../automation/lane-plans.ts";
 import { registerShared } from "../../tools/registry.ts";
 import { fail, ok, type Tool } from "../../tools/types.ts";
@@ -84,6 +85,7 @@ export const lanePlanRoutes: RouteModule = (deps: Deps) => {
     changed: (sessionId, plan) => bus.emit({ t: "feature", name: "lane_plan", session_id: sessionId, data: { plan } }),
   });
   current = lp;
+  agents.lanePlans.moveTo = (from, to) => lp.moveTo(from, to);
   registerShared(LanePlanTool);
   // An agent changed state, or a landing queue moved: an owed start may be due.
   // (And a lane's agent that changed state changes its plan's view.)

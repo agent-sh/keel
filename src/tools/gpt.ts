@@ -16,7 +16,7 @@ import { BASH_PROGRAM, goneCwd, logDir, shellCwd, syntaxBash } from "./shell.ts"
 import { skillTool } from "./skills.ts";
 import { typedTarget, typedWrite, typedWrote } from "./typed.ts";
 import { fail, ok, type Tool, type ToolContext } from "./types.ts";
-import { applyPatch, extractShellApplyPatch, patchTargetPaths } from "./v4a.ts";
+import { applyPatch, extractShellApplyPatch, PatchNotWritten, patchTargetPaths } from "./v4a.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[]) =>
   ({ type: "object", properties, required, additionalProperties: false });
@@ -81,11 +81,11 @@ async function runPatch(text: string, base: string, ctx: ToolContext) {
     // them): one outside the session's folder that it let through is written, as a Write there is. (The judged
     // paths when the gate named them; else the patch's own targets.)
     const cleared = patchTargetPaths(text).map((p) => realOf(atCwd(base, p)));
-    const r = await applyPatch(ctx.cwd, text, { base, allowOutside: ctx.judged ?? cleared, judged: ctx.judged, looked: ctx.looked, sessionId: ctx.sessionId, instructionEdit: ctx.instructionEdit });
+    const r = await applyPatch(ctx.cwd, text, { base, allowOutside: ctx.judged ?? cleared, judged: ctx.judged, looked: ctx.looked, sessionId: ctx.sessionId, signal: ctx.signal, credential: ctx.credential, instructionEdit: ctx.instructionEdit });
     for (const f of r.files) ctx.seen.set(resolve(base, f.path), Date.now());
     return ok(r.summary);
   } catch (e) {
-    return fail(`apply_patch verification failed: ${(e as Error).message}`);
+    return fail(`apply_patch ${e instanceof PatchNotWritten ? "failed" : "verification failed"}: ${(e as Error).message}`);
   }
 }
 

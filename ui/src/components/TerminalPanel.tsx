@@ -21,6 +21,8 @@ type Entry = {
   log_missing?: boolean;
   log_removed?: boolean;
 };
+// How long after a failed read the next one is made.
+const AGAIN_MS = 3000;
 type Filter = "all" | "running" | "failed";
 
 const live = (e: Entry) => e.state === "running" || e.state === "background";
@@ -59,9 +61,11 @@ function Output({ session, e }: { session: string; e: Entry }) {
     // big to show is skipped with a marker that says how many bytes, never
     // joined as if its two ends were one.
     const get = (from: number) => api<{ text: string; from: number; to: number; size: number; running: boolean }>(`/api/sessions/${session}/terminal/${e.job_id}/log?from=${from}`);
+    let failing = false;
     const pull = async () => {
       try {
         let r = await get(at.current);
+        failing = false;
         for (let n = 0; !stop; n++) {
           let add = r.text;
           if (r.from > at.current) add = `\n[${r.from - at.current} bytes skipped: the whole output is in the log]\n${add}`;
@@ -78,7 +82,13 @@ function Output({ session, e }: { session: string; e: Entry }) {
           r = await get(n >= 15 ? Math.max(r.to, r.size - 64 * 1024) : r.to);
         }
         if (!stop && r.running) t = setTimeout(pull, 1000);
-      } catch (err) { if ((err as any)?.status !== 404) reportError(err, { at: "terminal log" }); }
+      } catch (err) {
+        if ((err as any)?.status === 404) return;
+        // The command goes on: it is read again from the same byte, and a run of failures is told once.
+        if (!failing) reportError(err, { at: "terminal log" });
+        failing = true;
+        if (!stop) t = setTimeout(pull, AGAIN_MS);
+      }
     };
     t = setTimeout(pull, 500);
     return () => { stop = true; clearTimeout(t); };
@@ -181,18 +191,22 @@ export function TerminalPanel({ session }: { session: Session }) {
   useEffect(() => {
     let stop = false;
     let t: Timer | undefined;
+    let failing = false;
     const load = async () => {
       try {
         const r = await api<{ commands?: Entry[]; note?: string }>(`/api/sessions/${id}/terminal`);
         if (stop) return;
+        failing = false;
         const cs = r.commands ?? [];
         setList(cs);
         setNote(r.note);
         setNow(Date.now());
         if (working || cs.some(live)) t = setTimeout(load, 1500);
       } catch (e) {
-        if ((e as any)?.status === 404) setList([]);
-        else reportError(e, { at: "terminal" });
+        if ((e as any)?.status === 404) return setList([]);
+        if (!failing) reportError(e, { at: "terminal" });
+        failing = true;
+        if (!stop) t = setTimeout(load, AGAIN_MS);
       }
     };
     load();

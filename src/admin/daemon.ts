@@ -442,9 +442,11 @@ export class Daemon {
           if (ended.cut && this.draining === mine) this.say(commandsEnd(ended.cut, COMMAND_WAIT_MS), "warn", false);
         }
       })();
-      const silent = noBackup();
-      let failed: unknown;
-      if (this.draining!.restart && !silent) {
+      let failed: unknown, prepared = false;
+      const prepare = async () => {
+        if (prepared || !this.draining!.restart) return;
+        prepared = true;
+        if (noBackup()) return;
         const t0 = Date.now();
         try {
           if (this.beforeRestart.length) { this.draining!.backup_since_ms = Date.now(); this.emit(); }
@@ -458,9 +460,12 @@ export class Daemon {
           say(backupLine({ ok: false, ms: Date.now() - t0, error: (e as Error)?.message }), "warn");
           failed = e;
         }
-      }
+      };
+      await prepare();
       if (failed === undefined) await turns;
-      else {
+      // A stop that a restart joined while its turns were waited for: what must hold before a restart is made now.
+      if (failed === undefined) await prepare();
+      if (failed !== undefined) {
         // Called off before a turn was cut: this daemon goes on as it was.
         const rec = this.deps.errors.capture("server", failed, { at: "before a restart" });
         this.restartFailed = { ts_ms: Date.now(), error: rec.message };
@@ -473,6 +478,7 @@ export class Daemon {
         this.emit();
         return;
       }
+      const stopped = !this.draining!.restart;
       let parked = 0;
       // A restart's commands in front of its turns run on: the next daemon takes them back (releaseFronts).
       if (this.draining!.restart) releaseFronts();
@@ -486,6 +492,7 @@ export class Daemon {
       // into the database as the process exits, which is what lets the next start follow it
       // (Store.sealLog).
       await checkpointerOf(this.deps.store)?.close().catch((e) => this.deps.errors.capture("server", e, { at: "closing the checkpoint thread" }));
+      if (stopped && this.draining!.restart && this.beforeRestart.length) this.say(`No backup was made before the restart at ${clock(Date.now())}: it was asked for when the daemon was already stopping.`, "warn");
       // What the store still owes (the owner's stops and answers from while its disk did not answer) is
       // in its file for the next start, or is said exactly when that file could not be written either.
       const left = await owedAtStop(this.deps.store, this.draining!.restart ? "restart" : "stop");

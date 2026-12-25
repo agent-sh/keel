@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { Session } from "../../../../src/core/types.ts";
 import { auto, openSession, useAuto, type Goal, type Task } from "../../lib/automation.ts";
 import { remoteId, splitId } from "../../lib/fleet-ids.ts";
+import { CHECK_WORDS, checkState } from "../../lib/goal-check.ts";
 import { composing } from "../../lib/keys.ts";
 import { planLine, planState, turnsSince, useMinute } from "../../lib/plan-age.ts";
 import { reportError, failed, useStore, useModels } from "../../lib/store.ts";
@@ -20,7 +21,7 @@ const GOAL_TONE: Record<Goal["status"], string> = {
 const field = "k-field h-auto w-full py-2";
 const button = "k-btn";
 
-function NewGoal({ sid, replace }: { sid: string; replace: boolean }) {
+function NewGoal({ sid, replace, onDone }: { sid: string; replace: boolean; onDone?: () => void }) {
   const [objective, setObjective] = useState("");
   const [turns, setTurns] = useState("");
   const [err, setErr] = useState("");
@@ -31,7 +32,7 @@ function NewGoal({ sid, replace }: { sid: string; replace: boolean }) {
       onSubmit={(e) => {
         e.preventDefault();
         setErr("");
-        auto.setGoal(sid, { objective, max_turns: turns ? Number(turns) : null, replace }).catch((x) => setErr(failed(x, { at: "TasksPanel" })));
+        auto.setGoal(sid, { objective, max_turns: turns ? Number(turns) : null, replace }).then(onDone, (x) => setErr(failed(x, { at: "TasksPanel" })));
       }}
     >
       <textarea
@@ -48,7 +49,7 @@ function NewGoal({ sid, replace }: { sid: string; replace: boolean }) {
         </button>
       </div>
       {err && <p className="text-caption text-danger">{err}</p>}
-      <p className="text-micro text-faint">Setting a goal starts a turn. After each turn a judge on this session's model reads the conversation; when it says met, an independent verifier checks the work itself before the goal counts. Until then the next turn starts.</p>
+      <p className="text-micro text-faint">Setting a goal starts a turn. After each turn a judge on this session's model reads the conversation; when it says met, an independent verifier reads the work, with the results of the checks its repository names, before the goal counts. Until then the next turn starts.</p>
     </form>
   );
 }
@@ -58,7 +59,8 @@ function GoalCard({ g, sid }: { g: Goal; sid: string }) {
   const act = (p: Promise<unknown>) => p.catch(reportError);
   const live = g.status === "pursuing";
   const open = g.status !== "achieved" && g.status !== "impossible";
-  if (edit) return <><NewGoal sid={sid} replace /><button type="button" onClick={() => setEdit(false)} className="mx-3 mt-1 text-caption text-muted hover:text-fg">Cancel</button></>;
+  const state = checkState(g);
+  if (edit) return <><NewGoal sid={sid} replace onDone={() => setEdit(false)} /><button type="button" onClick={() => setEdit(false)} className="mx-3 mt-1 text-caption text-muted hover:text-fg">Cancel</button></>;
   return (
     <div className="mx-3 rounded-lg border border-line bg-raised px-3 py-2.5 shadow-1" data-testid="goal-card" data-status={g.status}>
       <div className="flex items-center gap-2">
@@ -77,11 +79,11 @@ function GoalCard({ g, sid }: { g: Goal; sid: string }) {
           {g.status_reason && g.status !== "pursuing" ? g.status_reason : g.last_reason}
         </p>
       )}
-      {(g.verifying || g.evidence?.length || g.verified) && (
-        <div className="mt-2 border-t border-line pt-2" data-testid="goal-verify" data-state={g.verifying ? "running" : g.verified ? "met" : "not_met"}>
+      {(g.verifying || g.evidence?.length || g.verified || g.verify_checks) && (
+        <div className="mt-2 border-t border-line pt-2" data-testid="goal-verify" data-state={state}>
           <div className="flex items-center gap-1.5 text-caption">
-            {g.verifying ? <CircleDot className="size-3.5 text-brass animate-pulse-dot" /> : g.verified ? <Check className="size-3.5 text-ok" /> : <X className="size-3.5 text-warn" />}
-            <span className={g.verified ? "text-fg" : "text-muted"}>{g.verifying ? "An independent check of the work is running" : g.verified ? "Confirmed by an independent check of the work" : "The independent check found work missing"}</span>
+            {state === "running" ? <CircleDot className="size-3.5 text-brass animate-pulse-dot" /> : state === "met" ? <Check className="size-3.5 text-ok" /> : state === "not_met" ? <X className="size-3.5 text-warn" /> : <CircleDot className="size-3.5 text-faint" />}
+            <span className={g.verified ? "text-fg" : "text-muted"}>{CHECK_WORDS[state]}</span>
             {g.verifier_session && (
               <button type="button" onClick={() => openSession(g.verifier_session!)} title="Open the verifier's session" className="ml-auto text-faint hover:text-fg" data-testid="goal-verifier-open"><ExternalLink className="size-3.5" /></button>
             )}
@@ -89,6 +91,14 @@ function GoalCard({ g, sid }: { g: Goal; sid: string }) {
           {!!g.evidence?.length && (
             <ul className="mt-1 flex flex-col gap-0.5 pl-5 text-micro text-muted" data-testid="goal-evidence">
               {g.evidence.map((e, i) => <li key={i} className="list-disc break-words font-mono">{e}</li>)}
+            </ul>
+          )}
+          {!!g.verify_checks?.checks.length && (
+            <ul className="mt-1 flex flex-col gap-0.5 text-micro text-muted" data-testid="goal-checks">
+              {g.verify_checks.checks.map((c) => {
+                const said = [c.result === "pass" ? "passed" : c.result === "fail" ? "failed" : "not run", c.counts, c.flaky && "flaky", c.base_red && "fails on the base too", c.result === "not_run" && c.failure?.length ? `${c.why}: ${c.failure[0]}` : c.why].filter(Boolean).join(", ");
+                return <li key={c.name} data-result={c.result} className="break-words"><span className="font-mono" title={c.command}>{c.name}</span> <span className={c.result === "fail" ? "text-danger" : ""}>{said}</span></li>;
+              })}
             </ul>
           )}
         </div>
@@ -189,7 +199,7 @@ function TaskRow({ t, sid }: { t: Task; sid: string }) {
           <span data-testid="task-text" onDoubleClick={begin} className={cn("min-w-0 flex-1 text-ui", done && "text-faint line-through", t.status === "in_progress" && "font-medium")}>{t.text}</span>
         )}
         {t.by === "owner" && <span className="mt-0.5 shrink-0 rounded bg-sunken px-1 text-micro text-faint">you</span>}
-        <span className={cn("shrink-0 items-center", linked ? "flex" : "hidden group-hover:flex")}>
+        <span className={cn("shrink-0 items-center", linked ? "flex" : "hidden group-hover:flex group-focus-within:flex touch:flex")}>
           {linked ? (
             <IconButton title="Open its session" onClick={() => openSession(dest!)} testid="task-open"><ExternalLink className="size-3.5" /></IconButton>
           ) : !done && !destGone && (

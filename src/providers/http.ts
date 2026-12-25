@@ -6,6 +6,7 @@ import { chunks } from "../core/proc.ts";
 import { EventStreamDecoder } from "./aws.ts";
 import { directBrokerOrigin, refusedOrigins } from "./broker-address.ts";
 import { BILLING_WORDS } from "./account.ts";
+import { NO_ACCESS, rateLead, read429 } from "./throttle.ts";
 import { gatewayDown, neverSent } from "./unreachable.ts";
 import { JsonArrayDecoder, SseDecoder, type SseEvent } from "./sse.ts";
 import { keptHeaders, redactHeaders, requestId, safeUrl, wire } from "./wiretap.ts";
@@ -73,48 +74,67 @@ function retryAfter(h: Headers): number | undefined {
 export function classify(label: string, status: number, headers: Headers, body: string): ProviderError {
   let msg = body;
   let envelope = false;
+  let aws = headers.get("x-amzn-errortype") ?? "";
   try {
     const j = JSON.parse(body);
     envelope = !!j && typeof j === "object" && !Array.isArray(j) && ("error" in j || "message" in j || "__type" in j);
+    if (typeof j?.__type === "string") aws ||= j.__type;
     const e = Array.isArray(j) ? j[0]?.error : j?.error ?? j;
     msg = typeof e === "string" ? e : e?.message ?? j?.message ?? j?.detail ?? body;
     if (typeof msg !== "string") msg = JSON.stringify(msg);
   } catch {}
-  const text = `${label}: HTTP ${status}: ${clip(scrub(msg.trim() || "no body"))}`;
+  const said = clip(scrub(msg.trim() || "no body"));
   const low = body.toLowerCase();
   const wait = retryAfter(headers);
-  if (/context.{0,20}(length|window)|too many tokens|prompt is too long|maximum context|input.{0,20}too long|input token count|exceeds? the maximum number of tokens|exceed.{0,20}token limit|exceed.{0,30}context/.test(low))
-    return new ProviderError("context", text, status);
+  // A 429, or AWS's throttle under another 4xx, before the words of an overflow: a throttle counts tokens too.
+  // Only an overflow's own code says otherwise.
+  if ((status === 429 || (status >= 400 && status < 500 && /throttl|toomanyrequests/i.test(aws))) && !/\bcontext_length_exceeded\b|\bmodel_context_window_exceeded\b/.test(low)) {
+    const { kind, waitMs } = read429(body, aws, wait);
+    return new ProviderError(kind, `${label}: HTTP ${status}: ${rateLead(kind, status, msg)}${said}`, status, waitMs);
+  }
+  const text = `${label}: HTTP ${status}: ${said}`;
+  const kind = statusKind(status, low, envelope, startsHtml(body), gatewayDown(status, body));
+  return new ProviderError(kind, text, status, kind === "quota" || kind === "unreachable" || kind === "overloaded" || kind === "server" || kind === "network" ? wait : undefined);
+}
+
+// An overflow's own phrases, then with the ones a throttle or a rate limit can say too.
+export const OVERFLOW_WORDS = /context.{0,20}(length|window)|prompt is too long|maximum context|input.{0,20}too long|input token count|exceeds? the maximum number of tokens/;
+export const CONTEXT_WORDS = new RegExp(`${OVERFLOW_WORDS.source}|too many tokens|exceed.{0,20}token limit|exceed.{0,30}context`);
+// What a failed answer's status and words (`low`: its body, lowercase) say, for every status but a 429 (src/providers/throttle.ts).
+// `envelope`: the body is an API's own JSON error; `html`: a web page; `down`: a broker that could not reach the provider.
+export function statusKind(status: number, low: string, envelope: boolean, html = false, down = false): ErrorKind {
+  if (CONTEXT_WORDS.test(low)) return "context";
   // A credential that could not be read in time (a keyring or a credential
   // helper behind a local broker that did not answer under load) is a passing
   // failure of this machine, not a refusal of the credential: it is tried
   // again like a dropped connection. A refused credential says nothing of time.
-  if ((status === 401 || status === 403) && /did not answer in time|timed? ?out/.test(low)) return new ProviderError("network", text, status);
+  if ((status === 401 || status === 403) && /did not answer in time|timed? ?out/.test(low)) return "network";
   // An account out of credit or suspended for billing, in any 4xx its provider sends it as (Anthropic's is a 400, a key suspended for billing a 403),
   // in a provider's phrase or code only (src/providers/account.ts).
-  if (status !== 429 && status >= 400 && status < 500 && BILLING_WORDS.test(low)) return new ProviderError("quota", text, status, wait);
-  if (status === 401 || status === 403) return new ProviderError("auth", text, status);
+  if (status >= 400 && status < 500 && BILLING_WORDS.test(low)) return "quota";
+  if (status === 401 || status === 403) return "auth";
   // A 402 is the account's when the provider sent it; a web page sent as one is a proxy's, said as it is.
-  if (status === 402 && startsHtml(body)) return new ProviderError("invalid", text, status);
-  if (status === 402 || /insufficient_quota|quota|billing|credit|balance|usage limit|plan limit/.test(low) && status === 429)
-    return new ProviderError("quota", text, status, wait);
-  // A model the plan does not include, sent as a 429 by some plans: waiting does not help.
-  if (/(does not|doesn't) (yet )?include access|not (available|included) (on|in|with) your (current )?(subscription|plan)/.test(low)) return new ProviderError("invalid", text, status);
-  if (status === 429) return new ProviderError("rate", text, status, wait);
+  if (status === 402 && html) return "invalid";
+  if (status === 402) return "quota";
+  // A model the plan does not include: waiting does not help.
+  if (NO_ACCESS.test(low)) return "invalid";
   // The broker named an upstream DNS or connection failure, not just a 5xx.
-  if (gatewayDown(status, body)) return new ProviderError("unreachable", text, status, wait);
+  if (down) return "unreachable";
   // A 503 is the model at capacity when the provider says so: its own JSON error (Bedrock's
   // documented 503 is a capacity error), or words of overload or capacity. Any other 503 (a
   // gateway's HTML page) is a server fault with the bounded retries.
-  if (status === 529 || /overloaded/.test(low) || (status >= 500 && /capacity/.test(low)) || (status === 503 && (envelope || /unable to process|serviceunavailable/.test(low)))) return new ProviderError("overloaded", text, status, wait);
-  if (status >= 500) return new ProviderError("server", text, status, wait);
-  return new ProviderError("invalid", text, status);
+  if (status === 529 || /overloaded/.test(low) || (status >= 500 && /capacity/.test(low)) || (status === 503 && (envelope || /unable to process|serviceunavailable/.test(low)))) return "overloaded";
+  if (status >= 500) return "server";
+  // A request timeout and a conflict pass, as RETRY_STATUS (src/engine/retry.ts) has them.
+  if (status === 408) return "network";
+  if (status === 409) return "server";
+  return "invalid";
 }
 
 // Only method-preserving redirects within the API origin (or an HTTP upgrade
 // on the same hostname) can carry the request and its credentials.
 const redirected = (r: Response) => r.status >= 300 && r.status < 400 && !!r.headers.get("location");
-async function apiFetch(url: string, request: RequestInit, sign?: (url: string) => Record<string, string> | undefined) {
+export async function apiFetch(url: string, request: RequestInit, sign?: (url: string) => Record<string, string> | undefined) {
   for (let hops = 0; ; hops++) {
     const headers = { ...request.headers, ...sign?.(url) };
     // After a sleep the pooled connections of a host may be dead: a request to it opens one of its own until they are out (wake.ts).
@@ -217,7 +237,7 @@ async function* stream(o: StreamOpts, guard: ReturnType<typeof idleGuard>): Asyn
       throw new ProviderError("invalid", `${o.label}: request_too_large: the request is ${mb(bytes)}, over the ${mb(o.maxBodyBytes)} this host takes; it was not sent`, 413);
     }
     const sent = { "content-type": "application/json", accept: o.format === "json_array" ? "application/json" : "text/event-stream", ...headers };
-    if (w) Object.assign(w, { method: "POST", url: safeUrl(o.url), req_headers: redactHeaders(sent), body_bytes: bytes, transport: "http", resent_after_auth: renewed || undefined });
+    if (w) Object.assign(w, { method: "POST", url: safeUrl(o.url), req_headers: redactHeaders(sent, o.secrets), body_bytes: bytes, transport: "http", resent_after_auth: renewed || undefined });
     const headersMs = o.connectWaitMs && Math.min(o.connectWaitMs, streamIdleMs(o.idleMs));
     if (headersMs) guard.touch(headersMs);
     try {

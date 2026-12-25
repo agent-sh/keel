@@ -26,7 +26,7 @@
 // move stopped and what it kept.
 import { isOutside } from "../core/outside.ts";
 import { outsideRefusal } from "../core/watch.ts";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { GIT_SHELL_ENV, GIT_SHELL_FETCH, gitEnv, gitReach, type GitFetch } from "../core/git.ts";
 import { basename, join } from "node:path";
 import type { Bus } from "../core/bus.ts";
@@ -56,6 +56,7 @@ export type Handoff = {
   // running turn) and is let go when the move ends, however it ends.
   held?: boolean;
 };
+// `home`: the repository here a session first left with its git state. `folder`: the folder here it last left.
 // `away`: the worktree the session has on a machine. `making`: one about to be
 // made there, written before the call that makes it, so a move cut in between
 // makes that one again and never a second. `left`: the state a folder was in
@@ -63,7 +64,7 @@ export type Handoff = {
 // `landing`: the state a move is about to put in a folder, written before it
 // changes the folder: a move cut after that left the folder in this state, and
 // the next move takes it as the session's own, not as someone else's change.
-type Moves = { home?: string; away: Record<string, string>; left: Record<string, string>; making?: Record<string, { dir: string; branch: string }>; landing?: Record<string, string>; last?: Handoff };
+type Moves = { home?: string; folder?: string; away: Record<string, string>; left: Record<string, string>; making?: Record<string, { dir: string; branch: string }>; landing?: Record<string, string>; last?: Handoff };
 const BEFORE_KEPT = 3; // a folder's own states saved before a landing, newest first, per session
 
 const GIT = "git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c user.name=Keel -c user.email=keel@localhost";
@@ -338,6 +339,10 @@ roots=$(git rev-list --max-parents=0 HEAD -- | tr '\\n' ' '); echo "roots=$roots
     const v = (k: string) => out.match(new RegExp(`^${k}=(.*)$`, "m"))?.[1]?.trim() ?? "";
     // Said in the owner's words, with nothing changed: not a failed script.
     if (v("refuse")) throw new Error(v("refuse"));
+    // The machine the session is on answered this, and scripts here are built
+    // from it: only what git prints for an object and for a folder in it is taken.
+    if (["head", "tree", "itree", "snap"].some((k) => !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(v(k))) || !/^[A-Za-z0-9+/=]*$/.test(v("ita")) || v("prefix").startsWith("/") || v("prefix").split("/").includes(".."))
+      throw new Error(`snapshot: ${machine?.name ?? this.fleet.name} gave an answer that is not a git state`);
     return { top: v("top"), head: v("head"), tree: v("tree"), itree: v("itree"), snap: v("snap"), roots: v("roots").split(" ").filter(Boolean), prefix: v("prefix").replace(/\/$/, ""), ita: v("ita"), busy: v("busy"), lost: v("lost").split(" ").filter(Boolean) };
   }
 
@@ -468,7 +473,7 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
   // ---- the move
 
   // Whether the move can start, as start() decides it before anything changes: a refusal is a MoveError.
-  check(s: Session, b: { machine_id?: string; carry?: string }) { this.refusal(s, b); }
+  check(s: Session, b: { machine_id?: string; carry?: string; workspace?: string }) { this.refusal(s, b); }
 
   start(s: Session, b: { machine_id?: string; carry?: string; workspace?: string }): Handoff {
     const { to, carry, fromId, dest, src } = this.refusal(s, b);
@@ -489,7 +494,13 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
     return h;
   }
 
-  private refusal(s: Session, b: { machine_id?: string; carry?: string }) {
+  // The folder here a session comes back to: with its git state the repository it first left, else the folder it last left.
+  // (A move out by an older build has that folder on its receipt only.)
+  private homeOf(m: Moves, carry: Handoff["carry"]) {
+    return (carry === "git" ? m.home ?? m.folder : m.folder ?? m.home) ?? (m.last?.from.machine_id === "local" ? m.last.from.cwd : undefined);
+  }
+
+  private refusal(s: Session, b: { machine_id?: string; carry?: string; workspace?: string }) {
     const to = b.machine_id ?? "";
     const carry = (b.carry ?? "git") as Handoff["carry"];
     if (!["git", "none"].includes(carry)) throw new MoveError(400, "carry is git or none");
@@ -506,11 +517,14 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
     if (fromId !== "local" && to !== "local") throw new MoveError(409, "a session on another machine comes back here before it goes to a third");
     const src = fromId === "local" ? null : this.fleet.row(fromId) ?? null;
     if (fromId !== "local" && !src) throw new MoveError(409, "the machine the session is on was removed");
+    // One started over there never left a folder here: it comes to the same path, where that is a folder this daemon can read.
+    if (!dest && !b.workspace && !this.homeOf(this.moves(s.id), carry) && !existsSync(`${s.workspace}/`)) throw new MoveError(409, "Keel does not know which folder here the session belongs in: name one with workspace");
     return { to, carry, fromId, dest, src };
   }
 
   private record(h: Handoff) {
     const m = this.moves(h.session_id);
+    m.folder ??= this.homeOf(m, h.carry); // the older receipt that alone has it goes now
     m.last = h;
     this.saveMoves(h.session_id, m);
     this.bus.emit({ t: "feature", name: "handoff_progress", session_id: h.session_id, data: h });
@@ -533,6 +547,9 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
       }
     };
     const moves = this.moves(s.id);
+    if (!src) moves.folder = s.workspace;
+    const known = workspace ?? this.homeOf(moves, h.carry);
+    const back = known ?? s.workspace;
     const sid = s.id;
     const ref = `refs/keel/handoff/${sid}`;
     let switched = false;
@@ -544,12 +561,19 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
         const pre = await this.preflight(src, s.workspace);
         if (pre.refuse) throw new Error(pre.refuse);
         from = pre.dir;
+        // The same path here is the session's folder only as a copy of its repository.
+        if (src && !known) {
+          const roots = async (m: MachineRow | null, dir: string, of: string): Promise<string[]> => (await this.sh(m, dir, `git rev-list --max-parents=0 ${of} -- 2>/dev/null; true`)).out.match(/^[0-9a-f]{40,64}$/gm) ?? [];
+          const here = await roots(null, back, "--all");
+          if (!(await roots(src, from, "HEAD")).some((r) => here.includes(r))) throw new Error(`${back} here is not a copy of the repository the session is in on ${src.name}: name one with workspace, or move the session as place only.`);
+          moves.folder = back;
+        }
       }
       await step("interrupt", async () => (this.engine.isRunning(sid) ? void (await this.engine.interrupt(sid, "handoff")) : "skip"));
       let target = "";
       if (h.carry === "none") {
         for (const n of ["snapshot", "transfer"] as StepName[]) await step(n, async () => "skip");
-        target = await step("worktree", async () => (dest ? workspace ?? dest.workspace_root! : workspace ?? moves.home ?? s.workspace)) ?? "";
+        target = await step("worktree", async () => (dest ? workspace ?? dest.workspace_root! : back)) ?? "";
       } else {
         const snap = await step("snapshot", () => this.snapshot(src, from, ref, { leaving: true }));
         if (!snap) throw new Error("no snapshot");
@@ -565,9 +589,9 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
           let repo = workspace ?? "";
           await step("transfer", async () => {
             if (!repo) {
-              const probe = await this.sh(dest, root, `for d in ${q(join(root, name))} ${q(root)}; do if [ "$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" = "$d" ]; then echo "cand $d $(git -C "$d" rev-list --max-parents=0 --all 2>/dev/null | tr '\\n' ' ')"; fi; done; true`);
+              const probe = await this.sh(dest, root, `for d in ${q(join(root, name))} ${q(root)}; do if [ "$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" = "$d" ]; then printf 'cand\\t%s\\t%s\\n' "$d" "$(git -C "$d" rev-list --max-parents=0 --all 2>/dev/null | tr '\\n' ' ')"; fi; done; true`);
               for (const line of probe.out.split("\n")) {
-                const m = line.match(/^cand (\S+) (.*)$/);
+                const m = line.match(/^cand\t(.*)\t(.*)$/);
                 if (m && m[2]!.split(" ").some((r) => snap.roots.includes(r))) { repo = m[1]!; break; }
                 // One with no commit at the place a new one goes: a move cut after it made it, or an empty one. Either takes the state.
                 if (m && m[1] === join(root, name) && !m[2]!.trim()) { repo = m[1]!; break; }
@@ -619,7 +643,7 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
           })) ?? "";
         } else {
           // Back here, into the directory the session first left (or the one named).
-          const home = workspace ?? moves.home ?? s.workspace;
+          const home = back;
           await step("transfer", async () => {
             const has = await this.sh(null, home, `git cat-file -e ${snap.snap}^{commit} && ${GIT} update-ref ${q(ref)} ${snap.snap}`);
             if (has.code === 0) return "skip";
@@ -644,10 +668,11 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
             return home;
           })) ?? "";
         }
-        // A session that worked in a folder inside the repository goes on in the same folder of it.
+        // A session that worked in a folder inside the repository goes on in the same folder of it
+        // (git names it with links resolved, so one that is a link here is not that folder).
         if (snap.prefix && !workspace) {
           const folder = join(target, snap.prefix);
-          if ((await this.sh(dest, target, `test -d ${q(folder)}`)).code === 0) target = folder;
+          if ((await this.sh(dest, target, `cd ${q(folder)} && [ "$(git rev-parse --show-prefix)" = ${q(`${snap.prefix}/`)} ]`)).code === 0) target = folder;
         }
       }
       // The switch: the machine, the folder, the note and the finished receipt
@@ -698,18 +723,20 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
     this.bus.emit({ t: "event", event: e });
   }
 
-  // When the session is deleted: its refs here; the worktree, its branch and refs there.
+  // When the session is deleted: its refs here; the worktree, the branches the moves made and its
+  // refs there. A branch made in that worktree since stays.
   async cleanup(id: string) {
     const m = this.moves(id);
     const ref = `refs/keel/handoff/${id}`;
-    if (m.home) await this.sh(null, m.home, `git update-ref -d ${q(ref)}; git for-each-ref --format='%(refname)' ${q(`refs/keel/handoff-before/${id}/`)} | while read r; do git update-ref -d "$r"; done; true`).catch(() => {});
+    const home = m.home ?? m.folder;
+    if (home) await this.sh(null, home, `git update-ref -d ${q(ref)}; git for-each-ref --format='%(refname)' ${q(`refs/keel/handoff-before/${id}/`)} | while read r; do git update-ref -d "$r"; done; true`).catch(() => {});
     rmSync(join(this.store.stateDir, "handoff", `${id}.bundle`), { force: true });
     const before = `refs/keel/handoff-before/${id}/`;
     const there = [...Object.entries(m.away), ...Object.entries(m.making ?? {}).map(([mid, w]) => [mid, w.dir] as [string, string])];
     for (const [mid, wt] of there) {
       const mr = this.fleet.row(mid);
       if (!mr?.workspace_root) continue;
-      await this.sh(mr, mr.workspace_root, `if [ -d ${q(wt)} ]; then b=$(git -C ${q(wt)} rev-parse --abbrev-ref HEAD); c=$(git -C ${q(wt)} rev-parse --git-common-dir); repo=$(cd ${q(wt)} && cd "$c/.." && pwd); git -C "$repo" worktree remove --force ${q(wt)}; p=$(dirname ${q(wt)}); case "$(basename "$p")" in handoff-*) rmdir "$p" 2>/dev/null;; esac; git -C "$repo" branch -D "$b" >/dev/null 2>&1; git -C "$repo" update-ref -d ${q(ref)}; git -C "$repo" for-each-ref --format='%(refname)' ${q(before)} | xargs -r -n 1 git -C "$repo" update-ref -d; fi; true`).catch(() => {});
+      await this.sh(mr, mr.workspace_root, `if [ -d ${q(wt)} ]; then c=$(git -C ${q(wt)} rev-parse --git-common-dir); repo=$(cd ${q(wt)} && cd "$c/.." && pwd); git -C "$repo" worktree remove --force ${q(wt)}; p=$(dirname ${q(wt)}); case "$(basename "$p")" in handoff-*) rmdir "$p" 2>/dev/null;; esac; git -C "$repo" for-each-ref --format='%(refname:lstrip=2)' ${q(`refs/heads/keel/handoff-${id.slice(-12)}-*`)} | xargs -r -n 1 git -C "$repo" branch -D >/dev/null 2>&1; git -C "$repo" update-ref -d ${q(ref)}; git -C "$repo" for-each-ref --format='%(refname)' ${q(before)} | xargs -r -n 1 git -C "$repo" update-ref -d; fi; true`).catch(() => {});
     }
     // A bundle a cut move left on a machine it went to or came from.
     for (const mid of new Set([...there.map(([mid]) => mid), m.last?.to.machine_id, m.last?.from.machine_id])) {

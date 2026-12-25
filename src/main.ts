@@ -26,7 +26,10 @@ if (sub === "--version" || sub === "-V") {
 if (sub && isCommand(sub)) {
   const rest = Bun.argv.slice(3);
   const end = rest.indexOf("--");
-  process.exit(await (await commandOf(sub))!(rest.map((a, i) => (a === "-h" && (end < 0 || i < end) ? "--help" : a))));
+  const code = await (await commandOf(sub))!(rest.map((a, i) => (a === "-h" && (end < 0 || i < end) ? "--help" : a)));
+  // What a pipe has not taken yet goes out first: the exit drops it. (An empty write's callback does not wait for it.)
+  await new Promise<void>((done) => process.stdout.end(() => done()));
+  process.exit(code);
 }
 
 const args = Bun.argv.slice(2);

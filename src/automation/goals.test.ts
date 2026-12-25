@@ -126,6 +126,14 @@ test("a message steered into a turn does not hide the turn's tokens from the goa
   expect(goals.get(s.id)).toMatchObject({ status: "budget", idle_turns: 0 });
 });
 
+test("a turn ended for repeating itself pauses its goal, with no judge asked", async () => {
+  const s = session();
+  await goals.set(s.id, { objective: "ship it" });
+  await goals.afterTurn(s.id, "looping");
+  expect(goals.get(s.id)).toMatchObject({ status: "paused", status_reason: "the turn kept repeating the same steps: change the goal or the approach, then resume" });
+  expect(asks(s.id)).toBe(0);
+});
+
 test("a check of a goal that was replaced meanwhile decides nothing about the new one", async () => {
   const s = session();
   await goals.set(s.id, { objective: "Verify A" });

@@ -7,6 +7,7 @@ import { Bus } from "../../core/bus.ts";
 import { ErrorTracker } from "../../core/errors.ts";
 import { Store } from "../../core/store.ts";
 import { running, startJob, stopJob } from "../../tools/jobs.ts";
+import { SetupPins, setupHook } from "../../worktree/setup.ts";
 import { worktreeRoutes, worktreeTitle } from "./worktrees.ts";
 
 // Each test here runs git a dozen times or more, and on a busy disk one git
@@ -114,4 +115,73 @@ test("worktreeTitle: the owner's name, the prompt's words, a pull request's numb
   expect(worktreeTitle({ prompt: "Fix it" })).toEqual({ title: "Fix it", title_by: "prompt" });
   expect(worktreeTitle({}, "https://github.com/a/b/pull/12")).toEqual({ title: "Pull request 12", title_by: "" });
   expect(worktreeTitle({}).title_by).toBe("");
+});
+
+// A repository with one commit, a session in it, and the routes over its store (again: a start of the daemon).
+function moved(name: string) {
+  const repo = join(root, name);
+  mkdirSync(join(repo, ".keel"), { recursive: true });
+  git(repo, "init", "-q", "-b", "main");
+  writeFileSync(join(repo, ".keel", "worktree.json"), JSON.stringify({ setup: ["echo ran >> marker; sleep 1"] }));
+  git(repo, "add", ".");
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a");
+  const store = new Store(join(root, `${name}-state`));
+  store.db.run("CREATE TABLE IF NOT EXISTS perm_settings (key TEXT PRIMARY KEY, value TEXT)");
+  const bus = new Bus();
+  const s = store.createSession({ workspace: repo, model: "m", title: name });
+  const start = () => {
+    const routes = worktreeRoutes({ store, bus, errors: new ErrorTracker(store, bus), providers: {}, workspace: repo, engine: { isRunning: () => false, send() {} }, boot: {} } as any) as any;
+    return async (path: string, method: string, body?: unknown) =>
+      (await routes[path][method](Object.assign(new Request(`http://x${path}`, { method, ...(body ? { body: JSON.stringify(body) } : {}) }), { params: { id: s.id } }))).json();
+  };
+  const said = (kind: string) => store.events(s.id).filter((e) => e.kind === "note" && e.data.kind === kind).map((e) => String(e.data.text));
+  return { repo, store, s, start, said };
+}
+
+test("a moved session's setup says it runs, and one the daemon stopped in is told as cut short at the next start", async () => {
+  const t = moved("cut");
+  const pins = new SetupPins(t.store);
+  expect(pins.pin(t.repo, pins.show(t.repo).sha256!)).toBeNull();
+  const hooks = { ...setupHook };
+  try {
+    const first = t.start();
+    setupHook.confine = () => ({});
+    const move = first("/api/sessions/:id/worktree/handoff", "POST", { to: "worktree" });
+    const setup = async (call: typeof first) => (await call("/api/sessions/:id/worktree", "GET")).worktree?.setup;
+    while ((await setup(first))?.state !== "running") await Bun.sleep(20);
+    // The store as a stop now leaves it: the next start reads it.
+    const next = t.start();
+    expect(await setup(next)).toMatchObject({ state: "failed" });
+    expect((await setup(next)).pending).toBeUndefined();
+    expect(t.said("worktree-setup")).toHaveLength(1);
+    expect(t.said("worktree-setup")[0]).toStartWith("The repository's worktree setup failed: the daemon stopped while it ran");
+    t.start(); // told once
+    expect(t.said("worktree-setup")).toHaveLength(1);
+    await move;
+  } finally {
+    for (const k of Object.keys(setupHook)) delete (setupHook as any)[k];
+    Object.assign(setupHook, hooks);
+  }
+});
+
+test("a worktree restored off its branch says so on the session", async () => {
+  const t = moved("rewritten");
+  const hooks = { ...setupHook };
+  try {
+    const call = t.start();
+    const { worktree: w } = await call("/api/sessions/:id/worktree/handoff", "POST", { to: "worktree" });
+    const commit = (m: string, ...a: string[]) => git(w.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", m, ...a);
+    commit("work");
+    await call("/api/sessions/:id/worktree/park", "POST", {});
+    await call("/api/sessions/:id/worktree/restore", "POST", {});
+    expect(t.said("handoff")).toHaveLength(1); // the move alone: it came back on its branch
+    await call("/api/sessions/:id/worktree/park", "POST", {});
+    git(t.repo, "branch", "-f", w.branch, "main"); // rewritten while the worktree was parked
+    await call("/api/sessions/:id/worktree/restore", "POST", {});
+    expect(t.said("handoff")).toHaveLength(2);
+    expect(t.said("handoff")[1]).toContain(`not on its branch ${w.branch}`);
+  } finally {
+    for (const k of Object.keys(setupHook)) delete (setupHook as any)[k];
+    Object.assign(setupHook, hooks);
+  }
 });

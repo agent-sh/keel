@@ -8,11 +8,11 @@
 //
 // A confined agent has no route to the daemon's port (its sandbox has a
 // network of its own, src/safety/net-proxy.ts). The channel is a unix socket
-// in a folder of the session's own, bound read-only into the agent's sandbox
+// in a folder of the connection's own, bound read-only into the agent's sandbox
 // (a socket is reached on a read-only mount); the server's command is a small
 // relay, kept in a folder of its own beside them, that passes its stdio
-// through it. Nothing the agent can write is ever written by the daemon: a
-// session's folder is made anew at each listen, the relay is written by a
+// through it. Nothing the agent can write is ever written by the daemon: that
+// folder is made anew at each listen, the relay is written by a
 // rename, and what an earlier daemon left is removed at start (clearServed).
 //
 // Spec: agentclientprotocol.com/protocol/v1/session-setup (MCP servers),
@@ -22,6 +22,7 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import type { ToolResultBlock } from "../core/types.ts";
+import { LINE_MAX } from "./rpc.ts";
 
 type Json = any;
 export const SERVED_NAME = "keel";
@@ -86,7 +87,7 @@ export async function answer(msg: Json, deps: ServedDeps): Promise<Json | null> 
   }
 }
 
-// Where the served tools live in Keel's state: the relay's folder, and one folder a session.
+// Where the served tools live in Keel's state: the relay's folder, and one folder a connection.
 const servedRoot = (state: string) => join(state, "acp");
 // What an earlier daemon left (one that stopped without closing its servers): no agent of it runs now.
 export function clearServed(state: string) {
@@ -103,9 +104,10 @@ export class ServedTools {
   private listed?: string;
 
   readonly relayDir: string;
-  // `root`: Keel's state folder. One folder a session, named short (a socket's path has about a hundred bytes).
+  // `root`: Keel's state folder. One folder a connection, named short (a socket's path has about a hundred bytes): an
+  // agent told to end may still run when the session's next one starts, and takes only its own folder with it.
   constructor(root: string, sessionId: string, private deps: ServedDeps, private log: (e: unknown) => void = () => {}) {
-    this.dir = join(servedRoot(root), "s", createHash("sha256").update(sessionId).digest("hex").slice(0, 16));
+    this.dir = join(servedRoot(root), "s", createHash("sha256").update(sessionId + crypto.randomUUID()).digest("hex").slice(0, 16));
     this.sock = join(this.dir, "mcp.sock");
     this.relayDir = join(servedRoot(root), "relay");
     this.relayFile = join(this.relayDir, "relay.js");
@@ -135,8 +137,9 @@ export class ServedTools {
     c.on("error", () => {});
     c.on("close", () => this.clients.delete(c));
     let buf = "";
+    c.setEncoding("utf8"); // (a character cut between two chunks is read whole)
     c.on("data", (d) => {
-      buf += d.toString("utf8");
+      buf += d;
       for (let i; (i = buf.indexOf("\n")) >= 0; ) {
         const line = buf.slice(0, i);
         buf = buf.slice(i + 1);
@@ -147,6 +150,12 @@ export class ServedTools {
           (r) => { if (r) c.write(JSON.stringify(r) + "\n"); },
           (e) => { this.log(e); c.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: (e as Error).message } }) + "\n"); },
         );
+      }
+      // (A message longer than Keel reads of an agent anywhere: held no further.)
+      if (buf.length > LINE_MAX) {
+        buf = "";
+        this.log(new Error(`a client of Keel's served tools sent a line of more than the ${LINE_MAX} characters Keel reads in one: its connection was closed`));
+        c.destroy();
       }
     });
   }

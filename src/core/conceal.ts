@@ -37,13 +37,17 @@ export const secretPairs = (): [string, string, boolean?][] => current?.pairs() 
 // A prefix counts only in its real form after a word boundary (`sk-`, not any
 // word that starts "sk"), and a `key=` only as a name of its own with a value
 // that mixes letters and digits.
-const KEY_SHAPES = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}\b|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g;
+const KEY_SHAPES = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}\b)/g;
+// (Here and in NAMED a run is taken whole and judged after: looked at again from each start inside it, a long text
+// that repeats a start takes time with the square of its length, on the loop.)
+const WEB_TOKEN = /\beyJ[A-Za-z0-9_-]{20,}(\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})?/g;
 // `sk-`, `xai-` and `AIza` also open ordinary names (sk-learn-notebooks-2026): a key has a
 // run of ten or more letters and digits mixed between its hyphens, a name has words and a number.
 const PREFIXED = /\b(?:sk-|xai-|AIza)[A-Za-z0-9_-]{16,}/g;
 const mixedRun = (m: string) => m.split("-").some((seg) => seg.length >= 10 && /[A-Za-z]/.test(seg) && /\d/.test(seg));
 const BEARER = /(\bbearer\s+)(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{12,}/gi;
-const NAMED = /(?<![\w-])((?:(?:x-)?api[_-]?key|key|(?:access|auth|id|refresh)[_-]?token|token|secret|password|passwd|sig|signature)=)(?=[^&\s"']*[A-Za-z])(?=[^&\s"']*\d)[^&\s"']{8,}/gi;
+const NAMED = /(?<![\w-])((?:(?:x-)?api[_-]?key|key|(?:access|auth|id|refresh)[_-]?token|token|secret|password|passwd|sig|signature)=)([^&\s"']{8,})/gi;
+const mixed = (v: string) => /[A-Za-z]/.test(v) && /\d/.test(v);
 // A random value given to a credential's name, whatever follows it (the vault's rule wants the
 // value to end at a space or a quote, since its placeholder is sent again; a failure's line
 // goes on with a colon or a comma: `SECRET_KEY = abc123...: rejected`). The name decides, as there.
@@ -66,7 +70,7 @@ export function keyShaped(text: string): string {
   let out = text;
   const hits = detect(text);
   for (let i = hits.length - 1; i >= 0; i--) out = out.slice(0, hits[i]!.start) + HIDDEN + out.slice(hits[i]!.end);
-  return assigned(out).replace(BEARER, `$1${HIDDEN}`).replace(NAMED, `$1${HIDDEN}`).replace(KEY_SHAPES, HIDDEN).replace(PREFIXED, (m) => (mixedRun(m) ? HIDDEN : m));
+  return assigned(out).replace(BEARER, `$1${HIDDEN}`).replace(NAMED, (m, name, value) => (mixed(value) ? name + HIDDEN : m)).replace(KEY_SHAPES, HIDDEN).replace(WEB_TOKEN, (m, rest) => (rest ? HIDDEN : m)).replace(PREFIXED, (m) => (mixedRun(m) ? HIDDEN : m));
 }
 // The one scrub of what is stored about a failure (an error row, a span's
 // error, a failure's sample, a tool's failure line), applied where it is

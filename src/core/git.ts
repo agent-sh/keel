@@ -287,10 +287,10 @@ function pruneViews() {
 // In a view: the git directory it is of.
 const ORIGIN = "keel-origin";
 
-const quoted = (v: string) => `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\t/g, "\\t")}"`;
+export const quoted = (v: string) => `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\t/g, "\\t")}"`;
 
 // The entries of a config file as git parses them, the file read as a file.
-function entries(file: string): [string, string][] {
+export function entries(file: string): [string, string][] {
   if (!isFile(file)) return [];
   const r = Bun.spawnSync(["git", "config", "--file", file, "--list", "-z"], { cwd: "/", stdout: "pipe", stderr: "ignore", stdin: "ignore", timeout: 10_000, env: baseEnv() });
   if (!r.success) return [];
@@ -465,6 +465,7 @@ const KEYS: [string, string][] = [
   ["status.submoduleSummary", "false"],
   ["fetch.recurseSubmodules", "false"],
   ["push.recurseSubmodules", "no"],
+  ["rebase.updateRefs", "false"],          // a rebase moves no other branch than the one it is asked to
   ["log.showSignature", "false"],          // no gpg program on a log
   ["gc.auto", "0"],                        // nothing is started in the background
   ["maintenance.auto", "false"],

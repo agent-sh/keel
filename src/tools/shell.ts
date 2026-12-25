@@ -2,20 +2,24 @@
 // directory that follows `cd` (inside the workspace only), merged
 // stdout/stderr, and the move to the background when a foreground command
 // outlives its timeout instead of killing it.
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { slotRefusal, startHeld, takeFor, waitedLine } from "./heavy.ts";
-import { backgrounded, moveToBackground, steerDue, stopJob, takeUnread, waitJob, type Handle, type Job } from "./jobs.ts";
+import { backgrounded, moveToBackground, steerDue, stopJob, takeUnread, UNREAD_CAP, waitJob, type Handle, type Job } from "./jobs.ts";
 import { notFound } from "./missing.ts";
 import { TRACE_CAP } from "../checks/named.ts";
+import { cutMarker, lineCount } from "./spill-note.ts";
 import type { ToolContext } from "./types.ts";
 import { SessionMap } from "../core/session-map.ts";
 import { contains } from "../core/paths.ts";
+import { readPlain } from "../core/plain-file.ts";
 import { terminalExcerpt } from "../core/shell-preview.ts";
 import { markSeen } from "./shell-seen.ts";
 import { shellSaw } from "./reading.ts";
 
-const cwds = new SessionMap<string>(1024);
+// Where each session's shell is, and the session's folder it moved in: a session moved to another folder or worktree
+// starts in that one.
+const cwds = new SessionMap<{ root: string; dir: string }>(1024);
 
 export const BASH_PROGRAM = "bash";
 export function syntaxBash(shell = BASH_PROGRAM): string | undefined {
@@ -29,12 +33,16 @@ export function syntaxBash(shell = BASH_PROGRAM): string | undefined {
 
 const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
 
-export const shellCwd = (ctx: ToolContext) => cwds.get(ctx.sessionId) ?? ctx.cwd;
+export const shellCwd = (ctx: ToolContext) => {
+  const at = cwds.get(ctx.sessionId);
+  return at?.root === ctx.cwd ? at.dir : ctx.cwd;
+};
+const setCwd = (ctx: ToolContext, dir: string) => cwds.set(ctx.sessionId, { root: ctx.cwd, dir });
 // Where a command left the shell, as a command's end moves it: inside the session's folder only.
 export function moveShell(ctx: ToolContext, dir: string) {
   const next = real(dir);
   if (next === real(shellCwd(ctx))) return;
-  if (contains(real(ctx.cwd), next)) cwds.set(ctx.sessionId, next);
+  if (contains(real(ctx.cwd), next)) setCwd(ctx, next);
 }
 export const logDir = (ctx: ToolContext) => join(ctx.spillDir, "jobs");
 
@@ -51,12 +59,12 @@ export function goneCwd(ctx: ToolContext, dir: string): string | undefined {
     why = `Not a directory: ${dir}`;
   } catch { why = notFound(dir, ctx.cwd, "Directory"); }
   const out = ["Nothing ran: the command's working directory is not there.", why];
-  if (cwds.get(ctx.sessionId) === dir) { cwds.delete(ctx.sessionId); out.push(`Shell cwd was reset to ${ctx.cwd}`); }
+  if (cwds.get(ctx.sessionId)?.dir === dir) { cwds.delete(ctx.sessionId); out.push(`Shell cwd was reset to ${ctx.cwd}`); }
   return out.join("\n\n");
 }
 
 export type ShellRun =
-  | { state: "done"; output: string; exitCode: number | null; signal?: string | null; cwdNote?: string; job: Job }
+  | { state: "done"; output: string; lead: number; exitCode: number | null; signal?: string | null; cwdNote?: string; job: Job }   // lead: the characters of `output` before the log's own (waitedLine)
   | { state: "running"; job: Job; output: string; movedBy?: "owner" | "steer" }   // movedBy: the owner moved it (or the owner's steer did), no timeout
   | { state: "refused"; error: string };   // nothing started (see goneCwd)
 
@@ -77,7 +85,8 @@ export async function runShell(ctx: ToolContext, o: ShellOpts): Promise<ShellRun
   const gone = goneCwd(ctx, cwd);
   if (gone) return { state: "refused", error: gone };
   const dir = logDir(ctx);
-  const cwdFile = join(dir, `cwd-${ctx.callId ?? Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+  // (Beside the jobs' folder, not in it: a sandboxed command writes these files, and that folder is read-only to it.)
+  const cwdFile = join(ctx.spillDir, `cwd-${ctx.callId ?? Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
   // A check's run (src/checks): each simple command the shell runs, in this
   // shell and its groups (set -T), is reported with its shell's process and
   // level and the statuses of the pipe before it, read first (anything in the
@@ -90,7 +99,7 @@ export async function runShell(ctx: ToolContext, o: ShellOpts): Promise<ShellRun
   // before the check stays the command's), and the file is the owner's alone:
   // it holds the command as it ran.
   const traceFile = ctx.checkRun ? `${cwdFile}.trace` : undefined;
-  if (traceFile) { mkdirSync(dir, { recursive: true }); writeFileSync(traceFile, "", { mode: 0o600 }); }
+  if (traceFile) { mkdirSync(ctx.spillDir, { recursive: true }); writeFileSync(traceFile, "", { mode: 0o600, flag: "wx" }); }
   const quiet = (body: string, ps: string) => `{ ${ps}__keel_x=$-; set +x; } 2>/dev/null; ${body}; if [[ $__keel_x == *x* ]]; then set -x; fi`;
   const debug = traceFile ? quiet(`(( LINENO > 1 && __keel_n++ < ${TRACE_CAP} )) && printf 'D\\t%s\\t%s\\t%s\\t%s\\n' "$BASHPID" "$BASH_SUBSHELL" "$__keel_ps" "\${BASH_COMMAND:0:400}" >> ${shq(traceFile)} 2>/dev/null`, `__keel_ps="\${PIPESTATUS[*]}"; `) : "";
   const end = traceFile ? `{ __keel_e=$__keel_ps; set +x; } 2>/dev/null; printf 'E\\t%s\\n' "$__keel_e" >> ${shq(traceFile)} 2>/dev/null; ` : "";
@@ -131,26 +140,27 @@ export async function runShell(ctx: ToolContext, o: ShellOpts): Promise<ShellRun
     if (ctx.signal.aborted && job.released) return { state: "running", job, output: said + takeUnread(job) };
     if (ctx.signal.aborted || o.onTimeout === "kill") {
       await stopJob(job, ctx.signal.aborted ? "was interrupted" : `was killed at its ${Math.round(o.timeoutMs / 1000)}s timeout`);
-      return { state: "done", output: said + takeUnread(job), exitCode: job.exitCode ?? null, signal: job.signal, job };
+      return { state: "done", output: said + takeUnread(job), lead: said.length, exitCode: job.exitCode ?? null, signal: job.signal, job };
     }
     backgrounded(job);
     return { state: "running", job, output: said + takeUnread(job), movedBy: job.movedBy };
   }
   let cwdNote: string | undefined;
   if (track && existsSync(cwdFile)) {
-    const next = readFileSync(cwdFile, "utf8").trim();
-    rmSync(cwdFile, { force: true });
+    let next = "";
+    try { next = readPlain(cwdFile).trim(); } catch {} // not the file the shell wrote: the shell stays where it was
+    rmSync(cwdFile, { recursive: true, force: true });
     const root = real(ctx.cwd);
     if (next && next !== real(cwd)) {
-      if (contains(root, next)) cwds.set(ctx.sessionId, next);
-      else { cwds.set(ctx.sessionId, ctx.cwd); cwdNote = `Shell cwd was reset to ${ctx.cwd}`; }
+      if (contains(root, next)) setCwd(ctx, next);
+      else { cwds.delete(ctx.sessionId); cwdNote = `Shell cwd was reset to ${ctx.cwd}`; }
     }
   }
   const output = said + takeUnread(job);
   // What the command showed or made is a file the session knows (the overwrite guard of Write).
   // (And the lines it printed of a file the session has only a reader's reading of are lines the session has.)
   if (job.exitCode === 0 && !job.signal) { markSeen(ctx, o.command, cwd, output); shellSaw(ctx, o.command, cwd, output); }
-  return { state: "done", output, exitCode: job.exitCode ?? null, signal: job.signal, cwdNote, job };
+  return { state: "done", output, lead: said.length, exitCode: job.exitCode ?? null, signal: job.signal, cwdNote, job };
 }
 
 export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -160,4 +170,21 @@ export function headTail(text: string, cap: number): string {
   if (text.length <= cap) return text;
   const { beginning, end, omitted } = terminalExcerpt(text, Math.floor(cap * 0.5), Math.floor(cap * 0.45));
   return `${beginning}\n\n[... ${omitted} characters cut ...]\n\n${end}`;
+}
+
+// The output of an ended command for its result: a failure's cut to `cap`, with its log named where the middle
+// was. A success goes whole to the engine where the engine sizes it (`ctx.inline`): cut here first, the file
+// capResult (spill.ts) names as the full output would hold the cut text.
+export function shellOutput(ctx: ToolContext, r: Extract<ShellRun, { state: "done" }>, cap: number, failed: boolean): string {
+  const text = r.output.slice(r.lead).trimEnd();
+  const said = r.output.slice(0, r.lead);
+  if (text.length <= cap || (!failed && ctx.inline)) return (said + text).trimEnd();
+  const { log, taken = 0, readOff } = r.job;
+  if (!existsSync(log)) return said + headTail(text, cap);
+  const { beginning, end, omitted } = terminalExcerpt(text, Math.floor(cap * 0.5), Math.floor(cap * 0.45));
+  // Past UNREAD_CAP the text is only the log's two ends: the bytes are counted, not the lines of what was read.
+  const cut = taken > UNREAD_CAP
+    ? { omitted: taken - Buffer.byteLength(beginning) - Buffer.byteLength(end), unit: "bytes" as const, size: readOff }
+    : { omitted, size: lineCount(text) };
+  return `${said}${beginning}\n\n${cutMarker({ ...cut, path: log, search: failed })}\n\n${end}`;
 }

@@ -40,7 +40,7 @@ export type Io = {
 export type View = { watch: Watch | null; limits: { tries: number; pushes: number; turns: number; days: number } };
 
 const SCHEMA = "CREATE TABLE IF NOT EXISTS pr_watches (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, data TEXT NOT NULL)";
-const REASONS_FAILED = new Set(["error", "refusal", "max_steps", "max_tokens", "budget", "model_context_window_exceeded"]);
+const REASONS_FAILED = new Set(["error", "refusal", "max_steps", "max_tokens", "no_answer", "budget", "looping", "model_context_window_exceeded"]);
 
 // The pace of the looks. A spec shortens it; read when used.
 const pace = (w: Watch): number => {
@@ -126,18 +126,21 @@ export class Steward {
     const wt = this.io.worktree(sessionId);
     if (!wt || wt.state !== "active") throw Object.assign(new Error("the session has no worktree of its own to work in"), { status: 409 });
     const bots = [...new Set((o.bots ?? []).map((b) => String(b).trim()).filter((b) => /^[A-Za-z0-9][A-Za-z0-9._\[\]/-]{0,60}$/.test(b)))].slice(0, 10);
-    const had = this.get(sessionId);
     const found = await gh.prOfBranch(wt.path, wt.branch);
     if (!found) throw Object.assign(new Error("this branch has no pull request yet: open one first"), { status: 404 });
     if (found.state !== "OPEN") throw Object.assign(new Error(`the pull request is ${found.state.toLowerCase()}`), { status: 409 });
-    // The same pull request that is watched: only its options change.
-    if (had && had.state !== "ended" && had.number === found.number && had.repo === found.repo) {
-      had.stay = !!o.stay;
-      had.bots = bots;
-      return this.save(had);
-    }
+    // The same pull request that is watched: only its options change. (Read after gh answered: a look may have started a
+    // fix meanwhile, whose mark holds its turn to its lane.)
+    const options = () => {
+      const had = this.get(sessionId);
+      return had && had.state !== "ended" && had.number === found.number && had.repo === found.repo ? this.save({ ...had, stay: !!o.stay, bots }) : undefined;
+    };
+    const on = options();
+    if (on) return on;
     const now = Date.now();
     const seen = await gh.look(found.repo, found.number);
+    const late = options(); // (another start of it was first)
+    if (late) return late;
     const f = readFacts(seen.view, seen.inline);
     const w: Watch = {
       session_id: sessionId, repo: found.repo, number: found.number, url: found.url, branch: found.branch, state: "watching",
@@ -179,16 +182,9 @@ export class Steward {
       const got = await gh.look(w.repo, w.number);
       facts = readFacts(got.view, got.inline);
     } catch (e) {
-      const said = (e as Error).message;
-      w.errors++;
-      w.down_since ??= now;
-      w.limited = rateLimited(said);
-      w.looked = now;
-      // The looks back off (src/steward/rules.ts), so this is time, not a count: an hour of silence from GitHub.
-      if (now - w.down_since >= UNREADABLE_MS) return void this.finish(w, "unreadable", `GitHub could not be read for ${Math.round((now - w.down_since) / 60_000)} minutes (${said.slice(0, 160)}).`, true);
-      this.save(w);
-      return;
+      return this.unread(sessionId, e);
     }
+    await this.believe(w, facts);
     w = this.get(sessionId);
     if (!w || w.state !== "watching") return; // the owner turned it off while gh answered
     w.errors = 0;
@@ -198,13 +194,27 @@ export class Steward {
     if (facts.head && facts.head !== w.head) { w.head = facts.head; w.head_at = now; }
     w.checks = { summary: facts.checks.summary, passed: facts.checks.passed, failed: facts.checks.failed, pending: facts.checks.pending };
     // A conflict or a green end clears the failures that were tried.
-    if (facts.checks.summary === "passing" && !facts.conflict) w.tries = 0;
-    await this.believe(w, facts);
+    if (facts.checks.summary === "passing" && !facts.conflict && !facts.unsure) w.tries = 0;
     // What is dealt with is old: the list stays short and the cut cannot bring an old comment back.
     Object.assign(w, settle(w, facts));
     const step = decide(w, facts, now);
     this.apply(w, step);
     if (step.do === "fix") await this.fix(w, facts, step);
+  }
+
+  // GitHub did not answer a look, or the look that settles an ended turn. The watch is read again: the owner may have turned it off meanwhile.
+  private unread(sessionId: string, e: unknown): void {
+    const w = this.get(sessionId);
+    if (!w || w.state === "ended") return;
+    const said = (e as Error).message;
+    const now = Date.now();
+    w.errors++;
+    w.down_since ??= now;
+    w.limited = rateLimited(said);
+    w.looked = now;
+    // The looks back off (src/steward/rules.ts), so this is time, not a count: an hour of silence from GitHub.
+    if (now - w.down_since >= UNREADABLE_MS) return void this.finish(w, "unreadable", `GitHub could not be read for ${Math.round((now - w.down_since) / 60_000)} minutes (${said.slice(0, 160)}).`, true);
+    this.save(w);
   }
 
   // Who may be believed among the comments not seen yet.
@@ -245,6 +255,8 @@ export class Steward {
     // The owner turned it off while the logs were read.
     const cur = this.get(w.session_id);
     if (!cur || cur.state !== "watching") return;
+    w.stay = cur.stay;
+    w.bots = cur.bots;
     const text = task(w, f, step, logs, f.base);
     const fixes = step.why.includes("checks") || step.why.includes("conflict");
     w.state = "fixing";
@@ -326,7 +338,8 @@ export class Steward {
     try {
       if (fx.ended.reason === "interrupted" && ownerStop(fx.ended.by)) return void this.finish(w, "stopped", "Stopped by you.");
       let f: Facts;
-      try { const got = await gh.look(w.repo, w.number); f = readFacts(got.view, got.inline); } catch { return; } // the next look settles it
+      try { const got = await gh.look(w.repo, w.number); f = readFacts(got.view, got.inline); } catch (e) { return this.unread(w.session_id, e); } // a later look settles it
+      const viewer = await gh.viewer();
       const cur = this.get(w.session_id);
       if (!cur || cur.state !== "fixing") return;
       w = cur;
@@ -334,9 +347,11 @@ export class Steward {
       const pushed = !!f.head && f.head !== mine.head;
       w.state = "watching";
       w.fixing = undefined;
+      w.errors = 0;
+      w.down_since = undefined;
+      w.limited = false;
       if (pushed) { w.pushes++; w.head = f.head; w.head_at = Date.now(); }
       // What the turn said itself on the pull request (as the owner, through gh) is not news.
-      const viewer = await gh.viewer();
       for (const c of f.said) if (viewer && c.author.toLowerCase() === viewer.toLowerCase() && c.at >= mine.since - 5_000 && !w.seen.includes(c.id)) w.seen.push(c.id);
       const reason = mine.ended!.reason;
       const fixes = mine.why.includes("checks") || mine.why.includes("conflict");

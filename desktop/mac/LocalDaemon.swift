@@ -36,7 +36,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
         base = origin
     }
 
-    private func isRunning() async throws -> Bool {
+    func isRunning() async throws -> Bool {
         var request = URLRequest(url: base.appendingPathComponent("api/health"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.5)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {

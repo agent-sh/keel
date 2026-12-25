@@ -7,6 +7,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { rig } from "./delivery.fixture.ts";
+import { RESTART_CUT } from "./turn.ts";
 import { answer, pendingQuestions } from "../tools/interact.ts";
 
 const scratch = (name: string) => mkdtempSync(join(process.env.TMPDIR ?? ".", `${name}-`));
@@ -67,3 +68,23 @@ test("a store reads what another connection appended to a session it holds", () 
   expect(b.store.lineage(id).map((e) => e.kind)).toEqual(["user", "turn_start", "assistant", "turn_end", "user"]);
   expect(b.store.events(id).length).toBe(5);
 });
+
+test("an approved call a crash cut in the continued turn is answered as cut, and the restart message counts it", async () => {
+  const dir = scratch("restart-card-ran");
+  const first = rig(dir);
+  const s = first.session();
+  first.store.append(s.id, "user", { text: "deploy it" });
+  first.store.append(s.id, "turn_start", { model: s.model });
+  first.store.append(s.id, "assistant", { blocks: [{ type: "tool_use", id: "c1", name: "Bash", input: { command: "deploy" } }], stop: "tool_use" });
+  // A restart while its card was open; the continued turn ran it, allowed, when the daemon was killed.
+  first.store.append(s.id, "turn_end", { reason: "restart" });
+  first.store.append(s.id, "user", { text: "[harness] The daemon restarted during your previous turn.", origin: "restart", system: true });
+  first.store.append(s.id, "turn_start", { model: s.model });
+  first.store.updateSession(s.id, { phase: "working" });
+  first.store.db.close();
+  const { store, engine, requests } = rig(dir);
+  await engine.recover(store.bootWorking, async () => {});
+  await engine.idle(s.id);
+  expect(store.events(s.id).filter((e) => e.kind === "tool_result").flatMap((e) => e.data.results)).toEqual([{ type: "tool_result", tool_use_id: "c1", is_error: true, content: RESTART_CUT }]);
+  expect(requests.at(-1)!.at(-1)).toContain("the result of the 1 tool call it cut says what became of it");
+}, 30_000);

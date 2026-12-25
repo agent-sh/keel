@@ -224,6 +224,10 @@ export const paceGate: {
 } = {};
 export const slotGate: { admit?: (sessionId: string) => boolean; inLine?: (sessionId: string) => boolean } = {};
 
+// A send that failed for a cause of this machine's (a full disk): what waited stays lined up and is sent again after
+// this long, or with the next input. Longer than a moment, since what failed it lasts longer.
+export const SEND_AGAIN = { ms: 30_000 };
+
 export function flush(sessionId: string) {
   const list = pending.get(sessionId);
   if (!list?.length) return;
@@ -240,15 +244,17 @@ export function flush(sessionId: string) {
   // Nor does one whose unattended turns keep a pace: what came within it waits for it, as one input.
   if (paceGate.held?.(sessionId, list)) return;
   pending.delete(sessionId);
-  // What waited to settle goes now, with the rest.
-  if (settling.delete(sessionId)) { clearTimeout(timers.get(sessionId)); timers.delete(sessionId); }
+  // What waited to settle, or to be sent again, goes now, with the rest: its timer holds back nothing that comes later.
+  settling.delete(sessionId);
+  clearTimeout(timers.get(sessionId));
+  timers.delete(sessionId);
   const s = D().store.session(sessionId);
   if (!s || s.archived) return void riding.delete(sessionId);
   let rest: Pending[] = [];
+  // What fits one input, in order: the first part always goes, and so does
+  // the first that rides, so every input moves what waits forward.
+  const rides = riding.get(sessionId) ?? [];
   try {
-    // What fits one input, in order: the first part always goes, and so does
-    // the first that rides, so every input moves what waits forward.
-    const rides = riding.get(sessionId) ?? [];
     const room = list.length + rides.length > 1 ? inputRoom(s.model) : Infinity;
     let size = 0;
     const fits = (parts: Pending[]) => {
@@ -311,6 +317,15 @@ export function flush(sessionId: string) {
     }
   } catch (e) {
     capture(e, { at: "deliver", session: sessionId });
+    // (A refusal, which says its status, is the session's answer: it would refuse the same input again.)
+    if (!(e as { status?: number })?.status) {
+      const now = riding.get(sessionId) ?? [];
+      const all = [...rides.filter((p) => !now.includes(p)), ...now];
+      if (all.length) riding.set(sessionId, all);
+      pending.set(sessionId, [...list, ...(pending.get(sessionId) ?? []).filter((p) => !list.includes(p))]);
+      if (!timers.has(sessionId)) timers.set(sessionId, setTimeout(() => { timers.delete(sessionId); flush(sessionId); }, SEND_AGAIN.ms));
+      return;
+    }
   }
   // What did not fit is the next input: after the turn this one started, or
   // now when nothing of this one was left to send.

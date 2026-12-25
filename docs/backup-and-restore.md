@@ -10,7 +10,9 @@ Every step works on one state folder. The daemon uses, in this order:
 `--state-dir DIR`, then `KEEL_STATE_DIR`, then `$XDG_STATE_HOME/keel-bun`
 (`~/.local/state/keel-bun` when that is unset). `keel status` prints the folder
 of the daemon it reaches. Pass `--state-dir` to `keel restore` every time, so a
-restore never lands in the folder of another daemon on the machine.
+restore never lands in the folder of another daemon on the machine. A start
+makes the folder readable by your account alone (mode 0700), also one that was
+open to others before; a folder with the sticky bit, as `/tmp`, is left as it is.
 
 The config folder is a second folder, outside the state: `$KEEL_CONFIG_DIR`,
 else `$XDG_CONFIG_HOME/keel-bun` (`~/.config/keel-bun`). A backup carries its
@@ -28,7 +30,7 @@ Health says so. To let it read them, start it with a `HOME` of its own, or set
 
 | In the backup | What it is |
 | --- | --- |
-| `keel.db` | Sessions, events, queues, telemetry and errors: a consistent copy made while the daemon runs. |
+| `keel.db.zst` or `keel.db.delta.zst` | The database: sessions, events, queues, telemetry and errors, as one consistent moment taken while the daemon runs. Whole, or as the pages that changed since a full backup, which it is read over. |
 | `*.json` of the state folder | Daemon settings and the saved listings, as they were (`settings.json`, `model-listings.json` and the like). |
 | `attachments/` | Files uploaded with prompts, stored by the hash of their content. |
 | `config/` | The files of the daemon's config folder: endpoints, MCP servers, hooks, skills, plugins, agents, instructions. Each at its own mode, in folders only the owner can open. |
@@ -68,7 +70,8 @@ another machine brings none of it:
   them: the daemon makes new keys, and what the old ones protected or the
   folders held is gone.
 - **Sign-ins and provider credentials.** The sign-in file of the config
-  folder, environment variables, the system keyring and the sign-ins of other
+  folder, the sign-ins to MCP servers (`mcp-oauth.json` of the state folder),
+  environment variables, the system keyring and the sign-ins of other
   tools.
 - **Anything written after the backup.** Sessions and events newer than it
   are not in the restored database (they stay in the files moved aside, see
@@ -82,7 +85,10 @@ keel backups --url http://127.0.0.1:47960
 ```
 
 The daemon keeps running. To keep a copy elsewhere, copy the whole
-`keel-<time>` folder; `manifest.json` lets the restore check it.
+`keel-<time>` folder; `manifest.json` lets the restore check it. When
+`keel backups` says a backup is "the changes since" another, copy that other
+folder too, and keep the two side by side under their own names: a restore
+of the one alone is refused, since most of the database is in the other.
 
 ## Restore
 

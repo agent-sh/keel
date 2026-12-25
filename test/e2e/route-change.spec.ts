@@ -70,7 +70,12 @@ test("an agent whose provider stays out past the owner's rule goes on on another
     await expect(box.getByTestId("route-rule-add")).toBeDisabled();
     await expect(box.getByTestId("route-rule-hint")).toContainText("another provider");
     await box.getByRole("radio", { name: "Scripted (test)", exact: true }).click();
-    await box.getByTestId("route-rule-add").click();
+    // (A double press while the save is out is one rule.)
+    await page.route("**/api/settings", async (r) => { if (r.request().method() === "PATCH") await new Promise((ok) => setTimeout(ok, 400)); await r.continue(); });
+    let saves = 0;
+    page.on("response", (r) => { if (r.request().method() === "PATCH" && r.url().endsWith("/api/settings")) saves++; });
+    await box.getByTestId("route-rule-add").dblclick();
+    await expect.poll(() => saves).toBe(2);
     await expect(box.getByTestId("route-rule")).toHaveCount(1);
     await expect(box.getByTestId("route-rule")).toContainText("Any agent");
     expect((await api("/api/settings")).settings.route_change.rules).toEqual([{ role: "", minutes: MINUTES, to: OTHER, from: "scripted" }]);

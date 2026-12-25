@@ -18,3 +18,10 @@ test("an entry that sets env_vars gets the environment without secrets, plus onl
   expect(await seen([])).toContain("key= plain=plain");
   expect(await seen(["ACP_TEST_API_KEY"])).toContain("key=fake-key plain=plain");
 });
+
+test("an agent that ignores the signal to end is killed soon after its connection is closed", async () => {
+  const c = new AcpConnection([process.execPath, "-e", `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000); console.log(JSON.stringify({ method: "up" }));`], { cwd: "/" });
+  await new Promise<void>((r) => { c.onNotification = () => r(); });
+  c.close();
+  expect(await Promise.race([c.exited.then(() => "ended"), Bun.sleep(8000).then(() => "still running")])).toBe("ended");
+}, 15_000);

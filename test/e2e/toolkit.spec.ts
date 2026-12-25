@@ -130,6 +130,58 @@ test("toolkit: agents", async ({ page, request }) => {
   rmSync(join(homes.owner, "toolkit-scout.md"), { force: true });
 });
 
+// The file read of an agent left meanwhile answers last: the open agent keeps its own text, which a save writes.
+test("toolkit: a late answer for another agent stays out of the editor", async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route(/\/api\/agents\/file\?.*name=diff-checker/, async (r) => { await held; await r.continue(); });
+  await open(page, "agents");
+  const asked = page.waitForRequest(/name=diff-checker/);
+  await page.locator('[data-testid="agent-entry"][data-name="diff-checker"]').click();
+  await asked;
+  await page.locator('[data-testid="agent-entry"][data-name="pr_explorer"]').click();
+  const text = page.getByTestId("editor-text");
+  await expect(text).toHaveValue(/Stay in exploration mode/);
+  const late = page.waitForResponse(/name=diff-checker/);
+  release();
+  await (await late).finished();
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 200)));
+  await expect(text).toHaveValue(/Stay in exploration mode/);
+});
+
+// The same for a skill of one name in two folders.
+test("toolkit: a late answer for another folder's skill stays out of the editor", async ({ page, request }) => {
+  const other = join(ws, "..", `elsewhere-${Date.now()}`);
+  put(join(other, ".agents/skills/ship-notes/SKILL.md"), "---\nname: ship-notes\ndescription: The other folder's.\n---\n\nThe other folder's text.\n");
+  execFileSync("git", ["init", "-q", other]);
+  const { session } = await (await request.post("/api/sessions", { data: { workspace: other, model: HAIKU } })).json();
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  const first = (u: URL) => u.pathname === "/api/skills/ship-notes" && u.searchParams.get("cwd") === other;
+  await page.route(first, async (r) => { await held; await r.continue(); });
+  try {
+    const asked = page.waitForRequest((r) => first(new URL(r.url())));
+    await page.goto("/customize/skills"); // (seen from the newest folder, the other one)
+    await page.locator('[data-testid="skill-entry"][data-name="ship-notes"]').click();
+    await asked;
+    await page.getByTestId("workspace-picker").click();
+    const field = page.getByTestId("workspace-popup").locator("input");
+    await field.fill(ws.split("/").pop()!);
+    await field.press("Enter");
+    await expect(page.getByTestId("workspace-picker")).toContainText(ws.split("/").pop()!);
+    const text = page.getByTestId("editor-text");
+    await expect(text).toHaveValue(/# ship-notes/);
+    const late = page.waitForResponse((r) => first(new URL(r.url())));
+    release();
+    await (await late).finished();
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 200)));
+    await expect(text).toHaveValue(/# ship-notes/);
+  } finally {
+    await request.delete(`/api/sessions/${session.id}`);
+    rmSync(other, { recursive: true, force: true });
+  }
+});
+
 test("toolkit: instructions", async ({ page, request }) => {
   await open(page, "instructions");
   const mine = page.locator('[data-testid="instruction-entry"]').filter({ hasText: ws.split("/").pop()! });
@@ -158,6 +210,69 @@ test("toolkit: instructions", async ({ page, request }) => {
   await shoot(page, "toolkit-instructions-02-imports");
   const v = await (await request.get(`/api/instructions?cwd=${encodeURIComponent(ws)}`)).json();
   rmSync(v.files.find((f: any) => f.scope === "owner").path, { force: true });
+});
+
+// Text not saved waits in its entry: a look at another entry does not drop it, Revert and Save do. A file that changed
+// under it says so.
+test("toolkit: an edit not saved is there when its entry is opened again", async ({ page }) => {
+  const path = join(ws, ".claude/agents/note-taker.md");
+  const body = (t: string) => `---\nname: note-taker\ndescription: Use to take notes.\n---\n\n${t}\n`;
+  put(path, body("Take notes."));
+  try {
+    await open(page, "agents");
+    const pick = (name: string) => page.locator(`[data-testid="agent-entry"][data-name="${name}"]`).click();
+    const text = page.getByTestId("editor-text"), dirty = page.getByTestId("editor-dirty"), note = page.getByTestId("editor-note");
+    const away = async () => { await pick("pr_explorer"); await expect(text).toHaveValue(/Stay in exploration mode/); await expect(dirty).toHaveCount(0); await pick("note-taker"); };
+    await pick("note-taker");
+    await expect(text).toHaveValue(body("Take notes."));
+    await text.fill(body("Take short notes."));
+    await away();
+    await expect(text).toHaveValue(body("Take short notes."));
+    await expect(dirty).toBeVisible();
+    await expect(note).not.toContainText("changed since");
+
+    put(path, body("Take long notes."));
+    await away();
+    await expect(text).toHaveValue(body("Take short notes."));
+    await expect(note).toContainText("changed since");
+    await page.getByRole("button", { name: "Revert" }).click();
+    await expect(text).toHaveValue(body("Take long notes."));
+    await expect(note).not.toContainText("changed since");
+    await away();
+    await expect(text).toHaveValue(body("Take long notes."));
+
+    await text.fill(body("Take plain notes."));
+    await page.getByTestId("editor-save").click();
+    await expect(page.getByTestId("editor-saved")).toBeVisible();
+    put(path, body("Take no notes."));
+    await away();
+    await expect(text).toHaveValue(body("Take no notes."));
+    await expect(dirty).toHaveCount(0);
+  } finally {
+    rmSync(path, { force: true });
+  }
+});
+
+// Two files not written yet hold the same (empty) text: what is typed for one is not the other's.
+test("toolkit: text typed for one new instructions file does not show under another", async ({ page, request }) => {
+  const bare = join(ws, "..", `bare-${Date.now()}`);
+  mkdirSync(bare, { recursive: true });
+  execFileSync("git", ["init", "-q", bare]);
+  const { session } = await (await request.post("/api/sessions", { data: { workspace: bare, model: HAIKU } })).json();
+  try {
+    await page.goto("/customize/instructions");
+    const entry = (where: string) => page.locator('[data-testid="instruction-create"][data-name="AGENTS.md"]').filter({ hasText: where });
+    const text = page.getByTestId("editor-text");
+    await entry("every folder").click();
+    await text.fill("Only for me.");
+    await entry("This folder").click();
+    await expect(page.getByTestId("reader-title")).toHaveText("This folder");
+    await expect(text).toHaveValue("");
+    await expect(page.getByTestId("editor-save")).toBeDisabled();
+  } finally {
+    await request.delete(`/api/sessions/${session.id}`);
+    rmSync(bare, { recursive: true, force: true });
+  }
 });
 
 test("toolkit: a nested instructions file is named in full on a phone", async ({ page }) => {

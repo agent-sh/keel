@@ -1,6 +1,7 @@
 import { Popover } from "@base-ui/react/popover";
 import { HelperFace, useHelperName } from "./HelperFace.tsx";
 import { Menu } from "@base-ui/react/menu";
+import { Boundary } from "./Boundary.tsx";
 import { CopyButton, copyWords } from "./CopyButton.tsx";
 import { usePhoneWidth } from "../lib/list-hold.ts";
 import { itemClass, popupClass } from "./ui.tsx";
@@ -8,6 +9,7 @@ import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, Copy
 import { undoRewindOrReport } from "../lib/rewind-act.ts";
 import { TurnNotes } from "./MemoryNote.tsx";
 import { createContext, Fragment, lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { attachmentUrl } from "../lib/images.ts";
 import { quoteParts } from "../lib/quote.ts";
 import { pointFrom, pointNote, pointPieces } from "../lib/point-note.ts";
 import { flushSync } from "react-dom";
@@ -22,6 +24,7 @@ import { actions, api, dropSession, failed, forgetEvents, getState, keepEvents, 
 import { useSafety } from "../lib/safety.ts";
 import { getUI, navigate, seedComposer, setUI, useUI } from "../lib/ui.ts";
 import { announce } from "../lib/announce.ts";
+import { besideId } from "../lib/fleet-ids.ts";
 import { useAgentCount, useToldState } from "../lib/watch.ts";
 import { composing } from "../lib/keys.ts";
 import { useFindAsk } from "../lib/find-ask.ts";
@@ -194,7 +197,7 @@ function MessageRows({ on, e, lead }: { on: "user" | "assistant"; e: StoredEvent
 
 // Attachments in the order they were sent (the order the model reads them),
 // files and images interleaved, so "the second one" means one thing.
-function Images({ blocks }: { blocks: PromptBlock[] }) {
+function Images({ sid, blocks }: { sid: string; blocks: PromptBlock[] }) {
   const [big, setBig] = useState<number | null>(null);
   let n = 0;
   return (
@@ -204,7 +207,7 @@ function Images({ blocks }: { blocks: PromptBlock[] }) {
           const f = b as AttachmentBlock;
           const size = fmtSize(f.size);
           return (
-            <a key={i} href={`/api/attachments/${f.id}?name=${encodeURIComponent(f.name)}&type=${encodeURIComponent(f.media_type)}`} download={f.name} data-testid="message-file"
+            <a key={i} href={attachmentUrl(sid, f)} download={f.name} data-testid="message-file"
               aria-label={`Download ${f.name}, ${size}`} title={`Download ${f.name} (${f.media_type})`}
               className="flex min-h-10 max-w-[min(100%,22rem)] items-center gap-2 rounded-lg border border-line bg-raised px-3 py-1 text-ui shadow-1 hover:border-line-strong">
               <Download aria-hidden className="size-4 shrink-0 text-muted" />
@@ -280,8 +283,8 @@ function UserMessage({ e, sid, vs }: { e: StoredEvent; sid: string; vs: StoredEv
         label={origin === "steer" ? <span className="k-label" data-testid="origin-steer">Steered into the turn</span>
           : e.data.edited_from === "steer" ? <span className="k-label" data-testid="origin-edited-steer">An edited steer, sent as a new turn</span>
           : origin === "queued" ? <span className="k-label" data-testid="origin-queued">From the queue</span>
-          : e.data.kind === "plan" && e.data.plan_from ? <span className="k-label" data-testid="origin-plan">The plan approved in <PlanLink id={e.data.plan_from} title={e.data.plan_from_title} testid="plan-from" /></span> : undefined}
-        attached={e.data.images?.length > 0 ? <Images blocks={e.data.images} /> : undefined}
+          : e.data.kind === "plan" && e.data.plan_from ? <span className="k-label" data-testid="origin-plan">The plan approved in <PlanLink id={besideId(sid, e.data.plan_from)} title={e.data.plan_from_title} testid="plan-from" /></span> : undefined}
+        attached={e.data.images?.length > 0 ? <Images sid={sid} blocks={e.data.images} /> : undefined}
       >
         {text && (
           <>
@@ -354,14 +357,22 @@ function EditPrompt({ e, sid, back, onDone }: { e: StoredEvent; sid: string; bac
       .then((p) => live && setNFiles(p.turn === null ? 0 : p.files.length + p.merged.length), () => {});
     return () => { live = false; };
   }, [sid, e.id]);
-  const send = () => ok && actions.edit(sid, e.id, text.trim(), files && !!nFiles).then(done, reportError);
+  // Each send is a version of its own, and stops the turn of the one before it: one at a time, until it is answered.
+  const [sending, setSending] = useState(false);
+  const sent = useRef(false);
+  const send = () => {
+    if (!ok || sent.current) return;
+    sent.current = true;
+    setSending(true);
+    actions.edit(sid, e.id, text.trim(), files && !!nFiles).then(done, (err) => { sent.current = false; setSending(false); reportError(err); });
+  };
   return (
     // (`data-keep`: its block stays drawn while it is open, with what is typed in it.)
     <div ref={root} className="flex justify-end animate-in" data-event-id={e.id} data-keep="">
       <div className="w-[min(85%,40rem)] rounded-xl border border-line-strong bg-raised p-2 shadow-2">
         {n > 0 && (
           <div className="mb-1.5 flex flex-col gap-1.5 px-1 pt-1" data-testid="edit-attachments">
-            <Images blocks={blocks} />
+            <Images sid={sid} blocks={blocks} />
           </div>
         )}
         <textarea
@@ -391,7 +402,7 @@ function EditPrompt({ e, sid, back, onDone }: { e: StoredEvent; sid: string; bac
             {n > 0 && ` The ${n === 1 ? "attachment goes" : `${n} attachments go`} with it as before.`}
           </span>
           <button type="button" onClick={done} className="h-7 rounded-md px-2.5 text-ui text-muted hover:bg-hover">Cancel</button>
-          <button type="button" data-testid="edit-send" disabled={!ok} data-ink="" onClick={send} className="k-btn text-ui">
+          <button type="button" data-testid="edit-send" disabled={!ok || sending} data-ink="" onClick={send} className="k-btn text-ui">
             Send
           </button>
         </div>
@@ -543,14 +554,15 @@ function PlanLink({ id, title, testid }: { id: string; title?: string; testid: s
 }
 
 // Where a fork came from, with a way back (its queued prompts stayed there).
-function ForkNote({ e }: { e: StoredEvent }) {
-  const from = useStore((x) => x.sessions[e.data.from_session]);
+function ForkNote({ e, sid }: { e: StoredEvent; sid: string }) {
+  const source = besideId(sid, e.data.from_session);
+  const from = useStore((x) => x.sessions[source]);
   const left: number = e.data.queue_left ?? 0;
   return (
     <Divider testid="fork-note">
       <span className="flex items-center gap-1.5">
         <GitBranch className="size-3.5" /> Forked from
-        <button type="button" data-testid="fork-source" onClick={() => navigate({ name: "session", id: e.data.from_session })} className="rounded-sm px-1 font-medium text-accent-ink hover:bg-accent-soft">
+        <button type="button" data-testid="fork-source" onClick={() => navigate({ name: "session", id: source })} className="rounded-sm px-1 font-medium text-accent-ink hover:bg-accent-soft">
           {from?.title || e.data.from_title || "the source session"}
         </button>
         {left > 0 && <span data-testid="fork-queue-left">{left === 1 ? "One queued message stays there." : `${left} queued messages stay there.`}</span>}
@@ -691,7 +703,7 @@ function Working({ since, sessionId }: { since?: number; sessionId: string }) {
 
 // How a turn ended, in the words of the one state vocabulary: Stopped (by whom), Failed (its
 // class), Declined. A turn Keel goes on with by itself is not a failure: it waits.
-const REASONS: Record<string, string> = { interrupted: STATE_WORD.stop, max_tokens: `${STATE_WORD.fail}: ${FAIL_WORD.max_tokens}`, refusal: STATE_WORD.declined, error: STATE_WORD.fail, restart: CUT_BY_RESTART };
+const REASONS: Record<string, string> = { interrupted: STATE_WORD.stop, looping: stateWords({ watch: "stop", why: "looping" }).phrase, max_tokens: `${STATE_WORD.fail}: ${FAIL_WORD.max_tokens}`, no_answer: `${STATE_WORD.fail}: ${FAIL_WORD.no_answer}`, refusal: STATE_WORD.declined, error: STATE_WORD.fail, restart: CUT_BY_RESTART };
 // The tools that ask the owner for something: what the turn needs while one of them is out.
 const ASKS: Record<string, string> = { present_plan: NEEDS.plan!, ExitPlanMode: NEEDS.plan!, exit_plan_mode: NEEDS.plan!, request_secret: NEEDS.secret! };
 
@@ -743,7 +755,7 @@ function TurnFooter({ e, reply, prompt, sid, notes, boxed = false, times = 1, pa
       <span className="k-turn-end ml-2 flex gap-3 text-micro tabular-nums text-faint select-none" data-testid="turn-end">
         {REASONS[e.data.reason] && !settled && (waits
           ? <span className="k-turn-reason text-muted" data-testid="turn-reason">{waits}</span>
-          : <span className={cn("k-turn-reason", e.data.reason === "error" || e.data.reason === "max_tokens" ? "text-st-fail" : "text-warn")} data-testid="turn-reason">{REASONS[e.data.reason]}{STOP_BY[e.data.stopped_by] ?? ""}{times > 1 ? `, ${times} times` : ""}</span>)}
+          : <span className={cn("k-turn-reason", ["error", "max_tokens", "no_answer"].includes(e.data.reason) ? "text-st-fail" : "text-warn")} data-testid="turn-reason">{REASONS[e.data.reason]}{STOP_BY[e.data.stopped_by] ?? ""}{times > 1 ? `, ${times} times` : ""}</span>)}
         {goOn > 0 && <span className="text-muted" data-testid="agents-go-on">{goOn === 1 ? "its agent goes on" : `its ${goOn} agents go on`}</span>}
         {/* At the desk every figure is in the row; on a phone the row keeps one line: the cost (the
             time when it has none), and the other figures a tap away on it. */}
@@ -894,7 +906,7 @@ const TranscriptRow = memo(function TranscriptRow({ row, sid }: { row: Row; sid:
     case "images":
       return <ImagesNote e={e} sid={sid} />;
     case "fork":
-      return <ForkNote e={e} />;
+      return <ForkNote e={e} sid={sid} />;
     case "peer_refused":
       return <RefusedNote e={e} />;
     case "model": {
@@ -904,7 +916,7 @@ const TranscriptRow = memo(function TranscriptRow({ row, sid }: { row: Row; sid:
     }
     case "note": {
       // The planning session's line once its plan went to a fresh session: which one carries it out.
-      if (e.data.kind === "plan_fresh") return <Divider testid="plan-fresh-note"><span>The plan went to a fresh session, <PlanLink id={e.data.to_session} title={e.data.to_title} testid="plan-fresh-to" /></span></Divider>;
+      if (e.data.kind === "plan_fresh") return <Divider testid="plan-fresh-note"><span>The plan went to a fresh session, <PlanLink id={besideId(sid, e.data.to_session)} title={e.data.to_title} testid="plan-fresh-to" /></span></Divider>;
       // What Keel did, in its own words to the owner: a line across the conversation.
       const own = e.data.skill ? `Loaded the ${e.data.skill} skill` : e.data.mcp_prompt ? `Loaded the ${e.data.mcp_prompt} prompt` : e.data.kind === "skill_mode" ? (e.data.skill_mode ? `Skill mode: ${e.data.skill_mode}` : "Skill mode off") : !e.data.model ? e.data.short ?? e.data.text : null;
       if (own !== null) return <Divider testid="note"><span>{own}</span></Divider>;
@@ -935,7 +947,7 @@ function Failure({ e, end, after }: { e: StoredEvent; end?: string; after?: stri
 
 // A run of rows (see rows.ts): one that did not change is not walked again.
 const RowBlock = memo(function RowBlock({ rows, sid }: { rows: Row[]; sid: string }) {
-  return <>{rows.map((r) => <TranscriptRow key={r.id} row={r} sid={sid} />)}</>;
+  return <>{rows.map((r) => <Boundary key={r.id} row><TranscriptRow row={r} sid={sid} /></Boundary>)}</>;
 });
 
 // A block that is not drawn (lib/window.ts): one box as tall as the block stood, `span` with the

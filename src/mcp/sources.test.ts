@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { importable } from "./config.ts";
+import { McpManager } from "./manager.ts";
 import { readSources } from "./sources.ts";
 
 // Two configs are one server only when the endpoint (scheme and host in any
@@ -77,6 +78,31 @@ test("a plugin's bundle is no servers and one plugin's failure is its own", () =
     readSources(join(dir, "project"), [], again);
     expect(again).toEqual([]);
   } finally {
+    if (before === undefined) delete process.env.KEEL_IMPORT_HOME; else process.env.KEEL_IMPORT_HOME = before;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a synced server keeps the settings the owner gave it in Keel, and restarts only when its source changed", () => {
+  const dir = join(process.env.TMPDIR ?? join(process.env.HOME!, ".cache"), `mcp-sync-owners-${Date.now()}`);
+  mkdirSync(join(dir, "home"), { recursive: true });
+  const before = process.env.KEEL_IMPORT_HOME;
+  process.env.KEEL_IMPORT_HOME = join(dir, "home");
+  const source = (args: string[], more = {}) => writeFileSync(join(dir, "home", ".claude.json"), JSON.stringify({ mcpServers: { y: { command: "true", args, disabled: true } }, ...more }));
+  const file = join(dir, "mcp.json");
+  const sync = { source: "claude:user", name: "y" };
+  const own = { enabled: false, read_tools: ["look"], close_idle_browser: true, offer_twin: true, keep_running: true, share: false, class: { sends: true } };
+  writeFileSync(file, JSON.stringify({ servers: { y: { command: "true", args: ["a"], sync, ...own } } }));
+  const m = new McpManager({ capture() {} } as any, join(dir, "state"), dir, file);
+  try {
+    m.reload();
+    source(["a"], { numStartups: 2 });
+    expect(m.syncSources()).toEqual([]);
+    source(["b"]);
+    expect(m.syncSources()).toEqual([{ name: "y", change: "changed" }]);
+    expect(JSON.parse(readFileSync(file, "utf8")).servers.y).toEqual({ command: "true", args: ["b"], sync, ...own });
+  } finally {
+    m.dispose();
     if (before === undefined) delete process.env.KEEL_IMPORT_HOME; else process.env.KEEL_IMPORT_HOME = before;
     rmSync(dir, { recursive: true, force: true });
   }

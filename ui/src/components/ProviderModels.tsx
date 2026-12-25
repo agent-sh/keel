@@ -4,6 +4,7 @@
 // an endpoint's models take the owner's own window, capabilities and price.
 import { Loader2, Pencil, Radar, Search } from "lucide-react";
 import { useMemo, useState } from "react";
+import type { ModelOverride } from "../../../src/providers/config.ts";
 import { actions, api, failed, useStore, type ListedModel, useModels } from "../lib/store.ts";
 import { cn, fmtTokens } from "../lib/utils.ts";
 import { Select } from "./Select.tsx";
@@ -32,14 +33,13 @@ function Chip({ m, k, label }: { m: ListedModel; k: Cap; label: string }) {
 const price = (m: ListedModel) =>
   m.billing === "subscription" ? "plan" : !m.price ? "no price" : m.price.input === 0 && m.price.output === 0 ? "free" : `$${m.price.input} / $${m.price.output}`;
 
-type Override = { context?: number; tools?: boolean; images?: boolean; reasoning?: boolean; price?: { input: number; output: number; cache_read?: number } };
-
 function Editor({ m, provider, onDone }: { m: ListedModel; provider: string; onDone: () => void }) {
-  const [o, setO] = useState({
+  const [was] = useState({
     context: m.context_assumed ? "" : String(m.context), input: m.price ? String(m.price.input) : "", output: m.price ? String(m.price.output) : "",
     cache_read: m.price?.cache_read !== undefined ? String(m.price.cache_read) : "",
     tools: m.known_from?.tools === "owner" ? String(m.tools) : "", images: m.known_from?.images === "owner" ? String(m.images) : "",
   });
+  const [o, setO] = useState(was);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const save = async () => {
@@ -47,11 +47,13 @@ function Editor({ m, provider, onDone }: { m: ListedModel; provider: string; onD
     try {
       const { config } = await api<any>(`/api/providers/endpoints/${encodeURIComponent(provider)}`);
       const { source: _s, ...c } = config;
-      const mine: Override = {};
-      if (o.context && Number(o.context) !== m.context) mine.context = Number(o.context);
-      if (o.tools) mine.tools = o.tools === "true";
-      if (o.images) mine.images = o.images === "true";
-      if (o.input !== "" && o.output !== "") mine.price = { input: Number(o.input), output: Number(o.output), ...(o.cache_read !== "" ? { cache_read: Number(o.cache_read) } : {}) };
+      // Only a field changed here is written: what the owner said before stays, the fields this form does not show too.
+      const mine: ModelOverride = { ...c.model?.[m.model] };
+      const put = <K extends keyof ModelOverride>(k: K, v: ModelOverride[K]) => { if (v === undefined) delete mine[k]; else mine[k] = v; };
+      if (o.context !== was.context) put("context", o.context ? Number(o.context) : undefined);
+      for (const k of ["tools", "images"] as const) if (o[k] !== was[k]) put(k, o[k] ? o[k] === "true" : undefined);
+      if (o.input !== was.input || o.output !== was.output || o.cache_read !== was.cache_read)
+        put("price", o.input !== "" && o.output !== "" ? { ...mine.price, input: Number(o.input), output: Number(o.output), cache_read: o.cache_read !== "" ? Number(o.cache_read) : undefined } : undefined);
       const models = { ...(c.model ?? {}) };
       if (Object.keys(mine).length) models[m.model] = mine; else delete models[m.model];
       await api(`/api/providers/endpoints/${encodeURIComponent(provider)}`, { method: "PUT", body: JSON.stringify({ config: { ...c, model: models } }) });

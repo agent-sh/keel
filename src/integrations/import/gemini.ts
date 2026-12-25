@@ -132,7 +132,7 @@ const imagesOf = (c: unknown) => partsOf(c)
   .map((p: any) => ({ type: "image", source: { type: "base64", media_type: p.inlineData.mimeType, data: p.inlineData.data } }));
 
 // What a call returned: its function response's output (or error), and any other parts with it.
-function resultOf(tc: any): { content: any; is_error: boolean } {
+function resultOf(tc: any): { content: any; is_error: boolean; open?: true } {
   const parts = partsOf(tc.result);
   const out: any[] = [];
   let failed = tc.status === "error" || tc.status === "cancelled";
@@ -146,7 +146,8 @@ function resultOf(tc: any): { content: any; is_error: boolean } {
     else if (typeof p?.inlineData?.data === "string") out.push(String(p.inlineData.mimeType ?? "").startsWith("image/") ? { type: "image", media_type: p.inlineData.mimeType, data: p.inlineData.data } : unavailable(`${p.inlineData.mimeType ?? "a file"} the call returned`));
   }
   if (!out.length && typeof tc.resultDisplay === "string" && tc.resultDisplay) out.push({ type: "text", text: tc.resultDisplay });
-  if (!out.length) out.push({ type: "text", text: tc.status === "cancelled" ? "The call was cancelled." : failed ? "The call failed." : "No result was recorded for this call." });
+  if (!out.length && tc.status !== "cancelled" && !failed) return { content: "No result was recorded for this call.", is_error: !parts.length && tc.status !== "success", ...(tc.status === "success" ? {} : { open: true as const }) };
+  if (!out.length) out.push({ type: "text", text: tc.status === "cancelled" ? "The call was cancelled." : "The call failed." });
   return { content: out.length === 1 && out[0].type === "text" ? out[0].text : out, is_error: failed || (!parts.length && tc.status !== "success") };
 }
 

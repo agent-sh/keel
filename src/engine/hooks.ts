@@ -1,5 +1,5 @@
 import type { Ruled } from "../safety/trial.ts";
-import type { Message, QueueItem, Session, StoredEvent, ToolResultBlock, TurnStatus, Usage } from "../core/types.ts";
+import type { ArgsNote, Message, QueueItem, Session, StoredEvent, ToolResultBlock, TurnStatus, Usage } from "../core/types.ts";
 import type { ModelInfo, ProviderRequest, ProviderResult } from "../providers/types.ts";
 import type { Tool, ToolContext } from "../tools/types.ts";
 import type { Crossing } from "../safety/route-rule.ts";
@@ -15,7 +15,7 @@ import type { Typing } from "./steer-gather.ts";
 // `ruled`: what the gate's rules decided of the call, stored with its result (src/safety/trial.ts).
 // `card`: the call's approval card was answered by the owner's helper on his standing instruction (src/safety/delegate.ts):
 // kept with the call's result for the transcript.
-export type ToolCall = { id: string; tool: Tool; input: any; ctx: ToolContext; hook?: { from?: any; allowed?: string; skipped?: true; failed?: string[] }; ruled?: Ruled; card?: CardAnswer; nestedInstructions?: string[] };
+export type ToolCall = { id: string; tool: Tool; input: any; json?: ArgsNote; ctx: ToolContext; hook?: { from?: any; allowed?: string; skipped?: true; failed?: string[] }; ruled?: Ruled; card?: CardAnswer; nestedInstructions?: string[] };
 export type CardAnswer = { by: "helper"; approval: string; choice: "once" | "deny"; said: string; reason?: string; helper_session: string };
 
 // A server's question to the owner (MCP elicitation), as the owner's Elicitation hooks see it before its card opens,
@@ -131,6 +131,9 @@ export type TurnHooks = {
   // A provider refused one tool's input schema: the request was sent again
   // with that tool declared without its parameters, as it is from here.
   toolSchemaRefused?: (s: Session, tool: string, message: string) => void;
+  // Whether something starts the session's next turn by itself (a wait, an agent, a command left running, an input
+  // on its way). Asked only of a reply that is empty or thinking alone: that turn is where the answer comes.
+  goesOn?: (s: Session) => boolean;
   // Each streamed piece of the answer, side answers too (they never reach the bus).
   requestDelta?: (s: Session, req: ProviderRequest, d: { kind: string; text: string }) => void;
   afterResponse?: (s: Session, res: ProviderResult, messages: Message[]) => void | Promise<void>;
@@ -167,6 +170,10 @@ export type TurnHooks = {
   // carries once (a cap that is reached while the owner's own message runs the turn). `byOwner`: the
   // turn was started or steered by the owner's own words (asked only when it matters).
   budget?: (s: Session, byOwner: () => boolean) => string | { text: string; cap?: boolean; note?: boolean } | undefined;
+  // Before each model step: what the rule for repeated steps says of the ones just taken (src/engine/cycle.ts). `note`: words
+  // for the model, stored at the tail. `stop`: the words of the turn's last request; that step's calls are not run and the
+  // turn ends "looping" after it. `news`: an input joined the turn since its last results. Asked again when the step is taken again.
+  looping?: (s: Session, news: boolean) => { note: string; short: string; period: number; rounds: number } | { stop: string } | undefined;
   // Before each model step: the daemon's spend cap over a rolling window (src/automation/window-cap.ts). `note`
   // alone: the step goes on and the turn carries the note once (the owner's own turn past the cap). `wait`
   // too: the step does not start until the wait settles, and `why` says why in the turn's status.
@@ -227,6 +234,9 @@ export type TurnHooks = {
   // (a message kept for its receiver): the text says so, and the result is no
   // error. Nothing known: it may have partly run.
   callOutcome?: (sessionId: string, callId: string) => { denied: string } | { done: string } | "not_run" | "waiting" | undefined;
+  // A call that is `waiting` is given a result and not run again: its turn was stopped before it was continued.
+  // Its card closes. True: the card stood in front of the call, so the call never ran.
+  callStopped?: (sessionId: string, callId: string) => boolean;
   // Whether the call waits on a card only the owner can answer, right now (an open approval).
   awaitsOwner?: (sessionId: string, callId: string) => boolean;
   // The sessions of the agents a call blocks on while it waits for them (wait_agent, an agent called in the

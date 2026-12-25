@@ -6,16 +6,27 @@
 // reach on the machine, point into one fresh folder, removed when the last
 // test is done. A test that needs its own sets it over these.
 import { afterAll, afterEach, beforeEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { allHooks } from "../src/engine/hooks.ts";
 import { vault } from "../src/safety/secrets.ts";
 
-// File tools work with resolved paths. macOS commonly supplies /var as an alias for /private/var.
-const dir = mkdtempSync(join(realpathSync(tmpdir()), "keel-test-"));
+// The folder is made in the machine's temporary folder, unless that is one Keel takes for throwaway or for the
+// machine's own (src/safety/policy.ts, sandbox-config.ts): a scratch home there is no home to its rules, so what
+// deletes a file of it is low risk and a project in it is none. Then it is made in the account's cache, as other
+// scratch of the tests is, where that can be written.
+// (File tools work with resolved paths. macOS commonly supplies /var as an alias for /private/var.)
+let base = realpathSync(tmpdir());
+if (/^\/(tmp|var\/tmp|dev\/shm)(\/|$)/.test(base)) try {
+  const cache = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "keel-work");
+  mkdirSync(cache, { recursive: true });
+  accessSync(cache, constants.W_OK);
+  base = realpathSync(cache);
+} catch {} // no cache folder to write in: a few tests of those rules fail, and only they
+const dir = mkdtempSync(join(base, "keel-test-"));
 // A run that is killed (a check's time limit ends it with SIGKILL) never reaches the afterAll at the end, and its
-// folder stays where it was made, often a /tmp in memory. Each run names its process in its folder (pid namespace,
+// folder stays where it was made. Each run names its process in its folder (pid namespace,
 // pid and start time, so a reused pid is not taken for it), and a run removes the folders of runs of its own pid
 // namespace whose process is gone. A folder of another namespace (a sandboxed command has its own) or with no
 // readable name is kept: nothing tells whether its run lives. Without /proc nothing is removed.
@@ -31,8 +42,8 @@ if (own && ns) {
   const mine = [ns, own.split(" ")[0], started(own)].join(" ");
   writeFileSync(join(dir, `${RUN}.new`), `${mine}\n`);
   renameSync(join(dir, `${RUN}.new`), join(dir, RUN));
-  for (const name of readdirSync(tmpdir())) {
-    const other = join(tmpdir(), name);
+  for (const name of readdirSync(base)) {
+    const other = join(base, name);
     if (!name.startsWith("keel-test-") || other === dir) continue;
     let owner: string[];
     try { owner = readFileSync(join(other, RUN), "utf8").trim().split(" "); } catch { continue; } // not a run's, or one from before this
@@ -64,7 +75,7 @@ const scratch: Record<string, string> = {
   KEEL_CONFIG_DIR: made("config"),
   KEEL_STATE_DIR: made("state"),
   // The machine's temporary folder: a test that makes a folder and forgets it leaves it here, removed with the
-  // rest when the run ends, not in /tmp (a run of unit tests once used up the inodes of its disk).
+  // rest when the run ends, not in the machine's (a run of unit tests once used up the inodes of its disk).
   TMPDIR: made("tmp"),
   // The other agents' setup and session stores (MCP import, keel port, session import).
   KEEL_IMPORT_HOME: made("import", "home"),

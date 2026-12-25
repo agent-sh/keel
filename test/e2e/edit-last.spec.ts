@@ -94,3 +94,36 @@ test("Up in an empty message box edits the last prompt", async ({ page, request 
   await expect(row).toBeVisible();
   await shoot(page, "edit-last-03-shortcuts");
 });
+
+test("an edited prompt sent twice before the answer is one new version", async ({ page, request }) => {
+  const models = (await (await request.get("/api/models")).json()).models as { id: string }[];
+  test.skip(!models.some((m) => m.id === STAND_IN), "needs the scripted provider");
+  mkdirSync(WS, { recursive: true });
+  const { session } = await (await request.post("/api/sessions", { data: { model: STAND_IN, title: "Sent twice", workspace: WS } })).json();
+  await page.goto(`/s/${session.id}`);
+  const box = page.getByTestId("composer"), edit = page.getByTestId("edit-box");
+  await box.fill("script:say one");
+  await box.press("Enter");
+  await expect(page.getByTestId("turn-end")).toHaveCount(1, { timeout: 30_000 });
+  let posts = 0, refuse = true;
+  await page.route(`**/api/sessions/${session.id}/messages`, async (route) => {
+    posts++;
+    await new Promise((r) => setTimeout(r, 800));
+    if (refuse) return route.fulfill({ status: 400, json: { error: "not now" } });
+    await route.continue();
+  });
+  await box.press("ArrowUp");
+  await edit.fill("script:say two");
+  await edit.press("Enter");
+  await edit.press("Enter");
+  await expect(page.getByTestId("edit-send")).toBeDisabled();
+  // Turned away, it can be sent again.
+  await expect(page.getByTestId("edit-send")).toBeEnabled();
+  expect(posts).toBe(1);
+  refuse = false;
+  await edit.press("Enter");
+  await edit.press("Enter");
+  await expect(edit).toHaveCount(0);
+  await expect(page.getByTestId("branch-pos")).toHaveText("2/2", { timeout: 30_000 });
+  expect(posts).toBe(2);
+});

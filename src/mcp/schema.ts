@@ -6,7 +6,8 @@
 // count and range bounds, pattern, allOf, anyOf, oneOf, not, and a $ref within
 // the schema. A keyword not checked here passes: the check never calls a
 // result wrong for a rule it does not know, so a server is held only to what
-// is checked.
+// is checked. A branch that passes with such a rule in it is undecided: it
+// counts as a match for anyOf, and not against oneOf or not.
 //
 // It runs on the daemon's loop after a result, so its work is bounded: a
 // budget of schema nodes a check visits (past it the result is not checked),
@@ -25,7 +26,13 @@ const VISITS_MAX = 10_000;
 const PATTERN_INPUT_MAX = 2_000;
 
 class OverBudget extends Error {}
-type Run = { visits: number; active: Map<string, Set<unknown>> };
+// `unsure`: how many rules were met so far that were passed without being checked.
+type Run = { visits: number; active: Map<string, Set<unknown>>; unsure: number };
+
+// The keywords checked here, and the ones that ask nothing of a value.
+const KNOWN = new Set(["$ref", "type", "enum", "const", "minLength", "maxLength", "pattern", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+  "minItems", "maxItems", "prefixItems", "items", "additionalItems", "required", "properties", "patternProperties", "additionalProperties", "allOf", "anyOf", "oneOf", "not",
+  "$schema", "$id", "$anchor", "$comment", "$defs", "definitions", "title", "description", "default", "examples", "deprecated", "readOnly", "writeOnly"]);
 
 type Schema = boolean | Record<string, any>;
 
@@ -84,9 +91,9 @@ function regex(p: unknown): RegExp | undefined {
   try { return new RegExp(p, "u"); } catch { return; }
 }
 
-// A local reference: "#", "#/$defs/name", "#/definitions/name", any JSON pointer from the root.
+// A local reference: "#", "#/$defs/name", "#/definitions/name", any JSON pointer from the root ("#name", an anchor, is not one).
 function resolve(root: Schema, ref: string): Schema | undefined {
-  if (!ref.startsWith("#")) return;
+  if (ref !== "#" && !ref.startsWith("#/")) return;
   let s: any = root;
   for (const raw of ref.slice(1).split("/").slice(1)) {
     const k = decodeURIComponent(raw).replace(/~1/g, "/").replace(/~0/g, "~");
@@ -104,7 +111,7 @@ export function schemaProblems(value: unknown, schema: Schema): string[] {
 }
 export function schemaCheck(value: unknown, schema: Schema): { problems: string[]; checked: boolean } {
   const out: string[] = [];
-  try { check(value, schema, "$", schema, out, 0, { visits: 0, active: new Map() }); } catch (e) {
+  try { check(value, schema, "$", schema, out, 0, { visits: 0, active: new Map(), unsure: 0 }); } catch (e) {
     if (e instanceof OverBudget) return { problems: [], checked: false };
     throw e;
   }
@@ -114,11 +121,12 @@ export function schemaCheck(value: unknown, schema: Schema): { problems: string[
 // A branch's first problem, without the path all branches share.
 const first = (p: string[], path: string) => (p[0]!.startsWith(`${path}: `) ? p[0]!.slice(path.length + 2) : p[0]!);
 
-// Whether `value` passes, with its problems kept apart (anyOf and oneOf try each branch).
+// Whether `value` passes, with its problems kept apart (anyOf and oneOf try each branch), and whether that is decided.
 const passes = (value: unknown, s: Schema, path: string, root: Schema, depth: number, run: Run) => {
-  const sub: string[] = [];
+  const sub: string[] = [], before = run.unsure;
   check(value, s, path, root, sub, depth, run);
-  return sub;
+  if (sub.length) run.unsure = before; // a branch that fails, fails whatever else it asks
+  return { sub, sure: run.unsure === before };
 };
 
 function check(v: unknown, s: Schema, path: string, root: Schema, out: string[], depth: number, run: Run): void {
@@ -126,9 +134,10 @@ function check(v: unknown, s: Schema, path: string, root: Schema, out: string[],
   if (s === true || s === undefined || s === null) return;
   if (s === false) return void out.push(`${path}: no value is allowed here`);
   if (typeof s !== "object") return;
-  if (depth > DEPTH_MAX) return;
+  if (depth > DEPTH_MAX) return void run.unsure++;
   if (++run.visits > VISITS_MAX) throw new OverBudget();
   const bad = (why: string) => void out.push(`${path}: ${why}`);
+  if (Object.keys(s).some((k) => !KNOWN.has(k))) run.unsure++;
   if (typeof s.$ref === "string") {
     const to = resolve(root, s.$ref);
     // (The same reference for the same value inside its own check: a loop, which passes.)
@@ -136,7 +145,7 @@ function check(v: unknown, s: Schema, path: string, root: Schema, out: string[],
     if (to !== undefined && !seen.has(v)) {
       run.active.set(s.$ref, seen.add(v));
       try { check(v, to, path, root, out, depth + 1, run); } finally { seen.delete(v); }
-    }
+    } else run.unsure++;
   }
   const t = typeOf(v);
   if (s.type !== undefined) {
@@ -150,6 +159,7 @@ function check(v: unknown, s: Schema, path: string, root: Schema, out: string[],
     if (typeof s.minLength === "number" && n < s.minLength) bad(`shorter than ${s.minLength} characters`);
     if (typeof s.maxLength === "number" && n > s.maxLength) bad(`longer than ${s.maxLength} characters`);
     const re = n <= PATTERN_INPUT_MAX ? regex(s.pattern) : undefined;
+    if (!re && s.pattern !== undefined) run.unsure++;
     if (re && !re.test(v as string)) bad(`${shown(v)} does not match the pattern ${s.pattern}`);
   }
   if (t === "number" || t === "integer") {
@@ -174,12 +184,13 @@ function check(v: unknown, s: Schema, path: string, root: Schema, out: string[],
     for (const k of Array.isArray(s.required) ? s.required : []) if (typeof k === "string" && !Object.hasOwn(o, k)) bad(`${shown(k)} is required and missing`);
     const props = s.properties && typeof s.properties === "object" ? s.properties : {};
     const patterns = Object.entries(s.patternProperties && typeof s.patternProperties === "object" ? s.patternProperties : {})
-      .map(([p, sub]) => [regex(p), sub] as const).filter(([re]) => re);
-    // (A key longer than a pattern is run on is held to no pattern.)
+      .map(([p, sub]) => [regex(p), sub] as const);
     for (const [k, item] of Object.entries(o)) {
-      let known = false;
+      // A pattern that is not run (or a key too long to run one on) may name this key: it is taken as named.
+      let known = patterns.some(([re]) => !re || k.length > PATTERN_INPUT_MAX);
+      if (known) run.unsure++;
       if (Object.hasOwn(props, k)) { known = true; check(item, props[k], at(path, k), root, out, depth + 1, run); }
-      for (const [re, sub] of patterns) if (k.length <= PATTERN_INPUT_MAX && re!.test(k)) { known = true; check(item, sub as Schema, at(path, k), root, out, depth + 1, run); }
+      for (const [re, sub] of patterns) if (re && k.length <= PATTERN_INPUT_MAX && re.test(k)) { known = true; check(item, sub as Schema, at(path, k), root, out, depth + 1, run); }
       if (!known && s.additionalProperties !== undefined) {
         if (s.additionalProperties === false) bad(`${shown(k)} is not a property this schema allows`);
         else check(item, s.additionalProperties, at(path, k), root, out, depth + 1, run);
@@ -188,14 +199,18 @@ function check(v: unknown, s: Schema, path: string, root: Schema, out: string[],
   }
   if (Array.isArray(s.allOf)) for (const sub of s.allOf) check(v, sub, path, root, out, depth + 1, run);
   if (Array.isArray(s.anyOf) && s.anyOf.length) {
-    const tries: string[][] = s.anyOf.map((sub: Schema) => passes(v, sub, path, root, depth + 1, run));
+    const tries: string[][] = s.anyOf.map((sub: Schema) => passes(v, sub, path, root, depth + 1, run).sub);
     if (!tries.some((p: string[]) => !p.length)) out.push(...(s.anyOf.length === 1 ? tries[0]! : [`${path}: matches none of the ${s.anyOf.length} schemas it may take (${tries.map((p: string[]) => first(p, path)).join("; ")})`]));
   }
   if (Array.isArray(s.oneOf) && s.oneOf.length) {
-    const tries: string[][] = s.oneOf.map((sub: Schema) => passes(v, sub, path, root, depth + 1, run));
-    const ok = tries.filter((p: string[]) => !p.length).length;
+    const ran: ReturnType<typeof passes>[] = s.oneOf.map((sub: Schema) => passes(v, sub, path, root, depth + 1, run));
+    const tries = ran.map((r) => r.sub);
+    const ok = tries.filter((p) => !p.length).length, sure = ran.filter((r) => !r.sub.length && r.sure).length;
     if (ok === 0) out.push(...(s.oneOf.length === 1 ? tries[0]! : [`${path}: matches none of the ${s.oneOf.length} schemas it must take one of (${tries.map((p: string[]) => first(p, path)).join("; ")})`]));
-    else if (ok > 1) bad(`matches ${ok} of the schemas it must take exactly one of`);
+    else if (sure > 1) bad(`matches ${sure} of the schemas it must take exactly one of`);
   }
-  if (s.not !== undefined && !passes(v, s.not, path, root, depth + 1, run).length) bad("matches a schema it must not");
+  if (s.not !== undefined) {
+    const { sub, sure } = passes(v, s.not, path, root, depth + 1, run);
+    if (!sub.length && sure) bad("matches a schema it must not");
+  }
 }

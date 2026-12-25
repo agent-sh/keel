@@ -14,12 +14,13 @@ import { IN_SANDBOX } from "../safety/net-proxy.ts";
 const RELAY = IN_SANDBOX.relay;
 
 // `ns`: the process is in a network namespace of its own (a sandboxed command's): the port is on that namespace's
-// loopback, and the daemon reaches it through reachInto (src/safety/net-proxy.ts).
-export type PortInfo = { port: number; pid: number; process: string; open: boolean; point?: boolean; url?: string; ns?: string };
+// loopback, and the daemon reaches it through reachInto (src/safety/net-proxy.ts). `v6`: it listens on [::1] alone, not on 127.0.0.1.
+export type PortInfo = { port: number; pid: number; process: string; open: boolean; point?: boolean; url?: string; ns?: string; v6?: true };
+export const loopbackOf = (p: { v6?: true }) => (p.v6 ? "::1" : "127.0.0.1");
 
 const OWNERSHIP_MS = 2_000; // an ownership answer is reused for 2 s
 
-type Listener = { port: number; inode: string };
+type Listener = { port: number; inode: string; v6?: true };
 
 // `of`: a process whose network namespace's table is read (a sandboxed command's); else the daemon's own.
 function listeners(of?: string): Listener[] {
@@ -27,14 +28,20 @@ function listeners(of?: string): Listener[] {
   for (const t of of ? [`/proc/${of}/net/tcp`, `/proc/${of}/net/tcp6`] : ["/proc/net/tcp", "/proc/net/tcp6"]) {
     let text: string;
     try { text = readFileSync(t, "utf8"); } catch { continue; }
-    for (const line of text.split("\n").slice(1)) {
-      const f = line.trim().split(/\s+/);
-      if (f[3] !== "0A" || !f[1]) continue;
-      const [addr, portHex] = f[1].split(":");
-      // Loopback or every address: the daemon reaches it on 127.0.0.1.
-      if (!/^(0100007F|00000000|0{24}0{8}|0{24}01000000|0000000000000000FFFF00000100007F)$/i.test(addr!)) continue;
-      out.push({ port: parseInt(portHex!, 16), inode: f[9]! });
-    }
+    out.push(...listenersIn(text));
+  }
+  return out;
+}
+// The listeners of one /proc/net/tcp or tcp6 table that this machine's loopback reaches.
+export function listenersIn(table: string): Listener[] {
+  const out: Listener[] = [];
+  for (const line of table.split("\n").slice(1)) {
+    const f = line.trim().split(/\s+/);
+    if (f[3] !== "0A" || !f[1]) continue;
+    const [addr, portHex] = f[1].split(":");
+    // Loopback or every address: reached on 127.0.0.1, but for one on ::1 alone.
+    if (!/^(0100007F|00000000|0{24}0{8}|0{24}01000000|0000000000000000FFFF00000100007F)$/i.test(addr!)) continue;
+    out.push({ port: parseInt(portHex!, 16), inode: f[9]!, ...(/^0{24}01000000$/.test(addr!) ? { v6: true } : {}) });
   }
   return out;
 }
@@ -56,13 +63,13 @@ export function portsOf(roots: Map<string, number[]>): Map<string, PortInfo[]> {
   if (!roots.size) return bySession;
   if (process.platform === "darwin") return macPorts(roots);
   const mine = (() => { try { return readlinkSync("/proc/self/ns/net"); } catch { return ""; } })();
-  const tables = new Map<string, Map<string, number>>([[mine, new Map(listeners().map((l) => [l.inode, l.port]))]]);
+  const tables = new Map<string, Map<string, Listener>>([[mine, new Map(listeners().map((l) => [l.inode, l]))]]);
   // The table of a process's own network namespace: read once per namespace.
-  const tableOf = (pid: string): { ns: string; byInode: Map<string, number> } => {
+  const tableOf = (pid: string): { ns: string; byInode: Map<string, Listener> } => {
     let ns = mine;
     try { ns = readlinkSync(`/proc/${pid}/ns/net`); } catch {} // gone, or not ours to read: the daemon's own table
     let t = tables.get(ns);
-    if (!t) tables.set(ns, (t = new Map(listeners(pid).map((l) => [l.inode, l.port]))));
+    if (!t) tables.set(ns, (t = new Map(listeners(pid).map((l) => [l.inode, l]))));
     return { ns, byInode: t };
   };
   const uid = process.getuid?.();
@@ -97,12 +104,15 @@ export function portsOf(roots: Map<string, number[]>): Map<string, PortInfo[]> {
             let link: string;
             try { link = readlinkSync(`/proc/${pid}/fd/${fd}`); } catch { continue; }
             const ino = link.match(/^socket:\[(\d+)\]$/)?.[1];
-            const port = ino ? byInode.get(ino) : undefined;
-            if (port === undefined) continue;
+            const l = ino ? byInode.get(ino) : undefined;
+            if (!l) continue;
+            const { port, v6 } = l;
             const list = bySession.get(session) ?? [];
-            if (!list.some((p) => p.port === port)) {
+            const have = list.find((p) => p.port === port);
+            if (have && !v6) delete have.v6; // on both
+            if (!have) {
               const name = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
-              list.push({ port, pid, process: name, open: false, ...(ns !== mine ? { ns } : {}) });
+              list.push({ port, pid, process: name, open: false, ...(ns !== mine ? { ns } : {}), ...(v6 ? { v6 } : {}) });
             }
             bySession.set(session, list);
           }
@@ -253,7 +263,7 @@ export function redirectTo(location: string, port: number, prefix: string): stri
   if (location.startsWith("/") && !location.startsWith("//") && !location.includes("\\")) return prefix + location;
   try {
     const u = new URL(location);
-    if (["127.0.0.1", "localhost"].includes(u.hostname) && Number(u.port) === port && !location.includes("\\")) return prefix + u.pathname + u.search + u.hash;
+    if (["127.0.0.1", "localhost", "[::1]"].includes(u.hostname) && Number(u.port) === port && !location.includes("\\")) return prefix + u.pathname + u.search + u.hash;
     return null;
   } catch {
     return /^[a-z][a-z0-9+.-]*:/i.test(location) || location.includes("\\") ? null : location;

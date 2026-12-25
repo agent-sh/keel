@@ -110,7 +110,11 @@ export class CodexProvider implements Provider {
     const exp = jwtExpiryMs(a.tokens.access_token) ?? Infinity;
     if (!force && exp - Date.now() > REFRESH_MARGIN) return a;
     this.refreshing ??= this.refresh(a.tokens.access_token).finally(() => (this.refreshing = null));
-    return this.refreshing;
+    return this.refreshing.catch((e) => {
+      // The sign-in server fails for now: the token still works until it expires.
+      if (!force && (e as ProviderError).retryable && exp > Date.now()) return a;
+      throw e;
+    });
   }
 
   private async refresh(stale: string): Promise<AuthFile> {
@@ -129,6 +133,8 @@ export class CodexProvider implements Provider {
     const body: any = await r.json().catch(() => ({}));
     if (!r.ok || !body.access_token) {
       const code = body.error?.code ?? body.error ?? r.status;
+      // Only the server's word on the sign-in is a refusal: a fault or a rate limit of its own passes.
+      if (r.status === 429 || r.status >= 500) throw new ProviderError(r.status === 429 ? "rate" : "server", `ChatGPT: the sign-in could not be renewed for now (HTTP ${r.status})`, r.status);
       throw new ProviderError("auth", `ChatGPT: the sign-in could not be renewed (${scrub(String(code))}): run \`codex login\``);
     }
     // Write over the tokens read only: a newer file from another process wins.
@@ -258,8 +264,8 @@ export class CodexProvider implements Provider {
     // The routing hint (model and tier) goes with the handshake: one socket per speed too.
     // And per purpose: a reader or a side answer on the session's own model
     // would replace the response the turn's socket holds, and the turn's next
-    // request would be sent whole.
-    const key = `${req.sessionKey ?? ""}|${req.model}|${req.extraHeaders?.["x-codex-routing-hint"] ?? ""}|${req.purpose ?? "turn"}`;
+    // request would be sent whole. And per account: a socket stays the one's it was opened for.
+    const key = `${a.tokens?.account_id ?? ""}|${req.sessionKey ?? ""}|${req.model}|${req.extraHeaders?.["x-codex-routing-hint"] ?? ""}|${req.purpose ?? "turn"}`;
     // Use HTTP for a reloadable loopback broker: it reports a precise connect
     // refusal and never reuses a socket from before a port move.
     if (req.sessionKey && !directBrokerOrigin(this.base) && this.sockets.usable(key)) {

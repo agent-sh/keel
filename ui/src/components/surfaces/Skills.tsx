@@ -47,7 +47,12 @@ export function groupSkills(list: SkillInfo[], aside: (s: SkillInfo) => string):
 export function SkillReader({ name, cwd, onChanged, listing }: { name: string; cwd: string; onChanged: (skills?: SkillInfo[]) => void; listing?: ListingBudget }) {
   const [d, setD] = useState<{ skill: SkillInfo; text: string; body_tokens: number } | null>(null);
   const q = `cwd=${encodeURIComponent(cwd)}`;
-  useEffect(() => { setD(null); api(`/api/skills/${encodeURIComponent(name)}?${q}`).then(setD).catch(reportError); }, [name, q]);
+  useEffect(() => {
+    setD(null);
+    let live = true; // the answer for the folder left meanwhile is another file of that name
+    api(`/api/skills/${encodeURIComponent(name)}?${q}`).then((r) => { if (live) setD(r); }).catch(reportError);
+    return () => { live = false; };
+  }, [name, q]);
   if (!d) return <Blank title="Reading the skill" />;
   const s = d.skill;
   const held = s.trust === "new" || s.trust === "changed";
@@ -93,6 +98,7 @@ export function SkillReader({ name, cwd, onChanged, listing }: { name: string; c
         )}
       </ReaderHead>
       <FileEditor
+        file={s.file}
         name={s.kind === "command" ? `${s.name}.md` : "SKILL.md"}
         text={d.text}
         note="New sessions read a change. A running session keeps the list it started with, so its cached prompt stays the same."

@@ -15,6 +15,7 @@ import type { Server } from "bun";
 import type { ErrorRecord, Session, StoredEvent } from "../../core/types.ts";
 import { isOutside, outsideIds } from "../../core/outside.ts";
 import { closedWhy, type Approval, type Gate } from "../../safety/gate.ts";
+import { asksLess } from "../../safety/policy.ts";
 import { cardLines, fromSaid, type CardForm } from "../../safety/card.ts";
 import { spelled } from "../../safety/chars.ts";
 import type { Deps } from "../../server/app.ts";
@@ -22,15 +23,16 @@ import { commandInFront, moveToBackground } from "../../tools/jobs.ts";
 import { allPendingQuestions, answer, askedOf, closedQuestions, decline, pendingQuestions, type Answers } from "../../tools/interact.ts";
 import * as alerts from "../../automation/alerts.ts";
 import * as loops from "../../automation/loops.ts";
-import { sessionState } from "../../automation/state.ts";
+import { agentCounts, sessionState } from "../../automation/state.ts";
 import { lineOf as nowLineOf, type NowLine } from "../../automation/now.ts";
 import { laneOf } from "../../automation/lane.ts";
 import { laneText } from "../../automation/lane-line.ts";
-import { byChild as agentByChild } from "../../automation/agents.ts";
+import { byChild as agentByChild, get as agentOf } from "../../automation/agents.ts";
 import { WATCH_LABEL } from "../../core/watch.ts";
 import { backgroundOf, dotWord, stateWords } from "../../core/state-words.ts";
 import { costLine, costs, rankWaiting, type WaitNow } from "../../core/wait-rank.ts";
 import { lineage } from "../../core/tree.ts";
+import { chunks } from "../../core/proc.ts";
 import * as push from "./push.ts";
 import {
   answersText, approvalMessage, canonicalMessage, checkAndClaim, loadSpki, PairLimiter, REPLAY_VERSION, requestSource, revokeMessage, sha256Hex,
@@ -58,19 +60,38 @@ import { decidePlan, freshFits, freshSightings, plansEnded, plansWaiting, type P
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 const err = (error: string, status: number) => json({ error }, status);
 const BODY_LIMIT = 1 << 20;
+// A pairing request: two keys, a code and a name, from a caller nobody knows yet.
+const PAIR_LIMIT = 64 << 10;
 const SYNC_PAGE = 2000;
+// How far back a chat's row reads its events at most, the kinds that say how a turn ended, and how long the
+// loop is held at a time while many are read.
+const END_WALK = 200;
+const MARKS = new Set(["user", "turn_start", "turn_end", "error"]);
+const SLICE_MS = 8;
 // The event kinds a phone message can come from (messageOf).
 const SHOWN_KINDS = ["user", "assistant", "turn_end", "error"];
 const secs = (ms: number) => ms / 1000;
 const nowSecs = () => Math.floor(Date.now() / 1000);
 const host = () => process.env.KEEL_HOST_NAME || hostname() || "keel-host";
 
+// A request's body, or null for one past `limit`, which is not read further than that.
+async function bodyUpTo(req: Request, limit: number): Promise<Uint8Array | null> {
+  if (Number(req.headers.get("content-length") ?? 0) > limit) return null;
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  if (req.body) for await (const c of chunks(req.body)) {
+    if ((n += c.length) > limit) return null;
+    parts.push(c);
+  }
+  return new Uint8Array(Buffer.concat(parts));
+}
+
 type Req = Request & { params: Record<string, string> };
 type Signed = (req: Req, dev: Device, body: Uint8Array, srv: Server<unknown>) => Response | Promise<Response>;
 
-// Modes where a tool call may run without asking. A phone without a screen lock
+// A mode where a tool call may run without asking. A phone without a screen lock
 // may be in anyone's hand: it cannot prompt a session in one of them.
-const UNASKED = new Set(["auto-edits", "auto", "full-auto"]);
+const unasked = (mode = "ask") => asksLess(mode, "ask");
 
 // `checkpoints`: what each turn changed in the session's folder (src/safety/checkpoints.ts), for the
 // phone's Changes; absent where no checkpoints are kept.
@@ -90,7 +111,8 @@ export type MobileCtx = Deps & {
   // The search across sessions (src/server/routes/search.ts), asked as the page asks it.
   search?: (req: Request) => Promise<Response>;
   // The lasting notification's status (src/integrations/mobile/live.ts): the background check reads it in the pulse.
-  live?: () => LiveStatus;
+  // `phoneLeft`: a phone's stream ended after it carried something at work or waiting.
+  live?: () => LiveStatus; phoneLeft?: () => void;
   // The owner's helper (src/helper/), on a daemon that runs one.
   helper?: () => Helper | null;
   // Branches that wait to land, as cards the owner decides from (src/integrations/mobile/landings.ts).
@@ -238,8 +260,8 @@ export function parseHeld(v: string | null): number[] | null {
 
 // How a turn that did not finish ended, as the workbench says it.
 const OUTCOME: Record<string, string> = {
-  interrupted: "Stopped before the reply finished", restart: "Cut by a daemon restart", max_tokens: "Cut at the output limit",
-  max_steps: "Stopped at the step budget", budget: "Stopped at the agent's budget", refusal: "Declined",
+  interrupted: "Stopped before the reply finished", restart: "Cut by a daemon restart", max_tokens: "Cut at the output limit", no_answer: "The model gave no answer",
+  max_steps: "Stopped at the step budget", budget: "Stopped at the agent's budget", looping: "Stopped: repeating itself", refusal: "Declined",
 };
 const NORMAL_STOP = new Set(["end_turn", "tool_use", "stop_sequence", undefined, null]);
 
@@ -486,17 +508,46 @@ export function mobileApi(ctx: MobileCtx) {
   const toMsg = (e: StoredEvent, gseq: number) => messageOf(e, gseq, msgCtx);
   // Everything one event shows on the phone: its words, then its tool calls.
   const msgsOf = (e: StoredEvent, gseq: number): any[] => [toMsg(e, gseq), traceOf(e, gseq)].filter(Boolean);
-  // The newest message of the shown branch, walking back from the head.
-  function preview(s: Session): ChatExtra["preview"] {
-    let id = s.head;
-    for (let i = 0; id && i < 200; i++) {
+  // What a chat's row reads from its events, walking back from the head: the newest message of the shown
+  // branch, and the marks since the owner's last prompt that say how its last turn ended. Kept by session: an
+  // event never changes, so the head says whether it still stands, and a chat that went on is read back to the
+  // head it had. (`from`: the parent's title, which the first line of a parent's message names.)
+  type End = { head: string | null; from?: string; preview: ChatExtra["preview"]; marks: StoredEvent[] };
+  const ends = new Map<string, End>();
+  function endOf(s: Session): End {
+    const from = s.parent_id ? sessionShown(s.parent_id)?.title : undefined;
+    const had = ends.get(s.id), was = had?.from === from ? had : undefined;
+    if (was && was.head === s.head) return was;
+    const end: End = { head: s.head, from, preview: null, marks: [] };
+    for (let id = s.head, i = 0; id && i < END_WALK; i++) {
+      if (id === was?.head) {
+        end.marks.unshift(...was.marks);
+        end.preview ??= was.preview;
+        break;
+      }
       const e = store.event(id);
       if (!e) break;
-      const m = toMsg(e, 0);
-      if (m && m.kind !== "status") return { text: m.content.split("\n").map((l: string) => l.replace(/[*_`#>]/g, "").trim()).find(Boolean)?.slice(0, 200) ?? "", role: m.role, id: m.id };
+      const m = end.preview ? null : toMsg(e, 0);
+      if (m && m.kind !== "status") end.preview = { text: m.content.split("\n").map((l: string) => l.replace(/[*_`#>]/g, "").trim()).find(Boolean)?.slice(0, 200) ?? "", role: m.role, id: m.id };
+      if (MARKS.has(e.kind)) end.marks.unshift({ ...e, data: { reason: e.data.reason, stopped_by: e.data.stopped_by, message: String(e.data.message ?? "").split("\n")[0]!.slice(0, 200) } });
+      if (e.kind === "user" && !originOf(e, () => undefined, () => null)) break;
       id = e.parent;
     }
-    return null;
+    end.marks = end.marks.slice(-END_WALK);
+    ends.set(s.id, end);
+    return end;
+  }
+  // The rows no answer has read yet, a slice at a time, the loop turning between them: an answer that lists
+  // every chat then reads only what changed since.
+  async function endsRead() {
+    let t = performance.now();
+    for (const { id } of allSessions()) {
+      const s = sessionShown(id);
+      if (s) endOf(s);
+      if (performance.now() - t < SLICE_MS) continue;
+      await new Promise<void>((ok) => setImmediate(ok));
+      t = performance.now();
+    }
   }
   // The newest messages of a chat's shown branch, walking back from its head:
   // what a phone starting from nothing gets per chat. The rest comes by paging.
@@ -524,7 +575,7 @@ export function mobileApi(ctx: MobileCtx) {
     if (f.t === "delta" && f.kind === "text") { if (streamsHere(f.session_id)) drafts.set(f.session_id, (drafts.get(f.session_id) ?? "") + f.text); }
     else if (f.t === "event" && (f.event.kind === "assistant" || f.event.kind === "turn_end")) drafts.delete(f.event.session_id);
     else if (f.t === "status" && f.status.kind === "retry") drafts.delete(f.session_id);
-    else if (f.t === "session") { streams.delete(f.session.id); if (f.deleted || isOutside(f.session)) drafts.delete(f.session.id); }
+    else if (f.t === "session") { streams.delete(f.session.id); if (f.deleted) ends.delete(f.session.id); if (f.deleted || isOutside(f.session)) drafts.delete(f.session.id); }
   });
   function recent(s: Session) {
     const out: any[] = [];
@@ -540,24 +591,16 @@ export function mobileApi(ctx: MobileCtx) {
   const unread = () => { try { return alerts.unreadCounts().sessions; } catch { return {} as Record<string, number>; } };
   // How the last turn on the shown branch ended, walking back from the head.
   // A failed turn says why, in a line.
-  function status(s: Session): { status: ChatStatus; state_word: string; dot: string; dot_ring?: string; dot_word: string; action?: string; failure?: string; agents?: number } {
-    const told = statusOf(s);
+  function status(s: Session, counts?: Map<string, number>): { status: ChatStatus; state_word: string; dot: string; dot_ring?: string; dot_word: string; action?: string; failure?: string; agents?: number } {
+    const told = statusOf(s, counts);
     const ring = backgroundOf(told.st);
     // The words without a clock ("stalled for 3m" is the page's tooltip): the row is sent when its facts change, not each minute.
     const action = told.st.watch === "work" || told.st.watch === "wait" || told.st.watch === "resume" ? (told.st.brief ?? told.st.text ?? "").trim().slice(0, ACTION_CHARS) : "";
     return { ...told.is, state_word: stateWords(told.st).phrase, dot: told.st.watch, ...(ring ? { dot_ring: ring } : {}), dot_word: dotWord(told.st), ...(action ? { action } : {}) };
   }
-  function statusOf(s: Session): { st: ReturnType<typeof sessionState>; is: { status: ChatStatus; failure?: string; agents?: number } } {
-    // The end of the shown branch, back to the owner's last prompt: how its last turn ended.
-    const tail: StoredEvent[] = [];
-    for (let id = s.head, i = 0; id && i < 200; i++) {
-      const e = store.event(id);
-      if (!e) break;
-      tail.unshift(e);
-      if (e.kind === "user" && !originOf(e, () => undefined, () => null)) break;
-      id = e.parent;
-    }
-    const st = sessionState(s, { from: { store, engine }, events: tail });
+  function statusOf(s: Session, counts?: Map<string, number>): { st: ReturnType<typeof sessionState>; is: { status: ChatStatus; failure?: string; agents?: number } } {
+    const { marks } = endOf(s);
+    const st = sessionState(s, { from: { store, engine }, counts, events: marks });
     const agents = st.agents ? { agents: st.agents } : {};
     // The phone's words for the one state: what waits on the owner (a card, a question, a plan),
     // then what moves by itself (a running turn, agents, a wait that will wake it).
@@ -566,13 +609,14 @@ export function mobileApi(ctx: MobileCtx) {
     if (st.watch === "work" || st.watch === "wait" || st.watch === "resume" || engine.isRunning(s.id)) return { st: engine.isRunning(s.id) && !["work", "wait", "resume"].includes(st.watch) ? { ...st, watch: "work" } : st, is: { status: "working", ...agents } };
     // How the last turn ended is the same fact the page shows: failed or declined with the reason, stopped, done.
     if (st.watch === "fail" || st.watch === "declined") {
-      const said = String(tail.findLast((e) => e.kind === "error")?.data.message ?? "").split("\n")[0];
+      const said = marks.findLast((e) => e.kind === "error")?.data.message;
       return { st, is: { status: "failed", failure: (st.text || said || WATCH_LABEL[st.watch]).slice(0, 200) } };
     }
     if (st.watch === "stop") return { st, is: { status: "stopped" } };
     return { st, is: { status: st.watch === "done" ? "done" : "idle" } };
   }
-  const chatFull = (s: Session, u = unread()) => chatOf(s, lastSeq(s.id), { unread: u[s.id] ?? 0, preview: preview(s), ...status(s), ...(s.parent_id ? { now: nowLineOf(s.id) } : {}) });
+  // (`counts`: agentCounts() for many chats at once.)
+  const chatFull = (s: Session, u = unread(), counts?: Map<string, number>) => chatOf(s, lastSeq(s.id), { unread: u[s.id] ?? 0, preview: endOf(s).preview, ...status(s, counts), ...(s.parent_id ? { now: nowLineOf(s.id) } : {}) });
 
   // Questions the model asked that wait for the owner, as approval cards. Each
   // pending call is read from its own tool call, however far back it is.
@@ -682,11 +726,8 @@ export function mobileApi(ctx: MobileCtx) {
     const auth = req.headers.get("authorization") ?? "";
     const dev = mobile.deviceForToken(auth.replace(/^bearer\s+/i, ""));
     if (!dev) return err("unauthorized", 401);
-    // Said before the body is read when the request says its size, checked after in any case.
-    const tooLarge = () => err(limit === ATTACHMENT_MAX ? `a file can be at most ${ATTACHMENT_MAX / 1024 / 1024} MiB` : "body too large", 413);
-    if (Number(req.headers.get("content-length") ?? 0) > limit) return tooLarge();
-    const body = new Uint8Array(await req.arrayBuffer());
-    if (body.length > limit) return tooLarge();
+    const body = await bodyUpTo(req, limit);
+    if (!body) return err(limit === ATTACHMENT_MAX ? `a file can be at most ${ATTACHMENT_MAX / 1024 / 1024} MiB` : "body too large", 413);
     const u = new URL(req.url);
     const ts = req.headers.get("x-hm-ts") ?? "";
     const msg = canonicalMessage(req.method, u.pathname + u.search, ts, body);
@@ -718,10 +759,13 @@ export function mobileApi(ctx: MobileCtx) {
     const now = nowSecs();
     const source = requestSource(req.headers, srv.requestIP(req)?.address ?? null);
     if (limiter.blocked(source, now)) return err("too many attempts", 429);
-    const raw = new Uint8Array(await req.arrayBuffer());
+    // (What is no pairing request at all counts as a failed one: anyone can send it.)
+    const refused = (why: string, status: number) => { limiter.fail(source, now); return err(why, status); };
+    const raw = await bodyUpTo(req, PAIR_LIMIT);
+    if (!raw) return refused("body too large", 413);
     const b: any = parse(raw) ?? {};
     const [p, a] = await Promise.all([loadSpki(String(b?.pub ?? "")), loadSpki(String(b?.apub ?? ""))]);
-    if (!p || !a) return err("device keys required (P-256 SPKI, base64)", 400);
+    if (!p || !a) return refused("device keys required (P-256 SPKI, base64)", 400);
     // The approval key stands for a biometric check; it must not be the request key.
     if (p.spki.toBase64() === a.spki.toBase64()) return err("the approval key must differ from the request key", 400);
     // A retry of a redeemed code (the phone lost the answer) must prove the
@@ -846,22 +890,30 @@ export function mobileApi(ctx: MobileCtx) {
   // `cursor` on a frame says every stored event up to there has gone out on
   // this stream; the phone reconnects from the newest one it got. Without
   // `since` (an older app) the stream starts live, as before.
-  function events(req: Req, dev: Device, srv: Server<unknown>) {
+  async function events(req: Req, dev: Device, srv: Server<unknown>) {
     srv.timeout(req, 0);
     const q = new URL(req.url).searchParams;
     const resumes = q.has("since");
+    if (resumes) await endsRead();
+    if (req.signal.aborted) return err("the phone is gone", 499);
     const enc = new TextEncoder();
     let off = () => {}, beat: Timer | undefined, lagged = 0, forget = () => {};
+    // Whether the phone was shown something its lasting notification says, and the end of its stream, told once.
+    let busy = false;
+    const left = () => { if (busy) { busy = false; ctx.phoneLeft?.(); } };
     const stream = new ReadableStream<Uint8Array>(
       {
         start(c) {
           forget = holdStream(c);
-          const close = () => { off(); clearInterval(beat); forget(); try { c.close(); } catch {} };
+          const close = () => { off(); clearInterval(beat); forget(); left(); try { c.close(); } catch {} };
           // Every stored event up to `sent` has gone out here. Branch changes
           // up to `base` are in the last sync; `marks` are the ones sent since.
           let sent = mobile.globalSeq(), base = sent;
           const marks = new Map<string, number>();
-          const put = (p: unknown) => c.enqueue(enc.encode(`data: ${JSON.stringify(p)}\n\n`));
+          const put = (p: any) => {
+            busy ||= p.working === true || p.working?.length > 0 || [p.approval, ...(p.sync?.approvals ?? [])].some((a) => a?.state === "pending");
+            c.enqueue(enc.encode(`data: ${JSON.stringify(p)}\n\n`));
+          };
           // What the phone holds (`held`, its digests per bucket of rows), said once with the stream: its
           // first hello sends only the buckets that differ. A hello after a lag sends every row (what the
           // phone holds is not known then).
@@ -896,6 +948,10 @@ export function mobileApi(ctx: MobileCtx) {
             const page = s ? chatMessages(s, RESET_PAGE) : null;
             if (s && page && send({ type: "chat_reset", seq: m, chat_id: sid, messages: page.messages, older: page.older, chat: chatFull(s) })) marks.set(sid, m);
           };
+          // The questions another harness asks in a session Keel answers in place, by their cards' ids: no event of
+          // the session comes here, so its cards open and close with the registry of what waits.
+          const asksNow = () => new Map(asking().flatMap((s) => pendingQuestions(s.id).map((callId) => [questionId(s.id, callId, askedOf(s.id, callId)?.id), { s, callId }] as const)));
+          let asks = new Set(asksNow().keys());
           if (resumes) hello(Math.max(0, Number(q.get("since")) || 0));
           else send({ type: "hello", seq: sent, working: working() });
           off = bus.on((f) => {
@@ -915,6 +971,8 @@ export function mobileApi(ctx: MobileCtx) {
                   for (const q of closedQuestions(f.event.ts - 60_000)) if (q.session_id === f.event.session_id && ids.has(q.call_id)) send({ type: "approval", seq: gseq, approval: closedQuestion(q) });
                 }
               } else if (f.t === "delta" && f.kind === "text") { if (streamsHere(f.session_id)) send({ type: "delta", chat_id: f.session_id, delta: f.text }); }
+              // The turn starts its reply again: what streamed of the abandoned one goes.
+              else if (f.t === "status" && f.status.kind === "retry") { if (streamsHere(f.session_id)) send({ type: "draft_cleared", chat_id: f.session_id }); }
               else if (f.t === "session") {
                 if (isOutside(f.session)) return;
                 // Gone on the desktop: the phone drops it. Renamed, archived or
@@ -939,6 +997,15 @@ export function mobileApi(ctx: MobileCtx) {
                   send({ type: "message", seq: mobile.globalSeq(), message: approvalMsg(q) });
                   send({ type: "chat", seq: mobile.globalSeq(), chat: chatFull(s) });
                 }
+              }
+              else if (f.t === "questions") {
+                const now = asksNow();
+                for (const [id, { s, callId }] of now) if (!asks.has(id)) send({ type: "approval", seq: mobile.globalSeq(), approval: questionCard(s, callId) });
+                for (const q of closedQuestions(0)) {
+                  const id = questionId(q.session_id, q.call_id, q.question);
+                  if (asks.has(id) && !now.has(id)) send({ type: "approval", seq: mobile.globalSeq(), approval: closedQuestion(q) });
+                }
+                asks = new Set(now.keys());
               }
               else if (f.t === "feature" && f.name === "agents_now") {
                 // What agents are doing now (at most a line every 15 s an agent): their rows follow.
@@ -992,7 +1059,7 @@ export function mobileApi(ctx: MobileCtx) {
           }, 15_000);
           req.signal.addEventListener("abort", close, { once: true });
         },
-        cancel() { off(); clearInterval(beat); forget(); },
+        cancel() { off(); clearInterval(beat); forget(); left(); },
       },
       { highWaterMark: 1000, size: () => 1 },
     );
@@ -1089,7 +1156,8 @@ export function mobileApi(ctx: MobileCtx) {
     const away = page.length ? outsideIds(store.db) : new Set<string>();
     // Cards that closed since the cursor's time, or within a push's lifetime.
     const from = Math.min(Date.now() - 15 * 60_000, whole ? Infinity : (mobile.tsOfGseq(since) ?? 0));
-    const rows = all.map((s) => chatFull(s, u));
+    const counts = agentCounts({ store });
+    const rows = all.map((s) => chatFull(s, u, counts));
     // The phone said what it holds: only the buckets that differ go, each whole.
     const diff = held && !whole ? held : null;
     const n = diff?.length ?? 0;
@@ -1143,6 +1211,59 @@ export function mobileApi(ctx: MobileCtx) {
     return sessionShown(sid);
   };
 
+  // A new session as POST /v1/chats asks for it. Kept under its `client_id` from the moment it is made.
+  const startChat = async (dev: Device, b: any, clientId: string): Promise<Response> => {
+    // Profiles are not a Keel notion; the one profile is "default". A
+    // remembered profile this daemon does not have is refused before a chat
+    // exists, so the app can show the choice it has.
+    if (b.profile !== undefined && b.profile !== null && b.profile !== "" && b.profile !== "default")
+      return json({ error: `this machine has no profile "${String(b.profile).slice(0, 80)}"; the profiles are: default`, profiles: ["default"] }, 409);
+    // The same id again: its session, and its message too where that was not stored then.
+    const fingerprint = sha256Hex(JSON.stringify(["start", b.title, b.text, b.model, b.workspace, b.machine]));
+    const prior = clientId ? mobile.sendOf(dev.id, clientId) : undefined;
+    if (prior && prior.fingerprint !== fingerprint) return err("this id was used for another start; send this one under a new id", 409);
+    const made = prior && chat(prior.session_id);
+    if (prior && !made) return err("the session this started is gone", 404);
+    const title = typeof b.title === "string" && b.title !== "New chat" ? b.title.slice(0, 200) : "";
+    const text = typeof b.text === "string" ? b.text.trim().slice(0, 100_000) : "";
+    let s: Session;
+    if (made) s = made;
+    else {
+      const model = (typeof b.model === "string" && b.model) || (await providers.defaultModel().catch(() => ""));
+      if (!model) return err("No model provider is set up.", 409);
+      try { await providers.resolve(model); } catch (e) { return err(`${(e as Error).message}: pick another model`, 409); }
+      const machine = typeof b.machine === "string" && b.machine && b.machine !== "local" ? b.machine : "";
+      if (machine) {
+        // Placed on a machine of the fleet: the page's own way, checks included.
+        const start = ctx.startFleetSession;
+        if (!start) return err("this daemon has no machines to start a session on", 409);
+        const r = await start({ machine, model, title, ...(typeof b.workspace === "string" && b.workspace ? { workspace: b.workspace } : {}) });
+        const out: any = await r.json();
+        if (!r.ok) return err(String(out.error ?? "the session was not started there"), r.status);
+        s = sessionShown(out.session.id)!;
+      } else {
+        const ws = typeof b.workspace === "string" && b.workspace ? b.workspace : ctx.workspace;
+        if (!isAbsolute(ws)) return err("give the folder as an absolute path on this machine", 400);
+        const folder = resolvePath(ws);
+        if (!existsSync(folder) || !statSync(folder).isDirectory()) return err(`not a folder on this machine: ${folder}`, 400);
+        s = store.createSession({ model, workspace: folder, title });
+        bus.emit({ t: "session", session: s });
+      }
+      if (clientId) mobile.recordSend(dev.id, clientId, { session_id: s.id, fingerprint, event_id: null, queue_id: null, receipt: "{}" });
+    }
+    if (text && !prior?.event_id && !prior?.queue_id) {
+      if (dev.nolock && unasked(ctx.gate()?.perm(s.id).mode))
+        return json({ chat: chatFull(s), error: "This phone has no screen lock, so it can only prompt chats where every tool call asks" }, 403);
+      store.atomic(s.id, () => {
+        const r: any = engine.send(s.id, text, { mode: "send" });
+        if (clientId) mobile.startSent(dev.id, clientId, r.event?.id ?? null, r.queued?.id ?? null);
+      });
+    }
+    return json({ chat: chatFull(sessionShown(s.id)!) });
+  };
+  // The starts being made, by phone and id: the same one sent again waits for the first to end.
+  const starting = new Map<string, Promise<void>>();
+
   // The receipt of a prompt already stored, as it stands now: the committed
   // message, a queued prompt still waiting as it was first told, or the
   // message a queued prompt became (the same id). One the owner took off the
@@ -1192,6 +1313,7 @@ export function mobileApi(ctx: MobileCtx) {
       GET: signed(async (req) => {
         const q = new URL(req.url).searchParams;
         const since = Math.max(0, Number(q.get("since")) || 0);
+        await endsRead();
         // The chats whose shown branch changed since are read whole below: brought in off the loop first.
         if (since > 0) for (const id of mobile.branchesAfter(since)) await warmed(id);
         return json(syncBody(since, parseHeld(q.get("held"))));
@@ -1254,6 +1376,10 @@ export function mobileApi(ctx: MobileCtx) {
           const text = typeof b.text === "string" ? b.text.trim() : "";
           if (!text) return err("text is what the agent is told", 400);
           if (text.length > BACK_MAX) return err(`the words can be at most ${BACK_MAX} characters`, 400);
+          // The words are the agent's next input: a prompt like any other.
+          const to = dev.nolock ? agentOf(key.slice(key.lastIndexOf(".") + 1)) : undefined;
+          if (to && unasked(ctx.gate()?.perm(to.session_id).mode))
+            return err("This phone has no screen lock, so it can only prompt chats where every tool call asks", 403);
           r = await L.back(key, fp, text).catch((e: Error) => ({ status: 409, error: e.message, card: null }));
         } else return err("the action is land or back", 400);
         if ("status" in r) return json({ error: r.error, card: r.card }, r.status);
@@ -1324,44 +1450,24 @@ export function mobileApi(ctx: MobileCtx) {
       }),
     },
     "/v1/chats": {
-      GET: signed(() => { const u = unread(); return json({ chats: sessionsShown().map((s) => chatFull(s, u)), working: working() }); }),
+      GET: signed(async () => {
+        await endsRead();
+        const u = unread(), counts = agentCounts({ store });
+        return json({ chats: sessionsShown().map((s) => chatFull(s, u, counts)), working: working() });
+      }),
       // A new session: on the default model in the daemon's folder, or as the start sheet chose (`model`,
       // `workspace`, `machine`), and with its first message (`text`) when one is given.
+      // `client_id` names the start, as it names a send below: the same id again (the answer was lost)
+      // is the session already made, and its message is sent once. One without it is a new session.
       POST: signed(withBody(async (_r, dev, b) => {
-        // Profiles are not a Keel notion; the one profile is "default". A
-        // remembered profile this daemon does not have is refused before a chat
-        // exists, so the app can show the choice it has.
-        if (b.profile !== undefined && b.profile !== null && b.profile !== "" && b.profile !== "default")
-          return json({ error: `this machine has no profile "${String(b.profile).slice(0, 80)}"; the profiles are: default`, profiles: ["default"] }, 409);
-        const title = typeof b.title === "string" && b.title !== "New chat" ? b.title.slice(0, 200) : "";
-        const text = typeof b.text === "string" ? b.text.trim().slice(0, 100_000) : "";
-        const model = (typeof b.model === "string" && b.model) || (await providers.defaultModel().catch(() => ""));
-        if (!model) return err("No model provider is set up.", 409);
-        try { await providers.resolve(model); } catch (e) { return err(`${(e as Error).message}: pick another model`, 409); }
-        const machine = typeof b.machine === "string" && b.machine && b.machine !== "local" ? b.machine : "";
-        let s: Session;
-        if (machine) {
-          // Placed on a machine of the fleet: the page's own way, checks included.
-          const start = ctx.startFleetSession;
-          if (!start) return err("this daemon has no machines to start a session on", 409);
-          const r = await start({ machine, model, title, ...(typeof b.workspace === "string" && b.workspace ? { workspace: b.workspace } : {}) });
-          const out: any = await r.json();
-          if (!r.ok) return err(String(out.error ?? "the session was not started there"), r.status);
-          s = sessionShown(out.session.id)!;
-        } else {
-          const ws = typeof b.workspace === "string" && b.workspace ? b.workspace : ctx.workspace;
-          if (!isAbsolute(ws)) return err("give the folder as an absolute path on this machine", 400);
-          const folder = resolvePath(ws);
-          if (!existsSync(folder) || !statSync(folder).isDirectory()) return err(`not a folder on this machine: ${folder}`, 400);
-          s = store.createSession({ model, workspace: folder, title });
-          bus.emit({ t: "session", session: s });
-        }
-        if (text) {
-          if (dev.nolock && UNASKED.has(ctx.gate()?.perm(s.id).mode ?? "ask"))
-            return json({ chat: chatFull(s), error: "This phone has no screen lock, so it can only prompt chats where every tool call asks" }, 403);
-          engine.send(s.id, text, { mode: "send" });
-        }
-        return json({ chat: chatFull(sessionShown(s.id)!) });
+        const clientId = typeof b.client_id === "string" ? b.client_id.trim() : "";
+        if (!clientId) return startChat(dev, b, "");
+        if (clientId.length > CLIENT_ID_MAX) return err(`the start's id is longer than ${CLIENT_ID_MAX} characters`, 400);
+        const key = `${dev.id} ${clientId}`;
+        while (starting.has(key)) await starting.get(key);
+        const { promise, resolve } = Promise.withResolvers<void>();
+        starting.set(key, promise);
+        try { return await startChat(dev, b, clientId); } finally { starting.delete(key); resolve(); }
       })),
     },
     "/v1/chats/:cid": {
@@ -1421,7 +1527,7 @@ export function mobileApi(ctx: MobileCtx) {
         const s = chat(req.params.cid!);
         if (!s) return err("unknown chat", 404);
         if (s.archived) return err("the chat is archived", 409);
-        if (dev.nolock && UNASKED.has(ctx.gate()?.perm(s.id).mode ?? "ask"))
+        if (dev.nolock && unasked(ctx.gate()?.perm(s.id).mode))
           return err("This phone has no screen lock, so it can only prompt chats where every tool call asks", 403);
         // While a turn runs: steer (the default) joins it, queue waits for it.
         const mode = b.mode === "queue" ? "queue" : b.mode === "steer" ? "steer" : "send";

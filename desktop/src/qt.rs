@@ -50,7 +50,7 @@ use crate::page;
 use crate::prefs::Look;
 use crate::said::{asked, Asked1};
 use crate::said::may_act;
-use crate::view::{retry_after, Ask, Asked, Away, Can, Engine, Opening, Recovery, Step, Showing, View, FAILS_SAID, SPEAKS_WITHIN};
+use crate::view::{retry_after, Ask, Asked, Away, Can, Engine, Going, Opening, Recovery, Step, Showing, View, FAILS_SAID, SPEAKS_WITHIN};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{json, Value};
@@ -134,7 +134,7 @@ struct Inner {
     questions: RefCell<HashMap<u64, Box<dyn FnOnce(bool)>>>,
     /// A line for the app's own record of what it did: a file saved, the Qt and Chromium the windows run on.
     note: Box<dyn Fn(&str, Value)>,
-    /// The other program stopped before it drew anything: the app draws its windows itself from here.
+    /// The other program cannot draw here: the app draws its windows itself from here.
     give_up: Box<dyn Fn()>,
 }
 
@@ -433,13 +433,18 @@ pub fn owner_said(word: Option<&str>) -> Option<bool> {
     }
 }
 
-/// The place of the page an address is, when it is one of the daemon at `here`: its path alone
-/// (a query names something to do once, not where the window is).
+/// The place of the page an address is, when it is one of the daemon at `here`: its path, with
+/// the panel of a window that shows one (the rest of a query names something to do once, not
+/// where the window is).
 pub fn place_of(url: &str, here: &str) -> Option<String> {
     if here.is_empty() {
         return None;
     }
-    links::page_path(links::place(url.strip_prefix(here)?))
+    let rest = url.strip_prefix(here)?;
+    let path = links::place(rest);
+    let query = rest.split('#').next().and_then(|r| r.split_once('?')).map_or("", |(_, q)| q);
+    let panel = query.split('&').find(|pair| pair.starts_with("panel="));
+    panel.and_then(|p| links::page_path(&format!("{path}?{p}"))).or_else(|| links::page_path(path))
 }
 
 /// What a navigation the engine did not make leads to. It makes none by itself: a window asked
@@ -520,19 +525,22 @@ fn lost(inner: &Rc<Inner>, how: &str) {
     let (next, quick) = after_stop(drew, inner.started.get().elapsed(), inner.quick.get());
     inner.quick.set(quick);
     if next == Next::GiveUp {
-        if !inner.gave_up.replace(true) {
-            let why = if drew { "again soon after it was started" } else { "before it drew anything" };
-            eprintln!("keel-desktop: the program that draws the windows with Qt WebEngine {how} {why}: using the system web view");
-            if drew {
-                (inner.note)("engine-stopped", json!({ "how": how, "again": false }));
-            }
-            (inner.give_up)();
+        if drew && !inner.gave_up.get() {
+            (inner.note)("engine-stopped", json!({ "how": how, "again": false }));
         }
-        return;
+        return give_up(inner, &format!("{how} {}", if drew { "again soon after it was started" } else { "before it drew anything" }));
     }
     eprintln!("keel-desktop: the program that draws the windows {how}; starting it again");
     (inner.note)("engine-stopped", json!({ "how": how, "again": true }));
     revive(inner);
+}
+
+/// The other program cannot draw here any more: the app is told, once, to draw its windows itself.
+fn give_up(inner: &Rc<Inner>, why: &str) {
+    if !inner.gave_up.replace(true) {
+        eprintln!("keel-desktop: the program that draws the windows with Qt WebEngine {why}: using the system web view");
+        (inner.give_up)();
+    }
 }
 
 /// Starts the other program again and puts every window back.
@@ -544,6 +552,7 @@ fn revive(inner: &Rc<Inner>) -> bool {
         return false;
     }
     if !inner.spawn() {
+        give_up(inner, "stopped and could not be started again");
         return false;
     }
     for w in inner.windows() {
@@ -585,6 +594,7 @@ impl Engine for Qt {
             gate: RefCell::new(Gate::default()),
             away_js: RefCell::new(String::new()),
             rec: RefCell::new(Recovery::default()),
+            going: RefCell::new(Going::default()),
             bar: RefCell::new(String::new()),
             failed: Cell::new(0),
             size: Cell::new((size.0, size.1, maximized)),
@@ -635,6 +645,8 @@ struct Win {
     away_js: RefCell<String>,
     /// What is known of a page whose process ended, or that came back and says nothing (view.rs).
     rec: RefCell<Recovery>,
+    /// Where the window was told to go before its page listened (view.rs).
+    going: RefCell<Going>,
     /// What the bar said last (`bar_said`).
     bar: RefCell<String>,
     /// Loads of the daemon's page that failed in a row (`retry_after`).
@@ -674,6 +686,11 @@ impl Win {
         self.inner.send(&json!({ "t": "renew", "win": self.id }));
         self.showing.set(Showing::Nothing);
         (self.ask)(self, Ask::Lost);
+    }
+
+    /// Tells the page in the window to go to a place.
+    fn go_to(&self, path: &str, clicked: bool) {
+        self.tell(&json!({ "open": path, "from": if clicked { "click" } else { "link" } }));
     }
 
     /// What the rule says next about this window's page (view.rs `Recovery`).
@@ -755,6 +772,12 @@ impl Win {
                     if left {
                         self.pill_now();
                     }
+                    let next = self.going.borrow_mut().speaks();
+                    if let Some((path, clicked)) = next {
+                        self.go_to(&path, clicked);
+                    }
+                } else if !paste {
+                    self.going.borrow_mut().starts();
                 }
                 self.gate.borrow_mut().announces(saving);
                 self.inner.send(&json!({ "t": "can", "win": self.id, "paste": paste, "saving": saving }));
@@ -785,7 +808,10 @@ impl Win {
                 self.inner.drew.set(true);
                 self.loading.set(false);
                 self.slow.set(false);
-                self.failed.set(0);
+                // (The app's own page is no page of the daemon's: the failures in a row go on.)
+                if self.showing.get() == Showing::App {
+                    self.failed.set(0);
+                }
                 self.pill_now();
                 // A state the away page was told before it had loaded is told again.
                 if self.showing.get() == Showing::Away && !self.away_js.borrow().is_empty() {
@@ -869,6 +895,7 @@ impl View for Win {
     }
 
     fn want(&self, path: &str) {
+        self.going.borrow_mut().elsewhere();
         *self.wanted.borrow_mut() = path.to_string();
     }
 
@@ -888,6 +915,7 @@ impl View for Win {
         let url = format!("{base}{}", links::page_path(path).unwrap_or_else(|| "/".into()));
         *self.origin.borrow_mut() = at.clone();
         self.showing.set(Showing::App);
+        self.going.borrow_mut().starts();
         self.loading.set(true);
         self.slow.set(false);
         self.inner.send(&json!({ "t": "load", "win": self.id, "url": url, "origin": at, "script": script, "title": title }));
@@ -903,7 +931,8 @@ impl View for Win {
     }
 
     fn go(&self, path: &str, clicked: bool) {
-        self.tell(&json!({ "open": path, "from": if clicked { "click" } else { "link" } }));
+        self.going.borrow_mut().go(path, clicked);
+        self.go_to(path, clicked);
     }
 
     fn daemon_back(&self) {
@@ -965,6 +994,106 @@ mod tests {
 
     const HERE: &str = "http://127.0.0.1:47960";
 
+    /// The engine with a script in the drawing program's place, on this thread's main loop
+    /// (one test at a time: the loop is the process's). Returns it and how often it gave up.
+    fn stand_in(name: &str, script: &str, test: impl FnOnce(&Qt, &dyn Fn(&dyn Fn() -> bool) -> bool, &Rc<Cell<u32>>)) {
+        use std::os::unix::fs::PermissionsExt;
+        static LOOP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = LOOP.lock().unwrap_or_else(|e| e.into_inner());
+        let main = glib::MainContext::default();
+        let _own = main.acquire().unwrap();
+        let dir = std::env::temp_dir().join(format!("keel-qt-test-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("draws");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let gave_up = Rc::new(Cell::new(0));
+        let g = gave_up.clone();
+        let inner = Rc::new(Inner {
+            program,
+            dir: dir.clone(),
+            app_id: "test".into(),
+            devtools: false,
+            running: RefCell::new(None),
+            started: Cell::new(Instant::now()),
+            starts: Cell::new(0),
+            drew: Cell::new(false),
+            gave_up: Cell::new(false),
+            quick: Cell::new(0),
+            reader: Cell::new(false),
+            wins: RefCell::new(HashMap::new()),
+            next: Cell::new(1),
+            look: RefCell::new(Look::of(false)),
+            questions: RefCell::new(HashMap::new()),
+            note: Box::new(|_, _| {}),
+            give_up: Box::new(move || g.set(g.get() + 1)),
+        });
+        assert!(inner.spawn());
+        QT.with(|q| *q.borrow_mut() = Some(inner.clone()));
+        // Turns the loop until `done`, for eight seconds at most.
+        let turn = |done: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(8);
+            while !done() && Instant::now() < until {
+                if !main.iteration(false) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            done()
+        };
+        test(&Qt { inner }, &turn, &gave_up);
+        QT.with(|q| *q.borrow_mut() = None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A window that is filled as the app fills it while the daemon is up; `loads` counts the pages asked for.
+    fn filled(qt: &Qt, loads: &Rc<Cell<u32>>) -> Rc<dyn View> {
+        let n = loads.clone();
+        let opening = Opening { main: true, size: (800, 600), maximized: false, look: Look::of(false), can: Can { tray: true, shortcuts: false }, devtools: false };
+        let win = qt.open(opening, Rc::new(move |win, ask| match ask {
+            Ask::Lost => {
+                n.set(n.get() + 1);
+                win.load(HERE, &win.wanted());
+            }
+            Ask::Failing => win.away(&Look::of(false), &Away { link: Link::Up, starting: false, url: HERE.into(), note: String::new(), refused: false, failing: true }),
+            _ => {}
+        }));
+        loads.set(1);
+        win.load(HERE, "/");
+        win
+    }
+
+    // The review's case: the page that says the app keeps trying had itself counted as a page that loaded, and ended the tries.
+    #[test]
+    fn a_page_that_keeps_failing_is_asked_for_again_after_the_window_said_so() {
+        let script = r#"echo '{"t":"ready"}'
+while read -r m; do case "$m" in
+  *'"t":"load"'*) echo '{"t":"loaded","win":1,"url":"http://127.0.0.1:47960/","how":"failed"}' ;;
+  *'"t":"html"'*) echo '{"t":"loaded","win":1,"url":"about:blank","how":"ok"}' ;;
+esac; done"#;
+        stand_in("failing", script, |qt, turn, _| {
+            let loads = Rc::new(Cell::new(0));
+            let _win = filled(qt, &loads);
+            assert!(turn(&|| loads.get() > FAILS_SAID + 1), "asked for the page {} times", loads.get());
+        });
+    }
+
+    // The review's case: it drew, stopped, and could not be started again: the app was left with no window.
+    #[test]
+    fn a_program_that_cannot_be_started_again_is_given_up_on_once() {
+        let script = r#"[ -e "$0.ran" ] && exit 1
+touch "$0.ran"
+echo '{"t":"ready"}'
+while read -r m; do case "$m" in
+  *'"t":"load"'*) echo '{"t":"loaded","win":1,"url":"http://127.0.0.1:47960/","how":"ok"}'; exit ;;
+esac; done"#;
+        stand_in("gone", script, |qt, turn, gave_up| {
+            let win = filled(qt, &Rc::new(Cell::new(0)));
+            assert!(turn(&|| gave_up.get() > 0), "never given up on");
+            win.present(None);
+            assert_eq!(gave_up.get(), 1);
+        });
+    }
+
     // The first review's case, for this engine: content opened windows and sent addresses to the
     // browser with no click. The engine tells of every window asked for; only the owner's press makes one.
     // The review's case: stopped twice within ten seconds after it drew, it was left stopped with no window.
@@ -1012,6 +1141,10 @@ mod tests {
         // What a query asked for was done once: the place is the path.
         assert_eq!(place_of(&format!("{HERE}/s/abc?approval=ap_1#x"), HERE).as_deref(), Some("/s/abc"));
         assert_eq!(place_of(&format!("{HERE}/settings/models"), HERE).as_deref(), Some("/settings/models"));
+        // The review's case: a side panel's own window came back as the whole session.
+        assert_eq!(place_of(&format!("{HERE}/s/abc?panel=changes"), HERE).as_deref(), Some("/s/abc?panel=changes"));
+        assert_eq!(place_of(&format!("{HERE}/s/abc?approval=x&panel=changes#y"), HERE).as_deref(), Some("/s/abc?panel=changes"));
+        assert_eq!(place_of(&format!("{HERE}/s/abc?panel=../x"), HERE).as_deref(), Some("/s/abc"));
         // Not a place of the page, or not this daemon's: nothing to come back to.
         assert_eq!(place_of(&format!("{HERE}/api/health"), HERE), None);
         assert_eq!(place_of("http://127.0.0.1:479601/s/abc", HERE), None);

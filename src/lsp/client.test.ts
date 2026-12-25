@@ -55,3 +55,24 @@ test("a server that stops reading its input is ended once too much waits for it,
   expect(why()).toMatch(/it stopped reading its input \(\d+ bytes not taken\)/);
   expect(client.held).toEqual({ docs: 0, pushed: 0, pulled: 0, waiters: 0, progress: 0 });
 });
+
+test("a push that names no version answers later questions about the text it came for, and none about the next text", async () => {
+  const { client } = start("push");
+  const ask = (text: string) => client.diagnostics("/w/a.txt", client.sync("/w/a.txt", text, "plaintext"));
+  const soon = (p: Promise<unknown>) => Promise.race([p, Bun.sleep(5000).then(() => "no answer")]);
+  expect(await soon(ask("an ERROR\n"))).toHaveLength(1);
+  expect(await soon(ask("an ERROR\n"))).toHaveLength(1);
+  expect(await soon(ask("fine\n"))).toEqual([]);
+  expect(await soon(ask("fine\n"))).toEqual([]);
+  await client.stop();
+}, 25_000);
+
+test("a server is not ended as silent for a question its last push had answered", async () => {
+  const { client } = start("push", 0, { requestMs: 400 });
+  const ask = () => client.diagnostics("/w/a.txt", client.sync("/w/a.txt", "an ERROR\n", "plaintext"));
+  await ask();
+  expect(await ask()).toHaveLength(1);
+  await Bun.sleep(700);
+  expect(client.ended).toBeNull();
+  await client.stop();
+});

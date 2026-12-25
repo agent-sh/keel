@@ -2,16 +2,17 @@
 // PDFs and notebooks; exact-string edits with the quote and line-ending
 // tolerance models need; the read-before-overwrite guard; glob and ripgrep.
 import { closeSync, constants, existsSync, fstat as fstatCb, lstatSync, open as openCb, readlinkSync, statSync, type Stats } from "node:fs";
-import { lstat, mkdir, open, readdir, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, rm, stat, type FileHandle } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { atCwd, canonical, canonicalOf, contains, realOf } from "../core/paths.ts";
+import { keptFolder } from "../core/plain-file.ts";
 import { heldFile, heldFileOf, heldWrite, heldWriteOf } from "../core/store-files.ts";
 import type { ImageBlock, TextBlock } from "../core/types.ts";
 import { notFound } from "./missing.ts";
 import { mtimes } from "./fs-bound.ts";
 import type { ToolContext } from "./types.ts";
 import { removedNote } from "./spill.ts";
-import { outputOf } from "../core/proc.ts";
+import { chunks, outputOf } from "../core/proc.ts";
 import { decodeText, textEncoding } from "../core/text.ts";
 import { credentialAt, homeOf, placesOf, storesUnder } from "../safety/credentials.ts";
 import { CLAUDE_RAW, edited, editGuard, knownOf, pageOf, sawText, throughReader, type RawForm } from "./reading.ts";
@@ -89,6 +90,29 @@ export function noteLook(path: string, id: string | null) {
   looks.set(path, { until: Date.now() + LATELY_MS, id });
 }
 const latestLook = (path: string): string | null | undefined => { const l = looks.get(path); return l && l.until >= Date.now() ? l.id : undefined; };
+
+// The file a patch put in the place of another at a path (it writes a new file and gives it the name), for a moment: a
+// call judged when an earlier one of these had the name finds the last of them there, which is no stranger's.
+const swaps = new Map<string, { until: number; was: Set<string>; now: string }>();
+export function noteSwap(path: string, was: string, now: string) {
+  const at = Date.now(), had = swaps.get(path);
+  if (swaps.size > 1024) for (const [k, v] of swaps) if (v.until < at) swaps.delete(k);
+  swaps.set(path, { until: at + LATELY_MS, was: had && had.until >= at && had.now === was ? had.was.add(was) : new Set([was]), now });
+}
+const swappedIn = (path: string, judged: string, id: string) => { const s = swaps.get(path); return !!s && s.until >= Date.now() && s.now === id && s.was.has(judged); };
+
+// The changes of a file that read it first, one after another. The calls of a reply start together, and so do those of
+// two agents in one folder: each read the same text, and the last to write dropped what the others changed. `run` is
+// the whole change, from the read to the write, by the files' real paths; it starts when the changes asked for before
+// it on any of them have ended, and not at all when the call was stopped while it waited.
+const changes = new Map<string, Promise<void>>();
+export function changing<T>(paths: string[], signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+  const ahead = paths.map((p) => changes.get(p)).filter((x) => !!x);
+  const turn = ahead.length ? Promise.all(ahead).then(() => { signal?.throwIfAborted(); return run(); }) : run();
+  const done: Promise<void> = turn.then(() => {}, () => {}).then(() => { for (const p of paths) if (changes.get(p) === done) changes.delete(p); });
+  for (const p of paths) changes.set(p, done);
+  return turn;
+}
 
 // What the gate judged lately for each session: the paths of the calls it let run, for a moment, by what the call
 // does (read or write). A caller that runs a tool for a session without the context the gate's hook made (no
@@ -211,7 +235,7 @@ async function holdWith(given: string, ctx: HoldContext, how: "read" | "write" |
     if (st?.isSymbolicLink()) return moved(p, "it is a link now");
     const odd = st && KINDS.find(([is]) => is(st!));
     if (odd) return { refused: `${p} is ${odd[1]}, not a file: nothing is read from it or written to it.` };
-    if (st && typeof judged === "string" && `${st.dev}:${st.ino}` !== judged) return moved(p, "another file has its name now");
+    if (st && typeof judged === "string" && `${st.dev}:${st.ino}` !== judged && !swappedIn(p, judged, `${st.dev}:${st.ino}`)) return moved(p, "another file has its name now");
     { const no = st && relinked(Number(st.nlink)); if (no) return no; }
     if (!st && how === "read") return absent();
     if (how !== "read") await mkdir(dirname(p), { recursive: true });
@@ -255,7 +279,7 @@ async function holdWith(given: string, ctx: HoldContext, how: "read" | "write" |
         const odd = KINDS.find(([is]) => is(st));
         if (odd) { close(); return { refused: `${p} is ${odd[1]}, not a file: nothing is read from it or written to it.` }; }
         // The file the gate saw under this name, when it saw one: another file moved there (a hard link of one) is not it.
-        if (typeof judged === "string" && `${st.dev}:${st.ino}` !== judged) { close(); return moved(p, "another file has its name now"); }
+        if (typeof judged === "string" && `${st.dev}:${st.ino}` !== judged && !swappedIn(p, judged, `${st.dev}:${st.ino}`)) { close(); return moved(p, "another file has its name now"); }
         if (judged === null) { close(); return moved(p, "it was not there when the call was checked"); }
         { const no = relinked(st.nlink); if (no) { close(); return no; } }
         links = st.nlink;
@@ -308,7 +332,8 @@ export async function textPage(p: string, ctx: ToolContext, mtime: number, r: { 
   return { content: via.note ? `${via.note}\n${body}` : body, partial, ...(again.length ? { shown: { reread: { of: again } } } : {}) };
 }
 
-type PageOptions = { offset?: number; limit?: number; form?: RawForm; maxChars?: number };
+// `unasked`: the limit is the tool's own, not the caller's: a page that ends at it says that the file goes on.
+type PageOptions = { offset?: number; limit?: number; unasked?: boolean; form?: RawForm; maxChars?: number };
 type TextPage = { body: string; partial: boolean; note: string; total?: number; fittingLines: number };
 
 // Lines `offset`.. in the tool's format, cut to one page; `note` says where to continue.
@@ -332,7 +357,7 @@ export function numbered(text: string, options: PageOptions = {}): TextPage & { 
     last = i;
   }
   let body = out.join("\n");
-  const partial = last < total && (!limit || last < end);
+  const partial = last < total && (!limit || options.unasked === true || last < end);
   const note = partial ? `PARTIAL view: lines ${start}-${last} of ${total}. Continue with ${form.startKey} ${last + 1}.` : "";
   if (note) body += `\n\n${note}`;
   return { body, partial, total, note, fittingLines: size - 1 <= maxChars ? out.length : 0 };
@@ -397,7 +422,10 @@ export async function lineRange(p: string, o: PageOptions & { signal?: AbortSign
         if (line >= start && head.length < LINE_CAP) head += text.slice(i, Math.min(to, i + LINE_CAP - head.length));
         len += to - i;
         if (nl < 0) break;
-        if (!close()) break scan;
+        if (!close()) {
+          if (o.unasked && !cut) cut = nl + 1 < text.length || pos < bytes;
+          break scan;
+        }
         i = nl + 1;
       }
       if (!bytesRead) {
@@ -412,7 +440,7 @@ export async function lineRange(p: string, o: PageOptions & { signal?: AbortSign
   }
   const total = ended ? line - 1 : undefined;
   let body = out.join("\n");
-  // Cut by its size before the range's end: where to go on, without the line count a whole read would take.
+  // Cut by its size before the range's end, or at a limit the caller did not name: where to go on, without the line count a whole read would take.
   // The file's scale is said by bytes instead: how far into it the page ends.
   const share = bytes > 0 ? `, ending ${Math.min(99, Math.max(1, Math.round((pos / bytes) * 100)))}% into the file's ${bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`}` : "";
   const note = cut ? `PARTIAL view: lines ${start}-${last}${share}. Continue with ${form.startKey} ${last + 1}.` : "";
@@ -425,7 +453,7 @@ export async function lineRange(p: string, o: PageOptions & { signal?: AbortSign
 // `raw`: true for the file itself, never a reader's reading of it; false for a reading of a file that is read as
 // it is when nothing is said (prose, an instruction file, one the session's prompts name); `aim`: what the caller wants from the file, for the
 // reader; `form`: how the caller's family reads a file itself (the words a reading names it by).
-export type ReadAsk = { offset?: number; limit?: number; pages?: string; pdfFormat?: "text" | "image"; notebookJson?: boolean; large?: boolean; raw?: boolean; aim?: unknown; form?: RawForm };
+export type ReadAsk = { offset?: number; limit?: number; unasked?: boolean; pages?: string; pdfFormat?: "text" | "image"; notebookJson?: boolean; large?: boolean; raw?: boolean; aim?: unknown; form?: RawForm };
 export async function readFile(p: string, ctx: ToolContext, o: ReadAsk = {}): Promise<ReadResult> {
   // The file is held for the whole read: what is read is the file that was judged (hold).
   const h = await hold(p, ctx, "read");
@@ -451,7 +479,7 @@ async function readHeld(p: string, ctx: ToolContext, o: ReadAsk): Promise<ReadRe
     // Scaled to what Keel stores before it enters the history (src/engine/image-fit.ts).
     return { content: [{ type: "image", media_type: f.type, data: Buffer.from(await f.arrayBuffer()).toString("base64"), path: p }] };
   }
-  if (ext === ".pdf") return readPdf(p, ctx, o.pages, o.pdfFormat);
+  if (ext === ".pdf") return readPdf(p, ctx, o);
   if (ext === ".ipynb" && !o.notebookJson) return readNotebook(p, ctx);
   if (BINARY.has(ext)) return { content: `${p} is a binary file (${ext}); read it with a script or tool for that format.`, error: true };
   // About four characters a token; a quarter of the room stays for the work after the read.
@@ -465,7 +493,7 @@ async function readHeld(p: string, ctx: ToolContext, o: ReadAsk): Promise<ReadRe
     const first = (o.form ?? CLAUDE_RAW).range(1, 50, p);
     return { content: `${p} is ${(st.size / 1024).toFixed(0)} KB, over the ${WHOLE_FILE_BYTES / 1024} KB whole-file limit. Try ${first}, or search it.`, error: true };
   }
-  const options = { offset: o.offset, limit: o.limit, form: o.form, maxChars };
+  const options = { offset: o.offset, limit: o.limit, unasked: o.unasked, form: o.form, maxChars };
   let r: TextPage;
   if (range && st.size > WHOLE_FILE_BYTES) {
     // A range of a file too large to read whole: only the lines up to the page's end are read.
@@ -506,8 +534,15 @@ async function run(argv: string[]): Promise<{ out: string; err: string; code: nu
 }
 
 // A PDF: short ones whole as text (far cheaper than page images); a page
-// range as images of those pages, for layout, figures and scans.
-async function readPdf(p: string, ctx: ToolContext, pages?: string, format?: "text" | "image"): Promise<ReadResult> {
+// range as images of those pages, for layout, figures and scans. Text longer than one read is paged by its lines.
+async function readPdf(p: string, ctx: ToolContext, o: ReadAsk): Promise<ReadResult> {
+  let pages = o.pages;
+  const format = o.pdfFormat;
+  const page = (text: string, head = ""): ReadResult => {
+    const first = Math.max(1, o.offset ?? 1);
+    const r = numbered(text, { offset: first, limit: o.unasked ? undefined : o.limit, form: { ...(o.form ?? CLAUDE_RAW), numbered: false } });
+    return first > r.total ? { content: `The text of ${p} has ${r.total} lines; line ${first} is past the end.`, error: true } : { content: head + r.body };
+  };
   if (!Bun.which("pdfinfo")) return { content: "Reading PDFs needs poppler-utils (pdfinfo, pdftotext, pdftoppm).", error: true };
   // (The programs are given the held file's own path, not its name.)
   const at = ioOf(p);
@@ -520,7 +555,7 @@ async function readPdf(p: string, ctx: ToolContext, pages?: string, format?: "te
     if (count > 10) return { content: `${p} has ${count} pages. Read it in ranges with pages, e.g. "1-5" (at most 20 at a time).`, error: true };
     const t = await run(["pdftotext", "-layout", "-enc", "UTF-8", at, "-"]);
     if (t.code !== 0) return { content: `pdftotext failed: ${t.err.trim()}`, error: true };
-    if (t.out.trim()) return { content: `PDF, ${count} pages, as text:\n\n${numbered(t.out, { form: { ...CLAUDE_RAW, numbered: false } }).body}` };
+    if (t.out.trim()) return page(t.out, `PDF, ${count} pages, as text:\n\n`);
     pages = `1-${Math.max(1, count)}`; // a scan: no text layer, so look at it
   }
   const r = pageRange(pages, count);
@@ -528,21 +563,23 @@ async function readPdf(p: string, ctx: ToolContext, pages?: string, format?: "te
   if (format === "text") {
     const t = await run(["pdftotext", "-layout", "-enc", "UTF-8", "-f", String(r[0]), "-l", String(r[1]), at, "-"]);
     if (t.code !== 0) return { content: `pdftotext failed: ${t.err.trim()}`, error: true };
-    return { content: t.out.trim() ? numbered(t.out, { form: { ...CLAUDE_RAW, numbered: false } }).body : "These pages contain no extractable text." };
+    return t.out.trim() ? page(t.out) : { content: "These pages contain no extractable text." };
   }
   if (!Bun.which("pdftoppm")) return { content: "pdftoppm is not installed (poppler-utils).", error: true };
-  const dir = join(ctx.spillDir, "pdf", `${Bun.hash(p + mtime(p)).toString(36)}`);
-  await mkdir(dir, { recursive: true });
-  const t = await run(["pdftoppm", "-png", "-r", "100", "-f", String(r[0]), "-l", String(r[1]), at, join(dir, "p")]);
-  if (t.code !== 0) return { content: `pdftoppm failed: ${t.err.trim()}`, error: true };
-  const files = (await readdir(dir)).filter((f) => f.endsWith(".png")).sort();
-  const blocks: (TextBlock | ImageBlock)[] = [{ type: "text", text: `PDF ${p}, pages ${r[0]}-${r[1]} of ${count}:` }];
-  for (const f of files) {
-    const n = Number(/(\d+)\.png$/.exec(f)?.[1]);
-    if (n < r[0] || n > r[1]) continue;
-    blocks.push({ type: "image", media_type: "image/png", data: Buffer.from(await Bun.file(join(dir, f)).arrayBuffer()).toString("base64") });
-  }
-  return { content: blocks };
+  // (A folder of this call's own: its pages go into the result, and the program that draws them writes by name.)
+  const dir = await mkdtemp(join(keptFolder(ctx.spillDir, "pdf"), "pages-"));
+  try {
+    const t = await run(["pdftoppm", "-png", "-r", "100", "-f", String(r[0]), "-l", String(r[1]), at, join(dir, "p")]);
+    if (t.code !== 0) return { content: `pdftoppm failed: ${t.err.trim()}`, error: true };
+    const files = (await readdir(dir)).filter((f) => f.endsWith(".png")).sort();
+    const blocks: (TextBlock | ImageBlock)[] = [{ type: "text", text: `PDF ${p}, pages ${r[0]}-${r[1]} of ${count}:` }];
+    for (const f of files) {
+      const n = Number(/(\d+)\.png$/.exec(f)?.[1]);
+      if (n < r[0] || n > r[1]) continue;
+      blocks.push({ type: "image", media_type: "image/png", data: Buffer.from(await Bun.file(join(dir, f)).arrayBuffer()).toString("base64") });
+    }
+    return { content: blocks };
+  } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
 const srcText = (s: unknown) => (Array.isArray(s) ? s.join("") : String(s ?? ""));
@@ -587,6 +624,9 @@ export async function guardOverwrite(p: string, ctx: ToolContext): Promise<strin
   const seen = ctx.seen.get(p);
   if (seen === undefined) {
     ctx.seen.set(p, m);
+    const why = `${p} exists and ${reading ? "you have only a compiled reading of it, not its text" : "was not read in this session"}.`;
+    const next = "To replace it whole, send the same Write again now. To keep what it holds, Read it first, or use Edit to change part of it.";
+    if (secretFile(ctx, p)) return `${why} ${UNSHOWN} ${next}`;
     let head = "";
     const h = await hold(p, ctx, "read");
     if ("refused" in h) return h.refused;
@@ -595,13 +635,21 @@ export async function guardOverwrite(p: string, ctx: ToolContext): Promise<strin
       const fh = await open(h.io, "r");
       try { const buf = Buffer.alloc(8192); const { bytesRead } = await fh.read(buf, 0, buf.length, 0); head = buf.subarray(0, bytesRead).toString("utf8").slice(0, 2000); } finally { await fh.close(); }
     } catch {} finally { h.close(); }
-    return `${p} exists and ${reading ? "you have only a compiled reading of it, not its text" : "was not read in this session"}. Its start is below. To replace it whole, send the same Write again now. To keep what it holds, Read it first, or use Edit to change part of it.\n\n${head}`;
+    return `${why} Its start is below. ${next}\n\n${head}`;
   }
   if (seen !== m) return `${p} changed on disk since it was read. Read it again before replacing it, or use Edit to change part of it.`;
   return null;
 }
 
-// Writes a file. It answers with words when the write was refused (the tool gives them to the model as its result).
+// After a change of part of a file: a file the session had not read, or that something else changed since it was read,
+// is not read by it, so a write of the whole is still held (guardOverwrite). `seen`, `m`: what the session knew of the
+// file, and the time it had, before the change.
+export function stillUnseen(p: string, ctx: Pick<ToolContext, "seen">, seen: number | undefined, m: number) {
+  if (seen === undefined) ctx.seen.delete(p);
+  else if (seen !== m) ctx.seen.set(p, seen);
+}
+
+// Writes a file (within changing(), when what is written follows from what was read). It answers with words when the write was refused (the tool gives them to the model as its result).
 export async function writeFile(p: string, content: string, ctx: ToolContext, createOnly = false): Promise<string | undefined> {
   { const held = await heldWriteOf(p); if (held) throw new Error(held); }
   // The file is held while it is written: made in its folder and nowhere else when it is new, the same file when
@@ -626,17 +674,28 @@ export async function writeFile(p: string, content: string, ctx: ToolContext, cr
 
 // Writes a held file through one descriptor, after its number of names is read on that descriptor: a file that has
 // gained or lost a name since it was held (a hard link made meanwhile) is not written, since the write would land
-// under a name nobody judged. Words when it was refused. The file stays the same file, its mode with it.
+// under a name nobody judged. Words when it was refused. The file stays the same file, its mode with it. The new
+// bytes go over the old ones and the end is cut last, so a write that fails part-way (a full disk) puts back what it
+// wrote over, in room the file still has.
 export async function writeHeld(h: Held, content: string | Uint8Array): Promise<string | undefined> {
   const made = h.io === h.path && !h.existed;
   const fh = await open(h.io, made ? constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW : constants.O_WRONLY);
   try {
     const st = await fh.stat();
     if (st.nlink !== (made ? 1 : h.links)) return moved(h.path, "the number of names it has changed (a hard link was made or removed)").refused;
-    await fh.truncate(0);
-    await fh.writeFile(content);
+    const bytes = typeof content === "string" ? Buffer.from(content) : content;
+    // (A file that can be written and not read is written with nothing to put back.)
+    const old = st.size ? await Bun.file(h.io).slice(0, Math.min(st.size, bytes.length)).bytes().catch(() => undefined) : new Uint8Array();
+    try { await writeOver(fh, bytes); await fh.truncate(bytes.length); } catch (e) {
+      if (old) try { await writeOver(fh, old); await fh.truncate(st.size); } catch {}
+      throw e;
+    }
   } finally { await fh.close(); }
   return undefined;
+}
+
+async function writeOver(fh: FileHandle, bytes: Uint8Array) {
+  for (let at = 0; at < bytes.length; ) at += (await fh.write(bytes, at, bytes.length - at, at)).bytesWritten;
 }
 
 // ---- exact-string edits ----------------------------------------------------
@@ -644,9 +703,30 @@ export async function writeHeld(h: Held, content: string | Uint8Array): Promise<
 const CURLY: Record<string, string> = { "‘": "'", "’": "'", "“": '"', "”": '"' };
 const straighten = (s: string) => s.replace(/[‘’“”]/g, (c) => CURLY[c]!);
 
+// Where `want` stands in `hay`, two texts or two lists of lines. Each item of `hay` is looked at once, however much of
+// it repeats: after one that differs, the search goes on from the longest start of `want` that what came before ends
+// with (`back`: that, for each length matched). `overlap`: also those that share items with the one before.
+function places(hay: ArrayLike<string>, want: ArrayLike<string>, overlap: boolean): number[] {
+  const at: number[] = [], back = [0];
+  for (let i = 1, k = 0; i < want.length; i++) {
+    while (k && want[i] !== want[k]) k = back[k - 1]!;
+    back.push(want[i] === want[k] ? ++k : 0);
+  }
+  for (let i = 0, k = 0; i < hay.length; i++) {
+    while (k && hay[i] !== want[k]) k = back[k - 1]!;
+    if (hay[i] === want[k]) k++;
+    if (k < want.length) continue;
+    at.push(i + 1 - k);
+    k = overlap ? back[k - 1]! : 0;
+  }
+  return at;
+}
+
 function count(hay: string, needle: string): number[] {
   const at: number[] = [];
   if (!needle) return at;
+  // (indexOf compares a long text anew at every place that starts like it.)
+  if (needle.length > 1000) return places(hay, needle, false);
   for (let i = hay.indexOf(needle); i !== -1; i = hay.indexOf(needle, i + needle.length)) at.push(i);
   return at;
 }
@@ -669,8 +749,8 @@ export type EditResult = { text: string; count: number; note?: string } | { erro
 
 // Replace old with new in text. The exact text wins; then the same text
 // with CRLF line ends; then a match that differs only in curly quotes, whose
-// new text takes the file's quote style.
-export function applyEdit(text: string, oldS: string, newS: string, all = false): EditResult {
+// new text takes the file's quote style. `secret`: the file holds credentials, and a miss shows none of it.
+export function applyEdit(text: string, oldS: string, newS: string, all = false, secret = false): EditResult {
   if (oldS === newS) return { error: "old_string and new_string are the same; nothing to change." };
   if (oldS === "") return { error: "old_string is empty. To create or replace a whole file use the write tool." };
   const crlf = text.includes("\r\n") && !oldS.includes("\r\n");
@@ -693,7 +773,7 @@ export function applyEdit(text: string, oldS: string, newS: string, all = false)
     // single such match is safe to take.
     const loose = looseMatch(text, o);
     if (loose) return splice(text, [loose.at], loose.len, () => n, "matched ignoring trailing whitespace");
-    return { error: `old_string was not found in the file.${nearMiss(text, o)}` };
+    return { error: `old_string was not found in the file.${secret ? ` ${UNSHOWN} Read it first and copy the text exactly.` : nearMiss(text, o)}` };
   }
   if (hits.length > 1 && !all) {
     const lines = hits.slice(0, 5).map((at) => text.slice(0, at).split("\n").length);
@@ -725,16 +805,9 @@ function looseMatch(text: string, old: string): { at: number; len: number } | nu
   if (want.length && want[want.length - 1] === "" && old.endsWith("\n")) want.pop();
   if (!want.some((l) => l.trim())) return null;
   const lines = text.split("\n").map((l) => l.trimEnd());
+  const [found, more] = places(lines, want, true);
+  if (found === undefined || more !== undefined) return null;
   const starts = lineStarts(text);
-  let found = -1;
-  for (let i = 0; i + want.length <= lines.length; i++) {
-    let k = 0;
-    while (k < want.length && lines[i + k] === want[k]) k++;
-    if (k < want.length) continue;
-    if (found !== -1) return null;
-    found = i;
-  }
-  if (found === -1) return null;
   const end = found + want.length;
   const stop = end < starts.length ? starts[end]! - (old.endsWith("\n") ? 0 : 1) : text.length;
   return { at: starts[found]!, len: stop - starts[found]! };
@@ -742,16 +815,20 @@ function looseMatch(text: string, old: string): { at: number; len: number } | nu
 
 // Where old_string almost matches: the window of the file that shares the
 // most lines with it and the first line that differs, so the model can fix
-// its text without reading the file again.
+// its text without reading the file again. A line the file has in more places than a long old_string can be compared
+// at tells nothing of where it is, and has no vote.
+const VOTES = 200_000;
 export function nearMiss(text: string, old: string): string {
   const want = old.split("\n");
   const lines = text.split("\n");
   const at = new Map<string, number[]>();
   lines.forEach((l, i) => { const k = l.trim(); if (k) (at.get(k) ?? at.set(k, []).get(k)!).push(i); });
   const votes = new Map<number, number>();
-  want.forEach((l, k) => { for (const i of at.get(l.trim()) ?? []) votes.set(i - k, (votes.get(i - k) ?? 0) + 1); });
+  const most = Math.max(20, VOTES / want.length);
+  want.forEach((l, k) => { const on = at.get(l.trim()) ?? []; if (on.length <= most) for (const i of on) votes.set(i - k, (votes.get(i - k) ?? 0) + 1); });
   let best = -1, score = 0;
   for (const [s, v] of votes) if (v > score || (v === score && s < best)) { best = s; score = v; }
+  if (best >= 0) score = want.filter((l, k) => l.trim() && lines[best + k]?.trim() === l.trim()).length;
   if (best < 0 || score < Math.max(1, Math.ceil(want.length / 2))) {
     return " No part of the file is close to it. Read the file again and copy the text exactly, including indentation.";
   }
@@ -772,7 +849,10 @@ export function editShown(before: string, oldS: string): { line: number } | unde
 }
 
 // `form`: how the caller's family reads a file itself, for an edit refused over lines it has only a reading of.
-export async function editFile(p: string, oldS: string, newS: string, all: boolean, ctx: ToolContext, form: RawForm = CLAUDE_RAW): Promise<{ ok: string; before: string; after: string } | { error: string }> {
+type Edited = { ok: string; before: string; after: string } | { error: string };
+export const editFile = (p: string, oldS: string, newS: string, all: boolean, ctx: ToolContext, form: RawForm = CLAUDE_RAW): Promise<Edited> =>
+  changing([p], ctx.signal, () => editAlone(p, oldS, newS, all, ctx, form));
+async function editAlone(p: string, oldS: string, newS: string, all: boolean, ctx: ToolContext, form: RawForm): Promise<Edited> {
   const m = mtime(p);
   if (m === -1) return { error: notFound(p, ctx.cwd) };
   { const held = heldWrite(p); if (held) return { error: held }; }
@@ -785,12 +865,13 @@ export async function editFile(p: string, oldS: string, newS: string, all: boole
   // A UTF-8 byte-order mark stays (the decoder drops it from the text).
   const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
   const before = new TextDecoder().decode(bytes);
-  const r = applyEdit(before, oldS, newS, all);
+  const r = applyEdit(before, oldS, newS, all, secretFile(ctx, p));
   if ("error" in r) return r;
   // A file read through a reader: only the lines the reading showed as they are, or read since, are changed (refused, and applied when this same edit is sent again).
   { const no = editGuard(ctx, p, m, before, r.text, `${all ? 1 : 0}\0${oldS}\0${newS}`, form); if (no) return { error: no }; }
   const seen = ctx.seen.get(p);
   { const no = await writeFile(p, bom ? `\uFEFF${r.text}` : r.text, ctx); if (no) return { error: no }; }
+  stillUnseen(p, ctx, seen, m);
   edited(ctx, p, before, r.text, await mtimeOf(p));
   const notes = [r.note, seen === undefined ? undefined : seen !== m ? "the file had other changes since it was read; read it again before edits that depend on them" : undefined].filter(Boolean);
   return { ok: notes.length ? ` (${notes.join("; ")})` : "", before, after: r.text };
@@ -809,6 +890,36 @@ function isUtf8(b: Uint8Array): boolean {
 // having more matches than are shown (`truncated`): matches were never looked at, so
 // some may be missing and the newest of all may not be among them. `ceiling` says so.
 export const GLOB_SCAN_MAX = 20_000;
+// A search of names by pattern, for each family's tool: in the folder `path` names, else the session's own.
+// A pattern that starts at a folder of its own (an absolute one, one with `..`) is searched for from that folder,
+// which the gate judged with the call (src/safety/policy.ts readPaths).
+export async function globCall(pattern: string, path: string | undefined, ctx: ToolContext, cap: number) {
+  const root = path ? abs(path, ctx) : ctx.cwd;
+  const from = globStart(pattern, root);
+  if (isAbsolute(pattern) || from.lead.split("/").includes("..")) {
+    if (from.rest) return globFiles(from.rest, from.base, ctx.cwd, cap, ctx);
+    // No wildcard: the one file it names, if it is there.
+    const h = await hold(from.base, ctx, "read");
+    if ("refused" in h) return { error: h.refused };
+    try { return { files: h.existed && (await stat(h.io)).isFile() ? [from.base] : [], truncated: false }; } finally { h.close(); }
+  }
+  // (The session's own folder when no path is given: held as itself.)
+  return globFiles(pattern, root, ctx.cwd, cap, path ? ctx : { judged: [realOf(root)] });
+}
+// Whether a file found in a searched folder is left out: it is in a node_modules or .git below that folder which the
+// pattern does not name. `below`: its path from the folder on, with the slash. A folder the call names is searched.
+export function unnamed(pattern: string): (below: string) => boolean {
+  const named = pattern.split(/[/{},]/), out = ["node_modules", ".git"].filter((d) => !named.includes(d)).map((d) => `/${d}/`);
+  return (below) => out.some((d) => below.includes(d));
+}
+// The fixed folders before a pattern's first wildcard, where they are, and the pattern from there on.
+export const WILD = /[*?[{]/;
+export function globStart(pattern: string, cwd: string): { lead: string; base: string; rest: string } {
+  const segs = pattern.split("/"), wild = segs.findIndex((s) => WILD.test(s)), at = wild < 0 ? segs.length : wild;
+  const lead = segs.slice(0, at).join("/") || (at ? "/" : ".");
+  return { lead, base: realOf(atCwd(cwd, lead)), rest: segs.slice(at).join("/") };
+}
+
 // `ctx`: the call's context. The folder is held and scanned from its handle (hold): a folder that became a link
 // between the gate's look and the scan is not listed.
 export async function globFiles(pattern: string, root: string, cwd: string, cap = 100, ctx?: HoldContext): Promise<{ files: string[]; truncated: boolean; stopped?: string; ceiling?: string } | { error: string }> {
@@ -823,11 +934,14 @@ async function globHeld(pattern: string, root: string, at: string, cwd: string, 
   const files: { p: string; m: number; at: string }[] = [];
   let stopped: string | undefined;
   let ceiling: string | undefined;
+  const skip = unnamed(pattern);
   try {
     for await (const found of new Bun.Glob(pattern).scan({ cwd: at, absolute: true, onlyFiles: true, dot: true })) {
       // (Scanned from the folder's handle: named as the folder's own path.)
-      const f = at === root ? found : root + found.slice(at.length);
-      if (f.includes("/node_modules/") || f.includes("/.git/")) continue;
+      // A `..` or a second root further into the pattern can leave the folder: what is found there has no name here.
+      if (at !== "/" && !found.startsWith(at + "/")) { stopped = `Matches outside ${root} were left out: give the folder to search as the path.`; continue; }
+      const f = at === root ? found : (root === "/" ? "" : root) + found.slice(at.length);
+      if (skip(found.slice(at === "/" ? 0 : at.length))) continue;
       // One match past the ceiling proves the scan was cut, not that it ended exactly there.
       if (files.length >= GLOB_SCAN_MAX) {
         ceiling = `The scan stopped after ${GLOB_SCAN_MAX} matches, before it had examined them all: files that match may be missing here, and newest first holds only among the ${GLOB_SCAN_MAX} examined. Use a narrower path or pattern.`;
@@ -836,7 +950,7 @@ async function globHeld(pattern: string, root: string, at: string, cwd: string, 
       files.push({ p: f, m: 0, at: found });
     }
   } catch (e) {
-    stopped = `The search stopped before it covered every folder, so this list is incomplete: ${(e as Error).message}`;
+    stopped = `${stopped ? stopped + " " : ""}The search stopped before it covered every folder, so this list is incomplete: ${(e as Error).message}`;
   }
   // Their times come from the pool, not the loop, and within a limit: a file on a mount that stopped answering
   // after it was listed holds a stat, and it must hold neither the loop nor the call.
@@ -845,33 +959,154 @@ async function globHeld(pattern: string, root: string, at: string, cwd: string, 
   if (late.stalled) stopped = `${stopped ? stopped + " " : ""}${late.stalled}`;
   files.sort((a, b) => b.m - a.m);
   // A match reached through a folder that is a link (a literal part of the pattern that became one) is not in
-  // this folder: it is left out.
-  const within = files.filter((f) => canonical(dirname(f.p)));
+  // this folder: it is left out. (Asked under where the folder is: its own name may go through a link.)
+  const real = realOf(root);
+  const within = files.filter((f) => canonical(dirname(real + f.p.slice(root.length))));
   return { files: within.slice(0, cap).map((f) => f.p), truncated: within.length > cap, stopped, ceiling };
 }
 
 export type RgOpts = {
   pattern: string; path?: string; glob?: string; type?: string; mode?: "content" | "files_with_matches" | "count";
   ignoreCase?: boolean; lineNumbers?: boolean; before?: number; after?: number; context?: number; multiline?: boolean;
-  fixed?: boolean; headLimit?: number; offset?: number;
+  fixed?: boolean; noIgnore?: boolean; perFile?: number; exclude?: string; headLimit?: number; offset?: number;
 };
 
-// The credential a path found inside a searched folder is or is in: the gate's (with Keel's own folders), else the
-// home's stores and the names alone. What is inside a credential the call names by itself is not one here: the
+// The credential a path is or is in: the gate's answer (with Keel's own folders), else the home's stores and the names alone.
+const credentialOf = (ctx: Pick<ToolContext, "credential">) => ctx.credential ?? ((p: string) => credentialAt(p, placesOf(homeOf())) ?? credentialAt(realOf(p), placesOf(realOf(homeOf()))));
+// Whether a file an edit names holds credentials. An edit is not judged as a read, so nothing it answers shows the
+// file's text: that is asked for by a Read, which the gate refuses to an agent and asks the owner about.
+export const secretFile = (ctx: Pick<ToolContext, "credential">, p: string): boolean => !!credentialOf(ctx)(p);
+export const UNSHOWN = "It holds credentials, so none of its text is shown here.";
+// The credential a path found inside a searched folder is or is in. What is inside a credential the call names by itself is not one here: the
 // gate asked the owner for that path, and the vault was given its values.
 export function credentialFor(ctx: Pick<ToolContext, "credential" | "judged">): (path: string) => { what: string } | null {
-  const of = ctx.credential ?? ((p: string) => credentialAt(p, placesOf(homeOf())) ?? credentialAt(realOf(p), placesOf(realOf(homeOf()))));
+  const of = credentialOf(ctx);
   const asked = (ctx.judged ?? []).filter((j) => of(j));
   return (p) => (asked.some((j) => contains(j, p)) ? null : of(p));
 }
 // A search's note of the files it left out because they hold credentials.
 export const leftOut = (names: string[]) => names.length ? `\n[Left out ${names.length} file${names.length === 1 ? "" : "s"} that hold${names.length === 1 ? "s" : ""} credentials: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}. A search of a folder does not read them; name one as the path to ask the owner.]` : "";
 
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+// What ripgrep prints after the last match it shows of a folder's file that has a NUL byte further on.
+const STOPPED = /^(.+): WARNING: stopped searching binary file after match \(/;
+
+// What a search prints, taken as it comes: a pattern that matches most lines of a big log prints far more than the
+// page the call answers with, and all of it held and gone through at the end stopped the daemon. A folder's lines each
+// have a NUL after their path (a list of files: only that). The files are in path order, a file's own lines and
+// separators kept together: ripgrep searches on several threads and prints a file when it is done with it, so its own
+// order differs from run to run, and the pages of a search are cut from separate runs. `need`: the lines up to the
+// page's end. Of a file no more than that many are kept, only counted, and none of a file the files before it already
+// fill the page without. `kept` is asked once for each file.
+function pageLines(mode: "content" | "files_with_matches" | "count", folder: boolean, need: number, kept: (path: string) => boolean, rel: (path: string) => string) {
+  type File = { path: string; lines: string[]; n: number };
+  const files = new Map<string, File | null>(); // null: left out
+  const list = folder && mode === "files_with_matches";
+  let last: File | null | undefined, gap = false, gaps = false, held = 0, matches = 0;
+  const fileAt = (path: string) => {
+    let f = files.get(path);
+    if (f === undefined) files.set(path, (f = !folder || kept(path) ? { path, lines: [], n: 0 } : null));
+    return f;
+  };
+  const push = (f: File, l: string) => { if (f.n++ < need) { f.lines.push(l); held++; } };
+  const inOrder = () => [...files.values()].filter((f) => !!f).sort((a, b) => byText(a.path, b.path));
+  const line = (l: string) => {
+    if (!folder) { push(fileAt("")!, rel(l)); matches += Number(l) || 0; return; }
+    if (list) { const path = l.replace(/^\n/, ""), f = path && fileAt(path); if (f) push(f, rel(path)); return; }
+    const cut = l.indexOf("\0");
+    if (cut < 0) {
+      if (l === "--") gap = gaps = true;
+      const at = STOPPED.exec(l)?.[1];
+      if (at && fileAt(at)) halted.push(at);
+      return;
+    }
+    const path = l.slice(0, cut), rest = l.slice(cut + 1), f = fileAt(path);
+    if (f) {
+      if (gap && last === f) push(f, "--");
+      // (As rg prints it without the NUL: a match's line number is followed by `:`, a context line's by `-`.)
+      push(f, `${rel(path)}${mode === "content" && /^\d+-/.test(rest) ? "-" : ":"}${rest}`);
+      if (mode === "count") matches += Number(rest) || 0;
+    }
+    gap = false; last = f;
+  };
+  let tail = "", any = false;
+  const halted: string[] = []; // the files ripgrep stopped reading at a NUL byte, after a match
+  return {
+    halted,
+    add(text: string) {
+      any ||= !!text;
+      const rows = (tail + text).split(list ? "\0" : "\n");
+      tail = rows.pop()!;
+      for (const l of rows) line(l);
+      if (held <= 4 * need + files.size + 10_000) return;
+      let before = 0;
+      for (const f of inOrder()) {
+        if (before >= need) { held -= f.lines.length; f.lines = []; }
+        before += f.n;
+      }
+    },
+    any: () => any,
+    end() {
+      if (tail) line(tail);
+      const lines: string[] = [];
+      let total = 0;
+      for (const f of inOrder()) {
+        if (gaps && total) { if (lines.length === total) lines.push("--"); total++; }
+        if (lines.length === total) for (const l of f.lines) lines.push(l);
+        total += f.n;
+      }
+      return { lines, total, matches };
+    },
+  };
+}
+
+// A child's output handed on in small steps, with the loop let go between them: a pipe can give all that came
+// meanwhile as one chunk.
+async function pumpSteps(pipe: ReadableStream<Uint8Array>, onText: (t: string) => void) {
+  const STEP = 16 * 1024, dec = new TextDecoder();
+  let since = performance.now();
+  for await (const c of chunks(pipe)) for (let i = 0; i < c.length; i += STEP) {
+    onText(dec.decode(c.subarray(i, i + STEP), { stream: true }));
+    if (performance.now() - since > 10) { await new Promise<void>((r) => setImmediate(r)); since = performance.now(); }
+  }
+  onText(dec.decode());
+}
+
+// A bad glob in an ignore file: ripgrep skips that glob and searches on. (ripgrep 13 prints no `rg: ` before a message.)
+const IGNORE_FILE = /: line \d+: error parsing glob /;
+// Whether what was printed beside exit 1 is ripgrep's own. A sandbox that could not start it ends with 1 too,
+// which is ripgrep's "no match".
+const fromRg = (err: string) => err.split("\n").some((l) => l.startsWith("rg: ") || IGNORE_FILE.test(l));
+
+// What ripgrep said went wrong: the paths inside the searched folder it could not read, and whether it said
+// anything else (a bad pattern, the target itself, a message not known here).
+function troubleIn(err: string, target: string): { unread: string[]; other: boolean } {
+  const unread = new Set<string>();
+  let other = false;
+  const root = target.endsWith("/") ? target : target + "/";
+  for (const l of err.split("\n")) {
+    if (!l.trim() || IGNORE_FILE.test(l)) continue;
+    const path = /^(?:rg: )?(\/.*): [^:]+ \(os error \d+\)$/.exec(l)?.[1];
+    if (path?.startsWith(root)) unread.add(path);
+    else other = true;
+  }
+  return { unread: [...unread].sort(byText), other };
+}
+const unreadNote = (names: string[], other: boolean) =>
+  (names.length ? `\n[${names.length} path${names.length === 1 ? "" : "s"} could not be read, so matches there are missing: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}]` : "") +
+  (other ? "\n[ripgrep reported an error part-way, so matches may be missing.]" : "");
+
+const haltedNote = (names: string[]) => names.length ? `\n[${names.length} file${names.length === 1 ? " has" : "s have"} a NUL byte and ${names.length === 1 ? "was" : "were"} searched only up to it, so matches after it are missing: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}. grep -a in the shell shows them.]` : "";
+
+const ignoredNote = (names: string[]) => names.length ? `\n[${names.length === 1 ? "1 file that matches is not shown, because an ignore file leaves it out" : `${names.length} files that match are not shown, because ignore files leave them out`}: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}. Name one as the path to search it.]` : "";
+
 export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: string; error?: boolean }> {
-  const args = ["rg", "--color=never", "--max-columns=500", "--max-columns-preview", "--hidden", "--glob=!.git"];
+  const args = ["rg", "--color=never", "--max-columns=500", "--max-columns-preview", "--hidden"];
   const mode = o.mode ?? "files_with_matches";
   if (mode === "files_with_matches") args.push("-l");
-  else if (mode === "count") args.push("-c");
+  // (Without --text a file with a NUL byte anywhere in it is left out of the counts, its matches before the byte too.)
+  else if (mode === "count") args.push("-c", "--text");
   else {
     args.push(o.lineNumbers === false ? "-N" : "-n");
     if (o.context) args.push("-C", String(o.context));
@@ -881,51 +1116,80 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   if (o.ignoreCase) args.push("-i");
   if (o.multiline) args.push("-U", "--multiline-dotall");
   if (o.fixed) args.push("-F");
-  if (o.glob) for (const g of o.glob.split(/[\s,]+(?![^{]*})/).filter(Boolean)) args.push("--glob", g);
+  if (o.noIgnore) args.push("--no-ignore");
+  if (o.perFile) args.push("--max-count", String(o.perFile));
+  const globs = (o.glob ?? "").split(/[\s,]+(?![^{]*})/).filter(Boolean);
+  for (const g of globs) args.push("--glob", g);
   if (o.type) args.push("--type", o.type);
-  const target = o.path ? abs(o.path, ctx) : ctx.cwd;
+  const here = realOf(ctx.cwd), target = o.path ? abs(o.path, ctx) : here;
   // A folder is searched without what holds credentials in it: the home's stores are not walked (after the
   // model's own globs, so they win), and a file a credential by its name is left out of what is shown. Each path
   // is printed with a NUL after it, so it is read whole whatever its name holds.
   let folder = false;
   try { folder = statSync(target).isDirectory(); } catch {}
   const credential = credentialFor(ctx);
+  const never = ["--glob=!.git"];
   if (folder) {
     args.push("--null");
-    for (const s of storesUnder(target, realOf(homeOf()))) args.push(`--glob=!**/${s.slice(target.length + 1).replace(/[\\*?[\]{}!]/g, "\\$&")}`);
+    for (const s of storesUnder(target, realOf(homeOf()))) never.push(`--glob=!**/${s.slice(target.length + 1).replace(/[\\*?[\]{}!]/g, "\\$&")}`);
   }
-  args.push("--", o.pattern, target);
-  const proc = Bun.spawn(ctx.wrapSpawn ? ctx.wrapSpawn(args) : args, { cwd: ctx.cwd, stdout: "pipe", stderr: "pipe", signal: ctx.signal });
-  const { out, err, code } = await outputOf(proc);
-  if (code === 1 && !err.trim()) return { text: mode === "count" ? "No matches. Total: 0" : "No matches found." };
-  if (code !== 0 && code !== 1) return { text: `ripgrep refused the search: ${err.trim() || `exit ${code}`}`, error: true };
-  const rel = (l: string) => (l.startsWith(ctx.cwd + "/") ? l.slice(ctx.cwd.length + 1) : l);
+  args.push(...never, "--", o.pattern, target);
+  // (ripgrep reads a glob with a slash in it from the folder it runs in: the searched one.)
+  const start = (argv: string[]) => {
+    const p = Bun.spawn(ctx.wrapSpawn ? ctx.wrapSpawn(argv) : argv, { cwd: folder && globs.length ? target : ctx.cwd, stdout: "pipe", stderr: "pipe", signal: ctx.signal });
+    return { p, ended: outputOf({ exited: p.exited, stderr: p.stderr, kill: (s) => p.kill(s) }) };
+  };
+  // A glob that names files makes ripgrep search those the ignore files leave out as well, so the files a search
+  // without it would read are asked for first, and only those are shown. The others that match are named in a note.
+  let open: Set<string> | undefined;
+  if (folder && !o.noIgnore && globs.some((g) => !g.startsWith("!"))) {
+    const { p, ended } = start(["rg", "--files", "--hidden", "--null", ...never, "--", target]);
+    const names = open = new Set<string>();
+    let tail = "";
+    const [{ err, code }] = await Promise.all([ended, pumpSteps(p.stdout, (t) => { const rows = (tail + t).split("\0"); tail = rows.pop()!; for (const f of rows) names.add(f); })]);
+    if (code !== 0 && code !== 1 && code !== 2) return { text: `ripgrep refused the search: ${err.trim() || `exit ${code}`}`, error: true };
+  }
+  const { p: proc, ended } = start(args);
+  const rel = (l: string) => (l.startsWith(here + "/") ? l.slice(here.length + 1) : l);
   const skipped = new Set<string>();
-  const kept = (path: string) => { if (!credential(path)) return true; skipped.add(rel(path)); return false; };
-  let lines: string[];
-  if (!folder) lines = out.trimEnd().split("\n").filter(Boolean).map(rel);
-  else if (mode === "files_with_matches") lines = out.split("\0").map((l) => l.replace(/^\n/, "")).filter((l) => l && kept(l)).map(rel);
-  else {
-    lines = [];
-    for (const l of out.trimEnd().split("\n")) {
-      const cut = l.indexOf("\0");
-      if (cut < 0) { if (l === "--" && lines.length && lines.at(-1) !== "--") lines.push(l); continue; }
-      const path = l.slice(0, cut), rest = l.slice(cut + 1);
-      if (!kept(path)) continue;
-      // (As rg prints it without the NUL: a match's line number is followed by `:`, a context line's by `-`.)
-      const sep = mode === "content" && /^\d+-/.test(rest) ? "-" : ":";
-      lines.push(`${rel(path)}${sep}${rest}`);
-    }
-    while (lines.at(-1) === "--") lines.pop();
+  const clear = (path: string) => { if (!credential(path)) return true; skipped.add(rel(path)); return false; };
+  const ignored: string[] = [];
+  const kept = (path: string) => { if (!open || open.has(path)) return clear(path); ignored.push(rel(path)); return false; };
+  const offset = o.offset ?? 0, limit = o.headLimit ?? 250;
+  const page = pageLines(mode, folder, o.exclude ? 100_000 : Math.max(0, offset + limit), kept, rel);
+  const [{ err, code }] = await Promise.all([ended, pumpSteps(proc.stdout, (t) => page.add(t))]);
+  // Exit 2 is any error, one unreadable file among thousands included: what was searched still counts.
+  const { unread, other } = code === 2 ? troubleIn(err, target) : { unread: [], other: false };
+  const ran = code === 0 || (code === 1 && (!err.trim() || fromRg(err))) || (code === 2 && !!(page.any() || (err.trim() && !other)));
+  if (!ran) return { text: `ripgrep refused the search: ${err.trim() || `exit ${code}`}`, error: true };
+  let { lines, total: found, matches } = page.end();
+  const note = haltedNote(page.halted.map(rel).sort(byText)) + unreadNote(unread.filter(clear).map(rel), other) + ignoredNote(ignored.sort(byText)) + leftOut([...skipped].sort(byText));
+  // (The lines the pattern leaves out go before the rest is counted and paged, and never a note of the search's own.)
+  if (o.exclude && lines.length) {
+    const left = await withoutLines(lines, o.exclude, ctx);
+    if (typeof left === "string") return { text: left, error: true };
+    if (mode === "count") matches -= lines.reduce((n, l) => n + countOn(l), 0) - left.reduce((n, l) => n + countOn(l), 0);
+    found -= lines.length - left.length;
+    lines = left;
   }
-  const note = leftOut([...skipped]);
-  if (!lines.length && skipped.size) return { text: (mode === "count" ? "No matches. Total: 0" : "No matches found.") + note };
+  if (!found) return { text: (mode === "count" ? "No matches. Total: 0" : "No matches found.") + note };
   let total = "";
-  if (mode === "count") total = `\nTotal: ${lines.reduce((n, l) => n + Number(l.slice(l.lastIndexOf(":") + 1) || 0), 0)} matches in ${lines.length} files`;
-  const offset = o.offset ?? 0;
-  if (offset && offset >= lines.length) return { text: "No entries at this offset." };
-  const limit = o.headLimit ?? 250;
-  const more = lines.length - offset - limit;
+  if (mode === "count") total = `\nTotal: ${matches} matches in ${found} files`;
+  if (offset && offset >= found) return { text: "No entries at this offset." + note };
+  const more = found - offset - limit;
   lines = lines.slice(offset, offset + limit);
-  return { text: lines.join("\n") + (more > 0 ? `\n[${more} more; continue with offset ${offset + limit}]` : "") + total + note };
+  // (Without line numbers a blank line that matched prints nothing to see.)
+  const shown = !lines.length || lines.some((l) => l.trim()) ? lines.join("\n") : `[${lines.length} matching line${lines.length === 1 ? "" : "s, all"} blank]`;
+  return { text: shown + (more > 0 ? `\n[${more} more; continue with offset ${offset + limit}]` : "") + total + note };
+}
+const countOn = (l: string) => Number(l.slice(l.lastIndexOf(":") + 1)) || 0;
+
+// The lines of a result that a pattern of the model's does not match, or why it is no pattern. ripgrep tells them
+// apart, not this process: its time grows with the text alone, whatever the pattern is, and a stop ends it.
+async function withoutLines(lines: string[], pattern: string, ctx: ToolContext): Promise<string[] | string> {
+  const argv = ["rg", "--color=never", "--no-filename", "--no-line-number", "--text", "-v", "-e", pattern, "--", "-"];
+  const { out, err, code } = await outputOf(Bun.spawn(ctx.wrapSpawn ? ctx.wrapSpawn(argv) : argv, { cwd: ctx.cwd, stdin: new Blob([lines.join("\n")]), stdout: "pipe", stderr: "pipe", signal: ctx.signal }));
+  if (code === 1 && !err.trim()) return [];
+  if (code !== 0) return `ripgrep refused the pattern of lines to exclude: ${err.trim() || `exit ${code}`}`;
+  return out.replace(/\n$/, "").split("\n");
 }

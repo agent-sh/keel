@@ -4,7 +4,9 @@
 // probe looks for: a tool call when given tools, the color of an image, and
 // cached tokens when a long prompt comes again. A second model takes no tools
 // (it answers in text when given some); every chat request is recorded, and
-// every listing it answered is counted.
+// every listing it answered is counted. `first` plays the first answers to a
+// session's own requests (those with its tools), each a list of chunks, where a
+// number waits that many ms, or undefined for the usual answer.
 import { createServer, type Server, type ServerResponse } from "node:http";
 
 export const FAKE_KEY = "lab-e2e-key-not-real";
@@ -12,7 +14,7 @@ export const FAKE_MODEL = "lab-coder";
 export const FAKE_TEXT_MODEL = "lab-chat";
 export type FakeRequest = { model: string; tools: number };
 
-export function startFake(beforeReply?: (path: string, res: ServerResponse) => Promise<void>): Promise<{ url: string; server: Server; requests: FakeRequest[]; listings: { n: number } }> {
+export function startFake(beforeReply?: (path: string, res: ServerResponse) => Promise<void>, first: (unknown[] | undefined)[] = []): Promise<{ url: string; server: Server; requests: FakeRequest[]; listings: { n: number } }> {
   const seen = new Set<string>();
   const requests: FakeRequest[] = [];
   const listings = { n: 0 };
@@ -49,6 +51,11 @@ export function startFake(beforeReply?: (path: string, res: ServerResponse) => P
       const chunk = (d: unknown) => res.write(`data: ${JSON.stringify(d)}\n\n`);
       res.writeHead(200, { "content-type": "text/event-stream" });
       const base = { id: "c1", object: "chat.completion.chunk", model: b.model };
+      const played = b.tools?.length && b.tools[0].function?.name !== "get_weather" ? first.shift() : undefined;
+      if (played) {
+        for (const c of played) typeof c === "number" ? await new Promise((r) => setTimeout(r, c)) : chunk({ ...base, ...(c as object) });
+        return res.end("data: [DONE]\n\n");
+      }
       // The probe's tool (a session's tools get a plain answer, so its turn ends).
       if (b.model !== FAKE_TEXT_MODEL && b.tools?.some((t: any) => t.function?.name === "get_weather")) {
         chunk({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] } }] });

@@ -44,6 +44,9 @@ const until = async <T>(f: () => T | undefined | false, ms = 8000): Promise<T> =
   }
 };
 
+// A stopped session at rest: its child is gone, and its transcript was read for the sends it held (a moment later).
+const settled = (r: ReturnType<typeof rig>, id: string) => !r.app().ours(id) && !r.app().sends(id).some((x) => x.state === "started");
+
 let k = 0;
 function rig(opts: { realGate?: boolean; model?: string; mode?: string | null; bin?: string; env?: Record<string, string>; trust?: false; noBedrock?: true } = {}) {
   const dir = join(top, String(k++));
@@ -318,7 +321,7 @@ describe("a Claude Code session answered in place", () => {
       r.app().send(s.id, "and then this", "k2");
       await until(() => r.log().filter((l) => l.in === "user").length === 2, 15_000);
       expect(await r.app().interrupt(s.id)).toBe(true);
-      await until(() => !r.app().ours(s.id), 15_000);
+      await until(() => settled(r, s.id), 15_000);
       expect(r.log().filter((l) => l.argv).length).toBe(1);
       expect(r.log().filter((l) => l.in === "control_request" && l.subtype === "interrupt").length).toBe(1);
       const text = readFileSync(r.path, "utf8");
@@ -339,7 +342,7 @@ describe("a Claude Code session answered in place", () => {
       o.app().send(s.id, "and then this", "k2");
       await until(() => o.log().filter((l) => l.in === "user").length === 2, 15_000);
       await o.app().interrupt(s.id);
-      await until(() => !o.app().ours(s.id), 15_000);
+      await until(() => settled(o, s.id), 15_000);
       expect(o.log().some((l) => l.in === "control_request" && l.subtype === "cancel_async_message")).toBe(true);
       expect(readFileSync(o.path, "utf8")).not.toContain("and then this");
       expect(o.app().sends(s.id).map((x) => [x.key, x.state])).toEqual([["k2", "failed"]]);

@@ -343,7 +343,8 @@ const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && Buf
 // Packages installed in a source folder (the session's own, the repository's main checkout) from the same
 // lockfile as the base's are linked: the lockfile compared is the one next to the folder the packages really are
 // (a source's own packages may be a link to another checkout's). In the sandbox only a source the session's own
-// sandbox reads (`readable`). Else the cache's entry of the lockfile is linked (src/checks/package-cache.ts),
+// sandbox reads (`readable`). Else the cache's entry of the lockfile is linked (src/checks/package-cache.ts;
+// not while it reaches into another run's checkout),
 // else the base's own install runs in the scratch checkout, in the run's sandbox and at its priority, within
 // INSTALL_MS, and what it made becomes the entry. An install that failed is the answer for its lockfile for a
 // while (cache.FAILED_MS), unless `again` (the owner's Run again). Never an install through a link: it would
@@ -376,7 +377,9 @@ export async function packagesFor(o: PkgIn, install: (cwd: string, command: stri
   const hit = key ? cache.lookup(key) : undefined;
   const fkey = key ? cache.failedKey(key, o.how) : undefined;
   const fail = fkey ? cache.lookup(fkey) : undefined;
-  if (key && hit?.state === "ok") {
+  // An entry whose links reach another run's checkout until that run ends: this run installs for itself.
+  const taken = !!key && hit?.state === "ok" && cache.taken(key, hit);
+  if (key && hit?.state === "ok" && !taken) {
     cache.hold(key);
     try { cache.linkInto(key, hit, lockDir); return { declared, modules, shown: [hit.dir], held: key }; }
     catch (e) { return { declared, modules, why: (e as Error).message, held: key }; }
@@ -402,6 +405,8 @@ export async function packagesFor(o: PkgIn, install: (cwd: string, command: stri
   if (outside.length) return { declared, modules, note: `with the base's packages installed for this run only (its install writes out of node_modules: ${outside.slice(0, 2).join(", ")}${outside.length > 2 ? ` and ${outside.length - 2} more` : ""}, so they are not kept)` };
   // What it made is kept for the next run of this lockfile, and linked back here.
   const listed = await git(lockDir, ["ls-files", "-o", "--directory", "-z"], { read: true, timeout: 60_000 }).catch(() => undefined);
+  // (Another run made the entry, or makes it now: it stays that run's, and what this one installed stays in its checkout.)
+  if (cache.held(key) || cache.lookup(key)?.state === "ok") return { declared, modules, ...(taken ? { note: "with the base's packages installed for this run only (another run uses the kept ones)" } : {}) };
   cache.hold(key);
   // (Kept or not, the packages are in the checkout for this run: linked back, or where the install made them.)
   try {
@@ -446,7 +451,8 @@ const SCOPE_SLACK_S = 10;
 // left its group. Its process group goes at its end in any case, also after a normal exit.
 // `session`: whose run it is; while it runs, a request it makes to the daemon's API has that session's authority only.
 // `mark`: the kind its processes are marked with (src/tools/jobs.ts sessionMark).
-type One = { cwd: string; tool: string; env: Record<string, string>; command: string; limitMs: number; wrap?: (argv: string[]) => string[]; unit: string; session?: string; mark?: string };
+// `stop`: ends it as a kill does.
+type One = { cwd: string; tool: string; env: Record<string, string>; command: string; limitMs: number; wrap?: (argv: string[]) => string[]; unit: string; session?: string; mark?: string; stop?: AbortSignal };
 export async function runOne(o: One, base?: BasePackages): Promise<Partial<FileResult>> {
   const r = await runCommand(o);
   if ("error" in r) return { state: "unrun", why: `it could not start: ${r.error}`, exit: null };
@@ -480,6 +486,7 @@ export async function runCommand(o: One): Promise<Ran | { error: string }> {
   }
   const stop = () => { try { process.kill(-p.pid, "SIGKILL"); } catch { try { p.kill("SIGKILL"); } catch {} } };
   const timer = setTimeout(() => { timedOut = true; stop(); }, o.limitMs);
+  if (o.stop?.aborted) stop(); else o.stop?.addEventListener("abort", stop, { once: true });
   // In a scope, its processor time is its cgroup's, read every few seconds while it runs (the scope goes with
   // its last process): what bash's times sees leaves out what its children did not wait for (a browser).
   const stat = slice ? `/sys/fs/cgroup${slice}/${o.unit}.scope/cpu.stat` : undefined;
@@ -489,6 +496,7 @@ export async function runCommand(o: One): Promise<Ran | { error: string }> {
   // Its end: what is left of its group and its scope goes, and its pipes are read for DRAIN_MS more at most.
   const ended = p.exited.then(async () => {
     clearTimeout(timer);
+    o.stop?.removeEventListener("abort", stop);
     if (sampler) { clearInterval(sampler); look(); }
     stop();
     if (scoped) try { await Bun.spawn(["systemctl", "--user", "kill", "--signal=SIGKILL", `${o.unit}.scope`], { stdout: "ignore", stderr: "ignore" }).exited; } catch {} // gone with its last process

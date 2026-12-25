@@ -361,3 +361,140 @@ test("a policy response.failed on the Responses wire is a refusal with its categ
   const q = responsesWire("codex").parser(req, ctx, () => {});
   expect(() => q.event({ data: JSON.stringify({ type: "response.failed", response: { error: { code: "server_error", message: "boom" } } }) } as any)).toThrow("server_error: boom");
 });
+
+// A 429 inside a Gemini stream is read as one before it: a day's quota is spent, a minute's limit passes after the wait it states.
+test("an in-stream Gemini 429 is a spent quota or a rate, with its wait", () => {
+  const fail = (quotaId: string) => {
+    const error = { code: 429, status: "RESOURCE_EXHAUSTED", message: "You exceeded your current quota. Please retry in 22.9s.", details: [{ violations: [{ quotaId }] }] };
+    try { geminiWire().parser(req, ctx, () => {}).event({ data: JSON.stringify({ error }) } as any); } catch (e: any) { return [e.kind, e.retryAfterMs]; }
+  };
+  expect(fail("GenerateRequestsPerDayPerProjectPerModel")).toEqual(["quota", undefined]);
+  expect(fail("GenerateRequestsPerMinutePerProjectPerModel")).toEqual(["rate", 22_900]);
+});
+
+test("an in-stream Gemini 503 is a model at capacity, and any other 5xx a server fault", () => {
+  const kind = (code: number, status: string, message: string) => {
+    try { geminiWire().parser(req, ctx, () => {}).event({ data: JSON.stringify({ error: { code, status, message } }) } as any); } catch (e: any) { return [e.kind, e.status]; }
+  };
+  expect(kind(503, "UNAVAILABLE", "The model is overloaded. Please try again later.")).toEqual(["overloaded", 503]);
+  expect(kind(503, "UNAVAILABLE", "This model is currently experiencing high demand.")).toEqual(["overloaded", 503]);
+  expect(kind(500, "INTERNAL", "boom")).toEqual(["server", 500]);
+  expect(kind(400, "INVALID_ARGUMENT", "boom")).toEqual(["invalid", 400]);
+});
+
+test("a prompt Gemini blocks is a refusal with its reason, not a stream that broke off", async () => {
+  const run = (promptFeedback: object) => runEvents(geminiWire(), req, ctx, () => {}, async function* () { yield { data: JSON.stringify({ promptFeedback, usageMetadata: { promptTokenCount: 7 } }) } as any; });
+  const r = await run({ blockReason: "PROHIBITED_CONTENT", blockReasonMessage: "not allowed" });
+  expect([r.stop, r.stop_details, r.blocks, r.usage.input]).toEqual(["refusal", { category: "PROHIBITED_CONTENT", explanation: "not allowed" }, [], 7]);
+  // Feedback that blocks nothing is no end.
+  expect(await run({ safetyRatings: [] }).catch((e) => e.kind)).toBe("network");
+});
+
+// A failure inside a stream fails the request with its kind and what the stream had counted, whether it comes
+// first or after text and half a tool call; nothing of the reply is returned.
+test("a failure inside a chat or Responses stream is thrown, typed, with the usage it reported", async () => {
+  const chat = (...chunks: unknown[]) => [...chunks.map((c) => JSON.stringify(c)), "[DONE]"];
+  const half = { choices: [{ delta: { content: "half", tool_calls: [{ index: 0, id: "c1", function: { name: "Bash", arguments: '{"comm' } }] } }] };
+  const usage = { prompt_tokens: 10, completion_tokens: 2 };
+  const end = (finish_reason: string, more = {}) => ({ choices: [{ delta: {}, finish_reason }], ...more });
+  const u = { input_tokens: 10, output_tokens: 2 };
+  const cut = { type: "response.output_text.delta", output_index: 0, delta: "half" };
+  const cases: [string, WireCodec, unknown, string[], string, number | undefined][] = [
+    ["an error chunk", chatWire(), half, chat({ error: { code: 502, message: "boom" } }), "server", undefined],
+    ["an error chunk with its usage", chatWire(), half, chat({ error: { code: "server_error", message: "boom" }, usage }), "server", 10],
+    ["an error chunk after the usage", chatWire(), half, chat({ choices: [], usage }, { error: { code: "context_length_exceeded", message: "boom" } }), "context", 10],
+    ["a refused request, as the provider test reads it", chatWire(), half, chat({ error: { code: 400, message: "tools are not supported" } }), "invalid", undefined],
+    ["a finish that is an error", chatWire(), half, chat(end("error")), "server", undefined],
+    ["the same with the usage beside it", chatWire(), half, chat(end("error", { usage })), "server", 10],
+    ["the same with the usage after it", chatWire(), half, chat(end("network_error"), { choices: [], usage }), "network", 10],
+    ["the same with no last event", chatWire(), half, chat(end("network_error")).slice(0, 1), "network", undefined],
+    ["the same with the host's own error", chatWire(), half, chat({ choices: [{ delta: {}, finish_reason: "error", error: { code: 429, message: "boom" } }] }), "rate", undefined],
+    ["a failed response", responsesWire("openai"), cut, chat({ type: "response.failed", response: { error: { code: "slow_down", message: "boom" }, usage: u } }), "rate", 10],
+    ["a failed response that says nothing", responsesWire("openai"), cut, chat({ type: "response.failed", response: {} }), "server", undefined],
+    ["an error event with a status", responsesWire("openai"), cut, chat({ type: "error", status: 503, error: { message: "boom" } }), "overloaded", undefined],
+    ["an error event in words", responsesWire("openai"), cut, chat({ type: "error", error: "boom" }), "server", undefined],
+    ["an overflow under a policy's code", responsesWire("openai"), cut, chat({ type: "response.failed", response: { error: { code: "invalid_prompt", message: "boom" }, error_type: "context_length_exceeded" } }), "context", undefined],
+  ];
+  const run = async (codec: WireCodec, data: string[]) => {
+    const e: any = await runEvents(codec, req, ctx, () => {}, async function* () { for (const d of data) yield { data: d } as any; }).catch((x) => x);
+    return [e.kind, reportedUsage(e)?.input];
+  };
+  const got: unknown[] = [], want: unknown[] = [];
+  for (const [name, codec, before, data, kind, input] of cases) for (const first of [[], [JSON.stringify(before)]]) {
+    got.push([name, first.length, ...await run(codec, [...first, ...data])]);
+    want.push([name, first.length, kind, input]);
+  }
+  expect(got).toEqual(want);
+});
+
+// A stream that closes before its final event: the text it brought is the reply, and one that brought none is sent again.
+test("a stream cut mid-message keeps its text, and one with nothing to keep is a dropped connection", async () => {
+  const run = (codec: WireCodec, ...events: object[]) => runEvents(codec, req, ctx, () => {}, async function* () { for (const e of events) yield { data: JSON.stringify(e) } as any; });
+  const text = (output_index: number, delta: string) => ({ type: "response.output_text.delta", output_index, delta });
+  const done = { type: "response.output_item.done", output_index: 0, item: { type: "message", content: [{ type: "output_text", text: "first" }] } };
+  const r = await run(responsesWire("openai"), text(0, "fir"), text(0, "st"), done, text(1, "half an "), text(1, "ans"));
+  expect([r.stop, r.blocks]).toEqual(["incomplete", [{ type: "text", text: "first" }, { type: "text", text: "half an ans" }]]);
+  const nothing: [WireCodec, object[]][] = [
+    [responsesWire("openai"), [{ type: "response.reasoning_summary_text.delta", output_index: 0, delta: "thinking" }]],
+    [responsesWire("openai"), [{ type: "response.output_item.added", output_index: 0, item: { type: "function_call", name: "Bash" } }, { type: "response.function_call_arguments.delta", output_index: 0, delta: '{"comm' }]],
+    [anthropicWire, [{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }]],
+  ];
+  for (const [codec, events] of nothing) expect(await run(codec, ...events).catch((e) => e)).toMatchObject({ kind: "network", retryable: true });
+});
+
+test("every other end of a chat stream is an answer, as before", async () => {
+  const stop = async (finish_reason: string) => (await runEvents(chatWire(), req, ctx, () => {}, async function* () {
+    yield { data: JSON.stringify({ choices: [{ delta: { content: "hi" }, finish_reason }] }) } as any;
+    yield { data: "[DONE]" } as any;
+  })).stop;
+  expect(await Promise.all(["stop", "length", "content_filter", "sensitive", "tool_calls", "eos"].map(stop))).toEqual(["end_turn", "max_tokens", "refusal", "refusal", "end_turn", "end_turn"]);
+});
+
+test("arguments that are not JSON come off every wire as one block, and go back as an empty input", () => {
+  const read = (wire: WireCodec, events: any[]) => {
+    const p = wire.parser(req, ctx, () => {});
+    for (const e of events) p.event({ event: e.type, data: JSON.stringify(e) } as any);
+    return p.result().blocks.find((b) => b.type === "tool_use") as any;
+  };
+  const wires = (args: string) => [
+    read(anthropicWire, [
+      { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "c1", name: "Bash", input: {} } },
+      { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: args } },
+      { type: "content_block_stop", index: 0 },
+    ]),
+    read(chatWire({}), [{ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "Bash", arguments: args } }] }, finish_reason: "tool_calls" }] }]),
+    read(responsesWire("openai"), [{ type: "response.output_item.done", output_index: 0, item: { type: "function_call", call_id: "c1", name: "Bash", arguments: args } }]),
+  ];
+  const raw = '{"command":"grep "x" a"}';
+  for (const b of wires(raw)) expect(b).toMatchObject({ id: "c1", name: "Bash", input: {}, json: { raw, bad: "quote" } });
+  for (const b of wires('{"command":"ls"}')) { expect(b.input).toEqual({ command: "ls" }); expect(b.json).toBeUndefined(); }
+  for (const b of wires("null")) { expect(b.input).toEqual({}); expect(b.json).toBeUndefined(); }
+
+  // The text beside the call reaches no provider; an input an older build stored is sent as it was.
+  const sent = (input: any, json?: any) => {
+    const messages: Message[] = [
+      { role: "user", content: [{ type: "text", text: "go" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "c1", name: "Bash", input, ...(json ? { json } : {}) }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: "refused", is_error: true }] },
+    ];
+    const r = { ...req, messages };
+    return [anthropicWire.body(r, ctx), chatWire({}).body(r, ctx), responsesBody(r, ctx, "openai"), geminiBody(r, ctx)].map((b) => JSON.stringify(b));
+  };
+  expect(sent({}, { raw, bad: "quote" })).toEqual(sent({}));
+  for (const body of sent({ _raw: raw })) expect(body).toContain("_raw");
+});
+
+test("the chat wire sends one user message, not two, around a reply that held only thinking", () => {
+  const user = (...content: any[]): Message => ({ role: "user", content });
+  const text = (t: string) => ({ type: "text", text: t });
+  const thought: Message = { role: "assistant", content: [{ type: "thinking", thinking: "hm", origin: "p:m" }] };
+  const image = { type: "image", media_type: "image/png", data: "AAAA" };
+  const call: Message = { role: "assistant", content: [{ type: "tool_use", id: "c1", name: "Read", input: {} }] };
+  const url = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } };
+  const sent = (messages: Message[], o = {}) => chatWire(o).body({ ...req, messages }, { origin: "p:m", sessionKey: "k", efforts: [] }).messages.slice(1);
+  for (const o of [{}, { replayReasoning: true }]) expect(sent([user(text("do it")), thought, user(text("go on"))], o)).toEqual([{ role: "user", content: "do it\ngo on" }]);
+  expect(sent([user(text("look"), image), thought, user(text("go on"))])).toEqual([{ role: "user", content: [text("look"), url, text("go on")] }]);
+  expect(sent([user(text("do it")), thought, user(text("look"), image)])).toEqual([{ role: "user", content: [text("do it"), text("look"), url] }]);
+  // After a tool result the user message stands alone.
+  expect(sent([user(text("do it")), call, user({ type: "tool_result", tool_use_id: "c1", content: "ok" }), thought, user(text("go on"))]).map((m: any) => m.role)).toEqual(["user", "assistant", "tool", "user"]);
+});

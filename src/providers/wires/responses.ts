@@ -16,12 +16,13 @@
 // role, but servers differ on it today (some refuse it, some drop the message
 // without a word: openresponses/openresponses issue 75, open on 2026-11-23),
 // so a server not known to take it is not sent one.
+import { callInput } from "../../core/call-args.ts";
 import type { AssistantBlock } from "../../core/types.ts";
 import { emptyUsage } from "../../core/types.ts";
-import { ProviderError } from "../http.ts";
+import { streamFailure } from "../stream-failure.ts";
 import { project, type WireRules } from "../project.ts";
 import type { ProviderRequest, ProviderResult } from "../types.ts";
-import { effortFor, operatorTail, parseArgs, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
+import { effortFor, operatorTail, parseJson, type WireCodec, type WireCtx, type WireParser } from "./common.ts";
 
 // openai: OpenAI's API. codex: the ChatGPT backend. xai: xAI's API. compat: a
 // configured server that speaks the protocol (OpenAI's request shape, the
@@ -241,13 +242,13 @@ export function responsesBody(req: ProviderRequest, ctx: WireCtx, dialect: Respo
 // workspace's own inference hook blocking a request is not the model declining
 // and stays a failure.
 const POLICY_CODES = /^(?:cyber_policy|bio_policy|misalignment_policy_violation|content_policy(?:_violation)?|invalid_prompt)$/;
-export const isPolicyCode = (code: string) => POLICY_CODES.test(code);
 
 export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, place?: SystemPlace): WireCodec {
   return {
     body: (req, ctx) => responsesBody(req, ctx, dialect, systemPrefix, place),
     parser(req, ctx, onDelta): WireParser {
       const items: any[] = [];
+      const texts = new Map<number, string>(); // what a message streamed, for one whose done event never came
       const names = new Map<number, string>();
       const usage = emptyUsage();
       let stop = "end_turn";
@@ -258,18 +259,27 @@ export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, 
       // as a content_filter end is: a turn that ends declined, with the
       // provider's category and words, never a failed request to send again.
       const declined = (code: string, message: string) => {
-        if (!isPolicyCode(code)) return false;
+        if (!POLICY_CODES.test(code)) return false;
         stop = "refusal";
         stopDetails = { category: code, explanation: message };
         finished = true;
         return true;
       };
-      const fail = (code: string, message: string) => {
-        const kind = /context_length|context_window/.test(code) ? "context"
-          : /rate_limit/.test(code) ? "rate"
-          : /quota|usage_limit|insufficient/.test(code) ? "quota"
-          : /server_error|overloaded/.test(code) ? "server" : "invalid";
-        throw new ProviderError(kind, `${code}: ${message}`);
+      const count = (u: any) => {
+        const cached = u.input_tokens_details?.cached_tokens ?? 0;
+        const written = u.input_tokens_details?.cache_write_tokens ?? 0;
+        usage.input = Math.max(0, (u.input_tokens ?? 0) - cached - written);
+        usage.cache_read = cached;
+        usage.cache_write = written;
+        // The write lifetimes, when the model reports them (they sum to the writes).
+        const life = u.input_tokens_details?.cache_write_tokens_details;
+        if (life) { usage.cache_write_30m = life.ttl_30m_tokens || undefined; usage.cache_write_12h = life.ttl_12h_tokens || undefined; }
+        usage.output = u.output_tokens ?? 0;
+      };
+      // (OpenRouter's Responses route says invalid_prompt of an overflow too: its error_type tells it from a decline.)
+      const fail = (error: any, at: { status?: unknown; errorType?: unknown }) => {
+        const e = streamFailure(error, at);
+        if (at.errorType && e.kind !== "invalid" || !declined(String(error?.code ?? ""), String(error?.message ?? ""))) throw e;
       };
       return {
         get finished() { return finished; },
@@ -287,6 +297,7 @@ export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, 
               }
               break;
             case "response.output_text.delta":
+              texts.set(i, (texts.get(i) ?? "") + (ev.delta ?? ""));
               onDelta({ kind: "text", index: i, text: ev.delta ?? "" });
               break;
             case "response.reasoning_summary_text.delta":
@@ -305,16 +316,7 @@ export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, 
               break;
             case "response.completed":
             case "response.incomplete": {
-              const u = ev.response?.usage ?? {};
-              const cached = u.input_tokens_details?.cached_tokens ?? 0;
-              const written = u.input_tokens_details?.cache_write_tokens ?? 0;
-              usage.input = Math.max(0, (u.input_tokens ?? 0) - cached - written);
-              usage.cache_read = cached;
-              usage.cache_write = written;
-              // The write lifetimes, when the model reports them (they sum to the writes).
-              const life = u.input_tokens_details?.cache_write_tokens_details;
-              if (life) { usage.cache_write_30m = life.ttl_30m_tokens || undefined; usage.cache_write_12h = life.ttl_12h_tokens || undefined; }
-              usage.output = u.output_tokens ?? 0;
+              count(ev.response?.usage ?? {});
               if (typeof ev.response?.service_tier === "string") served = ev.response.service_tier;
               // Items the done events did not carry (some servers send them only here).
               (ev.response?.output ?? []).forEach((it: any, k: number) => { if (!items[k]) items[k] = it; });
@@ -325,21 +327,16 @@ export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, 
               finished = true;
               break;
             }
-            case "response.failed": {
-              const err = ev.response?.error ?? {};
-              if (declined(String(err.code ?? ""), String(err.message ?? ""))) break;
-              fail(err.code ?? "failed", err.message ?? "the response failed");
+            case "response.failed":
+              if (ev.response?.usage) count(ev.response.usage);
+              fail(ev.response?.error, { status: ev.status, errorType: ev.response?.error_type });
               break;
-            }
-            case "error": {
-              if (typeof ev.error === "string") { if (declined(String(ev.code ?? ""), ev.error)) break; fail(ev.code ?? "error", ev.error); }
-              const err = ev.error ?? ev;
-              if (declined(String(err.code ?? ""), String(err.message ?? ""))) break;
-              fail(err.code ?? err.type ?? "error", err.message ?? e.data);
-            }
+            case "error":
+              fail(typeof ev.error === "string" ? { code: ev.code, message: ev.error } : ev.error ?? ev, { status: ev.status, errorType: ev.error_type });
           }
         },
         result() {
+          if (!finished) for (const [i, text] of texts) items[i] ??= { type: "message", content: [{ type: "output_text", text }] };
           const blocks: AssistantBlock[] = [];
           for (const it of items) {
             if (!it) continue;
@@ -356,12 +353,12 @@ export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, 
             } else if (it.type === "custom_tool_call") {
               blocks.push({ type: "tool_use", id: it.call_id ?? it.id, name: it.name, input: { input: String(it.input ?? "") }, origin: ctx.origin });
             } else if (it.type === "function_call") {
-              blocks.push({ type: "tool_use", id: it.call_id ?? it.id, name: localName(dialect, calledName(it)), input: parseArgs(it.arguments ?? ""), origin: ctx.origin });
+              blocks.push({ type: "tool_use", id: it.call_id ?? it.id, name: localName(dialect, calledName(it)), ...callInput(it.arguments ?? ""), origin: ctx.origin });
             } else if (it.type === "tool_search_call" && it.execution === "client") {
               // A search the model asked Keel to run: the family's search tool.
               const s = searchOf(req);
-              const args = typeof it.arguments === "string" ? parseArgs(it.arguments) : it.arguments ?? {};
-              if (s) blocks.push({ type: "tool_use", id: it.call_id ?? it.id, name: s.name, input: args, origin: ctx.origin });
+              const args = typeof it.arguments === "string" ? callInput(it.arguments) : { input: it.arguments ?? {} };
+              if (s) blocks.push({ type: "tool_use", id: it.call_id ?? it.id, name: s.name, ...args, origin: ctx.origin });
             }
           }
           if (stop === "end_turn" && blocks.some((b) => b.type === "tool_use")) stop = "tool_use";

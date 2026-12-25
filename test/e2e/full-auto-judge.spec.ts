@@ -42,7 +42,7 @@ test("Auto reviews uncovered work while Full auto runs everything unreviewed", a
   await send(shell(clean));
   await turnsDone(1);
   const { items } = await (await request.get(`/api/activity?kind=approval&session_id=${session.id}&limit=50`)).json();
-  // Full auto checks nothing: the flagged call ran, and the activity list says so.
+  // Full auto reviews nothing: the flagged call ran, and the activity list says so.
   expect(items.map((a: any) => a.sub)).toContain("ran unreviewed (Full auto)");
   expect(await blocked()).toEqual([]);
   expect(await cards()).toEqual([]);
@@ -50,7 +50,7 @@ test("Auto reviews uncovered work while Full auto runs everything unreviewed", a
   await choose("auto", "Auto");
   await (await boxTools(page)).getByTestId("permission-menu").click();
   // Each mode says what it does in one line; the mode in use says the whole of it.
-  await expect(page.getByTestId("mode-full-auto")).toContainText("Runs everything; nothing is checked");
+  await expect(page.getByTestId("mode-full-auto")).toContainText("Runs without review; a few sends still stop for you");
   await expect(page.getByTestId("mode-description")).toBeVisible();
   await shoot(page, "permission-review-01-modes");
   await page.keyboard.press("Escape");
@@ -90,4 +90,22 @@ test("Auto reviews uncovered work while Full auto runs everything unreviewed", a
   await turnsDone(4);
   expect(readFileSync(join(work, ".envrc"), "utf8")).toBe("# Inert approval fixture\n");
   expect(await cards()).toMatchObject([{ risk: "high", autoOwner: true, state: "allowed" }]);
+});
+
+test("a call refused while the page was cut off shows once it is back", async ({ page, request }) => {
+  const { session } = await (await request.post("/api/sessions", { data: { model: MODEL, title: "Refused while away" } })).json();
+  const links: { close(): void }[] = [];
+  await page.routeWebSocket(/\/ws$/, (ws) => { ws.connectToServer(); links.push(ws); });
+  const blocked: object[] = [];
+  let reads = 0;
+  await page.route(`**/api/sessions/${session.id}/blocked`, (route) => { reads++; return route.fulfill({ json: { blocked } }); });
+  await page.goto(`/s/${session.id}`);
+  await expect.poll(() => reads).toBeGreaterThan(0);
+  await expect(page.getByTestId("composer")).toBeVisible();
+  await expect(page.getByTestId("blocked")).toHaveCount(0);
+  blocked.push({ id: "away", session_id: session.id, tool: "Bash", kind: "shell", summary: "git push", by: "judge", reason: "It reaches a remote.", calls: ["c1"], created: Date.now(), retry: false });
+  links.at(-1)!.close();
+  await expect(page.getByTestId("blocked")).toHaveCount(1, { timeout: 15_000 });
+  await expect(page.getByTestId("blocked")).toContainText("git push");
+  await request.delete(`/api/sessions/${session.id}`);
 });

@@ -23,6 +23,7 @@ import { RESTARTED, retryNotice, streamStep } from "./stream.ts";
 import { childDirs, childInput, isLive, spawnTask, subagentUpdate, taskLine, type AgentSeen } from "./subagents.ts";
 import { statSync } from "node:fs";
 import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -33,7 +34,7 @@ const MODES = [
   { id: "ask", name: "Ask", description: "Reads run; edits, commands and other tools ask first." },
   { id: "auto-edits", name: "Auto edits", description: "Edits in the folder run; commands ask." },
   { id: "auto", name: "Auto", description: "Safe work runs; uncovered calls go to the judge. Owner-only actions still ask." },
-  { id: "full-auto", name: "Full auto", description: "Ordinary calls run without review. Flagged calls are checked without waiting." },
+  { id: "full-auto", name: "Full auto", description: "Calls run without review, high-risk ones too. A send to a place that outside content named first, and what only the owner may allow, still ask." },
   { id: "read-only", name: "Read only", description: "Nothing changes." },
 ];
 
@@ -150,6 +151,12 @@ export function userContent(d: Json): Json[] {
   return out;
 }
 
+// A file:// address as the path it names (its percent encoding read); any other address as it is.
+function pathOf(uri: string): string {
+  if (!uri.startsWith("file://")) return uri;
+  try { return fileURLToPath(uri); } catch { return uri.slice("file://".length); }
+}
+
 // The editor's prompt blocks as one keel-bun message: text, resource links and
 // embedded text resources as text, images and embedded images as images, other
 // embedded files as attachments (uploaded through `upload`). A block Keel cannot
@@ -159,11 +166,11 @@ export async function promptOf(blocks: Json[], upload?: (name: string, type: str
   const images: Json[] = [];
   for (const b of blocks ?? []) {
     if (b.type === "text") parts.push(b.text);
-    else if (b.type === "resource_link") parts.push(`@${b.uri?.replace(/^file:\/\//, "") ?? b.name}`);
+    else if (b.type === "resource_link") parts.push(`@${b.uri ? pathOf(String(b.uri)) : b.name}`);
     else if (b.type === "resource" && b.resource) {
       const r = b.resource;
       const uri = String(r.uri ?? "");
-      const path = uri.replace(/^file:\/\//, "");
+      const path = pathOf(uri);
       if (typeof r.text === "string") parts.push(`<file path="${path}">\n${r.text}\n</file>`);
       else if (typeof r.blob === "string") {
         const type = String(r.mimeType ?? "application/octet-stream");
@@ -218,6 +225,9 @@ export type DaemonApi = {
   unwatch?(ids: string[]): void;
 };
 
+// What a card says it asks for, besides its call: it changes when the session's settings change under an open card.
+const saidOf = (a: Json) => `${a.risk}\0${a.why ?? ""}`;
+
 // One session/prompt call. It is settled once, by the end of the turn that took
 // its prompt in: `after` is the seq of the stored prompt (null until the daemon
 // says where it went), `queueId` its queue row while it waits behind a running turn.
@@ -254,7 +264,7 @@ export class AcpBridge {
   private caps: Json = {};
   private planned = new Set<string>(); // sessions whose plan the editor was given as an identified one
   private tools = new Map<string, string>(); // tool_use id -> tool name
-  private asked = new Set<string>();         // approvals sent to the editor
+  private asked = new Map<string, string>(); // approvals sent to the editor, by what each said it asks for
   private stopFrames?: () => void;
   private models: Json[] | null = null;
   private defaultModel = "";
@@ -401,7 +411,7 @@ export class AcpBridge {
       this.children.delete(c);
       if (this.agentSessions.get(child.agent.id) === c) this.agentSessions.delete(child.agent.id);
     }
-    for (const x of [id, ...gone]) { this.offered.delete(x); this.texts.delete(x); this.retried.delete(x); this.planned.delete(x); }
+    for (const x of [id, ...gone]) { this.offered.delete(x); this.modes.delete(x); this.texts.delete(x); this.retried.delete(x); this.planned.delete(x); }
     this.daemon.unwatch?.([id, ...gone]);
   }
 
@@ -439,7 +449,7 @@ export class AcpBridge {
     }
     for (const a of approvals) {
       if (!this.streams(a.session_id) || this.asked.has(a.id)) continue;
-      this.asked.add(a.id);
+      this.asked.set(a.id, saidOf(a));
       void this.ask(a);
     }
     if (this.caps?.elicitation?.form) for (const q of questions) {
@@ -606,7 +616,7 @@ export class AcpBridge {
     const open = prompts.filter((p) => this.take(sessionId, p));
     if (!open.length) return;
     const stopReason = reason === "interrupted" || reason === "restart" ? "cancelled"
-      : reason === "max_tokens" ? "max_tokens" : reason === "refusal" ? "refusal" : reason === "max_steps" ? "max_turn_requests" : "end_turn";
+      : reason === "max_tokens" ? "max_tokens" : reason === "refusal" ? "refusal" : reason === "max_steps" || reason === "looping" ? "max_turn_requests" : "end_turn";
     const answer = () => {
       for (const p of open) {
         if (reason === "error" && !p.cancelled) p.reject(Object.assign(new Error(error ?? "the turn failed"), { code: -32603 }));
@@ -683,6 +693,8 @@ export class AcpBridge {
   // What the editor was last offered for a session's model and effort: a change made elsewhere
   // (the workbench, a model switch) is told to it as an update that resends the options.
   private offered = new Map<string, string>();
+  // The permission mode it was last told of, the same way.
+  private modes = new Map<string, string>();
   private static offer(s: Json) { return `${s.model ?? ""}\0${s.settings?.effort ?? ""}`; }
 
   // The reasoning levels of the session's model, as its listing gives them; none when it lists none.
@@ -704,6 +716,7 @@ export class AcpBridge {
   private async sessionSetup(s: Json, mode: string, fresh = false) {
     const models = await this.modelOptions(fresh);
     this.offered.set(s.id, AcpBridge.offer(s));
+    this.modes.set(s.id, mode);
     // The session's model is its current value also when no provider lists it
     // now (a key removed, a model retired): it is shown as what it is, an option
     // of its own that says so, and stays until the owner picks a listed one.
@@ -884,16 +897,31 @@ export class AcpBridge {
 
   // The session's model or effort changed where the editor did not ask for it: the options are sent again.
   private async optionsChanged(s: Json) {
-    const perm = await this.daemon.get(`/api/sessions/${s.id}/permissions`).catch(() => ({ perm: { mode: "ask" } }));
-    if (!this.holds.has(s.id) || this.offered.get(s.id) === AcpBridge.offer(s)) return;
-    const setup = await this.sessionSetup(s, perm.perm?.mode ?? "ask");
+    const setup = await this.sessionSetup(s, this.modes.get(s.id) ?? "ask");
     this.notify(s.id, { sessionUpdate: "config_option_update", configOptions: setup.configOptions });
   }
 
   private async setMode(sessionId: string, mode: string) {
     if (!MODES.some((m) => m.id === mode)) throw Object.assign(new Error(`unknown mode ${mode}`), { code: -32602 });
-    await this.daemon.send("PUT", `/api/sessions/${sessionId}/permissions`, { mode });
+    // (Known before it is asked for: the daemon's word of the change can come before its answer.)
+    const was = this.modes.get(sessionId);
+    this.modes.set(sessionId, mode);
+    try { await this.daemon.send("PUT", `/api/sessions/${sessionId}/permissions`, { mode }); }
+    catch (e) {
+      if (this.modes.get(sessionId) === mode) { if (was === undefined) this.modes.delete(sessionId); else this.modes.set(sessionId, was); }
+      throw e;
+    }
+    this.modes.set(sessionId, mode);
     this.notify(sessionId, { sessionUpdate: "current_mode_update", currentModeId: mode });
+  }
+
+  // The session's permission mode changed where the editor did not ask for it: told as its mode and in its options.
+  private async modeChanged(id: string, mode: string) {
+    this.modes.set(id, mode);
+    this.notify(id, { sessionUpdate: "current_mode_update", currentModeId: mode });
+    const r = await this.daemon.get(`/api/sessions/${id}`);
+    if (!this.holds.has(id) || this.modes.get(id) !== mode) return;
+    this.notify(id, { sessionUpdate: "config_option_update", configOptions: (await this.sessionSetup(r.session, mode)).configOptions });
   }
 
   // A loaded session's history: the branch shown (its head's lineage), as the
@@ -992,6 +1020,9 @@ export class AcpBridge {
       if (l.prompts.some((p) => p.after === null && !p.queueId)) l.ends.push({ seq: e.seq, reason, error });
       // The end of a turn that ran before a prompt was stored is not that prompt's.
       this.settle(sessionId, l.prompts.filter((p) => p.after !== null && e.seq > p.after), reason, error);
+    } else if (e.kind === "note" && e.data.kind === "no_answer" && !replay) {
+      // No stop reason of the protocol says it: the words do, and the prompt ends as a turn that is over.
+      this.say(sessionId, "error", "The model gave no answer", String(e.data.text ?? ""), `\n\nKeel: ${e.data.text}`);
     } else if (e.kind === "error" && !replay) {
       const t = this.live.get(sessionId);
       if (t) t.error = String(e.data.message ?? "the turn failed");
@@ -1011,7 +1042,9 @@ export class AcpBridge {
     const about = this.loading.size ? AcpBridge.about(f) : undefined;
     if (about && this.loading.has(about)) return void this.loading.get(about)!.push(f);
     if (f.t === "session" && this.offered.has(f.session?.id) && this.holds.has(f.session.id) && this.offered.get(f.session.id) !== AcpBridge.offer(f.session)) void this.optionsChanged(f.session).catch((e) => this.log(`config options of ${f.session.id}: ${(e as Error).message}`));
-    if (f.t === "delta" && this.streams(f.session_id)) {
+    if (f.t === "feature" && f.name === "perm" && this.holds.has(f.session_id) && this.modes.has(f.session_id) && this.modes.get(f.session_id) !== f.data?.mode) {
+      void this.modeChanged(f.session_id, String(f.data?.mode)).catch((e) => this.log(`mode of ${f.session_id}: ${(e as Error).message}`));
+    } else if (f.t === "delta" && this.streams(f.session_id)) {
       this.delta(f.session_id, f.kind, String(f.text ?? ""));
     } else if (f.t === "status" && f.status?.kind === "retry" && this.streams(f.session_id)) {
       this.retry(f.session_id, f.status);
@@ -1030,8 +1063,10 @@ export class AcpBridge {
       // (A row can come twice: by the session's own topic and by the list's.)
       this.titles.set(f.session.id, f.session.title);
       this.notify(f.session.id, { sessionUpdate: "session_info_update", title: f.session.title });
-    } else if (f.t === "feature" && f.name === "approval" && f.data?.state === "pending" && this.streams(f.data.session_id) && !this.asked.has(f.data.id)) {
-      this.asked.add(f.data.id);
+    } else if (f.t === "feature" && f.name === "approval" && f.data?.state === "pending" && this.streams(f.data.session_id) && this.asked.get(f.data.id) !== saidOf(f.data)) {
+      // (A card that says more than the editor was shown, after a change of the settings: asked again as it is now.)
+      this.withdraw(f.data.id);
+      this.asked.set(f.data.id, saidOf(f.data));
       // A child's call waits on the owner: it shows as needing action until the card is answered.
       const c = this.children.get(f.data.session_id);
       if (c) { c.asks.add(f.data.id); this.announce(c); }
@@ -1042,11 +1077,7 @@ export class AcpBridge {
       if (c?.asks.delete(f.data.id)) this.announce(c);
       if (!this.asking.has(f.data.id)) return;
       // Answered in the workbench: the editor's request is withdrawn.
-      const requestId = this.asking.get(f.data.id)!;
-      this.asking.delete(f.data.id);
-      this.out({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId } });
-      this.pending.get(requestId)?.({ result: { outcome: { outcome: "cancelled" } }, answered: true });
-      this.pending.delete(requestId);
+      this.withdraw(f.data.id);
       this.notify(f.data.session_id, { sessionUpdate: "tool_call_update", toolCallId: f.data.call_id, status: f.data.state === "allowed" ? "in_progress" : "failed" });
     }
   }
@@ -1096,6 +1127,16 @@ export class AcpBridge {
     await this.daemon.send("POST", `/api/sessions/${sessionId}/questions/${b.id}`, { answers }).catch((e) => this.log(`answers of ${b.id}: ${(e as Error).message}`));
   }
 
+  // Takes back the editor's open request for a card.
+  private withdraw(id: string) {
+    const requestId = this.asking.get(id);
+    if (requestId === undefined) return;
+    this.asking.delete(id);
+    this.out({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId } });
+    this.pending.get(requestId)?.({ result: { outcome: { outcome: "cancelled" } }, answered: true });
+    this.pending.delete(requestId);
+  }
+
   // An approval card of the gate as the editor's permission request. The card
   // stays answerable in the workbench too; whichever answers first wins.
   private async ask(a: Json) {
@@ -1105,8 +1146,9 @@ export class AcpBridge {
     // here from the card the stream carried: the same function, without the
     // machine's name. The request then still carries the whole text.
     const form: CardForm = await this.daemon.get(`/api/sessions/${a.session_id}/approvals/${a.id}`).then((r) => r?.card as CardForm | undefined, () => undefined) ?? cardForm(a as Approval);
+    if (this.asked.get(a.id) !== saidOf(a)) return; // it changed meanwhile, and is asked again
     const msg = await this.request("session/request_permission", permissionRequest(a, name, form), a.id);
-    if (msg.answered) return; // the workbench answered first
+    if (msg.answered) return; // the workbench answered first, or the card changed
     this.asking.delete(a.id);
     const outcome = msg.result?.outcome;
     const picked = outcome?.outcome === "selected" ? outcome.optionId : "deny";

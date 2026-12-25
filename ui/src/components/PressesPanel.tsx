@@ -41,7 +41,7 @@ export default function PressesPanel() {
   }, [load]);
 
   const record = async (on: boolean) => {
-    await api("/api/settings", { method: "PATCH", body: JSON.stringify({ presses: { record: on } }) }).catch(reportError);
+    await api("/api/settings", { method: "PATCH", body: JSON.stringify({ presses: { record: on } }) });
     setRecording(on);
     setR((p) => (p ? { ...p, record: on } : p));
   };
@@ -66,7 +66,7 @@ export default function PressesPanel() {
         </Disclosure>
       </>}>
         <SettingRow label="Recording" hint="Off: nothing new is noted. What was recorded stays until it ages out or you forget it.">
-          <Segmented<"on" | "off"> label="Record what I press" value={r.record ? "on" : "off"} onChange={(v) => void record(v === "on")} options={[{ value: "on", label: "Record" }, { value: "off", label: "Do not record" }]} />
+          <Segmented<"on" | "off"> label="Record what I press" value={r.record ? "on" : "off"} onChange={(v) => void record(v === "on").catch(reportError)} options={[{ value: "on", label: "Record" }, { value: "off", label: "Do not record" }]} />
         </SettingRow>
         <SettingRow label="Forget it all" hint="Every recorded press and every control the page drew is removed from this machine.">
           <button type="button" className="k-btn k-btn-lg" data-testid="press-forget" disabled={!r.rows} onClick={() => void forget()}>Forget it all</button>

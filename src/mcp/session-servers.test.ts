@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pidLive } from "../core/pid.ts";
 import { catalogSources } from "../tools/catalog.ts";
 import { McpManager, sessionEnv } from "./manager.ts";
 import { runnable } from "./project.ts";
@@ -231,18 +232,28 @@ test("an approved project server keeps its SSE transport, headers helper and tim
 test("a headers helper is stopped with what it started: past its time, and when it ends leaving a child behind", async () => {
   const { helperHeaders } = await import("./manager.ts");
   const d = mkdtempSync(join(tmpdir(), "keel-mcp-helper-"));
-  const alive = (p: number) => { try { process.kill(p, 0); return true; } catch { return false; } };
   const pid = (f: string) => Number(readFileSync(join(d, f), "utf8"));
   // Hangs, with a child in the background: refused at its time, and neither is left running.
   let t0 = Date.now();
   await expect(helperHeaders(`sleep 30 & echo $! > ${d}/bg; echo $$ > ${d}/sh; sleep 30; echo '{}'`, 500)).rejects.toThrow("did not finish within 1 s");
   expect(Date.now() - t0).toBeLessThan(3000);
-  for (let i = 0; i < 40 && (alive(pid("bg")) || alive(pid("sh"))); i++) await Bun.sleep(25);
-  expect([alive(pid("bg")), alive(pid("sh"))]).toEqual([false, false]);
+  for (let i = 0; i < 40 && (pidLive(pid("bg")) || pidLive(pid("sh"))); i++) await Bun.sleep(25);
+  expect([pidLive(pid("bg")), pidLive(pid("sh"))]).toEqual([false, false]);
   // Prints its headers and ends, its child still holding the output: the headers come at once, and the child is stopped.
   t0 = Date.now();
   expect(await helperHeaders(`sleep 30 & echo $! > ${d}/left; echo '{"Authorization":"Bearer t"}'`, 5000)).toEqual({ Authorization: "Bearer t" });
   expect(Date.now() - t0).toBeLessThan(2500);
-  for (let i = 0; i < 40 && alive(pid("left")); i++) await Bun.sleep(25);
-  expect(alive(pid("left"))).toBe(false);
+  for (let i = 0; i < 40 && pidLive(pid("left")); i++) await Bun.sleep(25);
+  expect(pidLive(pid("left"))).toBe(false);
 }, 20_000);
+
+test("a session's server keeps its name when its config changes", () => {
+  const m = new McpManager(errors, join(mkdtempSync(join(tmpdir(), "keel-mcp-session-")), "state"), "/");
+  for (const project of [undefined, "/p"]) {
+    const labels = ["a", "b", "c"].map((p) => m.setSessionServers("s1", [{ name: "db", config: at(p) }, { name: "other", config: at("same") }], { cwd: "/", ...(project ? { project } : {}) }).map((x) => x.label));
+    // (The project's list is beside the editor's: its names give way to that one's, the same way each time.)
+    expect(labels).toEqual(Array(3).fill(project ? ["db-editor", "other-editor"] : ["db", "other"]));
+  }
+  expect(m.list("s1").filter((x) => x.session)).toHaveLength(4);
+  m.dispose();
+});

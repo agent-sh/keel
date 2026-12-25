@@ -656,3 +656,99 @@ test("a session opened again while its stream is still heard reads no snapshot; 
   await lost;
   back();
 });
+
+test("a picture kept in the draft of another machine's session is read from that machine", async () => {
+  const { fromServer } = await import("./drafts.ts");
+  const at = "/api/fleet/machines/m1/api/sessions/abc/draft/files/img1";
+  const read = fromServer("m1--abc", { id: "img1", name: "a.png", mime: "image/png", bytes: 2 } as Parameters<typeof fromServer>[1]);
+  await settle();
+  expect(await answer(at, {})).toBe(true);
+  expect(await read).toMatchObject({ type: "image", id: "img1", url: at });
+});
+
+test("a file attached to another machine's session is stored and read on that machine", async () => {
+  const { attachmentUrl, toAttachment } = await import("./images.ts");
+  const file = new File(["words"], "a b.txt", { type: "text/plain" });
+  const ref = { type: "attachment" as const, id: "blob1", name: "a b.txt", media_type: "text/plain", size: 5 };
+  const far = toAttachment(file, "m1--abc");
+  await settle();
+  expect(await answer("/api/fleet/machines/m1/api/attachments?name=a%20b.txt", ref, 201)).toBe(true);
+  expect((await far).file).toEqual(ref);
+  const here = toAttachment(file, "abc");
+  await settle();
+  expect(await answer("/api/attachments?name=a%20b.txt", ref, 201)).toBe(true);
+  await here;
+  expect(attachmentUrl("m1--abc", ref)).toBe("/api/fleet/machines/m1/api/attachments/blob1?name=a%20b.txt&type=text%2Fplain");
+  expect(attachmentUrl("abc", ref)).toBe("/api/attachments/blob1?name=a%20b.txt&type=text%2Fplain");
+});
+
+test("a fork, a clone and a change of another machine's session are kept under that machine's ids", async () => {
+  const fork = actions.fork("aa--s1", "ev");
+  await settle();
+  expect(await answer("/api/fleet/machines/aa/api/sessions/s1/fork", { session: row("s2", "e1", { parent_id: "s0" }) })).toBe(true);
+  expect(await fork).toMatchObject({ id: "aa--s2", machine: "aa", parent_id: "aa--s0" });
+  expect(getState().sessions["aa--s2"]?.id).toBe("aa--s2");
+  expect(getState().sessions.s2).toBeUndefined();
+  const patch = actions.patch("aa--s2", { title: "new" });
+  await settle();
+  expect(await answer("/api/fleet/machines/aa/api/sessions/s2", { session: row("s2", "e1", { title: "new", rev: 7 }) })).toBe(true);
+  expect((await patch).id).toBe("aa--s2");
+  expect(getState().sessions["aa--s2"]).toMatchObject({ id: "aa--s2", machine: "aa", title: "new" });
+  const clone = (await import("./sessops.ts")).cloneSession("aa--s1", {});
+  await settle();
+  expect(await answer("/api/fleet/machines/aa/api/sessions/s1/clone", { session: row("s3", "e1"), events_copied: 1 })).toBe(true);
+  expect((await clone).session.id).toBe("aa--s3");
+});
+
+test("a session read ahead of a press that does not come is let go of, and no later socket asks for it", async () => {
+  const { restOff, restOn } = await import("./open-ahead.ts");
+  const s = row("ra", "ra-e1");
+  await frame({ t: "session", session: s });
+  const at = timers.length;
+  restOn("ra");
+  timers.splice(at).forEach((f) => f()); // the hand rested
+  await settle();
+  await answer("/api/sessions/ra/has-agents", { agents: false });
+  expect(await answer(`/api/sessions/ra?page=${PAGE}`, snapshot(s, [event("ra", 1)], 9500))).toBe(true);
+  restOff();
+  expect(getState().events.ra).toHaveLength(1);
+  timers.splice(at).forEach((f) => f()); // the short time after is over
+  expect(getState().events.ra).toBeUndefined();
+  await reconnect();
+  expect(sock.sent[0].op).toBe("resume");
+  expect(sock.sent[0].cursors).not.toHaveProperty("ra");
+});
+
+test("what is asked or found while a session's secrets are read stands over the older answer", async () => {
+  const { secrets, secretsState } = await import("./secrets.ts");
+  const held = (sid: string) => { const s = secretsState(); return { requests: s.requests[sid]!, secrets: s.secrets[sid], fresh: s.fresh[sid] }; };
+  const ask = (id: string) => ({ id, session_id: "sx", name: "TOKEN", created: 1 });
+  const tell = (data: unknown, session_id = "sx") => frame({ t: "feature", name: "secret", session_id, data } as Frame);
+  const meta = { id: "m1", source: "text", sessions: ["sx"] };
+  const url = "/api/sessions/sx/secrets";
+  let load = secrets.load("sx");
+  await settle();
+  await tell({ state: "open", request: ask("new") });
+  await tell({ state: "closed", request: ask("old") });
+  await tell({ found: meta });
+  secrets.dismiss("sx", "m1");
+  expect(await answer(url, { secrets: [], requests: [ask("old")] })).toBe(true);
+  await load;
+  expect(held("sx")).toMatchObject({ requests: [{ id: "new" }], secrets: [{ id: "m1" }], fresh: [] });
+  // The answer of a load that a newer one replaced is not taken.
+  load = secrets.load("sx");
+  const newer = secrets.load("sx");
+  await settle();
+  const [first, second] = waiting.splice(0).filter((w) => w.url === url);
+  second!.done({ secrets: [], requests: [ask("now")] });
+  await newer;
+  first!.done({ secrets: [], requests: [] });
+  await load;
+  expect(held("sx").requests).toMatchObject([{ id: "now" }]);
+  // Another machine's request is answered in its session there.
+  load = secrets.load("m1--sx");
+  await settle();
+  expect(await answer("/api/fleet/machines/m1/api/sessions/sx/secrets", { secrets: [], requests: [ask("far")] })).toBe(true);
+  await load;
+  expect(held("m1--sx").requests[0]!.session_id).toBe("m1--sx");
+});

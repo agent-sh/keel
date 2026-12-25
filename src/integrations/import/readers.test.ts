@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { requestText } from "./agy.ts";
-import { claudeFound, readClaude } from "./claude.ts";
+import { ClaudeChain, claudeFound, readClaude } from "./claude.ts";
 import { damageNotes, readLines } from "./files.ts";
 import { readCodex } from "./codex.ts";
 import { readKeel } from "./keel.ts";
@@ -414,4 +414,48 @@ test("a Claude Code session is named by a prompt a person wrote, not by a notice
   expect(found.last_prompt).toBe("Why did the build fail?");
   write([user("n1", null, "Background work finished.", notice)]);
   expect(claudeFound(p, 0, 0)?.title).toBe("Background work finished.");
+});
+
+test("a Claude Code reply that made several calls keeps every result, read whole or followed as it grows", async () => {
+  const base = { sessionId: "p", cwd: dir, isSidechain: false, timestamp: new Date().toISOString() };
+  const said = (uuid: string, parentUuid: string, id: string, ...content: unknown[]) => ({ ...base, type: "assistant", uuid, parentUuid, message: { id, role: "assistant", content } });
+  const call = (id: string) => ({ type: "tool_use", id, name: "Bash", input: { command: id } });
+  const result = (uuid: string, parentUuid: string, id: string, out = `OUT-${id}`) => ({ ...base, type: "user", uuid, parentUuid, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: out }] } });
+  const u = { ...base, type: "user", uuid: "u", parentUuid: null, message: { role: "user", content: "look at both" } };
+  const records = [
+    u, said("a1", "u", "m1", call("t1")), said("a2", "a1", "m1", call("t2")), result("r1", "a1", "t1"), result("r2", "a2", "t2"),
+    said("a3", "r2", "m2", { type: "text", text: "done" }),
+  ];
+  const read = async (rs: unknown[]) => { const p = join(dir, "parallel.jsonl"); writeFileSync(p, rs.map((r) => JSON.stringify(r)).join("\n") + "\n"); return (await readClaude(p)).events; };
+  const results = (evs: { kind: string; data: any }[]) => evs.filter((e) => e.kind === "tool_result").flatMap((e) => e.data.results.map((r: any) => JSON.stringify([r.tool_use_id, r.content])));
+  const whole = await read(records);
+  expect(whole.map((e) => e.kind)).toEqual(["user", "assistant", "tool_result", "assistant"]);
+  expect(whole[1]!.data.blocks.map((b: any) => b.id)).toEqual(["t1", "t2"]);
+  expect(results(whole).join()).toMatch(/t1.*OUT-t1.*t2.*OUT-t2/);
+  // The second result written first: the other call's record is not on the chain of the last one either.
+  expect(results(await read([records[0], records[1], records[2], records[4], records[3]])).join()).toMatch(/OUT-t2.*OUT-t1/);
+  // A turn the owner went back over (its reply asked again from the prompt) leaves nothing in the copy.
+  const again = await read([...records, said("b1", "u", "m3", call("t3")), result("s1", "b1", "t3")]);
+  expect(again.map((e) => e.kind)).toEqual(["user", "assistant", "tool_result"]);
+  expect(results(again)).toHaveLength(1);
+
+  // Followed: each cut of the file into two or three parts gives the records of the whole read, and none reads as a rewind.
+  const ids = ["u", "a1", "a2", "r1", "r2", "a3"];
+  for (let i = 1; i < records.length; i++) for (let j = i; j <= records.length; j++) {
+    const c = new ClaudeChain();
+    const got: string[] = [];
+    for (const part of [records.slice(0, i), records.slice(i, j), records.slice(j)]) {
+      c.push(part);
+      const seg = c.advance();
+      expect([i, j, Array.isArray(seg)]).toEqual([i, j, true]);
+      got.push(...(seg as any[]).map((r) => r.uuid));
+    }
+    expect([i, j, got]).toEqual([i, j, ids]);
+  }
+  // A branch from before the reply is still a rewind.
+  const c = new ClaudeChain();
+  c.push(records);
+  c.advance();
+  c.push([said("b1", "u", "m3", { type: "text", text: "again" })]);
+  expect(c.advance()).toBe("rewound");
 });

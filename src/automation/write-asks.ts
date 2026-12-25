@@ -15,7 +15,7 @@ import type { Session } from "../core/types.ts";
 import { realOf, homeDir } from "../core/paths.ts";
 import * as perm from "../server/routes/permissions.ts";
 import { isReviewer, parseWrites, scopes, type Given } from "../safety/write-scope.ts";
-import { capture, D, deliver, isPending } from "./core.ts";
+import { capture, D, deliver, isPending, withdraw } from "./core.ts";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS agent_write_asks (
   id TEXT PRIMARY KEY,
@@ -178,10 +178,22 @@ export async function allow(fromSessionId: string, agentSessionId: string, write
     store.db.query("INSERT INTO agent_write_asks (id, agent_session, parent_id, path, glob, state, told, created, answered) VALUES (?, ?, ?, ?, ?, 'allowed', 1, ?, ?) ON CONFLICT(agent_session, path) DO UPDATE SET state = 'allowed', told = 1, answered = excluded.answered")
       .run(Bun.randomUUIDv7(), agentSessionId, fromSessionId, path, p.glob ? 1 : 0, now, now);
     // A question about a path under a folder given now is answered by it.
-    if (!p.glob) store.db.query("UPDATE agent_write_asks SET state = 'allowed', told = 1, answered = ? WHERE agent_session = ? AND state = 'pending' AND (path = ? OR path LIKE ? || '/%')").run(now, agentSessionId, path, path);
+    if (!p.glob) store.db.query("UPDATE agent_write_asks SET state = 'allowed', told = 1, answered = ?1 WHERE agent_session = ?2 AND state = 'pending' AND (path = ?3 OR substr(path, 1, length(?3) + 1) = ?3 || '/')").run(now, agentSessionId, path);
   }
   perm.gate?.forgetPlaces(agentSessionId);
   return `Your parent lets you write ${parsed.places.map((p) => p.path).join(", ")} from now on.`;
+}
+
+// An agent's lost context hands its task on: what it was given and asked goes to the successor, and so do the
+// questions of its own agents, told to the successor when they are still owed.
+export function moveTo(from: string, to: string) {
+  const { db } = D().store;
+  db.query("UPDATE agent_write_asks SET agent_session = ? WHERE agent_session = ?").run(to, from);
+  db.query("UPDATE agent_write_asks SET parent_id = ? WHERE parent_id = ?").run(to, from);
+}
+export function tellMoved(from: string, to: string) {
+  withdraw(from, (m) => m.kind === "write_asks");
+  tell(to);
 }
 
 // After a restart: the questions not yet told are told.

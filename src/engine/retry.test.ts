@@ -81,3 +81,16 @@ test("an overloaded turn moves to its fallback only when waiting keeps nothing w
   expect(at({ asked: true, nextWaitMs: RETRY_WAIT_MAX_MS + 1 })).toBe("asked");
   expect(at({ asked: true, nextWaitMs: 4_000 })).toBeUndefined();
 });
+
+// An overloaded model's tries have no count: a zero or past retry-after must not make them a loop with no wait.
+test("an overloaded model that asks for no wait is still tried at the growing one", () => {
+  const busy = (h: Record<string, string>) => classify("Lab", 529, new Headers(h), JSON.stringify({ error: { type: "overloaded_error", message: "Overloaded" } }));
+  for (const h of <Record<string, string>[]>[{ "retry-after": "0" }, { "retry-after-ms": "0" }, { "retry-after": new Date(Date.now() - 60_000).toUTCString() }]) {
+    expect(backoffMs(0, busy(h))).toBeGreaterThanOrEqual(0.75 * RETRY.baseMs);
+    expect(backoffMs(12, busy(h))).toBeGreaterThanOrEqual(0.75 * RETRY_WAIT_MAX_MS);
+  }
+  // A longer wait it asks for is kept; a failure whose tries are counted keeps the wait it asked for.
+  expect(backoffMs(0, busy({ "retry-after": "7" }))).toBe(7000);
+  expect(backoffMs(0, busy({ "retry-after": "900" }))).toBe(900_000);
+  expect(backoffMs(5, classify("Lab", 429, new Headers({ "retry-after": "0" }), "{}"))).toBe(0);
+});

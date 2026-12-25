@@ -8,6 +8,7 @@ test("a failed call's kept line is one of a short list of causes", () => {
     ["ls: cannot access 'node_modules': No such file or directory (exit code 2)", "missing_file"],
     ["FileNotFoundError: [Errno 2] No such file or directory: 'a.png' (exit code 1)", "missing_file"],
     ["Write did not run, its input is invalid: the required field `content` is missing", "bad_input"],
+    ["Bash did not run, its input is invalid: the arguments were not valid JSON: at character 14 of 14, the text ends before", "bad_input"],
     ["No tool named bash_placeholder. It does nothing", "bad_input"],
     ["The old_string was not found in the file.", "bad_input"],
     ["TimeoutError: click: Timeout 30000ms exceeded. (exit code 1)", "timeout"],

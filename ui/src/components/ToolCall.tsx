@@ -14,6 +14,7 @@ import type { SavedFile } from "../../../src/tools/blob.ts";
 import { diffLines, splitLines } from "../../../src/tools/diff.ts";
 import type { PatchLine } from "../../../src/safety/patch.ts";
 import { actions, api, failed, reportError, useStore } from "../lib/store.ts";
+import { apiPath } from "../lib/fleet-ids.ts";
 import { bounded } from "../lib/scrollback.ts";
 import { scrollToError } from "../lib/error-scroll.ts";
 import { CALL_STOPPED, NOT_RUN, callState, changeOf, commandText, failureLine, familyOf, instructionEditsOf, moreLines, NEEDS_APPROVAL, noSuchTool, ranOf, refusalOf, shortPaths, smallChange } from "../lib/work.ts";
@@ -30,7 +31,7 @@ import { CallDiff, type CallFile } from "./DiffView.tsx";
 import { RESTART_RAN, denialReason, notRun, quietEnd, stopKind, stoppedByUser } from "../../../src/core/stops.ts";
 import { allowRetry, useBlocked } from "../lib/blocked.ts";
 import {
-  isTerminalPoll, patchFiles, planItems, resultImages, resultText, shellBody, splitMemory, splitNested, shellStatus, shortPath, taskOutputOutcome, taskOutputTarget, toolKind, type PlanItem,
+  asText, isTerminalPoll, patchFiles, planItems, resultImages, resultText, shellBody, splitMemory, splitNested, shellStatus, shortPath, taskOutputOutcome, taskOutputTarget, toolKind, type PlanItem,
   type ToolKind,
 } from "../lib/tools.ts";
 import { FLEET_LABEL, fleetSummary, MachineBadge } from "./Fleet.tsx";
@@ -78,26 +79,26 @@ function summary(kind: ToolKind, name: string, input: any, cwd?: string, shown?:
     case "shell": return (commandOf(input) ?? "").split("\n").find((l) => l.trim())?.trim() ?? "";
     case "stdin": return input.chars ? JSON.stringify(input.chars) : input.session_id == null ? "" : `session ${input.session_id}`;
     case "task-output": return `from ${taskOutputTarget(input.task_ids)}`;
-    case "stop": return input.task_id ?? input.shell_id ?? "";
+    case "stop": return asText(input.task_id ?? input.shell_id);
     case "read": {
       const p = shortPath(pathOf(input) ?? "", cwd);
       const from = input.offset ?? input.start_line;
       const range = input.pages ? ` pages ${input.pages}` : from || input.limit || input.end_line ? `:${from ?? 1}${input.limit ? `+${input.limit}` : input.end_line ? `-${input.end_line}` : ""}` : "";
       return p + range;
     }
-    case "edit": case "write": return shortPath(input.file_path ?? "", cwd);
-    case "notebook": return shortPath(input.notebook_path ?? "", cwd);
+    case "edit": case "write": return shortPath(asText(input.file_path), cwd);
+    case "notebook": return shortPath(asText(input.notebook_path), cwd);
     case "patch": return patchFiles(patchText(input)).map((f) => f.path).join(", ");
-    case "search": { const at = input.path ?? input.dir_path; return `${input.pattern ?? ""}${at && at !== cwd ? `  in ${shortPath(at, cwd)}` : ""}`; }
-    case "glob": return input.pattern ?? "";
-    case "list": return shortPath(input.dir_path ?? "", cwd);
-    case "web": return input.query ?? "";
-    case "fetch": return input.url ?? input.prompt ?? "";
-    case "skill": return [input.skill ?? input.name, input.args ?? input.arguments].filter(Boolean).join(" ");
+    case "search": { const at = asText(input.path ?? input.dir_path); return `${asText(input.pattern)}${at && at !== cwd ? `  in ${shortPath(at, cwd)}` : ""}`; }
+    case "glob": return asText(input.pattern);
+    case "list": return shortPath(asText(input.dir_path), cwd);
+    case "web": return asText(input.query);
+    case "fetch": return asText(input.url ?? input.prompt);
+    case "skill": return [input.skill ?? input.name, input.args ?? input.arguments].map(asText).filter(Boolean).join(" ");
     // A dispatcher names its tool; a tool called by its own name shows its input.
     case "mcp": {
-      if (name === "search_tool" || name === "search_tools" || name === "ToolSearch") return `search ${input.query ?? ""}`;
-      const tool = mcpInvocation(name, input)?.name || shown?.mcpTool || input.tool;
+      if (name === "search_tool" || name === "search_tools" || name === "ToolSearch") return `search ${asText(input.query)}`;
+      const tool = mcpInvocation(name, input)?.name || shown?.mcpTool || asText(input.tool);
       const path = name === "use_tool" && (shown?.mcpInputFile ?? input.file ?? input.tool_input_file);
       if (typeof path === "string") return `${tool ? `${tool} from ` : "From "}${shortPath(path, cwd)}`;
       return tool || (JSON.stringify(input).slice(0, 120) || name);
@@ -177,12 +178,14 @@ export function ToolCall({ use: asked, result, live, backgroundRunning, sessionI
   // (The card stands at the same place in the tree before and after its result, with a hook's rows and
   // without: made again there, it would lose what it holds, and a card that stays open would stand empty.)
   const beside = (card: ReactNode) => <>{card}{hook && <HookRows hook={hook} asked={asked.input} name={use.name} cwd={cwd} />}</>;
-  if (AGENT_TOOLS.has(use.name)) return beside(<AgentCall use={use} result={result} live={live} sessionId={sessionId} />);
-  if (use.name === "run_code") return beside(<CodeCall use={use} result={result} live={live} sessionId={sessionId} cwd={cwd} event={event} peek={peek} />);
-  if (use.name === "AskReaders" || use.name === "ask_readers") return beside(<ReadersCall use={use} result={result} live={live} sessionId={sessionId} cwd={cwd} />);
+  // (Arguments that were not JSON name no agent, program or question: every such call has the plain card.)
+  const sent = asked.json?.raw;
+  if (sent === undefined && AGENT_TOOLS.has(use.name)) return beside(<AgentCall use={use} result={result} live={live} sessionId={sessionId} />);
+  if (sent === undefined && use.name === "run_code") return beside(<CodeCall use={use} result={result} live={live} sessionId={sessionId} cwd={cwd} event={event} peek={peek} />);
+  if (sent === undefined && (use.name === "AskReaders" || use.name === "ask_readers")) return beside(<ReadersCall use={use} result={result} live={live} sessionId={sessionId} cwd={cwd} />);
   const kind = toolKind(use.name);
   const input: any = use.input ?? {};
-  if (kind === "ask" && !live) return beside(<QuestionCard use={use} result={result} sessionId={sessionId} />);
+  if (sent === undefined && kind === "ask" && !live) return beside(<QuestionCard use={use} result={result} sessionId={sessionId} />);
   const call = <GenericCall use={use} result={result} live={live} backgroundRunning={backgroundRunning} sessionId={sessionId} cwd={cwd} kind={kind} input={input} pendingOutput={pendingOutput} lead={lead} auto={auto} peek={peek} quiet={quiet} named={named} hook={hook} asked={asked.input} />;
   // The app its server drew with the result (an MCP App), under the call.
   const app = peek ? undefined : (result as (ToolResultBlock & { shown?: { mcp_app?: AppShown } }) | undefined)?.shown?.mcp_app;
@@ -385,7 +388,7 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
           {/* (A stop's or a restart's words are written for the model, not printed by the command.) */}
           {pendingOutput}
           {isShell && !pendingOutput && <Terminal name={use.name} input={input} command={command} onLine={!note} out={ended && !String(result?.content ?? "").startsWith(RESTART_RAN) ? "" : out} running={state === "running"} movable={movable(use.name, input)} held={held && !shell.background} failed={state === "error"} sessionId={sessionId} callId={use.id} quiet={result ? quietEnd(result.content) : state === "waiting" ? WAITS_FOR_YOU : undefined} />}
-          {plan && plan.length > 0 && <PlanCard items={plan} explanation={input.explanation} />}
+          {plan && plan.length > 0 && <PlanCard items={plan} explanation={asText(input.explanation)} />}
           {files && (
             <CallDiff files={files} actions={(f) => (
               <>
@@ -399,7 +402,13 @@ function GenericCall({ use, result, live, backgroundRunning, sessionId, cwd, kin
               <span className="block truncate py-0.5 pr-9 font-mono text-caption text-faint" title={pathOf(input)}>{shortPath(pathOf(input)!, cwd)}</span>
             </Copyable>
           )}
-          {!files && !isShell && !plan && !live && (kind === "other" || kind === "task-output") && (
+          {use.json && (
+            <div data-testid="tool-sent">
+              <p className="text-caption text-muted">What the model sent</p>
+              <Copyable text={use.json.raw} label="Copy what the model sent" testid="copy-sent"><pre className="k-out max-h-64">{use.json.raw}</pre></Copyable>
+            </div>
+          )}
+          {!use.json && !files && !isShell && !plan && !live && (kind === "other" || kind === "task-output") && (
             <Copyable text={JSON.stringify(input, null, 2)} label="Copy the input" testid="copy-input">
               <pre className="k-out max-h-64 text-faint">{JSON.stringify(input, null, 2).slice(0, 4000)}</pre>
             </Copyable>
@@ -443,7 +452,7 @@ export function ResultAttachments({ result, sessionId }: { result?: ToolResultBl
           const dot = f.name.lastIndexOf(".");
           const stem = dot > 0 ? f.name.slice(0, dot) : f.name;
           const extension = f.name.slice(stem.length);
-          return <a key={f.path} href={`/api/sessions/${sessionId}/saved/${encodeURIComponent(f.path.split("/").pop()!)}`} download={f.name} data-testid="result-file" title={`${f.path}, ${f.media_type}`}
+          return <a key={f.path} href={apiPath(`/api/sessions/${sessionId}/saved/${encodeURIComponent(f.path.split("/").pop()!)}`)} download={f.name} data-testid="result-file" title={`${f.path}, ${f.media_type}`}
             aria-label={`Download ${f.name} (${fmtSize(f.size)})`} className="flex h-10 min-w-0 max-w-64 items-center gap-2 rounded-lg border border-line bg-raised px-3 text-ui shadow-1 hover:border-line-strong">
             <FileText className="size-4 shrink-0 text-muted" />
             <span className="flex min-w-0"><span className="truncate">{stem}</span><span className="shrink-0">{extension}</span></span>
@@ -509,7 +518,7 @@ function callFiles(kind: ToolKind, use: ToolUseBlock, cwd?: string, start?: numb
 
 // Where a result was cut to fit: the command's whole output is in its log.
 const TOO_LARGE = /^Output too large \(([\d.]+ ?KB)\)\. Full output saved to: [^\r\n]+\n\nPreview \(first ([\d.]+ ?KB)\):\n([\s\S]*?)\n\.\.\.\n?([\s\S]*)$/;
-const CUT = /\n\n\[\.\.\. (\d+) (?:characters|chars) cut[^\]]*\]\n\n/;
+const CUT = /\n\n\[\.\.\. (\d+) (characters|chars|bytes) cut[^\r\n]*\]\n\n/;
 
 // The output of a command, in the program's own colors (a test run's red and green): a failed
 // command's passing lines are not red. The command stands above it where the call's line does not
@@ -568,7 +577,7 @@ function Terminal({ name, input, command, onLine, out, running, movable: canMove
             {cut ? (
               <pre ref={box} className="max-h-80 overflow-auto px-2.5 py-2 pr-16 whitespace-pre-wrap break-all text-muted">
                 <Ansi text={shown.slice(0, cut.index)} />
-                <span className="k-out-gap" data-testid="output-gap">{Number(cut[1]).toLocaleString("en-US")} characters not shown here</span>
+                <span className="k-out-gap" data-testid="output-gap">{Number(cut[1]).toLocaleString("en-US")} {cut[2] === "bytes" ? "bytes" : "characters"} not shown here</span>
                 <Ansi text={shown.slice(cut.index + cut[0].length)} />
               </pre>
             ) : <pre ref={box} className={cn(showEdges ? "max-h-48 break-words" : "max-h-80 break-all", "overflow-auto px-2.5 py-2 pr-16 whitespace-pre-wrap text-muted")}><Ansi text={shown} /></pre>}
@@ -607,8 +616,8 @@ function Terminal({ name, input, command, onLine, out, running, movable: canMove
 // The output of a call's command from its log: followed while it runs (the
 // newest part, as the Terminal pane keeps it), or read from its start a part
 // at a time. Followed only while the page is in view: a log that is not there
-// yet is asked for less and less often, and any other failure is said once and
-// ends the following (the result has the output when the command ends).
+// yet, or a link that dropped, is asked for less and less often, and any other
+// failure is said once and ends the following (the result has the output when the command ends).
 // `none`: no command of the call has started yet (a follower's answer).
 type LogPart = { text: string; from: number; to: number; size: number; running?: boolean; job?: string; none?: boolean };
 const POLL_MS = 1000, POLL_MAX_MS = 15_000;
@@ -650,6 +659,8 @@ function CallLog({ sessionId, callId, endAt, follow, ended, failed, onLeave, qui
       t = undefined;
       // Not while the page is hidden: it goes on when the page shows again.
       if (document.hidden) return;
+      // A pull that began after the end and reached the log's end is the last.
+      let more = !over.current, skipped = false;
       try {
         // Caught up in a few reads; far behind, the newest part is what a follower shows.
         for (let n = 0; !stop && n < 8; n++) {
@@ -658,19 +669,25 @@ function CallLog({ sessionId, callId, endAt, follow, ended, failed, onLeave, qui
           if (r.none) { wait = Math.min(wait * 2, POLL_MAX_MS); break; }
           wait = POLL_MS;
           if (r.to > at) {
-            const add = r.text, to = r.to;
-            setText((m) => { const next = bounded(m + add, 64 * 1024).text; if (tails.size > 24) tails.clear(); tails.set(callId, { text: next, at: to }); return next; });
+            const add = r.text, to = r.to, fresh = skipped;
+            skipped = false;
+            setText((m) => { const next = bounded(fresh ? add : m + add, 64 * 1024).text; if (tails.size > 24) tails.clear(); tails.set(callId, { text: next, at: to }); return next; });
             at = r.to;
           }
           if (r.to >= r.size) break;
-          if (n === 7) at = Math.max(at, r.size - 32 * 1024);
+          if (n === 6 && r.size - 32 * 1024 > at) { at = r.size - 32 * 1024; skipped = true; }
+          if (n === 7) more = true;
         }
       } catch (e) {
         // No command of this call yet (it has not started, or it is not a command of this machine): asked again later, each time later.
-        if ((e as { status?: number }).status === 404) wait = Math.min(wait * 2, POLL_MAX_MS);
-        else { reportError(e, { at: "call log" }); return; }
+        // (No status: the link dropped under the read, and the log is there when it is back, after the command's end too.)
+        const { status } = e as { status?: number };
+        if (status !== 404) reportError(e, { at: "call log" });
+        if (status !== undefined && status !== 404) return;
+        if (status === undefined) more = true;
+        wait = Math.min(wait * 2, POLL_MAX_MS);
       }
-      if (!stop && !over.current) t = setTimeout(pull, wait);
+      if (!stop && more) t = setTimeout(pull, wait);
     };
     const shown = () => { if (!document.hidden && !stop && t === undefined) t = setTimeout(pull, 0); };
     document.addEventListener("visibilitychange", shown);

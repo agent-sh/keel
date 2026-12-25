@@ -46,6 +46,9 @@ export const marginOf = (life: number) => Math.min(PAUSE_MARGIN_MS, Math.floor(l
 // The words of the request that keeps the cache warm: read, never answered (one output token at most).
 export const WARM_TEXT = "[harness] A request that keeps the prompt cache warm while this session waits. Nothing to answer.";
 
+// The provider refused the request's shape, by its status and the kind its words gave the failure (src/providers/http.ts).
+const refusesWarm = (e: any): boolean => [400, 404, 422].includes(e?.status) && !e.unsent && (e.kind === undefined || e.kind === "invalid");
+
 type Deps = {
   store: Store;
   errors: ErrorTracker;
@@ -101,7 +104,7 @@ export class CachePlans {
   private runs = new Map<string, Run>();
   // Waits kept warm, until the session's next request says whether they kept the cache.
   private owed = new Map<string, Owed>();
-  // Routes that refused a warm request: they get none again in this process.
+  // Routes that refused a warm request: they get none again.
   private refused = new Set<string>();
 
   constructor(private d: Deps) {
@@ -112,6 +115,9 @@ export class CachePlans {
       if (!d.store.columnExists("cache_warm", col)) d.store.migrate(`ALTER TABLE cache_warm ADD COLUMN ${col} ${type}`);
     // Routes that refused a warm request: none is sent there again.
     d.store.migrate("CREATE TABLE IF NOT EXISTS cache_warm_refused (route TEXT PRIMARY KEY, ts INTEGER NOT NULL, error TEXT)");
+    // (Rows without a status are an older build's, which stored a signed-out account's failure as a refusal too: a route
+    // that does refuse says so again at its next warm request.)
+    if (!d.store.columnExists("cache_warm_refused", "status")) d.store.migrate("ALTER TABLE cache_warm_refused ADD COLUMN status INTEGER; DELETE FROM cache_warm_refused");
     for (const r of d.store.db.query<{ route: string }, []>("SELECT route FROM cache_warm_refused").all()) this.refused.add(r.route);
   }
 
@@ -122,15 +128,16 @@ export class CachePlans {
   }
 
   // When a warm request last read this context's cache on `model` (0: none).
-  warmedAt(id: string, model: string): number {
+  // With `line`, the session's branch: one from before its last compaction or clear read a context that is gone.
+  warmedAt(id: string, model: string, line?: readonly StoredEvent[]): number {
     const r = this.d.store.db.query<{ model: string; ts: number }, [string]>("SELECT model, ts FROM cache_warm WHERE session_id = ?").get(id);
-    return r && r.model === model ? r.ts : 0;
+    return r && r.model === model && r.ts > (line?.findLast((e) => e.kind === "compaction")?.ts ?? 0) ? r.ts : 0;
   }
 
   // A session parked on a wait: its plan. `summary`: what preparing its summary
   // would cost and save, when that is allowed (the idle compaction's rules).
   park(session: Session, st: PlanStep, events: readonly StoredEvent[], shape: WaitShape, o: { tokens: number; step: () => Promise<PlanStep>; messages: () => Message[]; summaryTokens?: { out: number; after: number } }): Plan | undefined {
-    const touched = Math.max(lastWarm(events, st.info.id), this.warmedAt(session.id, st.info.id));
+    const touched = Math.max(lastWarm(events, st.info.id), this.warmedAt(session.id, st.info.id, events));
     if (!touched) return undefined;
     const last = events.findLast((e) => e.kind === "assistant");
     const extra = Math.ceil((utf8Bytes(WARM_TEXT) + (last ? replyBytes(last.data.blocks ?? []) : 0)) / bytesPerToken(st.info.id));
@@ -153,7 +160,7 @@ export class CachePlans {
   // it keeps is the last request's: the history before that request's reply, at the context it used.
   // `before`: the history before an event, as the session's requests project it.
   held(id: string, st: PlanStep, events: readonly StoredEvent[], shape: WaitShape, tokens: number, before: (seq: number) => Message[]): () => void {
-    const touched = Math.max(lastWarm(events, st.info.id), this.warmedAt(id, st.info.id));
+    const touched = Math.max(lastWarm(events, st.info.id), this.warmedAt(id, st.info.id, events));
     const reply = events.findLast((e) => e.kind === "assistant");
     if (!touched || !reply || tokens <= 0) return () => {};
     const extra = Math.ceil(utf8Bytes(WARM_TEXT) / bytesPerToken(st.info.id));
@@ -245,10 +252,11 @@ export class CachePlans {
       res = await this.d.call(r.id, st, withWarm(r.messages(), r.kind), r.abort.signal, r.tokens + r.extra);
     } catch (e) {
       if (r.abort.signal.aborted) return;
-      // A route that refuses the request (a platform without it) gets none again; the plan goes on without.
-      if (typeof (e as any)?.status === "number" && (e as any).status >= 400 && (e as any).status < 500 && (e as any).status !== 429) {
+      // A route that refuses the request itself (a platform without it) gets none again. Any other failure (a sign-in or
+      // an account's credit, a request that was not sent) passes: only this wait's plan goes on without.
+      if (refusesWarm(e)) {
         this.refused.add(r.model);
-        this.d.store.db.query("INSERT OR REPLACE INTO cache_warm_refused (route, ts, error) VALUES (?, ?, ?)").run(r.model, Date.now(), String((e as Error)?.message ?? e).slice(0, 300));
+        this.d.store.db.query("INSERT OR REPLACE INTO cache_warm_refused (route, ts, error, status) VALUES (?, ?, ?, ?)").run(r.model, Date.now(), String((e as Error)?.message ?? e).slice(0, 300), (e as any).status);
       }
       r.warmable = false;
       this.d.errors.capture("provider", e, { session: r.id, at: "a request that keeps the cache warm" }, { group: `warm request refused: ${r.model}` });

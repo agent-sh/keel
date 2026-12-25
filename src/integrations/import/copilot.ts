@@ -207,7 +207,8 @@ export async function readCopilot(f: Found): Promise<Read> {
   const callResult = (id: string, at: number, ts: number) => {
     const c = done.get(id);
     if (c) b.result({ tool_use_id: id, ...resultOf(c.data, assets) }, timeMs(c.timestamp) || ts);
-    else b.result({ tool_use_id: id, content: cancelled(at) ? "The call was cancelled." : "No result was recorded for this call.", is_error: true }, ts);
+    else if (cancelled(at)) b.result({ tool_use_id: id, content: "The call was cancelled.", is_error: true }, ts);
+    else b.result({ tool_use_id: id, content: "No result was recorded for this call.", is_error: true, open: true }, ts);
   };
 
   records.forEach((r, i) => {

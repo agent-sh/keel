@@ -123,7 +123,7 @@ export function outcomeOf(reason: string, stoppedBy?: string | null): string {
   if (NORMAL.has(reason)) return "ok";
   if (reason === "interrupted") return ownerStop(stoppedBy) ? "stopped_by_owner" : stopper(stoppedBy).parent ? "stopped_by_parent" : "stopped";
   if (reason === "restart") return "cut";
-  if (reason === "max_steps" || reason === "max_tokens" || reason === "budget") return "budget";
+  if (reason === "max_steps" || reason === "max_tokens" || reason === "budget" || reason === "looping") return "budget";
   if (reason === "refusal") return "refusal";
   return "error";
 }
@@ -187,7 +187,7 @@ export function turnRow(t: TurnInput): TimelineRow {
     // In the stopper's own words (src/core/stoppers.ts): the owner only when the owner stopped it.
     case "stopped_by_owner": case "stopped_by_parent": case "stopped": text = `${head}, ${stopSays(t.end!.stopped_by)}${after}`; break;
     case "cut": text = `${head}, cut ${t.end!.crashed ? "when the daemon went down" : "by a daemon restart"}${after}`; break;
-    case "budget": text = `${head}, ended at ${t.end!.reason === "max_tokens" ? "the output limit" : "its step budget"}${after}`; break;
+    case "budget": text = `${head}, ended ${t.end!.reason === "looping" ? "for repeating itself" : t.end!.reason === "max_tokens" ? "at the output limit" : "at its step budget"}${after}`; break;
     // No turn ran: the row says what happened instead of a turn of no length.
     case "unstarted": text = "A prompt was accepted; the daemon went down before its turn started"; break;
     default: text = `${head}: no end was recorded, ${n}`;
@@ -280,7 +280,7 @@ const STOPPED: Record<string, string> = {
   owner: "the owner stopped it", parent: "its parent stopped it", ancestor: "an agent above it was stopped", parent_turn: "it stopped with its parent's turn",
   time_limit: "its time limit passed", parent_archived: "its parent session was archived",
 };
-const AGENT_END: Record<string, string> = { refusal: "the model declined", max_tokens: "it hit the output limit", max_steps: "it ran out of its step budget", budget: "it ran out of its budget" };
+const AGENT_END: Record<string, string> = { refusal: "the model declined", max_tokens: "it hit the output limit", no_answer: "the model gave no answer", max_steps: "it ran out of its step budget", budget: "it ran out of its budget", looping: "it kept repeating the same steps" };
 const CHOICE: Record<string, string> = { once: " once", session: " for the session", always: " from now on" };
 const toolOf = (text: string) => { const t = text.split(":")[0] ?? ""; return /^[\w.-]{1,80}$/.test(t) ? t : "a tool"; };
 
@@ -404,7 +404,7 @@ export function checkRow(c: CheckIn): TimelineRow {
   const name = c.name.replace(/[^\w.:-]/g, "").slice(0, 40) || "?";
   return clean({
     id: `c:${c.id}`, ts: c.ts, kind: "check" as const, sub: c.result, tone: (c.result === "fail" ? "failed" : "plain") as Tone,
-    text: c.note ? `Check ${name} run by Keel beside the agent: could not check: ${c.note.replace(/\s+/g, " ").slice(0, 200)}, on tree ${c.tree.slice(0, 9)}` : `Check ${name} ${CHECK_SAID[c.result] ?? c.result}${counts && c.result !== "answered" ? ` (${counts})` : ""}${c.by === "owner" ? ", run by the owner" : c.by === "beside" ? ", run by Keel beside the agent" : ""}, ${c.tree ? `on tree ${c.tree.slice(0, 9)}` : "with no tree kept (its files were too large to read)"}`,
+    text: c.note ? `Check ${name} run by Keel on a copy of the files: could not check: ${c.note.replace(/\s+/g, " ").slice(0, 200)}, on tree ${c.tree.slice(0, 9)}` : `Check ${name} ${CHECK_SAID[c.result] ?? c.result}${counts && c.result !== "answered" ? ` (${counts})` : ""}${c.by === "owner" ? ", run by the owner" : c.by === "beside" ? ", run by Keel on a copy of the files" : ""}, ${c.tree ? `on tree ${c.tree.slice(0, 9)}` : "with no tree kept (its files were too large to read)"}`,
     ms: c.result === "answered" ? undefined : Math.max(0, c.ts - c.started), ...refs({ call_id: c.call_id ?? undefined }),
   });
 }

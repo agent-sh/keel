@@ -129,6 +129,26 @@ test("a modern stdio server is told when a request times out or is cancelled", a
   }
 });
 
+test("a modern-only stdio server too slow for the probe is asked again when it refuses initialize; a legacy refusal stands", async () => {
+  const slow = (modern: boolean) => `
+await Bun.sleep(5500);
+const send = (o) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
+require("node:readline").createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  if (${modern} && m.method === "server/discover") return send({ id: m.id, result: { supportedVersions: ["2026-07-28"], capabilities: { tools: {} } } });
+  if (m.id !== undefined) send({ id: m.id, error: { code: -32601, message: "method not found: " + m.method } });
+});
+process.stdin.on("end", () => process.exit(0));`;
+  const at = (modern: boolean) => McpClient.connect({ kind: "stdio", command: "bun", args: ["-e", slow(modern)], env: process.env as Record<string, string> }, 30_000);
+  const [m, l] = await Promise.all([at(true), at(false).catch((e: Error) => e)]);
+  try {
+    expect([m.era, m.version]).toEqual(["modern", "2026-07-28"]);
+    expect((l as Error).message).toContain("method not found: initialize");
+  } finally {
+    m.close();
+  }
+}, 30_000);
+
 // The older HTTP with SSE transport (2024-11-05): one event stream for the
 // life of the client, whose first event names where messages are posted.
 test("the older SSE transport: answers and the server's own messages come on its stream, and its end ends the client", async () => {
@@ -356,6 +376,115 @@ test("a remote server that failed on the network is connected again in the backg
   }
 });
 
+test("a server whose event stream ended is connected again in the background", async () => {
+  const m = new McpManager({ capture() {} } as any, mkdtempSync(join(tmpdir(), "keel-mcp-")), "/");
+  const was = { ...RETRY };
+  Object.assign(RETRY, { first: 300, cap: 300 });
+  let s = startSseMcp();
+  const port = s.port!;
+  try {
+    (m as any).addEntry("sse", { url: s.url, transport: "sse", timeout_secs: 2 });
+    await m.ensure("sse");
+    const now = () => m.list().find((x) => x.name === "sse")!;
+    // Ended by the server, then cut with the server gone for a while.
+    await s.control({ close: true });
+    await until(() => now().state === "error", "the ended stream noticed");
+    expect(now().retry).toMatchObject({ attempt: 1 });
+    await until(() => now().state === "ready", "the server again, with no call made");
+    s.stop();
+    await until(() => (now().retry?.attempt ?? 0) >= 2, "a failed retry");
+    s = startSseMcp({ port });
+    await until(() => now().state === "ready", "the server back, with no call made");
+    expect(now().retry).toBeUndefined();
+  } finally {
+    Object.assign(RETRY, was);
+    m.dispose();
+    s.stop();
+  }
+});
+
+test("a server that keeps ending its event stream is connected again after longer and longer waits, until a connection lasts", async () => {
+  const m = new McpManager({ capture() {} } as any, mkdtempSync(join(tmpdir(), "keel-mcp-")), "/");
+  const was = { ...RETRY };
+  Object.assign(RETRY, { first: 20, cap: 60_000 });
+  const s = startSseMcp();
+  try {
+    (m as any).addEntry("sse", { url: s.url, transport: "sse", timeout_secs: 2 });
+    await m.ensure("sse");
+    const now = () => m.list().find((x) => x.name === "sse")!;
+    const cut = async () => {
+      await s.control({ close: true });
+      await until(() => now().state === "error", "the ended stream noticed");
+      return now().retry!;
+    };
+    const first = await cut();
+    for (const attempt of [2, 3, 4]) {
+      await until(() => now().state === "ready", "the server again");
+      expect(now().retry).toBeUndefined();
+      expect(await cut()).toMatchObject({ attempt, until_ms: first.until_ms });
+    }
+    // The day the tries are bounded by runs from the first loss.
+    await until(() => now().state === "ready", "the server again");
+    RETRY.giveUp = 0;
+    expect(await cut()).toBeUndefined();
+    expect(now().error).toContain("stopped trying again");
+    // One that lasted the longest wait starts the count again.
+    Object.assign(RETRY, { ...was, first: 20, cap: 100 });
+    await m.ensure("sse");
+    await cut();
+    await until(() => now().state === "ready", "the server again");
+    await Bun.sleep(300);
+    expect(await cut()).toMatchObject({ attempt: 1 });
+  } finally {
+    Object.assign(RETRY, was);
+    m.dispose();
+    s.stop();
+  }
+});
+
+test("a server found to speak the older transport is found again once it moved to Streamable HTTP, and an outage is no move", async () => {
+  // Reconnected by the owner, then by itself.
+  for (const again of ["reconnect", "ensure"] as const) {
+    const m = new McpManager({ capture() {} } as any, mkdtempSync(join(tmpdir(), "keel-mcp-")), "/");
+    const old = startSseMcp();
+    let s: { stop(): unknown } = old;
+    const row = () => m.list().find((x) => x.name === "s")!;
+    const gone = async () => {
+      s.stop();
+      await until(() => row().state === "error", "the ended stream noticed");
+    };
+    // The same address: what `fetch` answers there from now on.
+    const serve = (fetch: (req: Request) => Response | Promise<Response>) => { const b = Bun.serve({ port: old.port!, hostname: "127.0.0.1", fetch }); s = { stop: () => b.stop(true) }; };
+    try {
+      (m as any).addEntry("s", { url: old.url, timeout_secs: 2 });
+      await m.ensure("s");
+      expect(row().sse).toBe(true);
+      await gone();
+      if (again === "ensure") {
+        serve(() => new Response("not deployed", { status: 404 }));
+        await expect(m.ensure("s")).rejects.toThrow("no event stream");
+        s.stop();
+        s = startSseMcp({ port: old.port! });
+        await m.ensure("s");
+        expect(row().sse).toBe(true);
+        await gone();
+      }
+      serve(async (req) => {
+        if (req.method !== "POST") return new Response(null, { status: 405 });
+        const q = (await req.json()) as any;
+        if (q.id === undefined) return new Response(null, { status: 202 });
+        const result = q.method === "initialize" ? { protocolVersion: "2025-11-25", capabilities: { tools: {} } } : q.method === "tools/list" ? { tools: [] } : undefined;
+        return Response.json({ jsonrpc: "2.0", id: q.id, ...(result ? { result } : { error: { code: -32601, message: "Method not found" } }) });
+      });
+      await m[again]("s");
+      expect([row().state, row().sse]).toEqual(["ready", undefined]);
+    } finally {
+      m.dispose();
+      s.stop();
+    }
+  }
+});
+
 test("a refusal is not retried, and the waits double to the cap", () => {
   expect([1, 2, 3, 4, 5, 6, 7, 8].map((n) => retryDelay(n))).toEqual([5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000]);
   expect(networkFailure(Object.assign(new Error("Unable to connect."), { code: "ConnectionRefused" }))).toBe(true);
@@ -364,3 +493,89 @@ test("a refusal is not retried, and the waits double to the cap", () => {
   expect(networkFailure(new Error("HTTP 401"))).toBe(false);
   expect(networkFailure(new Error("the server sent a malformed reply"))).toBe(false);
 });
+
+// A stdio server's answer is a line held to a bound; an HTTP server's is held to the same, however it comes.
+test("an HTTP server's answer with no end is read to a bound, its request fails and the response is let go", async () => {
+  let sent = 0, cancelled = 0;
+  const part = new TextEncoder().encode("x".repeat(1 << 18));
+  const endless = (head: string) => {
+    let first = true;
+    return new ReadableStream({
+      async pull(c) {
+        if (first) { first = false; return c.enqueue(new TextEncoder().encode(head)); }
+        await Bun.sleep(1);
+        if ((sent += part.length) > 64 << 20) return c.close();
+        c.enqueue(part);
+      },
+      cancel() { cancelled++; },
+    });
+  };
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    const m = (await req.json()) as any;
+    if (m.method === "initialize") return Response.json({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-11-25", capabilities: { tools: {} } } });
+    if (m.id === undefined) return new Response(null, { status: 202 });
+    const kind = m.params.name;
+    if (kind === "wide") return new Response(`data: ${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "y".repeat(3 << 20) }] } })}\n\n`, { headers: { "content-type": "text/event-stream" } });
+    if (kind === "lines") return new Response(endless("data: \n".repeat(1 << 20)), { headers: { "content-type": "text/event-stream" } });
+    return new Response(endless(kind === "sse" ? "data: " : "{"), { status: kind === "error" ? 500 : 200, headers: { "content-type": kind === "sse" ? "text/event-stream" : "application/json" } });
+  } });
+  const c = await McpClient.connect({ kind: "http", url: `http://127.0.0.1:${s.port}/mcp`, headers: {} }, 5000, "legacy");
+  try {
+    for (const [i, kind] of ["json", "sse", "lines", "error"].entries()) {
+      sent = 0;
+      await expect(c.callTool(kind, {}, undefined, 10_000)).rejects.toThrow("the server's answer was too large to read: more than 4194304 bytes");
+      expect(sent).toBeLessThan(32 << 20);
+      await until(() => cancelled === i + 1, `the ${kind} response to be let go`);
+    }
+    expect(((await c.callTool("wide", {})).content![0] as { text: string }).text.length).toBe(3 << 20);
+  } finally {
+    c.close();
+    s.stop(true);
+  }
+});
+
+// 2025-11-25 transports, Resumability and Redelivery: a server may close a request's stream once it gave an event ID.
+test("a request whose stream ends after an event ID is resumed from it, and fails when the server refuses that", async () => {
+  const gets: (string | null)[] = [];
+  let answer: "result" | "refuse" = "result", call: any, posts = 0, retry = 50;
+  const sse = (body: string) => new Response(body, { headers: { "content-type": "text/event-stream" } });
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    if (req.method === "GET") {
+      gets.push(req.headers.get("last-event-id"));
+      if (answer === "refuse") return new Response(null, { status: 405 });
+      // Closed once more with nothing but a newer ID, then the answer.
+      return gets.length === 1 ? sse("id: 2\ndata: \n\n") : sse(`id: 3\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: call.id, result: { content: [{ type: "text", text: "late" }] } })}\n\n`);
+    }
+    const m = (await req.json()) as any;
+    if (m.method === "initialize") return Response.json({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-11-25", capabilities: { tools: {} } } });
+    if (m.id === undefined) return new Response(null, { status: 202 });
+    call = m;
+    posts++;
+    return m.params.name === "plain" ? sse(": nothing\n\n") : sse(`id: 1\nretry: ${retry}\ndata: \n\n`);
+  } });
+  const c = await McpClient.connect({ kind: "http", url: `http://127.0.0.1:${s.port}/mcp`, headers: {} }, 5000, "legacy");
+  try {
+    expect((await c.callTool("slow", {})).content).toEqual([{ type: "text", text: "late" }]);
+    expect(gets).toEqual(["1", "2"]);
+    expect(posts).toBe(1);
+    answer = "refuse";
+    await expect(c.callTool("slow", {})).rejects.toThrow("tools/call: the server closed the response without an answer");
+    expect(gets).toEqual(["1", "2", "1"]);
+    // With no event ID there is nothing to resume from.
+    await expect(c.callTool("plain", {})).rejects.toThrow("the server closed the response without an answer");
+    expect(gets.length).toBe(3);
+    // The call's own timeout ends the wait.
+    answer = "result";
+    await expect(c.callTool("slow", {}, undefined, 200)).rejects.toThrow("timed out");
+    await Bun.sleep(1200);
+    expect(gets.length).toBe(3);
+    // A wait longer than a timer holds is a long wait, not none.
+    retry = 10 ** 12;
+    await expect(c.callTool("slow", {}, undefined, 200)).rejects.toThrow("timed out");
+    expect(gets.length).toBe(3);
+    expect(c.inflight).toBe(0);
+  } finally {
+    c.close();
+    s.stop(true);
+  }
+}, 15_000);

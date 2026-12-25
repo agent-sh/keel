@@ -13,7 +13,8 @@ import { headerPath } from "../safety/patch.ts";
 // branch's diff was past what is kept (`cut` on its file).
 export type DiffHunk = { old: number; oldN: number; new: number; newN: number; head: string; lines: string[] };
 export type FileStatus = "A" | "M" | "D" | "B";
-export type DiffFile = { path: string; status: FileStatus; added: number; removed: number; hunks: DiffHunk[]; cut?: true };
+// `blob`: the file's new mode and blob, for one whose content is not in its hunks (a binary file, one past what is kept).
+export type DiffFile = { path: string; status: FileStatus; added: number; removed: number; hunks: DiffHunk[]; cut?: true; blob?: string };
 export type ParsedDiff = { files: DiffFile[]; lines: number; cut: boolean };
 
 // Lines of a branch's diff kept with their text; past it hunks keep their places and counts only.

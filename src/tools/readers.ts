@@ -4,16 +4,17 @@
 // answer comes back compiled, with exact quotes and path:line references and
 // what was not covered (src/engine/readers.ts). Claude gets a Claude Code
 // style name, the other families a snake_case one.
-import { lstatSync, mkdirSync, statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { atCwd, canonical, realOf } from "../core/paths.ts";
-import { credentialFor, hold, type HoldContext } from "./files.ts";
+import { credentialFor, globStart, hold, unnamed, WILD, type HoldContext } from "./files.ts";
 import { READ_WHOLE_CHARS, readersAtOnce, wholeText, type Material } from "../engine/reader.ts";
 import { coverageNote } from "../engine/readers.ts";
 import { isClaimFile } from "../core/claim.ts";
 import { isStoreFile } from "../core/store-files.ts";
 import { conceal } from "../core/conceal.ts";
+import { keptFolder, savePlain } from "../core/plain-file.ts";
 import { git } from "../core/git.ts";
 import { spill } from "./spill.ts";
 import { fail, ok, type Tool, type ToolContext, type ToolOutput } from "./types.ts";
@@ -25,8 +26,6 @@ import { MARKUP_MAX, webFetch, type Fetched, type FetchOpts } from "./web.ts";
 // applied here before a file or a page is read, never after.
 const GATHER_MAX_CHARS = 64_000_000;
 
-const GLOB = /[*?[{]/;
-const skipDir = (f: string) => f.includes("/node_modules/") || f.includes("/.git/");
 
 // Every file git does not ignore under `dir`, else every file under it.
 // The folder is held while it is listed (files.ts hold): what is listed is the folder the gate judged. git lists
@@ -40,28 +39,30 @@ async function filesIn(dir: string, signal: AbortSignal, ctx: HoldContext): Prom
     const same = () => { try { const a = statSync(h.io), b = lstatSync(dir); return b.isDirectory() && a.dev === b.dev && a.ino === b.ino; } catch { return false; } };
     try {
       const r = await git(dir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { read: true, signal });
-      if (r.code === 0) return same() ? r.out.split("\0").filter(Boolean).map((f) => join(dir, f)).sort() : { skip: "it changed while it was listed" };
+      if (r.code === 0) {
+        if (!same()) return { skip: "it changed while it was listed" };
+        if (r.out) return r.out.split("\0").filter(Boolean).map((f) => join(dir, f)).sort();
+        for await (const _ of new Bun.Glob("**/*").scan({ cwd: h.io, onlyFiles: true, dot: true })) return { skip: "git ignores every file in it: name them, or a pattern" };
+        return { skip: "no files in it" };
+      }
     } catch {}
     // A stop killed the listing: no scan in its place.
     if (signal.aborted) throw Object.assign(new Error("interrupted"), { name: "AbortError" });
-    const out: string[] = [];
-    for await (const f of new Bun.Glob("**/*").scan({ cwd: h.io, absolute: true, onlyFiles: true })) { const at = dir + f.slice(h.io.length); if (!skipDir(at)) out.push(at); }
-    return out.sort();
+    const out: string[] = [], skip = unnamed("");
+    for await (const f of new Bun.Glob("**/*").scan({ cwd: h.io, absolute: true, onlyFiles: true })) { const below = f.slice(h.io.length); if (!skip(below)) out.push(dir + below); }
+    return out.length ? out.sort() : { skip: "no files in it" };
   } finally { h.close(); }
 }
 
 async function globbed(pattern: string, cwd: string, ctx: HoldContext): Promise<string[]> {
   // The fixed folders before the first wildcard are where the scan starts: that folder, where it is, held while
   // it is scanned (files.ts hold).
-  const segs = pattern.split("/");
-  const at = segs.findIndex((s) => GLOB.test(s));
-  const base = realOf(atCwd(cwd, segs.slice(0, at).join("/") || "."));
-  const rest = segs.slice(at).join("/");
+  const { base, rest } = globStart(pattern, cwd);
   const h = await hold(base, ctx, "read");
   if ("refused" in h || !h.existed) { if (!("refused" in h)) h.close(); return []; }
   try {
-    const out: string[] = [];
-    for await (const f of new Bun.Glob(rest).scan({ cwd: h.io, absolute: true, onlyFiles: true })) { const name = base + f.slice(h.io.length); if (!skipDir(name)) out.push(name); }
+    const out: string[] = [], skip = unnamed(rest);
+    for await (const f of new Bun.Glob(rest).scan({ cwd: h.io, absolute: true, onlyFiles: true })) { const below = f.slice(h.io.length); if (!skip(below)) out.push((base === "/" ? "" : base) + below); }
     return out.sort();
   } finally { h.close(); }
 }
@@ -125,15 +126,17 @@ export async function gather(input: { paths?: unknown; urls?: unknown }, ctx: To
   const found = (got: string[]) => got.filter((f) => { if (!credential(f)) return true; skipped.push(`${show(f, ctx.cwd)} (holds credentials: name it by itself to ask the owner)`); return false; });
   for (const p of list(input.paths)) {
     stop();
-    if (GLOB.test(p)) {
+    const full = realOf(atCwd(ctx.cwd, p));
+    let st;
+    try { st = statSync(full); } catch {}
+    // (A name that is there is that name, whatever characters it holds: `app/[id]/page.tsx`.)
+    if (!st && WILD.test(p)) {
       const got = await globbed(p, ctx.cwd, ctx);
       if (!got.length) skipped.push(`${p} (no file matches)`);
       files.push(...found(got));
       continue;
     }
-    const full = realOf(atCwd(ctx.cwd, p));
-    let st;
-    try { st = statSync(full); } catch { skipped.push(`${p} (not found)`); continue; }
+    if (!st) { skipped.push(`${p} (not found)`); continue; }
     if (st.isDirectory()) { const got = await filesIn(full, ctx.signal, ctx); if ("skip" in got) skipped.push(`${p} (${got.skip})`); else files.push(...found(got)); }
     else if (st.isFile()) files.push(full);
     else skipped.push(`${p} (not a regular file)`);
@@ -162,8 +165,7 @@ export async function gather(input: { paths?: unknown; urls?: unknown }, ctx: To
   let saved: string | undefined;
   const urls = list(input.urls);
   if (urls.length) {
-    saved = join(ctx.spillDir, "readers");
-    mkdirSync(saved, { recursive: true });
+    saved = keptFolder(ctx.spillDir, "readers");
     const fetchPage = o.fetch ?? webFetch;
     const got: (Fetched | undefined)[] = [];
     const notes: (string | undefined)[] = [];
@@ -208,8 +210,10 @@ export async function gather(input: { paths?: unknown; urls?: unknown }, ctx: To
         const markup = r.cut && r.took === undefined && keep === r.text.length;
         skipped.push(`${url} after ${w.after} (${markup ? `past the ${MARKUP_MAX / 1024 / 1024} MB of markup read for one page` : past})`);
       }
-      const path = join(saved, `${Date.now()}-${i}-${Bun.hash(url).toString(36)}.md`);
-      await Bun.write(path, text);
+      // Named by what it is: the name is in the readers' request, and the same reading sent again finds the answers
+      // kept for it (src/engine/reader-kept.ts).
+      const path = join(saved, `${Bun.hash(url).toString(36)}-${Bun.hash(text).toString(36)}.md`);
+      await savePlain(path, text);
       items.push({ source: path, label: url, text });
     }
   }
@@ -248,9 +252,8 @@ async function unreadLines(list: string[], spillDir: string, callId?: string): P
     const rest = folders.slice(FOLDERS);
     if (rest.length) top.push(`${rest.reduce((n, f) => n + f[1], 0)} in ${rest.length} other folder${rest.length === 1 ? "" : "s"}`);
     // Named by its call, so two calls in one millisecond write two files; a secret in a name stays out of it.
-    const path = join(spillDir, "readers", `${Date.now()}-${(callId ?? Bun.randomUUIDv7()).replace(/[^\w.-]/g, "_").slice(-40)}-not-read-${lines.length}.txt`);
-    mkdirSync(join(spillDir, "readers"), { recursive: true });
-    await Bun.write(path, conceal(names.join("\n") + "\n"));
+    const path = join(keptFolder(spillDir, "readers"), `${Date.now()}-${(callId ?? Bun.randomUUIDv7()).replace(/[^\w.-]/g, "_").slice(-40)}-not-read-${lines.length}.txt`);
+    await savePlain(path, conceal(names.join("\n") + "\n"));
     lines.push(`${names.length} sources (${x.why}): ${top.join(", ")}. All of them are listed in ${path}`);
   }
   return lines;
@@ -265,9 +268,7 @@ const sourcesIn = (line: string) => {
 // Findings no reader could compile: save every part as it is produced by
 // the spool, rather than joining the entire job into another string.
 async function saveFindings(ctx: ToolContext, blocks: AsyncIterable<string>) {
-  const dir = join(ctx.spillDir, "readers");
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, `${Date.now()}-${Bun.randomUUIDv7()}-findings.md`);
+  const path = join(keptFolder(ctx.spillDir, "readers"), `${Date.now()}-${Bun.randomUUIDv7()}-findings.md`);
   const f = await open(path, "wx", 0o600);
   try {
     try { for await (const block of blocks) await f.writeFile(conceal(block, ctx.sessionId)); }

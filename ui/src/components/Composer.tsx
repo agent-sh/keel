@@ -21,7 +21,7 @@ import { api, getState, onFeature, readAtOpen, reportError, reportUnlessGone, us
 import { openFocus } from "../lib/self-focus.ts";
 import { menuClosed, stopHeld } from "../lib/looks.ts";
 import { overBox } from "../lib/escape.ts";
-import { getUI, onUI, savePref, setUI, useCrowded, useUI } from "../lib/ui.ts";
+import { getUI, onUI, savePref, seedComposer, setUI, useCrowded, useUI } from "../lib/ui.ts";
 import { lineage } from "../../../src/core/tree.ts";
 import { promptToEdit } from "../lib/edit-last.ts";
 import { STATE_WORD } from "../../../src/core/state-words.ts";
@@ -165,6 +165,13 @@ const reading = new Set<string>();
 // The queued prompt of each box that is on its way, by its shelf: the next one goes after it.
 const outgoing = new Map<string, Promise<void>>();
 const MAX_FILES = 20;
+// The box's text as this browser keeps it. A store with no room for it holds none, not an older text: the box
+// then takes it from the durable copy (keepText in lib/drafts.ts).
+const storeDraft = (key: string, text: string) => {
+  try { if (text) return localStorage.setItem(key, text); } catch { /* full */ }
+  try { localStorage.removeItem(key); } catch { /* storage is unavailable */ }
+};
+
 const heading = (d: SendDraft) => (d.state === "waiting" ? "Waiting for Keel" : d.state === "refused" ? (d.queue ? "Not queued" : "Not sent") : d.state === "unconfirmed" ? "Delivery unconfirmed" : "Saved draft");
 
 // What Enter does where a card above the box holds the keyboard (`at` is the focused control, `card` its card).
@@ -268,6 +275,7 @@ const SessionComposer = memo(function SessionComposer({
   const setText = (next: SetStateAction<string>) => {
     const value = typeof next === "function" ? next(draft.current.text) : next;
     if (dictating.current && value !== draft.current.text) dictating.current.edited = true;
+    if (!value) seeded.current = null; // sent or cleared: what comes next is the owner's
     writeText(value);
   };
   const setImages = (next: SetStateAction<Attachment[]>) => commitImages(draft.current.images = typeof next === "function" ? next(draft.current.images) : next);
@@ -276,6 +284,8 @@ const SessionComposer = memo(function SessionComposer({
   const pointsKey = `keel.points.${sid ?? "new"}`;
   const [points, commitPoints] = useState<Point[]>(() => { try { return JSON.parse(localStorage.getItem(pointsKey) ?? "[]") as Point[]; } catch { return []; } });
   const pointed = useRef(points);
+  // What a button put in this box last (a starter, a prompt that came back): while the box holds just that, none of it is the owner's.
+  const seeded = useRef<{ text: string; images: string[] } | null>(null);
   // The preview and the send take the same snapshot, including Point's notes
   // and each crop's place among the pictures. Typing does not build the notes.
   const readDraft = useCallback(() => {
@@ -286,6 +296,17 @@ const SessionComposer = memo(function SessionComposer({
   const setPoints = (next: SetStateAction<Point[]>) => {
     commitPoints(pointed.current = typeof next === "function" ? next(pointed.current) : next);
     try { if (pointed.current.length) localStorage.setItem(pointsKey, JSON.stringify(pointed.current)); else localStorage.removeItem(pointsKey); } catch { /* a full store keeps them for this page only */ }
+  };
+  // Another message takes the box: the one in it goes to the shelf whole, its attachments and points too.
+  const setAside = () => {
+    const now = readDraft();
+    if (now.text.trim() || now.images.length) {
+      const id = crypto.randomUUID();
+      setSendDraft(shelf, id, { id, ...now, queue: false, state: "parked" });
+    }
+    setText("");
+    setImages([]);
+    setPoints([]);
   };
   const mounted = useRef(false);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -351,7 +372,7 @@ const SessionComposer = memo(function SessionComposer({
       await openingNew.current;
       if (!mounted.current) return;
       if (got.crop && room() > 0) {
-        const a = await toAttachment(got.crop);
+        const a = await toAttachment(got.crop, sid);
         if (!mounted.current) return;
         setImages((cur) => [...cur, a]);
         void keep(a);
@@ -533,9 +554,7 @@ const SessionComposer = memo(function SessionComposer({
 
   const heldText = useRef(false);
   useEffect(() => {
-    if (text && session?.id) typing(session.id);
-    if (text) localStorage.setItem(draftKey(session?.id), text);
-    else localStorage.removeItem(draftKey(session?.id));
+    storeDraft(draftKey(session?.id), text);
     // (An empty box takes the kept text out only when it held some in this page's life: a box
     // that starts empty has yet to ask for what was kept.)
     if (text || heldText.current) keepText(draftKey(session?.id), text);
@@ -553,7 +572,7 @@ const SessionComposer = memo(function SessionComposer({
       }
       if (live && sid) off = onPanelText(sid, (addition, inline) => {
         const next = appendDraftText(draft.current.text, addition, inline);
-        localStorage.setItem(key, next); // Keep the draft before acknowledging the addition, even if this window closes.
+        storeDraft(key, next); // Keep the draft before acknowledging the addition, even if this window closes.
         setText(next);
       });
     };
@@ -574,11 +593,17 @@ const SessionComposer = memo(function SessionComposer({
     if (!seed || !newFilesReady) return;
     setUI({ composerSeed: null }); // consumed: another message box mounted later must not take it
     if (seed.replacing !== undefined) { setText((cur) => (cur === seed.replacing ? "" : cur)); return; }
+    // Words the owner has not sent are not replaced: they are set aside. What a button put here goes with the next one.
+    const last = seeded.current, now = draft.current;
+    if (!seed.append && last && now.text === last.text && !pointed.current.length && now.images.every((a) => last.images.includes(a.id))) now.images.forEach(removeFile);
+    else if (!seed.append && now.text.trim() && now.text !== seed.text) setAside();
     setText((cur) => seed.append ? appendDraftText(cur, seed.text, seed.append === "inline") : seed.text);
     if (seed.notice) setNotice(seed.notice);
-    if (seed.blocks?.length) {
-      // Attachments in their order: a picture is kept in the server draft like a pasted one.
-      const add = seed.blocks.map(fromBlock).slice(0, Math.max(0, room()));
+    // Attachments in their order: a picture is kept in the server draft like a pasted one.
+    const add = (seed.blocks ?? []).map(fromBlock).slice(0, Math.max(0, room()));
+    // (An appended text joins the owner's, and one with a notice is what they typed.)
+    seeded.current = seed.append || seed.notice ? null : { text: seed.text, images: add.map((a) => a.id) };
+    if (add.length) {
       setImages((cur) => [...cur, ...add]);
       for (const a of add) void keep(a);
     }
@@ -805,7 +830,7 @@ const SessionComposer = memo(function SessionComposer({
         await previous;
         if (!mounted.current) return;
         try {
-          const a = await toAttachment(f);
+          const a = await toAttachment(f, sid);
           if (!mounted.current) return;
           if (room() <= 0) {
             setNotice(held() ? `Not attached: the draft takes ${MAX_FILES} files, counting the kept messages above. Send or discard one first.` : `Not attached: a message takes at most ${MAX_FILES} files.`);
@@ -889,10 +914,11 @@ const SessionComposer = memo(function SessionComposer({
   }, [argKey]);
 
   // The session as it is when a command asks, not as it was when the box was drawn.
+  const started = useRef<string>(undefined); // the session the running command made from the New box
   const ctx = {
     get session() { return sid ? getState().sessions[sid] : undefined; },
     setText,
-    start: !sid && onStart ? async () => { const s = await onStart(); return getState().sessions[s.id] ?? (s as Session); } : undefined,
+    start: !sid && onStart ? async () => { const s = await onStart(); started.current = s.id; return getState().sessions[s.id] ?? (s as Session); } : undefined,
   };
   const runSlash = async (item: SlashItem, arg: string) => {
     if (!item.run) return setNotice(`/${item.id} is not available yet.`);
@@ -901,10 +927,16 @@ const SessionComposer = memo(function SessionComposer({
     setNotice(null);
     setText("");
     setMenu(null);
+    started.current = undefined;
     try { await item.run(arg, ctx); } catch (e) {
-      // Nothing ran: the command as typed comes back, unless something new was typed.
-      setText((cur) => cur || `/${item.id}${arg ? ` ${arg}` : ""}`);
-      setNotice(String((e as Error).message));
+      // Nothing ran: the command as typed comes back, unless something new was typed. One that
+      // made a session has left this box for that session's.
+      const typed = `/${item.id}${arg ? ` ${arg}` : ""}`, notice = String((e as Error).message);
+      if (started.current) seedComposer(typed, started.current, { notice });
+      else {
+        setText((cur) => cur || typed);
+        setNotice(notice);
+      }
       if (!(e as { usage?: boolean }).usage) reportError(e, { kind: "slash", id: item.id }); // a mistyped argument is not a failure
     }
   };
@@ -987,10 +1019,15 @@ const SessionComposer = memo(function SessionComposer({
           // The word stays closed while the pointer is on its way: the box's own select event reads the mention again.
           closed.current = `file ${start}`;
           setMenu(null);
+          const mention = draft.current.text.slice(start, caret);
           api<{ pointer: string }>(`/api/sessions/${o.id}/pointer`).then((r) => {
-            const next = `${text.slice(0, start)}${r.pointer} ${text.slice(caret)}`;
-            setText(next);
-            const pos = start + r.pointer.length + 1;
+            // The box as it is now: words typed since stay, and a mention that is gone (sent, edited) takes no pointer.
+            const now = draft.current.text;
+            if (!mounted.current || now.slice(start, caret) !== mention) return;
+            const rest = now.slice(caret);
+            const put = /^\s/.test(rest) ? r.pointer : `${r.pointer} `;
+            const pos = Math.max(el.selectionStart, caret) + put.length - mention.length;
+            setText(now.slice(0, start) + put + rest);
             requestAnimationFrame(() => el.setSelectionRange(pos, pos));
           }, (e) => { setNotice(`The session could not be named: ${(e as Error).message}`); reportError(e, { kind: "session-mention" }); });
         },
@@ -1080,12 +1117,18 @@ const SessionComposer = memo(function SessionComposer({
         // succession are three requests, and the daemon keeps the order they arrive in, which is
         // not the order they were sent in once one of them waits for a connection.
         const before = outgoing.get(shelf);
-        const go = () => onQueue(text.trim(), images.map(toBlock), id);
-        const mine = before ? before.then(go) : Promise.resolve(go());
+        // (Behind a request the link lost it waits no longer than that one is waited for. The link is still
+        // down then: it waits on its shelf, and is not also posted here.)
+        const go = () => {
+          if (named && !getState().connected) throw new TypeError("Failed to fetch: Keel stopped answering");
+          return onQueue(text.trim(), images.map(toBlock), id);
+        };
+        const asked = before ? before.then(go) : Promise.resolve(go());
+        const mine = named ? whileHeard(asked) : asked;
         const settled = mine.then(() => {}, () => {});
         outgoing.set(shelf, settled);
         void settled.then(() => { if (outgoing.get(shelf) === settled) outgoing.delete(shelf); });
-        await (named ? whileHeard(mine) : mine);
+        await mine;
       } else {
         const out = background && onSendBackground ? onSendBackground(text.trim(), images.map(toBlock), id) : onSend(text.trim(), images.map(toBlock), id);
         await (named ? whileHeard(Promise.resolve(out)) : out);
@@ -1102,7 +1145,7 @@ const SessionComposer = memo(function SessionComposer({
       const words = failed(e, { at: "send", ...(sid && { session_id: sid }) });
       // A request the network dropped has no words of the daemon's to show.
       const error = e instanceof TypeError ? "The daemon's answer did not arrive." : words;
-      if (refused && fromBox && mounted.current && !draft.current.text.trim() && !draft.current.images.length) {
+      if (refused && fromBox && mounted.current && !draft.current.text.trim() && !draft.current.images.length && !pointed.current.length) {
         // Preserve the old quick repair when the entire box is still empty.
         // Never restore just one part or restore after unconfirmed delivery.
         setText(text);
@@ -1264,11 +1307,7 @@ const SessionComposer = memo(function SessionComposer({
   const restore = (id: string) => {
     const entry = sendDrafts(shelf).find((d) => d.id === id);
     if (!newFilesReady || !entry || !shown(entry) || entry.images.some(unread)) return;
-    const { text, images } = draft.current;
-    if (text.trim() || images.length) {
-      const swap = { id: crypto.randomUUID(), text, images, queue: false, state: "parked" } as const;
-      setSendDraft(shelf, swap.id, swap);
-    }
+    setAside();
     setText(entry.text);
     setImages(entry.images);
     setMenu(null);
@@ -1462,7 +1501,7 @@ const SessionComposer = memo(function SessionComposer({
         aria-controls={open ? listId : undefined}
         aria-activedescendant={open && options[sel] ? optionId(sel) : undefined}
         placeholder={cardKeys && !TOUCH.matches ? `${cardKeys}; Tab to the box to steer` : busy ? (TOUCH.matches ? (calm && asking ? "Tap to steer the turn" : onQueue ? (crowded ? "Steer it" : "Steer or queue") : "Send steers the running turn") : `Enter steers, ${queueKeys} queues`) : rest ? (session ? "Reply" : "Start a session") : session ? (TOUCH.matches && short ? MIC_AWAY : "Reply, / for commands, @ for files and sessions") : "Describe the task, / for commands, @ for files and sessions"}
-        onChange={(e) => { setText(e.target.value); detect(e.target.value, e.target.selectionStart); }}
+        onChange={(e) => { if (e.target.value && session?.id) typing(session.id); setText(e.target.value); detect(e.target.value, e.target.selectionStart); }}
         onSelect={(e) => detect(e.currentTarget.value, e.currentTarget.selectionStart)}
         onBlur={() => setTimeout(() => setMenu(null), 100)}
         onPaste={(e) => {

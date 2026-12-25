@@ -10,15 +10,16 @@
 // the model when it ends). A PTY dies with the daemon that holds its terminal.
 import type { Subprocess } from "bun";
 import { darwinCpuMs, darwinListens, darwinMark, darwinMarkName, darwinMarks, darwinMarksNow, darwinPids, darwinProcess, darwinProcessTable, darwinWritesLog, openDarwinMark } from "./darwin-jobs.ts";
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { conceal, concealDeep, secretPairs, streamConcealer } from "../core/conceal.ts";
 import { incompleteUTF8 } from "../core/text.ts";
 import { contains, realOf, xdgStateDir } from "../core/paths.ts";
+import { appendPlain, openPlain, readPlain, writePlain } from "../core/plain-file.ts";
 import { tempEnv } from "../core/temp.ts";
-import { readStat } from "../core/pid.ts";
+import { pidState, readStat } from "../core/pid.ts";
 import { outputOf } from "../core/proc.ts";
 import { timed } from "../admin/stall.ts";
 import { RESTART_RAN } from "../core/stops.ts";
@@ -188,7 +189,7 @@ export async function scopeEnvs(cg: string): Promise<(Buffer | undefined)[]> {
 const startedHere = new Set<string>();
 export const ownStart = (j: Job) => startedHere.has(j.id);
 export const UNREAD_CAP = 1 << 20;
-const size = (p: string) => { try { return statSync(p).size; } catch { return 0; } };
+const size = (p: string) => { try { const st = lstatSync(p); return st.isFile() ? st.size : 0; } catch { return 0; } };
 const metaPath = (log: string) => log.replace(/\.log$/, ".json");
 const exitPath = (log: string) => `${log}.exit`;
 const jobs = new Map<string, Job>();
@@ -244,6 +245,14 @@ export const setCallEnv = (sessionId: string, callId: string, env: Record<string
 export const dropCallEnv = (sessionId: string, callId: string) => void callEnvs.delete(callKey(sessionId, callId));
 export const hasCallEnv = (sessionId: string, callId: string) => callEnvs.has(callKey(sessionId, callId));
 
+// The variables set for a call, taken by the process it starts.
+export function takeCallEnv(sessionId: string, callId: string | undefined): Record<string, string> | undefined {
+  if (!callId) return undefined;
+  const env = callEnvs.get(callKey(sessionId, callId));
+  dropCallEnv(sessionId, callId);
+  return env;
+}
+
 export function toolEnv(sessionId: string, extra: Record<string, string> = {}): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !SECRET_ENV.test(k) && !OWN_ENV.test(k)) env[k] = v;
@@ -275,9 +284,19 @@ export function cleanTerm(s: string): string {
 // The output filter (see startJob): it outlives a stop signal to the group
 // until its input closes, so what the command printed last is written too.
 const FILTER_JS = `const sc = (${streamConcealer.toString()})(JSON.parse(process.env.KEEL_CONCEAL)); delete process.env.KEEL_CONCEAL;
+require("node:fs").writeSync(5, "\\n");
 for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => {});
 process.stdin.on("data", (c) => process.stdout.write(sc.push(c)));
 process.stdin.on("end", () => process.stdout.write(sc.end()));`;
+
+// A command run through the filter ($p, $b, $f), its exit code in $c. It ends when the command does, as one with no
+// filter: a child it left behind holds the filter's input, and the filter goes on writing what that child prints. The
+// filter says on descriptor 5 (a pipe made by name and unlinked at once) that it has started, and at its end that it
+// wrote everything: once started, it is waited for a second at most. (Descriptor 3 is not the filter's: on a Mac it is
+// the job's mark, which the wrapper and the command keep, darwin-jobs.ts.)
+const FILTERED = 'mkfifo "$0.wrote"; exec 5<>"$0.wrote"; rm -f "$0.wrote"; ' +
+  'exec 4> >(KEEL_CONCEAL="$p" BUN_BE_BUN=1 "$b" -e "$f"; echo >&5); ' +
+  '"$@" >&4 2>&1 4>&- 5>&-; c=$?; exec 4>&-; read -r -t 10 -u 5; read -r -t 1 -u 5';
 
 export type StartOpts = {
   sessionId: string;
@@ -314,13 +333,12 @@ export function startJob(o: StartOpts): Job {
   const num = ++counter;
   const id = `b${num.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const log = join(o.logDir, `${id}.log`);
-  writeFileSync(log, "");
+  writeFileSync(log, "", { flag: "wx" });
   const bare = o.argv ?? ["bash", "-c", o.command];
   // A confinement's own scope is taken into the job's (its limits with it).
   const { props, argv } = splitScope(o.wrap ? o.wrap(bare) : bare);
   const box = jobScope();
-  const extra = o.callId ? callEnvs.get(callKey(o.sessionId, o.callId)) : undefined;
-  if (o.callId) callEnvs.delete(callKey(o.sessionId, o.callId));
+  const extra = takeCallEnv(o.sessionId, o.callId);
   const started = Date.now();
   // Every process of the job carries its mark: one that left the job's group and session (setsid, a
   // double fork) is still found where there is no cgroup to hold it (see members).
@@ -351,9 +369,9 @@ export function startJob(o: StartOpts): Job {
       job.proc = Bun.spawn(scoped(argv), {
         cwd: o.cwd, env: { ...env, TERM: "xterm-256color" },
         ...(tag === undefined ? {} : { stdio: ["ignore", "ignore", "ignore", tag] as const }),
-        terminal: { cols: 200, rows: 50, data: (_t, d) => { try { appendFileSync(log, sc ? sc.push(d) : d); } catch {} } },
+        terminal: { cols: 200, rows: 50, data: (_t, d) => { try { appendPlain(log, sc ? sc.push(d) : d); } catch {} } },
       });
-      if (sc) void job.proc.exited.then(() => { try { appendFileSync(log, sc.end()); } catch {} });
+      if (sc) void job.proc.exited.then(() => { try { appendPlain(log, sc.end()); } catch {} });
     } else {
       // The wrapper sits outside any sandbox wrap: it writes the exit code next
       // to the log, where a later daemon finds it. With secrets known, the
@@ -365,7 +383,7 @@ export function startJob(o: StartOpts): Job {
       // memory, while the scope is still there (it goes with its last process), and writes the count beside the code.
       const exit = job.contain === "cgroup" ? OOM_EXIT : 'echo $c > "$0"';
       const script = pairs.length
-        ? `p=$KEEL_CONCEAL; b=$KEEL_CONCEAL_BIN; f=$KEEL_CONCEAL_JS; unset KEEL_CONCEAL KEEL_CONCEAL_BIN KEEL_CONCEAL_JS; "$@" 2>&1 | KEEL_CONCEAL="$p" BUN_BE_BUN=1 "$b" -e "$f"; c=\${PIPESTATUS[0]}; ${exit}; exit $c`
+        ? `p=$KEEL_CONCEAL; b=$KEEL_CONCEAL_BIN; f=$KEEL_CONCEAL_JS; unset KEEL_CONCEAL KEEL_CONCEAL_BIN KEEL_CONCEAL_JS; ${FILTERED}; ${exit}; exit $c`
         : `"$@"; c=$?; ${exit}; exit $c`;
       const wrapEnv = pairs.length ? { ...env, KEEL_CONCEAL: JSON.stringify(pairs), KEEL_CONCEAL_BIN: process.execPath, KEEL_CONCEAL_JS: FILTER_JS } : env;
       try {
@@ -407,7 +425,7 @@ export function codeJob(o: CodeJobOpts): Job {
   const num = ++counter;
   const id = `b${num.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const log = join(o.logDir, `${id}.log`);
-  writeFileSync(log, "");
+  writeFileSync(log, "", { flag: "wx" });
   let settle!: () => void;
   const job = { id, num, sessionId: o.sessionId, command: conceal(o.command, o.sessionId), cwd: o.cwd, pty: false, log, started: Date.now(), background: true, readOff: 0,
     callId: o.callId, kind: "code", proc: o.proc, pid: o.proc.pid, stateId: stateIdOf(dirname(dirname(o.logDir))),
@@ -439,7 +457,7 @@ export async function codeJobState(spillRoot: string, sessionId: string, parent:
     return programState(job.ended, job.exitCode, job.signal, job.stopReason);
   }
   try {
-    const meta: Meta = JSON.parse(await fsp.readFile(join(spillRoot, sessionId, "jobs", `${id}.json`), "utf8"));
+    const meta: Meta = JSON.parse(readPlain(join(spillRoot, sessionId, "jobs", `${id}.json`)));
     if (meta.kind === "code" && meta.id === id && meta.sessionId === sessionId && meta.call_id === parent && meta.ended !== undefined) {
       return programState(meta.ended, meta.exit_code, meta.signal, meta.stop_reason);
     }
@@ -449,7 +467,7 @@ export async function codeJobState(spillRoot: string, sessionId: string, parent:
 // The completion carries the program's excerpt. Append only what did not already stream into the job log.
 export function endCodeJob(job: Job, o: { code: number | null; signal?: string | null; result: string; log: string }) {
   if (job.ended !== undefined) return;
-  try { appendFileSync(job.log, o.log); } catch {}
+  try { appendPlain(job.log, o.log); } catch {}
   job.result = o.result;
   finish(job, o.code, o.signal ?? null);
   codeEnds.get(job.id)?.();
@@ -463,7 +481,7 @@ let trimming = false, again = false;
 function trim() {
   if (trimming) { again = true; return; }
   let ended = 0;
-  const over = [...jobs.values()].reverse().filter((j) => !running(j) && ++ended > MAX_ENDED && !jobHasProcesses(j));
+  const over = [...jobs.values()].sort((a, b) => b.started - a.started).filter((j) => !running(j) && ++ended > MAX_ENDED && !jobHasProcesses(j));
   if (!over.length) return;
   const loose = over.filter((j) => j.contain !== "cgroup");
   trimming = true;
@@ -673,11 +691,11 @@ const meta = (j: Job, pid: number): Meta => ({
 });
 // Every sidecar write goes through here: the whole record with secrets as placeholders.
 function writeMeta(log: string, m: Meta) {
-  writeFileSync(metaPath(log), JSON.stringify({ ...concealDeep(m, m.sessionId), concealed: true }));
+  writePlain(metaPath(log), JSON.stringify({ ...concealDeep(m, m.sessionId), concealed: true }));
 }
 function patchMeta(log: string, patch: Partial<Meta>) {
   try {
-    const record: Meta = { ...JSON.parse(readFileSync(metaPath(log), "utf8")), ...patch };
+    const record: Meta = { ...JSON.parse(readPlain(metaPath(log))), ...patch };
     if (record.reported) delete record.code_result;
     writeMeta(log, record);
   } catch {}
@@ -798,7 +816,7 @@ export function killedHow(job: Pick<Job, "exitCode" | "oom" | "oomCap">): string
 
 // The count of a job's processes the kernel killed for memory, as its wrapper wrote it beside the exit code.
 function oomOf(log: string): number | undefined {
-  try { const k = Number(/\boom_kill=(\d+)/.exec(readFileSync(exitPath(log), "utf8"))?.[1] ?? 0); return k > 0 ? k : undefined; } catch { return undefined; }
+  try { const k = Number(/\boom_kill=(\d+)/.exec(readPlain(exitPath(log)))?.[1] ?? 0); return k > 0 ? k : undefined; } catch { return undefined; }
 }
 
 // `at`: when it ended, for one that ended while no daemon watched it (its exit file's time).
@@ -813,8 +831,8 @@ function finish(job: Job, code: number | null, signal: string | null, at?: numbe
   // a restart between the two reports it again.
   if (job.traceFile) {
     // (At most its first 64 KB: the shell writes 200 lines of 400 characters at most.)
-    try { job.trace = readFileSync(job.traceFile, "utf8").slice(0, 65_536); } catch {} // the shell wrote none (it was killed)
-    rmSync(job.traceFile, { force: true });
+    try { job.trace = readPlain(job.traceFile).slice(0, 65_536); } catch {} // the shell wrote none (it was killed)
+    try { rmSync(job.traceFile, { recursive: true, force: true }); } catch {}
   }
   try { jobDone.tell?.(job); } catch {}
   if (job.oom && job.background) try { jobMemoryKilled.tell?.(job); } catch {}
@@ -829,7 +847,7 @@ function finish(job: Job, code: number | null, signal: string | null, at?: numbe
   reportEnd(job, at);
 }
 
-// An already finished program only owes its notice. Reuse the recorded outcome without
+// A command or program whose end is recorded only owes its notice. Reuse the recorded outcome without
 // watching its former process, running finish hooks again, or assigning a new end time.
 function reportEnd(job: Job, at?: number) {
   if (!job.background || job.ended === undefined) return;
@@ -1089,19 +1107,23 @@ function notOurs(m: Meta, stateId: string | undefined, log?: string): string | u
     if (rowOf(m.pid)?.ended) return undefined;
     return `process ${m.pid} was not started as that job (it does not carry the job's mark)`;
   }
-  let env: Buffer;
-  try { env = procfs.environ(m.pid); } catch { return `process ${m.pid} cannot be read, so it cannot be told to be the job's`; }
+  let env: Buffer | undefined;
+  try { env = procfs.environ(m.pid); } catch {} // said below
+  // An ended command nobody has reaped yet (a container with no init never does) has no environment left to
+  // carry the mark. (Asked after the read: it may have ended just before it.)
+  if (!env?.length && pidState(m.pid) !== "live") return undefined;
+  if (!env) return `process ${m.pid} cannot be read, so it cannot be told to be the job's`;
   if (!hasEntry(env, `${MARK}=${markOf(m)}`)) return `process ${m.pid} was not started as that job (it does not carry the job's mark)`;
   if (m.state_id !== undefined && !hasEntry(env, `${STATE_MARK}=${m.state_id}`)) return `process ${m.pid} was not started over this state folder (it does not carry its id)`;
   if (m.state_id === undefined && hasKey(env, STATE_MARK)) return `its record names no state folder, and process ${m.pid} carries one`;
   return undefined;
 }
 
-// The trace file a record names, when it is one the shell tool makes in the job's own folder (it is
-// read and removed when the job ends: a record names no other file).
+// The trace file a record names, when it is one the shell tool makes in the session's own folder, above the jobs' one
+// `dir` (an older build made it in `dir`). It is read and removed when the job ends: a record names no other file.
 function traceIn(dir: string, f: unknown): string | undefined {
-  if (typeof f !== "string" || !f.startsWith(`${dir}/`)) return undefined;
-  return /^cwd-[\w.-]+\.trace$/.test(f.slice(dir.length + 1)) ? f : undefined;
+  if (typeof f !== "string" || (dirname(f) !== dirname(dir) && dirname(f) !== dir)) return undefined;
+  return /^cwd-[\w.-]+\.trace$/.test(basename(f)) ? f : undefined;
 }
 
 // `refused`: told each record that is not adopted, with why.
@@ -1192,7 +1214,7 @@ function* scanJobs(spillRoot: string, refused?: AdoptionRefusal): Generator<void
   }
   concealLater(unlisted);
   for (const j of cut) finish(j, null, null);
-  for (const j of history.sort((a, b) => b.started - a.started)) jobs.set(j.id, j);
+  for (const j of history.sort((a, b) => a.started - b.started)) jobs.set(j.id, j);
   trim();
   // One read of the process table for all of them, however many records an upgrade left without an end.
   if (terminals.length) { const rows = procTable(true); for (const j of terminals) j.swept = sweep(j, rows); }
@@ -1206,6 +1228,8 @@ function* scanJobs(spillRoot: string, refused?: AdoptionRefusal): Generator<void
 
   // `verified`: its scope runs and a process there carries its mark (scopeWhy).
   function take(m: Meta, dir: string, f: string, verified = false) {
+    // The end of a job is told to the session its record names: the one whose folder the record lies in, or none.
+    if (m.sessionId !== basename(dirname(dir)) || `${m.id}.json` !== f) { refused?.(join(dir, f), "it names another session or job than the place it lies in"); return; }
     // A program of run_code that was running when its daemon went down: it ends with its daemon (its calls
     // came over that daemon's channel). It is told as interrupted, once, and never run again.
     if (m.kind === "code" && !m.reported && m.ended === undefined) {
@@ -1257,12 +1281,14 @@ function* scanJobs(spillRoot: string, refused?: AdoptionRefusal): Generator<void
       if (m.pty && m.ended === undefined) { terminals.push(j); patchMeta(log, { ended: m.started }); }
       return;
     }
-    if (m.kind === "code" && m.ended !== undefined) {
+    // Its daemon saw it end and went down before that was told: only the notice is owed, with the end as recorded.
+    if (m.ended !== undefined) {
       const job = historyOf(m, dir);
       job.result = m.code_result;
       jobs.set(job.id, job);
       reportEnd(job);
       finishStop(job);
+      n++;
       return;
     }
     let resolve!: () => void;
@@ -1307,8 +1333,8 @@ export async function adoptScopes(spillRoot: string, refused?: Refused): Promise
     for (const sid of sessions) {
       const dir = join(spillRoot, sid, "jobs");
       const f = `${id}.json`;
-      const text = await fsp.readFile(join(dir, f), "utf8").catch(() => undefined);
-      if (text === undefined) continue;
+      if (!existsSync(join(dir, f))) continue;
+      const text = (() => { try { return readPlain(join(dir, f)); } catch { return ""; } })();
       try { const m = JSON.parse(text); if (m && typeof m === "object" && m.id === id && m.sessionId === sid) found = { m, dir, f }; } catch {}
       break;
     }
@@ -1354,7 +1380,7 @@ function concealLater(byDir: Map<string, { m: Meta; f: string }[]>) {
       }
       lines.set(dir, (lines.get(dir) ?? "") + `${e.m.id}\t${Number(e.m.started) || 0}\t${Number.isInteger(e.m.num) ? e.m.num : 0}\n`);
     }
-    for (const [dir, text] of lines) try { appendFileSync(join(dir, SETTLED), text); } catch {}
+    for (const [dir, text] of lines) try { appendPlain(join(dir, SETTLED), text); } catch {}
     if (!next.done) setTimeout(step, 50);
   };
   if (!next.done) setTimeout(step, 0);
@@ -1368,7 +1394,7 @@ const settled = (m: Meta) => !!(m.reported || m.pty) && !(m.pty ? m.ended === un
 function settledIn(dir: string): Map<string, { started: number; num: number }> {
   const out = new Map<string, { started: number; num: number }>();
   let text = "";
-  try { text = readFileSync(join(dir, SETTLED), "utf8"); } catch { return out; }
+  try { text = readPlain(join(dir, SETTLED)); } catch { return out; }
   // (A line a kill cut short has no end: the last part, and whatever a later append ran into it.)
   const lines = text.split("\n");
   lines.pop();
@@ -1382,7 +1408,7 @@ function settledIn(dir: string): Map<string, { started: number; num: number }> {
 function readRecord(path: string): Meta | undefined {
   adoptStats.read++;
   try {
-    const m = JSON.parse(readFileSync(path, "utf8"));
+    const m = JSON.parse(readPlain(path));
     return m && typeof m === "object" ? m : undefined;
   } catch { return undefined; }
 }
@@ -1395,7 +1421,7 @@ function exitOf(log: string): { code: number | null; at?: number } | undefined {
   if (!existsSync(ex)) return undefined;
   let code: number | null = null;
   let at: number | undefined;
-  try { const c = Number.parseInt(readFileSync(ex, "utf8"), 10); code = Number.isFinite(c) ? c : null; } catch {}
+  try { const c = Number.parseInt(readPlain(ex), 10); code = Number.isFinite(c) ? c : null; } catch {}
   // It ended when its wrapper wrote the code, which may be long before a daemon looked.
   try { at = Math.floor(statSync(ex).mtimeMs); } catch {}
   return { code, at };
@@ -1516,7 +1542,7 @@ export function takeUnread(j: Job, statusOnly = false): string {
   const end = size(j.log);
   if (end <= j.readOff) { j.taken = 0; return ""; }
   let from = j.readOff;
-  const fd = openSync(j.log, "r");
+  const fd = openPlain(j.log);
   const read = (at: number, n: number) => {
     const b = Buffer.allocUnsafe(n);
     return b.subarray(0, readSync(fd, b, 0, n, at));
@@ -2178,7 +2204,7 @@ export const jobView = (j: Job) => concealDeep({
 export function lastLine(log: string): string | undefined {
   let fd: number | undefined;
   try {
-    fd = openSync(log, "r");
+    fd = openPlain(log);
     const size = fstatSync(fd).size;
     const n = Math.min(size, 4096);
     const buf = Buffer.alloc(n);

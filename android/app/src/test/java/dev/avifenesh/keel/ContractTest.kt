@@ -70,7 +70,7 @@ class ContractTest {
         // A new session as the start sheet sends it, and with nothing chosen.
         // A question for the helper from its row.
         for (q in examples("helper_ask")) assertEquals(canon(q), canon(Wire.askBody(q.getString("text"), q.getString("client_id"))))
-        for (n in examples("new_chat")) assertEquals(canon(n), canon(NewChat(n.optString("model"), n.optString("workspace"), n.optString("machine"), n.optString("text")).body()))
+        for (n in examples("new_chat")) assertEquals(canon(n), canon(NewChat(n.optString("model"), n.optString("workspace"), n.optString("machine"), n.optString("text"), n.optString("client_id")).body()))
         // The upload the example names is the answer the daemon gave for it.
         val up = Upload.of(examples("upload").first())
         val ref = examples("upload_ref").first()
@@ -166,7 +166,7 @@ class ContractTest {
         "push" to { o -> PushMsg.of(o.keys().asSequence().associateWith { k -> o.get(k).toString() }).toString() },
         "hello" to { o -> state(Feed().also { it.frame(o) }) },
         "message_frame" to ::framed, "chat_frame" to ::framed, "chat_reset" to ::framed, "chat_removed" to ::framed,
-        "working" to ::framed, "delta" to ::framed, "approval" to ::framed, "seq" to ::framed,
+        "working" to ::framed, "delta" to ::framed, "draft_cleared" to ::framed, "approval" to ::framed, "seq" to ::framed,
     )
 
     private fun has(o: JSONObject, path: String): Boolean {

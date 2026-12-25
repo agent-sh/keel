@@ -2,9 +2,9 @@
 // and when the copy of the files goes, the run's view of the installed packages in the sandbox, and that a run
 // Keel made by itself is never what says a check is red on the base too.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tempTree } from "../../test/env.ts";
+import { ownEnv, tempTree } from "../../test/env.ts";
 import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
 import { Gate } from "../safety/gate.ts";
@@ -15,6 +15,7 @@ import { scratchName, BESIDE_DIR, type AgentState } from "./beside.ts";
 import { bindLedger, keyOf, ofSession, record, repoOf, treeOf } from "./ledger.ts";
 import { baseFor, beforeCall, dropCall } from "./runs.ts";
 import { patchSettings } from "../admin/settings.ts";
+import "../server/routes/checks.ts"; // registers the checks settings
 import { config as heavyConfig, pool, type Slot } from "../tools/heavy.ts";
 
 const dir = tempTree("keel-beside-run-");
@@ -34,7 +35,7 @@ const told = new Set<string>();
 const captured: unknown[] = [];
 bindBeside({
   store, capture: (e) => { captured.push(e); throw e; }, perm: (id) => gate.perm(id), confine: (id, ws, tool, shown) => gate.confineFor(id, ws, tool, shown),
-  agentOf: (id) => state.get(id),
+  agentOf: (id) => state.get(id), unasked: (s, command, cwd) => gate.runsUnasked(s, command, cwd),
   tellAgent: async (id, text) => {
     if (state.get(id) !== "working") return false;
     if (told.has(id)) throw Object.assign(new Error("this send id was used for another message; send this one under a new id"), { status: 409 });
@@ -179,6 +180,17 @@ test("no run beside while the agent's own run of the check on these files is on 
   expect(ran(session.id)).toHaveLength(1);
   expect(ran(session.id)[0]).toContain("./lib.test.sh");
   dropCall(session.id, "c2");
+});
+
+test("nothing runs beside an agent that only reads (a goal's verifier): the files' faults are not its own", async () => {
+  const { session, write } = repo({ "lib.sh": "x=1\n", "lib.test.sh": "exit 1\n" });
+  toAgent.length = toParent.length = 0;
+  gate.setPerm(session.id, { mode: "read-only", sandbox: "off" });
+  write("lib.sh", "x=2\n"); // the worker's change, in the folder both work in
+  afterCall(store.session(session.id)!, { id: "s", tool: { kind: "shell" } } as any); // its shell call may have changed files, as any
+  afterStep(store.session(session.id)!);
+  expect(laneOf(session.id)).toBeUndefined();
+  expect(toAgent).toHaveLength(0);
 });
 
 test("the copy of the files goes when the agent's turn ends with nothing running or waiting", async () => {
@@ -331,4 +343,35 @@ test("a red of a tree the agent was already told of (its key is taken) is not to
     expect(toAgent).toEqual([]);
     expect(toParent).toEqual([]);
   } finally { told.delete(session.id); }
+});
+
+test("a check on the owner's host whose link breaks midway did not run: no red is recorded or told", async () => {
+  // Stand-ins: the host has room, takes the copy, and runs the check here. `link` is what the ssh of the check does.
+  const bin = join(dir, "host-bin"), link = join(dir, "link");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "rsync"), "#!/bin/bash\nexit 0\n");
+  writeFileSync(join(bin, "ssh"), `#!/bin/bash\ncase "\${!#}" in *loadavg*) printf '0.00 0 0\\n64\\n'; exit 0 ;; esac\n[ "$(cat ${link})" = broken ] && { echo "running the tests"; exit 255; }\ncd ${dir} && mkdir -p host && cd host && HOME=$PWD exec bash -c "$(sed 's/^cd [^ ]*/cd ./' <<< "\${!#}")"\n`);
+  for (const f of ["rsync", "ssh"]) chmodSync(join(bin, f), 0o755);
+  ownEnv({ PATH: `${bin}:${process.env.PATH}` });
+  mkdirSync(join(dir, "host"));
+  writeFileSync(join(dir, "host", "t.sh"), "echo 'error: the check failed'; exit 3\n");
+  const was = heavyConfig();
+  expect(patchSettings({ heavy: { patterns: [{ pattern: "t\\.sh", cores: 1, memory_mb: 0 }], slots: 1 }, checks: { beside: { host: "stubhost" } } } as any).ok).toBe(true);
+  const holder = pool.count({ session: "other", command: "sh t.sh hold" })!; // no room here: the check goes to the host
+  try {
+    for (const how of ["broken", "whole"]) {
+      writeFileSync(link, how);
+      const { session, write } = repo({ "lib.sh": "x=1\n", "lib.test.sh": ". ./lib.sh; exit 0\n" });
+      toAgent.length = toParent.length = 0;
+      write("lib.sh", "x=2\n");
+      step(session);
+      await idle(session.id);
+      const rows = ofSession(session.id).filter((r) => r.by === "beside").map((r) => [r.result, r.exit]);
+      expect([how, rows, toAgent.length + toParent.length]).toEqual(how === "broken" ? [how, [], 0] : [how, [["fail", 3]], 1]);
+      if (how === "whole") expect(toAgent[0]!.text).not.toContain("@@keel-beside");
+    }
+  } finally {
+    holder.release();
+    patchSettings({ heavy: { patterns: was.patterns, slots: was.slots }, checks: { beside: { host: null } } } as any);
+  }
 });

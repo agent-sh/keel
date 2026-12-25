@@ -25,13 +25,14 @@ export function runningOf(store: Pick<Store, "db">, sessionId: string): RunningN
     agents = store.db.query<{ id: string; title: string; status: string }, [string]>(
       "SELECT id, title, status FROM agents WHERE parent_id = ? AND status IN ('running', 'waiting') ORDER BY created, id").all(sessionId);
   } catch {} // no agents table: a store that never started one
-  const jobs = jobsOf(sessionId).filter((j) => j.background && jobRuns(j)).sort((a, b) => a.started - b.started);
+  // (An exec session that outlived its call's wait is no background job: its model was told its session ID.)
+  const jobs = jobsOf(sessionId).filter((j) => (j.background || j.handle === "num") && jobRuns(j)).sort((a, b) => a.started - b.started);
   const room = (n: number, from: number) => Math.max(0, Math.min(n, RUNNING_MAX - from));
   const a = agents.slice(0, room(agents.length, 0));
   const j = jobs.slice(0, room(jobs.length, a.length));
   return {
     agents: a.map((x) => ({ id: x.id, task: oneLine(x.title), state: x.status })),
-    jobs: j.map((x) => ({ id: x.id, command: oneLine(x.command), since: x.started })),
+    jobs: j.map((x) => ({ id: x.handle === "num" ? `session ID ${x.num}` : x.handle === "pid" ? `PID ${x.pid}` : x.id, command: oneLine(x.command), since: x.started })),
     more: agents.length + jobs.length - a.length - j.length,
   };
 }

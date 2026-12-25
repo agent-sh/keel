@@ -6,7 +6,7 @@ import type { CatalogProvider } from "./catalog.ts";
 import { ID_RE, type EndpointConfig } from "./config.ts";
 import { shown } from "./creds.ts";
 import { EndpointProvider, wireBase } from "./endpoint.ts";
-import { ProviderError, requestDeadline } from "./http.ts";
+import { apiFetch, ProviderError, requestDeadline } from "./http.ts";
 import type { ListedModel, Wire } from "./types.ts";
 
 export type Template = {
@@ -78,6 +78,8 @@ const versioned = (url: string) => /\/v\d+(beta|alpha)?$|\/api\/v\d+$|\/openai$/
 export function explain(f: Failure, c: Ctx): Explained {
   const m = `${f.code ?? ""} ${f.message}`;
   const at = hostPort(c.url);
+  if (c.step === "listing" && f.status && f.status >= 300 && f.status < 400)
+    return { problem: `${c.url} ${f.message} (HTTP ${f.status}); the key is not sent along.`, fix: "Enter the address of the API itself as the base URL." };
   if (/ConnectionRefused|ECONNREFUSED|Unable to connect/i.test(m))
     return { problem: `Nothing answers at ${at}.`, fix: "Start the server, or correct the host and port in the base URL." };
   if (/ENOTFOUND|EAI_AGAIN|getaddrinfo|DNS/i.test(m))
@@ -140,9 +142,11 @@ const keyWhere = (c: EndpointConfig) => [c.key_env && `$${c.key_env}`, c.key_cre
 // code, content type) and the page itself, which is read once.
 async function getListing(p: EndpointProvider, a: Awaited<ReturnType<EndpointProvider["auth"]>>, signal?: AbortSignal): Promise<{ ok: true; first: any } | { ok: false; f: Failure }> {
   try {
-    const r = await fetch(p.listUrl, { headers: { accept: "application/json", ...a.headers }, signal: requestDeadline(10_000, signal) });
+    const r = await apiFetch(p.listUrl, { headers: { accept: "application/json", ...a.headers }, signal: requestDeadline(10_000, signal) });
     const body = await r.text();
     const ct = r.headers.get("content-type") ?? "";
+    const to = r.status >= 300 && r.status < 400 && r.headers.get("location");
+    if (to) return { ok: false, f: { status: r.status, message: `redirects to ${URL.canParse(to, p.listUrl) ? new URL(to, p.listUrl).origin : "another address"}` } };
     if (!r.ok) {
       let message = body.slice(0, 300);
       try { const j = JSON.parse(body); message = j.error?.message ?? j.error ?? j.message ?? j.detail ?? message; } catch {}

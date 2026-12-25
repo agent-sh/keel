@@ -2,6 +2,7 @@
 // scaled to the long edge the providers read at full detail (1568 px), which
 // also keeps the request small; a screenshot stays PNG so text stays sharp.
 import type { AttachmentBlock, ImageBlock, PromptBlock } from "../../../src/core/types.ts";
+import { machineApi } from "./fleet-ids.ts";
 
 // A picture (sent as an image block) or another file (uploaded once and sent
 // as a reference the daemon resolves per model: text inline, PDF as a document).
@@ -22,15 +23,20 @@ const toBase64 = (buf: ArrayBuffer) => {
   return btoa(s);
 };
 
-async function upload(file: File): Promise<Attachment> {
-  const r = await fetch(`/api/attachments?name=${encodeURIComponent(file.name || "file")}`, { method: "POST", headers: { "content-type": file.type || "application/octet-stream" }, body: file });
+// Where a file a prompt of the session names is read: the machine that holds the session holds its files.
+export const attachmentUrl = (sid: string, f: AttachmentBlock) =>
+  machineApi(sid, `/api/attachments/${f.id}?name=${encodeURIComponent(f.name)}&type=${encodeURIComponent(f.media_type)}`);
+
+async function upload(file: File, sid: string): Promise<Attachment> {
+  const r = await fetch(machineApi(sid, `/api/attachments?name=${encodeURIComponent(file.name || "file")}`), { method: "POST", headers: { "content-type": file.type || "application/octet-stream" }, body: file });
   const body = await r.json();
   if (!r.ok) throw new Error(`${file.name}: ${body.error ?? `HTTP ${r.status}`}`);
   return fileAttachment(body as AttachmentBlock);
 }
 
-export async function toAttachment(file: File): Promise<Attachment> {
-  if (!file.type.startsWith("image/") || file.type === "image/svg+xml") return upload(file);
+// `sid`: the session it goes to, whose machine stores the file (none: a new session, of this one).
+export async function toAttachment(file: File, sid = ""): Promise<Attachment> {
+  if (!file.type.startsWith("image/") || file.type === "image/svg+xml") return upload(file, sid);
   const bmp = await createImageBitmap(file);
   const scale = Math.min(1, MAX_EDGE / Math.max(bmp.width, bmp.height));
   let blob: Blob = file;

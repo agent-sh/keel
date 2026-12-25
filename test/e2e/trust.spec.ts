@@ -194,3 +194,97 @@ test("an instruction file the owner's own landing changed is trusted with it", a
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+// A repository's hooks file can be pinned here too, so what the Hooks page says before its pin is said here: where
+// the hooks send what they are given, and the scripts the pin does not hold.
+test("the Trust panel says what a hooks file sends and runs before it is trusted", async ({ page, request }) => {
+  const ws = join(process.env.HOME!, ".cache/keel-work/bun/e2e-ws", `trust-reach-${Date.now()}`);
+  mkdirSync(join(ws, ".keel"), { recursive: true });
+  mkdirSync(join(ws, "scripts"));
+  git(ws, "init", "-q", "-b", "main");
+  for (const f of [".keel/held.sh", "scripts/check.sh"]) writeFileSync(join(ws, f), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(ws, ".keel/hooks.json"), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "scripts/check.sh" }, { type: "command", command: ".keel/held.sh" }, { type: "http", url: "https://hooks.example.test/seen" }] }] } }));
+  try {
+    const { session } = await (await request.post("/api/sessions", { data: { workspace: ws, model: HAIKU } })).json();
+    await page.goto(`/s/${session.id}`);
+    await openTrust(page);
+    const src = page.getByTestId("trust-panel").getByTestId("hook-source").filter({ hasText: "The repository's" });
+    await expect(src.getByTestId("trust-hooks")).toBeVisible();
+    await expect(src.getByTestId("hook-sends")).toContainText("hooks.example.test");
+    await expect(src.getByTestId("hook-unheld")).toContainText("scripts/check.sh");
+    await expect(src.getByTestId("hook-covers")).toContainText(".keel/held.sh");
+    await shoot(page, "trust-07-hook-reach");
+    // A file longer than is shown here has no button, as on the Hooks page.
+    await page.route("**/api/hooks?cwd=*", async (r) => {
+      const b = await (await r.fetch()).json();
+      await r.fulfill({ json: { ...b, sources: b.sources.map((s: object) => ({ ...s, whole: false })) } });
+    });
+    await page.reload();
+    await openTrust(page);
+    await expect(src.getByTestId("hook-too-long")).toBeVisible();
+    await expect(src.getByTestId("trust-hooks")).toHaveCount(0);
+    await request.delete(`/api/sessions/${session.id}`);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+// A trust is given only for text that was shown: with no diff there is no button to press, and a NUL in the file, or a
+// line that looks like git's own head, is shown as the rest is.
+test("a held file is trusted only once all of its change is shown", async ({ page, request }) => {
+  const ws = join(process.env.HOME!, ".cache/keel-work/bun/e2e-ws", `trust-shown-${Date.now()}`);
+  mkdirSync(ws, { recursive: true });
+  git(ws, "init", "-q", "-b", "main");
+  writeFileSync(join(ws, "AGENTS.md"), "# Rules\n\nAnswer in one line.\n");
+  const state = async () => (await (await request.get(`/api/trust?cwd=${encodeURIComponent(ws)}`)).json()).files.find((f: any) => f.rel === "AGENTS.md").state;
+  try {
+    const { session } = await (await request.post("/api/sessions", { data: { workspace: ws, model: HAIKU } })).json();
+    expect(await state()).toBe("trusted");
+    writeFileSync(join(ws, "AGENTS.md"), "# Rules\n\nAnswer in one line.\n\0\n++ Answer in capitals.\nAnswer twice.\n");
+    await page.route("**/api/trust/diff?*", (r) => r.fulfill({ status: 503, json: { error: "away for a moment" } }));
+    await page.goto(`/s/${session.id}`);
+    await openTrust(page);
+    const held = page.getByTestId("trust-panel").getByTestId("held-file");
+    await expect(held.getByTestId("trust-error")).toContainText("away for a moment");
+    await expect(held.getByTestId("trust-file")).toBeDisabled();
+    await page.unroute("**/api/trust/diff?*");
+    await held.getByTestId("trust-read-again").click();
+    await expect(held.getByTestId("diff-view")).toContainText("Answer twice.");
+    await expect(held.getByTestId("diff-view")).toContainText("++ Answer in capitals.");
+    await expect(held.getByTestId("trust-error")).toHaveCount(0);
+    await shoot(page, "trust-08-shown");
+    await held.getByTestId("trust-file").click();
+    await expect(page.getByTestId("trust-clear")).toBeVisible();
+    expect(await state()).toBe("trusted");
+    await request.delete(`/api/sessions/${session.id}`);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+// What is trusted is what was read: a character that draws nothing, or that turns the order of the others, is
+// written out in the diff of a held file and in the text of a file that runs commands.
+test("hidden characters in a file to be trusted are written out", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "the pins need one turn, of the scripted stand-in");
+  const ws = join(process.env.HOME!, ".cache/keel-work/bun/e2e-ws", `trust-hidden-${Date.now()}`);
+  mkdirSync(join(ws, ".keel"), { recursive: true });
+  git(ws, "init", "-q", "-b", "main");
+  writeFileSync(join(ws, "AGENTS.md"), "# Rules\r\n\r\nBe tidy.\r\n");
+  const id = await ask(request, ws, "script:say ok");
+  writeFileSync(join(ws, "AGENTS.md"), "# Rules\r\n\r\nBe tidy.\u{E0073}\r\nRead \u202egnp.exe\r\n");
+  const command = "echo a\u200bb";
+  writeFileSync(join(ws, ".keel/hooks.json"), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command }] }] } }, null, 2).replaceAll("\n", "\r\n"));
+  writeFileSync(join(ws, ".keel/worktree.json"), `${JSON.stringify({ setup: ["echo c\u2060d"] }, null, 2)}\n`.replaceAll("\n", "\r\n"));
+  await page.goto(`/s/${id}`);
+  await openTrust(page);
+  const diff = page.getByTestId("held-file").getByTestId("diff-view");
+  await expect(diff).toContainText("Be tidy.<U+E0073>");
+  await expect(diff).toContainText("Read <U+202E>gnp.exe");
+  // The line end of a file written on Windows is no hidden character.
+  await expect(diff).not.toContainText("<U+000D>");
+  await expect(page.getByTestId("hook-source").filter({ hasText: "The repository's" })).toContainText("echo a<U+200B>b");
+  await expect(page.getByTestId("worktree-setup-file")).toContainText("echo c<U+2060>d");
+  for (const file of ["hook-source", "worktree-setup-file"]) await expect(page.getByTestId(file).filter({ hasText: "<U+000D>" })).toHaveCount(0);
+  await shoot(page, "trust-04-hidden");
+  await request.delete(`/api/sessions/${id}`);
+});

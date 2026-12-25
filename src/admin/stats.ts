@@ -16,6 +16,11 @@
 //   looks. No variance is assumed and none has to be estimated well.
 // - Offline guards: mSPRT on the difference of means (Johari et al.), read
 //   once over a run set of a size fixed in advance.
+// - Offline pass rates: Newcombe's score interval for the difference of two
+//   proportions (passDiff). The bootstrap is too narrow at a few repetitions a
+//   task and has no width when both arms pass everything.
+// - Offline planning: the exact chance that a run set of a size gives an
+//   interval of a given kind (passPower), and the smallest size (least).
 // - Alerts: an individuals (XmR) control chart over daily values.
 
 export type Unit = { v: number; cluster?: string; stratum?: string };
@@ -133,7 +138,7 @@ function jackMeans(clusters: Unit[][]): number[] {
   return clusters.map((c, i) => (N - c.length ? (S - sums[i]!) / (N - c.length) : NaN)).filter(Number.isFinite);
 }
 
-export type Interval = { estimate: number; lo: number; hi: number; n: number; method: "bca" | "percentile" | "none" };
+export type Interval = { estimate: number; lo: number; hi: number; n: number; method: "bca" | "percentile" | "score" | "none" };
 
 // BCa interval from the bootstrap replicates, the estimate and the jackknife values.
 function bca(estimate: number, reps: number[], jack: number[], level: number): { lo: number; hi: number; method: Interval["method"] } {
@@ -284,4 +289,63 @@ export function xmr(baseline: number[]) {
   const ranges = baseline.slice(1).map((x, i) => Math.abs(x - baseline[i]!));
   const mr = mean(ranges);
   return { mean: m, lower: m - 2.66 * mr, upper: m + 2.66 * mr, mr, n: baseline.length };
+}
+
+// Wilson's score interval of x passes in n runs.
+function wilson(x: number, n: number, z: number): [number, number] {
+  const p = x / n, k = (z * z) / n;
+  const mid = (p + k / 2) / (1 + k), half = (z * Math.sqrt((p * (1 - p)) / n + k / n / 4)) / (1 + k);
+  return [Math.max(0, mid - half), Math.min(1, mid + half)];
+}
+export type Range = { lo: number; hi: number };
+// Newcombe's hybrid of two Wilson intervals (1998, method 10): the difference pb - pa.
+function hybrid(pa: number, [la, ua]: [number, number], pb: number, [lb, ub]: [number, number]): Range {
+  return { lo: pb - pa - Math.hypot(pb - lb, ua - pa), hi: pb - pa + Math.hypot(ub - pb, pa - la) };
+}
+
+// The difference of two pass rates, b minus a, with its score interval. The
+// runs are pooled over the tasks, which is on the safe side when both arms
+// ran the same tasks equally often.
+export function passDiff(xa: number, na: number, xb: number, nb: number, level = 0.95): ReturnType<typeof diffInterval> {
+  const z = phiInv(1 - (1 - level) / 2), pa = xa / na, pb = xb / nb;
+  const { lo, hi } = hybrid(pa, wilson(xa, na, z), pb, wilson(xb, nb, z));
+  return { estimate: pb - pa, lo, hi, n: na + nb, method: "score", significant: lo > 0 || hi < 0, relative: pa ? (pb - pa) / pa : null };
+}
+
+// The chance that `n` runs an arm give a 95% interval that `accept` takes,
+// when the arms pass at pa and pb: the exact binomial sum over the outcomes
+// that are not vanishingly rare.
+export function passPower(n: number, pa: number, pb: number, accept: (d: Range) => boolean): number {
+  const z = phiInv(0.975);
+  const outcomes = (p: number) => {
+    const out: { p: number; ci: [number, number]; w: number }[] = [];
+    let choose = 0; // log of n over x
+    for (let x = 0; x <= n; x++) {
+      if (x) choose += Math.log((n - x + 1) / x);
+      const w = p <= 0 ? +(x === 0) : p >= 1 ? +(x === n) : Math.exp(choose + x * Math.log(p) + (n - x) * Math.log(1 - p));
+      if (w > 1e-9) out.push({ p: x / n, ci: wilson(x, n, z), w });
+    }
+    return out;
+  };
+  const b = outcomes(pb);
+  let sum = 0;
+  for (const u of outcomes(pa)) for (const v of b) if (accept(hybrid(u.p, u.ci, v.p, v.ci))) sum += u.w * v.w;
+  return sum;
+}
+
+// The smallest whole number from 1 to `max` that `ok` takes, or null; `ok`
+// stays true once it is. Doubles, then halves the gap, so a costly `ok` is
+// asked a few times and not at its largest sizes when a small one will do.
+export function least(max: number, ok: (n: number) => boolean): number | null {
+  let no = 0, yes = 1;
+  while (!ok(yes)) {
+    if (yes >= max) return null;
+    no = yes;
+    yes = Math.min(max, yes * 2);
+  }
+  while (yes - no > 1) {
+    const mid = (no + yes) >> 1;
+    if (ok(mid)) yes = mid; else no = mid;
+  }
+  return yes;
 }

@@ -95,6 +95,9 @@ export type LiveKeep = { get(): LiveStatus | null; set(s: LiveStatus): void };
 // hold for hours, and one that comes back is told within minutes.
 const MAX_BACKOFF = 5;
 
+// What a phone that left with something on its screen was told: not known, so no status is the same as it.
+const UNSURE: LiveStatus = { working: -1, needs: -1, failed: 0, titles: [], since: null };
+
 export class LiveTicker {
   private told: LiveStatus | null;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -118,6 +121,14 @@ export class LiveTicker {
   poke() {
     if (this.timer || !this.on()) return;
     this.later(this.quietMs);
+  }
+
+  /**
+   * A phone that saw something run or wait has left: it puts the notification up itself then, from what it
+   * saw. So the status is sent after the hold also when it changed back inside it, or this never told it.
+   */
+  left() {
+    try { this.told = UNSURE; this.keep?.set(UNSURE); this.poke(); } catch (e) { this.failed(e); }
   }
 
   private later(ms: number) {

@@ -17,7 +17,7 @@ import { actions, api, newer, onFeature, readAtOpen, reportError, says } from ".
 import { getUI, navigate, onUI } from "./ui.ts";
 import { keepSince, seeAgents } from "./agent-seen.ts";
 import { ASK_KINDS, WRONG_KINDS } from "../../../src/core/state-words.ts";
-import { remoteId, splitId } from "./fleet-ids.ts";
+import { besideId, splitId } from "./fleet-ids.ts";
 import { clock } from "./utils.ts";
 import { machineLabel } from "./reach.ts";
 import { every } from "./clock.ts";
@@ -216,10 +216,7 @@ export const auto = {
   removeTask: (sid: string, id: string) => api(`/api/sessions/${sid}/tasks/${id}`, { method: "DELETE" }),
   // The new session is on the daemon that owns the source session.
   startTask: (sid: string, id: string) =>
-    api<{ session_id: string }>(`/api/sessions/${sid}/tasks/${id}/start`, { method: "POST" }).then((r) => {
-      const from = splitId(sid);
-      return from ? { ...r, session_id: remoteId(from.machine, r.session_id) } : r;
-    }),
+    api<{ session_id: string }>(`/api/sessions/${sid}/tasks/${id}/start`, { method: "POST" }).then((r) => ({ ...r, session_id: besideId(sid, r.session_id) })),
   advisor: () => api<{ model: string | null }>("/api/advisor"),
   setAdvisor: (model: string | null) => api<{ model: string | null }>("/api/advisor", { method: "PUT", body: JSON.stringify({ model }) }),
   sessionAdvisor: (sid: string) => api<{ model: string | null; own: string | null; default: string | null }>(`/api/sessions/${sid}/advisor`),

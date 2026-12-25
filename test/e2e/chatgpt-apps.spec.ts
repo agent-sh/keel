@@ -73,7 +73,15 @@ test("ChatGPT apps: off until turned on, an app by its switch, a read runs, a se
     expect((await stats()).methods.filter((m: string) => m.startsWith("resources/"))).toEqual([]);
 
     // Gmail's switch: every session is offered Gmail from now on.
-    await apps.filter({ hasText: "Gmail" }).getByTestId("mcp-app-toggle").click();
+    // (Pressed with the calendar's before the first save answers: both are kept. The calendar is then let go.)
+    let open = () => {};
+    const gate = new Promise<void>((r) => (open = r));
+    await page.route("**/apps", async (r) => { await gate; await r.continue(); });
+    for (const app of ["Google Calendar", "Gmail"]) await apps.filter({ hasText: app }).getByTestId("mcp-app-toggle").click();
+    open();
+    await expect(row.getByTestId("mcp-apps")).toHaveAttribute("data-on", "2");
+    await apps.filter({ hasText: "Google Calendar" }).getByTestId("mcp-app-toggle").click();
+    await expect(row.getByTestId("mcp-apps")).toHaveAttribute("data-on", "1");
     await expect(apps.filter({ hasText: "Gmail" })).toHaveAttribute("data-on", "true");
     expect((await rowOf(request)).apps.on).toEqual([GMAIL]);
     await shoot(page, "chatgpt-apps-03-gmail-on");

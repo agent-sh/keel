@@ -55,8 +55,9 @@ export function SessionRow({ r, home, picked, onPick, testid = "import-row", str
 }
 
 // What one machine's part of the list holds. `at`: when the daemon last read the machine, set while the
-// list shown is the kept one (the live one has not come, or the machine does not answer: `why`).
-export type Far = { rows: RowData[] | null; total: number; harnesses?: Store[]; next?: string; at?: number; why?: string; error?: string; running: RowData[]; runOff?: string };
+// list shown is the kept one (the live one has not come, or the machine does not answer: `why`). `asked`: the
+// words and the filter its rows answer.
+export type Far = { rows: RowData[] | null; asked?: string; total: number; harnesses?: Store[]; next?: string; at?: number; why?: string; error?: string; running: RowData[]; runOff?: string };
 const EMPTY: Far = { rows: null, total: 0, running: [] };
 
 // The machines whose sessions the sheet shows: one reached over ssh, or a paired daemon (one that is out of
@@ -82,11 +83,12 @@ export function useFarLists({ open, machines, harness, q, all }: { open: boolean
     const u = new URLSearchParams({ harness, limit: "60" });
     if (q.trim()) u.set("q", q.trim());
     if (all) u.set("show", "all");
+    const asked = String(u);
     // What was kept comes first, so the sheet is not empty while the machine is asked.
     if (!cursor && held.current[id]?.rows == null) {
       try {
         const c = await api<Listed>(`${base}?${u}&cached=1`);
-        if (n === seqs.current[id] && !c.none) { noteRows(id, c.sessions); patch(id, { rows: tag(id, c.sessions), total: c.total, next: undefined, at: c.cached_ms, why: "reading it again", error: undefined }); }
+        if (n === seqs.current[id] && !c.none) { noteRows(id, c.sessions); patch(id, { rows: tag(id, c.sessions), asked, total: c.total, next: undefined, at: c.cached_ms, why: "reading it again", error: undefined }); }
       } catch { /* the live list says what is wrong */ }
     }
     if (cursor) u.set("cursor", cursor);
@@ -96,10 +98,12 @@ export function useFarLists({ open, machines, harness, q, all }: { open: boolean
       if (n !== seqs.current[id]) return;
       noteRows(id, r.sessions);
       const rows = tag(id, r.sessions);
-      setFar((f) => ({ ...f, [id]: { ...EMPTY, ...f[id], rows: cursor ? [...(f[id]?.rows ?? []), ...rows] : rows, total: r.total, harnesses: r.harnesses, next: r.next_cursor, at: r.cached_ms, why: r.stale, error: undefined } }));
+      setFar((f) => ({ ...f, [id]: { ...EMPTY, ...f[id], rows: cursor ? [...(f[id]?.rows ?? []), ...rows] : rows, asked, total: r.total, harnesses: r.harnesses, next: r.next_cursor, at: r.cached_ms, why: r.stale, error: undefined } }));
     } catch (e) {
       if (n !== seqs.current[id]) return;
-      patch(id, { error: failed(e, { at: "ImportSheet machine" }) });
+      const error = failed(e, { at: "ImportSheet machine" });
+      // Rows that answer other words are not this search's result: they go. The same words' rows stay, beside the error.
+      setFar((f) => { const x = f[id] ?? EMPTY; return { ...f, [id]: x.asked === asked ? { ...x, why: undefined, error } : { ...EMPTY, running: x.running, runOff: x.runOff, error } }; });
     }
   }, [harness, q, all, patch]);
 
@@ -176,16 +180,16 @@ export function MachineSections({ machines, far, harness, q, pickedKey, onPick, 
                 {f.running.map((r) => <SessionRow key={key(r)} r={r} home={m.facts?.home} testid="import-machine-running-row" picked={pickedKey === key(r)} onPick={() => onPick(r, null)} strip={strip(r)} />)}
               </div>
             )}
-            {f.error && !f.rows && (
+            {/* A session shown under Running now is not shown again below it. */}
+            {f.rows?.filter((r) => !f.running.some((x) => key(x) === key(r))).map((r) => <SessionRow key={key(r) + r.path} r={r} home={m.facts?.home} testid="import-machine-row" picked={pickedKey === key(r)} onPick={() => onPick(r, null)} strip={strip(r)} />)}
+            {f.rows?.length === 0 && <p className="k-empty px-3 py-3" data-testid="import-machine-empty">{noStore(f.harnesses, harness, q) ?? "No sessions match."}</p>}
+            {f.error && (
               <div className="flex items-center gap-2 px-3 py-2 text-caption text-muted" data-testid="import-machine-error">
                 <span className="size-1.5 shrink-0 rounded-full bg-warn" />
                 <span className="min-w-0 flex-1">{f.error}</span>
                 <button type="button" onClick={() => again(m.id)} className="flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-caption text-accent hover:bg-accent-soft"><RefreshCw className="size-3" />Retry</button>
               </div>
             )}
-            {/* A session shown under Running now is not shown again below it. */}
-            {f.rows?.filter((r) => !f.running.some((x) => key(x) === key(r))).map((r) => <SessionRow key={key(r) + r.path} r={r} home={m.facts?.home} testid="import-machine-row" picked={pickedKey === key(r)} onPick={() => onPick(r, null)} strip={strip(r)} />)}
-            {f.rows?.length === 0 && <p className="k-empty px-3 py-3" data-testid="import-machine-empty">{noStore(f.harnesses, harness, q) ?? "No sessions match."}</p>}
             {f.next !== undefined && !kept && <button type="button" onClick={() => more(m.id)} className="w-full py-2 text-caption text-accent hover:bg-hover">More</button>}
           </section>
         );

@@ -46,6 +46,25 @@ test("the check cache drops looks for gone git dirs, not live ones", async () =>
   } finally { unbindLedger(); store.db.close(); }
 });
 
+test("a lock a killed look left on Keel's own index does not end the looks of that folder", async () => {
+  const root = tempTree("check-index-lock-");
+  const store = new Store(join(root, "state"));
+  try {
+    await bindLedger(store);
+    const top = join(root, "repo");
+    mkdirSync(top);
+    expect(Bun.spawnSync(["git", "init", "-q"], { cwd: top }).exitCode).toBe(0);
+    const repo = repoOf(top)!;
+    writeFileSync(join(top, "one"), "one");
+    const first = (await treeOf(repo))!.tree;
+    writeFileSync(join(store.stateDir, "checks", `index-${cacheId(repo.gitDir)}.lock`), "");
+    writeFileSync(join(top, "one"), "another");
+    const next = (await treeOf(repo))?.tree;
+    expect(next).toMatch(/^[a-f0-9]{40,64}$/);
+    expect(next).not.toBe(first);
+  } finally { unbindLedger(); store.db.close(); }
+});
+
 test("check-file retention keeps recent beside logs and ignores unrelated files", async () => {
   const root = tempTree("beside-log-retention-");
   const store = new Store(join(root, "state"));

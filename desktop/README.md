@@ -13,8 +13,9 @@ from the repository and open `~/Applications/Keel.app`. The app bundles the
 CLI daemon and renders the workbench with system WebKit. File > Import Sessions…
 opens the external transcript picker. Command-comma opens settings. Session links
 use `keel://session/<id>`. If the daemon stops while a window is open, choose
-Reconnect in that window to start it and keep your draft in place. Quitting
-the app leaves the daemon running.
+Reconnect in that window to start it and keep your draft in place. A window of
+its own that you open meanwhile says so, and shows its session once the daemon
+is back. Quitting the app leaves the daemon running.
 
 `desktop/build.sh build` produces `desktop/dist/Keel.app` for the architecture
 of the build machine. The local build is ad-hoc signed. `desktop/build.sh test`
@@ -175,7 +176,9 @@ started: the first page says so.
   address, born when the lock says (a pid alone is given to another process
   once its own has gone), and the socket listening on the port is your
   account's, does the app send the state folder's token, to that daemon. A
-  stranger on the daemon's port while the daemon is down is never sent it.
+  stranger on the daemon's port while the daemon is down is never sent it, and
+  a program of another account there is not shown as Keel: the app says so and
+  waits for your own daemon.
 - `GET /api/shell/events` is the app's stream (server-sent events): the count
   of what waits, the notifications to show and to take down, and the snooze.
   The app is attached while the stream is open, and is handed alerts only
@@ -246,9 +249,9 @@ decisions between them (`main.rs`). The engine sits behind two traits in
   every permission request is refused. When the app goes away the other
   program ends with it. When the other program stops under the app, or stops
   answering, the app starts it again and the windows come back where they
-  were (one that stops soon after its start twice in a row cannot draw here
-  either: the app draws its windows itself, as below, and never leaves you
-  with none); what a line or an ending of the other program means is tied to the
+  were (one that stops soon after its start twice in a row, or that does not
+  start again, cannot draw here either: the app draws its windows itself, as
+  below, and never leaves you with none); what a line or an ending of the other program means is tied to the
   start it came from, so a program that was replaced is heard no more. A
   program that stops before it drew anything cannot draw here: the app draws
   its windows itself for the rest of the run, and says so once. A page whose

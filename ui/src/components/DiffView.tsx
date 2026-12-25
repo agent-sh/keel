@@ -1,7 +1,9 @@
 import { Check, ChevronRight, MessageSquarePlus, Undo2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { parsePatch, type FilePatch, type PatchLine } from "../../../src/safety/patch.ts";
 import { cn, scrollMotion } from "../lib/utils.ts";
+import { hasHidden } from "../lib/hidden-chars.ts";
+import { Spelled } from "./Spelled.tsx";
 import { langOf } from "../lib/lang.ts";
 import { foldOver, foldsOf } from "../lib/diff-folds.ts";
 import { reportError } from "../lib/store.ts";
@@ -281,7 +283,7 @@ function FileBlock({ f, p, cut, load, actions, comments, onComment, onHunk, bare
                       {l.kind === "hunk" ? (
                         <td colSpan={3} className="p-0">
                           <div className="k-diff-wide flex items-center gap-3 pl-3 pr-2">
-                            <span className="min-w-0 flex-1 truncate">{l.text}</span>
+                            <span className="min-w-0 flex-1 truncate"><LineText text={l.text} /></span>
                             {onHunk && (
                               <button data-testid="revert-hunk" onClick={() => onHunk({ path: f.path, index: hunkIndex, header: l.text, body: l.body ?? "" })}
                                 className="inline-flex h-ctl-sm shrink-0 items-center rounded px-1.5 font-sans text-micro text-muted hover:bg-hover hover:text-fg">Revert hunk</button>
@@ -315,7 +317,7 @@ function FileBlock({ f, p, cut, load, actions, comments, onComment, onHunk, bare
                           </td>
                           <td className="w-4 select-none px-2 text-faint">{l.kind === "add" ? "+" : l.kind === "del" ? "-" : ""}</td>
                           <td className="whitespace-pre pr-4">
-                            {html?.[i] != null ? <span dangerouslySetInnerHTML={{ __html: html[i]! }} /> : l.text}
+                            <LineText text={l.text} html={html?.[i]} />
                             {l.noEol && <span className="ml-2 select-none rounded bg-sunken px-1 font-sans text-micro text-muted" data-testid="no-eol">no newline at end of file</span>}
                           </td>
                         </>
@@ -364,6 +366,14 @@ function FileBlock({ f, p, cut, load, actions, comments, onComment, onHunk, bare
     </section>
   );
 }
+
+// A line's text, in its language's colors. One that holds a character a reader cannot see, or that turns the
+// order of the others, is written plain with each spelled out: what is trusted or merged from a diff is what it says.
+// (The carriage return that ends a line of a file written on Windows is its line end.)
+const LineText = memo(function LineText({ text, html }: { text: string; html?: string | null }) {
+  const line = text.replace(/\r$/, "");
+  return html != null && !hasHidden(line, "\t") ? <span dangerouslySetInnerHTML={{ __html: html }} /> : <Spelled text={line} />;
+});
 
 function CommentForm({ l, side, text, label, onText, onClose, onAdd }: { l: PatchLine; side: "old" | "new"; text: string; label: string; onText: (t: string) => void; onClose: () => void; onAdd: (t: string) => void }) {
   return (

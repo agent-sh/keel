@@ -38,7 +38,7 @@ export const acpRoutes: RouteModule = (deps) => {
   };
   // A terminal's command runs through the engine's chain (the owner's hooks, then the gate); a command the agent
   // asked about and the gate allowed is answered there once more without a card.
-  const terminals: Terminals | undefined = gate ? { answered: (sid, command) => gate!.answeredOnce(sid, command) } : undefined;
+  const terminals: Terminals | undefined = gate ? { answered: (sid, command, cwd) => gate!.answeredOnce(sid, command, cwd) } : undefined;
   g.__keelAcp?.dispose();
   // The agent's process follows the session's sandbox and network, as its commands would.
   const permOf = (sessionId?: string) => gate ? (sessionId ? gate.perm(sessionId) : { sandbox: gate.defaultSandbox(), network: true }) : { sandbox: "off" as const, network: true };
@@ -62,7 +62,7 @@ export const acpRoutes: RouteModule = (deps) => {
     isChild: (sid) => !!agents.externalAgentOf(sid),
     limit: (parent) => agents.limitOf(parent),
   };
-  const runner = (g.__keelAcp = new AcpRunner(deps.store, provider.agents, judge, (e, ctx) => deps.errors.capture("provider", e, ctx), (s, a, give) => confineAgent(a, permOf(s.id), s.workspace, true, give), terminals, kids));
+  const runner = (g.__keelAcp = new AcpRunner(deps.store, provider.agents, judge, (e, ctx) => deps.errors.capture("provider", e, ctx), (s, a, give) => confineAgent(a, permOf(s.id), s.workspace, true, give), terminals, kids, (s) => { const p = permOf(s.id); return `${p.sandbox} ${p.network}`; }));
   deps.engine.inputRefusals.set("acp-child", (id) => { const by = agents.externalAgentOf(id); return by ? `${by} runs this agent: it reads no message from here` : undefined; });
   // The owner's Stop on a child's row is the agent's cancel of that child.
   agents.outside.stop = (a, by) => (a.external ? g.__keelAcp?.cancelChild(a.id, by) : undefined);

@@ -140,8 +140,11 @@ const markOf = (path: string): string | null => { try { const st = statSync(path
 // `was`: the file's text before the edit, which says which lines the edit rewrote.
 type Asked = { path: string; entry: Entry; client: LspClient; base: Promise<Diag[] | null> | Diag[] | null; was?: string; beside?: boolean };
 // `asked`: the model was told this file is not checked yet, so a clean answer is said too.
-type Late = { server: string; base: Diag[]; after: Diag[]; asked: boolean };
-type SessState = { owed: Map<string, Diag[]>; told: Map<string, { key: string; diags: Diag[]; at: number }>; late: Map<string, Late>; down: Set<string> };
+type Late = { path: string; server: string; base: Diag[]; after: Diag[]; asked: boolean };
+// What is kept of a file is kept per server: two that serve it answer on their own (`fileOf`).
+type SessState = { owed: Map<string, Diag[]>; told: Map<string, { path: string; key: string; diags: Diag[]; at: number }>; late: Map<string, Late>; down: Set<string> };
+
+const fileOf = (def: Def, path: string) => `${def.id}\0${path}`;
 
 // `unchecked`: files a server serves that it could not be asked about.
 export type Outcome = { files: FileDiff[]; pending: string[]; unchecked: string[]; servers: string[]; ms: number; cold: boolean; answered: number };
@@ -366,7 +369,7 @@ export class LspManager {
 
   // A file is gone from disk: no session is owed anything about it.
   private forget(path: string) {
-    for (const st of this.sess.values()) { st.told.delete(path); st.owed.delete(path); st.late.delete(path); }
+    for (const st of this.sess.values()) for (const kept of [st.told, st.owed, st.late]) for (const k of [...kept.keys()]) if (k.endsWith(`\0${path}`)) kept.delete(k);
   }
 
   // A command ran in a session's folder: the servers there may hold files that are older than the disk.
@@ -440,8 +443,8 @@ export class LspManager {
     // Files this session was told about before, in the same servers: an edit here can break them.
     for (const e of new Set(call.asked.map((a) => a.entry))) {
       if (!e.client?.pull) continue;
-      const beside = [...st.told.entries()].filter(([p, t]) => t.key === e.key && !edited.has(p)).sort((a, b) => b[1].at - a[1].at).slice(0, BESIDE);
-      for (const [path, t] of beside) asked.push({ path, entry: e, client: e.client, base: t.diags, beside: true });
+      const beside = [...st.told.values()].filter((t) => t.key === e.key && !edited.has(t.path)).sort((a, b) => b.at - a.at).slice(0, BESIDE);
+      for (const t of beside) asked.push({ path: t.path, entry: e, client: e.client, base: t.diags, beside: true });
     }
     type Job = { a: Asked; base: Diag[] | null; after: Diag[] | null | undefined; now?: string };
     const jobs: Job[] = [];
@@ -452,7 +455,7 @@ export class LspManager {
       const text = await readDoc(a.path);
       if (text === null) {
         // Deleted by the edit (or no longer text): the server lets go of it.
-        if (!existsSync(a.path)) { a.client.close(a.path); a.client.changed([{ path: a.path, type: "deleted" }]); st.told.delete(a.path); st.owed.delete(a.path); }
+        if (!existsSync(a.path)) { a.client.close(a.path); a.client.changed([{ path: a.path, type: "deleted" }]); this.forget(a.path); }
         continue;
       }
       const version = a.client.sync(a.path, text, languageOf(a.entry.def, a.path), markOf(a.path) ?? "");
@@ -473,13 +476,14 @@ export class LspManager {
     for (const job of jobs) {
       const { a } = job;
       const rel = this.rel(s, a.path);
+      const file = fileOf(a.entry.def, a.path);
       if (job.after === undefined) {
         // Not answered in time. What the file had before this edit is owed to the comparison made when the answer comes.
         if (a.beside) continue;
         pending.push(rel);
         servers.add(a.entry.def.id);
         // What the file had before this edit stays the comparison's start, also for an edit that comes before the answer.
-        void Promise.resolve(a.base).then((b) => { if (b && !st.owed.has(a.path)) st.owed.set(a.path, b); }, () => {});
+        void Promise.resolve(a.base).then((b) => { if (b && !st.owed.has(file)) st.owed.set(file, b); }, () => {});
         continue;
       }
       if (job.after === null) {
@@ -489,12 +493,12 @@ export class LspManager {
       }
       answered++;
       // An earlier edit of the file whose answer never reached the model: compared from before that one.
-      const owed = st.owed.get(a.path);
+      const owed = st.owed.get(file);
       const base = owed ?? job.base;
       if (hold) { this.arrived(s.id, a, job.base, job.after); continue; }
-      st.owed.delete(a.path);
-      st.late.delete(a.path);
-      st.told.set(a.path, { key: a.entry.key, diags: job.after, at: Date.now() });
+      st.owed.delete(file);
+      st.late.delete(file);
+      st.told.set(file, { path: a.path, key: a.entry.key, diags: job.after, at: Date.now() });
       // Nothing to compare with (the question about the file as it was got no answer): said, never passed over.
       if (!base) { if (!a.beside) { unchecked.push(rel); servers.add(a.entry.def.id); } continue; }
       // The lines this edit rewrote, when the comparison starts at this edit's own "before".
@@ -510,11 +514,12 @@ export class LspManager {
   private arrived(sessionId: string, a: Asked, base: Diag[] | null, after: Diag[] | null) {
     if (after === null || a.beside) return;
     const st = this.state(sessionId);
-    const from = st.owed.get(a.path) ?? base;
+    const file = fileOf(a.entry.def, a.path);
+    const from = st.owed.get(file) ?? base;
     // Nothing to compare with: the file's state is known from here on, and nothing is claimed about the edit.
-    if (!from) { st.told.set(a.path, { key: a.entry.key, diags: after, at: Date.now() }); return; }
-    st.owed.set(a.path, from);
-    st.late.set(a.path, { server: a.entry.def.id, base: from, after, asked: true });
+    if (!from) { st.told.set(file, { path: a.path, key: a.entry.key, diags: after, at: Date.now() }); return; }
+    st.owed.set(file, from);
+    st.late.set(file, { path: a.path, server: a.entry.def.id, base: from, after, asked: true });
   }
 
   // A server that pushes may refine a version's diagnostics after its first
@@ -522,12 +527,13 @@ export class LspManager {
   // was told goes with that session's next result.
   private pushed(e: Entry, path: string, diags: Diag[]) {
     if (e.client?.pull) return;
+    const file = fileOf(e.def, path);
     for (const [id, st] of this.sess) {
-      const told = st.told.get(path);
+      const told = st.told.get(file);
       if (!told || told.key !== e.key || !e.sessions.has(id) || this.inCall(path)) continue;
       const diff = diffDiagnostics(told.diags, diags);
       if (!diff.added.some((d) => d.severity <= 2)) continue;
-      st.late.set(path, { server: e.def.id, base: st.owed.get(path) ?? told.diags, after: diags, asked: st.late.get(path)?.asked ?? false });
+      st.late.set(file, { path, server: e.def.id, base: st.owed.get(file) ?? told.diags, after: diags, asked: st.late.get(file)?.asked ?? false });
     }
   }
   private inCall(path: string) {
@@ -541,21 +547,22 @@ export class LspManager {
   takeLate(s: Sess, paths?: string[]): { files: FileDiff[]; clean: string[]; servers: string[] } {
     const st = this.sess.get(s.id);
     const files: FileDiff[] = [];
-    const clean: string[] = [];
+    const clean = new Set<string>();
     const servers = new Set<string>();
-    if (!st?.late.size) return { files, clean, servers: [] };
-    for (const [path, l] of [...st.late]) {
+    if (!st?.late.size) return { files, clean: [], servers: [] };
+    for (const [file, l] of [...st.late]) {
+      const { path } = l;
       if (paths && !paths.includes(path)) continue;
-      st.late.delete(path);
-      st.owed.delete(path);
-      const entry = st.told.get(path);
-      st.told.set(path, { key: entry?.key ?? "", diags: l.after, at: Date.now() });
+      st.late.delete(file);
+      st.owed.delete(file);
+      const entry = st.told.get(file);
+      st.told.set(file, { path, key: entry?.key ?? "", diags: l.after, at: Date.now() });
       const diff = diffDiagnostics(l.base, l.after);
-      if (!diff.added.length && !diff.fixed.length) { if (l.asked) { clean.push(this.rel(s, path)); servers.add(l.server); } continue; }
+      if (!diff.added.length && !diff.fixed.length) { if (l.asked) { clean.add(this.rel(s, path)); servers.add(l.server); } continue; }
       files.push({ path: this.rel(s, path), diff, after: l.after });
       servers.add(l.server);
     }
-    return { files, clean, servers: [...servers] };
+    return { files, clean: [...clean], servers: [...servers] };
   }
 
   hasLate(sessionId: string): boolean { return !!this.sess.get(sessionId)?.late.size; }

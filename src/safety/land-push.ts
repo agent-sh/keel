@@ -12,9 +12,10 @@ import { isAbsolute, join, resolve } from "node:path";
 import { git, locate } from "../core/git.ts";
 import { settings } from "../admin/settings.ts";
 import { sandboxScope } from "./sandbox-scope.ts";
-import { laid } from "./risk.ts";
+import { innerLines } from "./nested-shell.ts";
+import { laid, type Laid } from "./risk.ts";
 import { name as baseName } from "./risk-words.ts";
-import { splitCommand } from "./shell.ts";
+import { splitCommand, type Simple } from "./shell.ts";
 
 // One git push of a line: the folder it runs in (null: the line does not say one the rules can follow), the remote it
 // names as written (null: none, so the branch's own), the refspecs as written, and whether it pushes every branch. A
@@ -26,12 +27,16 @@ const PUSH_VALUED = new Set(["-o", "--push-option", "--receive-pack", "--exec", 
 
 const expand = (p: string, home: string) => (p === "~" ? home : p.startsWith("~/") ? join(home, p.slice(2)) : p);
 
-// The pushes of a line, read from its words. A part the line spells with an expansion keeps its folder unknown.
+// The pushes of a line, read from its words, and of the scripts it hands a shell it starts (sh -c, eval, a here-document
+// a shell reads), as lines of their own. A part the line spells with an expansion keeps its folder unknown.
 export function pushesOf(command: string, cwd: string, home: string): Push[] {
   if (!/\bpush\b/.test(command)) return [];
   const parts = splitCommand(command);
   if (!parts) return [];
   const pre = laid(parts, cwd, home);
+  return [{ parts, pre }, ...innerLines(parts, pre, home)].flatMap((l) => pushesIn(l.parts, l.pre, home));
+}
+function pushesIn(parts: Simple[], pre: Laid, home: string): Push[] {
   const out: Push[] = [];
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]!, run = pre.runs[i]!, w = run.words;

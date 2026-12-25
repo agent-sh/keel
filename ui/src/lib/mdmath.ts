@@ -21,11 +21,28 @@ export function inlineMath(src: string): [string, string, boolean] | undefined {
   return undefined;
 }
 
+// Where the last closing mark that ends its line stands, or -1.
+const lastClose = (src: string, mark: string) => {
+  for (let i = src.lastIndexOf(mark); i >= 0; i = i ? src.lastIndexOf(mark, i - 1) : -1) {
+    let end = i + 2;
+    while (src[end] === " ") end++;
+    if (end === src.length || src[end] === "\n") return i;
+  }
+  return -1;
+};
+// Where the first block of display math that is closed begins. A mark nothing closes is no start: marked
+// cuts the paragraph at every start, and a few thousand such lines held the page for a minute.
+function mathStart(src: string): number | undefined {
+  const ends: Record<string, number> = { "$$": lastClose(src, "$$"), "\\[": lastClose(src, "\\]") };
+  if (ends["$$"]! < 0 && ends["\\["]! < 0) return;
+  for (const m of src.matchAll(/^ {0,3}(\$\$|\\\[)/gm)) if (ends[m[1]!]! > m.index + m[0].length) return m.index;
+}
+
 export const mathExtensions: TokenizerAndRendererExtension[] = [
   {
     name: "mathBlock",
     level: "block",
-    start: (src) => src.match(/^ {0,3}(\$\$|\\\[)/m)?.index,
+    start: mathStart,
     tokenizer(src) {
       const m = /^ {0,3}(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]) *(?:\n+|$)/.exec(src);
       if (m) return { type: "mathBlock", raw: m[0], text: (m[1] ?? m[2])!.trim() };

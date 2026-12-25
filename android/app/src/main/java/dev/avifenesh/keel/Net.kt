@@ -14,6 +14,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -52,6 +53,8 @@ object Prefs {
     var notified: String? get() = g("notified"); set(v) = s("notified", v)
     var theme: Int get() = sp.getInt("theme", 0); set(v) { sp.edit().putInt("theme", v).apply() }
     var noLock: Boolean get() = sp.getBoolean("nolock", false); set(v) { sp.edit().putBoolean("nolock", v).apply() }
+    /** Which approval key the pairing uses (Keys.APR, or Keys.APR_LOCKED once the phone got a screen lock). */
+    var aprKey: String get() = g("apr") ?: Keys.APR; set(v) = s("apr", v)
     /** The owner swiped the lasting notification away; cleared when the work it told of is over. */
     var liveSwiped: Boolean get() = sp.getBoolean("liveswiped", false); set(v) { sp.edit().putBoolean("liveswiped", v).apply() }
     val paired: Boolean get() = token != null && base != null
@@ -100,17 +103,30 @@ object Prefs {
 object Keys {
     const val REQ = "keel_req"
     const val APR = "keel_apr"
+    /** The approval key of a phone that got a screen lock after it had paired without one: a key cannot gain a lock. */
+    const val APR_LOCKED = "keel_apr_locked"
     private fun ks(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    fun reset() { val k = ks(); listOf(REQ, APR).forEach { if (k.containsAlias(it)) k.deleteEntry(it) } }
+    fun reset() { val k = ks(); listOf(REQ, APR, APR_LOCKED).forEach { if (k.containsAlias(it)) k.deleteEntry(it) } }
 
-    fun ensure() {
+    /** Makes what is missing, and says which approval key a pairing made now registers: the one in use, unless that one was made with no screen lock and the phone has one now. */
+    fun ensure(): String {
         val k = ks()
         if (!k.containsAlias(REQ)) gen(REQ, false)
-        if (!k.containsAlias(APR)) {
+        val apr = Prefs.aprKey
+        if (!k.containsAlias(apr)) {
             // No screen lock: the key cannot require one, and the daemon allows approving once only.
-            try { gen(APR, true); Prefs.noLock = false } catch (e: Exception) { gen(APR, false); Prefs.noLock = true }
+            try { gen(apr, true); Prefs.noLock = false } catch (e: Exception) { gen(apr, false); Prefs.noLock = true }
         }
+        return if (Prefs.noLock && runCatching { gen(APR_LOCKED, true) }.isSuccess) APR_LOCKED else apr
+    }
+
+    /** The daemon took a pairing with this approval key: the one it replaces goes. */
+    fun use(apr: String) {
+        val old = Prefs.aprKey
+        if (apr == old) return
+        Prefs.aprKey = apr; Prefs.noLock = false
+        ks().deleteEntry(old)
     }
 
     private fun gen(alias: String, auth: Boolean) {
@@ -138,7 +154,7 @@ object Keys {
         initSign(ks().getKey(REQ, null) as PrivateKey); update(data); Base64.encodeToString(sign(), Base64.NO_WRAP)
     }
 
-    fun approvalSignature(): Signature = Signature.getInstance("SHA256withECDSA").apply { initSign(ks().getKey(APR, null) as PrivateKey) }
+    fun approvalSignature(): Signature = Signature.getInstance("SHA256withECDSA").apply { initSign(ks().getKey(Prefs.aprKey, null) as PrivateKey) }
 }
 
 /** `body`: what the daemon answered, for a refusal that carries more than its words (a landing card as it is now). */
@@ -166,19 +182,29 @@ object Api {
     /** Bumped on unpair: a response of the old pairing is dropped. */
     @Volatile var generation = 0L
 
+    // The token goes on once, as the call starts: it belongs to the pairing the address was read from.
+    private val bearer = Interceptor { chain ->
+        val tok = Prefs.token ?: throw IOException("Not paired")
+        chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer $tok").build())
+    }
+    // A network interceptor: OkHttp sends a request again by itself when its connection is lost, and the
+    // daemon takes each signature once, so every attempt is signed anew.
     private val signer = Interceptor { chain ->
         val r = chain.request()
-        val tok = Prefs.token ?: throw IOException("Not paired")
         val ts = r.header("X-HM-Ts") ?: (System.currentTimeMillis() / 1000).toString()
         val canon = Wire.canonical(r.method, r.url.encodedPath, r.url.encodedQuery, ts, bodyHash(r.body))
-        chain.proceed(r.newBuilder().header("Authorization", "Bearer $tok").header("X-HM-Ts", ts)
+        chain.proceed(r.newBuilder().header("X-HM-Ts", ts)
             .header("X-HM-Sig", try { Keys.sign(canon.toByteArray()) } catch (e: Exception) { throw IOException("Request signing failed", e) }).build())
     }
     // Redirects could carry the signature and token elsewhere: they surface as errors.
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS)
-            .followRedirects(false).followSslRedirects(false).addInterceptor(signer).build()
+            .followRedirects(false).followSslRedirects(false).addInterceptor(bearer).addNetworkInterceptor(signer).build()
     }
+    // For what the daemon would do twice, or refuse the second time (an approval's own signature is taken once
+    // too): a lost connection is told, never tried again unseen. Each goes on a connection of its own: a kept
+    // one may be closed already (the daemon ends an idle one after about 10 s), and OkHttp would not notice.
+    private val once: OkHttpClient by lazy { http.newBuilder().retryOnConnectionFailure(false).connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build() }
     val sse: OkHttpClient by lazy { http.newBuilder().readTimeout(45, TimeUnit.SECONDS).build() }
     // An upload as large as the daemon takes (20 MB) needs under three minutes at 1 Mbit/s: the write gets five, not the minute a request of words gets.
     private val slow: OkHttpClient by lazy { http.newBuilder().writeTimeout(5, TimeUnit.MINUTES).readTimeout(2, TimeUnit.MINUTES).build() }
@@ -204,7 +230,7 @@ object Api {
 
     suspend fun get(p: String): JSONObject = exec(request(p).build())
     suspend fun post(p: String, body: JSONObject = JSONObject(), headers: Map<String, String> = emptyMap()): JSONObject =
-        exec(request(p).post(body.toString().toRequestBody(JSON)).apply { headers.forEach { (k, v) -> header(k, v) } }.build())
+        exec(request(p).post(body.toString().toRequestBody(JSON)).apply { headers.forEach { (k, v) -> header(k, v) } }.build(), if (Wire.repeats(body)) http else once)
     suspend fun patch(p: String, body: JSONObject): JSONObject = exec(request(p).patch(body.toString().toRequestBody(JSON)).build())
     suspend fun delete(p: String): JSONObject = exec(request(p).delete().build())
     /** A file's bytes as the body (POST /v1/upload). It may take longer than a request of words: the write waits for the network. */
@@ -223,14 +249,15 @@ object Api {
 
     /** Pairs with a link's one-time code. Failure leaves the current pairing as it was. */
     suspend fun pair(link: Wire.PairLink): Unit = withContext(Dispatchers.IO) {
-        Keys.ensure()
+        val apr = Keys.ensure()
         val body = JSONObject().put("code", link.code).put("device_name", "${Build.MANUFACTURER} ${Build.MODEL}")
-            .put("pub", Keys.pub(Keys.REQ)).put("apub", Keys.pub(Keys.APR)).put("lock", !Prefs.noLock)
+            .put("pub", Keys.pub(Keys.REQ)).put("apub", Keys.pub(apr)).put("lock", !Prefs.noLock || apr != Prefs.aprKey)
         val req = Request.Builder().url(link.base + "/v1/pair").post(body.toString().toRequestBody(JSON)).build()
         val p = Paired.of(exec(req, plain))
         if (p.token.isBlank()) throw ApiError(0, "The daemon sent no token")
         if (p.deviceId.isBlank()) throw ApiError(0, "The daemon sent no device id")
         generation++
+        Keys.use(apr)
         Prefs.base = link.base
         Prefs.deviceId = p.deviceId
         Prefs.server = p.server.ifBlank { link.name }

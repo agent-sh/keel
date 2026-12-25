@@ -4,9 +4,9 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pinnedFetch } from "./pinned.ts";
+import { pinnedFetch, vettedFetch } from "./pinned.ts";
 import { setEgressSink } from "../safety/egress.ts";
-import { fetched, fetchFor, MARKUP_MAX, plainFetch, webFetch } from "./web.ts";
+import { fetched, fetchFor, htmlToText, MARKUP_MAX, plainFetch, webFetch } from "./web.ts";
 import { viaProxy } from "./pinned.ts";
 import { pdf, png } from "../../test/e2e/fixtures/files.ts";
 import { nameLocal, PUBLIC } from "../../test/e2e/fixtures/local-names.ts";
@@ -95,6 +95,7 @@ function files() {
         case "/img": return body(png, "image/png");
         case "/file": return body(zip, "application/zip");
         case "/anon": return body(zip);
+        case "/long": return body("<p>word</p>".repeat(Math.ceil((MARKUP_MAX + 10) / 11)), "text/html");
         case "/big": return body(new Uint8Array(MARKUP_MAX + 10), "application/octet-stream");
         default: return body("# A page\n\nSome words.\n", "text/markdown");
       }
@@ -208,6 +209,13 @@ async function scene(run: (c: { dir: string; srv: ReturnType<typeof files>; answ
   }
 }
 
+// A server that is only what it answers: each request the tool makes for HOST.
+function answering(answer: (path: string, init: RequestInit) => Response | Promise<Response>) {
+  const restore = nameLocal(HOST), real = globalThis.fetch;
+  globalThis.fetch = (async (u: string, init: RequestInit) => answer(new URL(u).pathname, init)) as any;
+  return () => { globalThis.fetch = real; restore(); };
+}
+
 test("a file the fetch program refuses by its type is fetched here by its type and bytes, to the address that was vetted, and the ledger has a row for it", () => scene(async ({ dir, led }) => {
   const r = await webFetch(`https://${HOST}/img`, { spillDir: dir });
   expect(r.text).toMatch(/^\[image\/png, \d+ (bytes|KB), saved to /);
@@ -265,6 +273,56 @@ test("a redirect on the same host is vetted as a request of its own", () => scen
   void answers;
 }));
 
+test("a page that redirects to itself ends after ten redirects, and a 3xx with nowhere to go is the answer", () => scene(async ({ dir }) => {
+  let status = 302, asked = 0;
+  // (The stand-in gives up by itself: a tool that would ask for ever fails here and does not hang.)
+  const restore = answering(() => { if (++asked > 50) throw new Error("asked without an end"); return new Response(null, { status, headers: status === 302 ? { location: "/loop" } : status === 304 ? { location: "/elsewhere" } : {} }); });
+  try {
+    const r = await webFetch(`https://${HOST}/loop`, { spillDir: dir });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain(`Too many redirects: 10 were followed, and the last page redirects again to https://${HOST}/loop`);
+    expect(asked).toBe(11);
+    for (status of [300, 301, 304]) {
+      asked = 0;
+      expect((await webFetch(`https://${HOST}/x`, { spillDir: dir })).text).toStartWith(`HTTP ${status}\n`);
+      expect(asked).toBe(1);
+    }
+  } finally { restore(); }
+}));
+
+test("what a request sent is not sent again to the page its answer names, unless the redirect asks for the same request", async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "webfetch-"));
+  let status = 303;
+  const got: string[] = [];
+  const restore = answering((path, init) => {
+    const h = new Headers(init.headers);
+    got.push([init.method, path, init.body ?? "-", h.get("content-type") ?? "-", h.get("x-own")].join(" "));
+    return path === "/create" ? new Response(null, { status, headers: { location: "/result" } }) : new Response("made", { headers: { "content-type": "text/plain" } });
+  });
+  // (The built-in path, whatever is installed: a proxy in the way.)
+  const keep = { HTTPS_PROXY: process.env.HTTPS_PROXY, NO_PROXY: process.env.NO_PROXY };
+  process.env.HTTPS_PROXY = "http://proxy.test:3128";
+  process.env.NO_PROXY = "localhost";
+  const second = async (code: number, method: string, body?: string) => {
+    status = code; got.length = 0;
+    await webFetch(`https://${HOST}/create`, { spillDir: dir, method, body, headers: { "Content-Type": "text/x", "x-own": "1" } });
+    expect(got[0]).toBe(`${method} /create ${body ?? "-"} text/x 1`);
+    expect(got).toHaveLength(2);
+    return got[1];
+  };
+  try {
+    for (const code of [301, 302, 303]) expect(await second(code, "POST", "a=1")).toBe("GET /result - - 1");
+    for (const code of [307, 308]) expect(await second(code, "POST", "a=1")).toBe("POST /result a=1 text/x 1");
+    expect(await second(303, "PUT", "a=1")).toBe("GET /result - - 1");
+    expect(await second(302, "PUT", "a=1")).toBe("PUT /result a=1 text/x 1");
+    expect(await second(303, "HEAD")).toBe("HEAD /result - text/x 1");
+  } finally {
+    for (const [k, v] of Object.entries(keep)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the second request is made only for a read: a request with a method or a body is answered with the program's refusal", () => scene(async ({ dir }) => {
   for (const o of [{ method: "POST", body: "a=1" }, { method: "PUT" }, { method: "DELETE" }, { body: "a=1" }]) {
     const r = await webFetch(`https://${HOST}/img`, { spillDir: dir, ...o });
@@ -289,6 +347,60 @@ test("a page served as an image type that is not an image is saved as a file and
   expect(r.text).toMatch(/^\[application\/octet-stream, \d+ bytes, saved to \S+\/files\/\S+\.bin\]$/);
   expect(r.files).toHaveLength(1);
 }));
+
+test("the text of a page: headings, lists, links and line ends, without its scripts and tags", () => {
+  const page = `<head><title>t</title></head><h2 class="x">Top</h2><p>a &amp; b   \n</p><ul><li>one<li><a class="c" href="/u?q=a>b">two <b>bold</b></a></ul>` +
+    `<svg><p>drawn</p></svg><svg><p>drawn</p></svg>if 1 < 2<br><a href="/open">left open<SCRIPT>var a = "</p>";</script>`;
+  expect(htmlToText(page)).toBe("## Top\na & b\n\n- one\n- [two bold](/u?q=a>b)if 1 < 2\nleft open");
+});
+
+test("the text of a page is made in time that grows with its length, whatever the markup is", () => {
+  const long = (unit: string, tail = "") => unit.repeat(Math.floor((1 << 20) / unit.length)) + tail;
+  for (const page of [long("<a "), long("<a ", ">"), long("<"), long("<", ">"), long("<li"), long("<script>"), long("<svg></svg"), long('<a href="'), long('<a href=">x'), long('<a href="x">'), long(" "), long(" \t", "\n")]) for (const cut of [false, true]) {
+    const at = performance.now();
+    htmlToText(page, cut);
+    expect([page.slice(0, 12), performance.now() - at < 2000]).toEqual([page.slice(0, 12), true]);
+  }
+}, 60_000);
+
+test("a page is read to the bound on markup without a budget too, and says so", () => scene(async ({ dir }) => {
+  const r = await plainFetch(new URL(`https://${HOST}/long`), { spillDir: dir, whole: true });
+  expect(r.cut).toBe(true);
+  expect(r.text.slice(-120)).toContain("the rest was not read.]");
+}));
+
+test("a text body without an end is read to the same bound and its stream is let go", async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "webfetch-"));
+  const block = Buffer.alloc(1 << 20, "words of the page\n");
+  let sent = 0, gone = false;
+  const restore = answering(() => new Response(new ReadableStream<Uint8Array>({
+    pull(c) { if (++sent > 40) return c.close(); c.enqueue(block); },
+    cancel() { gone = true; },
+  }), { headers: { "content-type": "text/plain" } }));
+  try {
+    for (const whole of [false, true]) {
+      sent = 0; gone = false;
+      const r = await plainFetch(new URL(`https://${HOST}/endless`), { spillDir: dir, whole });
+      expect(r.text.slice(-120)).toContain("[The page has more than 10.0 MB of text; the rest was not read.]");
+      expect([sent < 15, gone]).toEqual([true, true]);
+    }
+  } finally { restore(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a page that never ends its answer is given up by time, with the caller's signal too", async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "webfetch-"));
+  const srv = Bun.serve({ port: 0, idleTimeout: 0, fetch: () => new Response(new ReadableStream({ start(c) { c.enqueue(Buffer.from("a start\n")); } }), { headers: { "content-type": "text/plain" } }) });
+  const restore = nameLocal(HOST, srv.url.origin);
+  const timeout = AbortSignal.timeout;
+  const asked: number[] = [];
+  AbortSignal.timeout = (ms) => { asked.push(ms); return timeout.call(AbortSignal, 100); };
+  const stop = new AbortController();
+  const guard = setTimeout(() => stop.abort(new Error("only the caller ended it")), 3000);
+  try {
+    await expect(plainFetch(new URL(`https://${HOST}/slow`), { spillDir: dir }, stop.signal)).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(asked).toEqual([60_000]);
+  } finally { clearTimeout(guard); AbortSignal.timeout = timeout; restore(); srv.stop(true); rmSync(dir, { recursive: true, force: true }); }
+});
 
 // The transport itself: the request goes to the address it is given, the name is the Host header and the name the
 // certificate is checked against, and the name is never looked up.
@@ -333,4 +445,21 @@ test("with a proxy in the way the fetch program is not used: the name is not lef
   } finally {
     for (const [k, v] of Object.entries(keep)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
+}));
+
+test("a request that sends something is not sent to a second address after one that took it and gave no answer", () => scene(async ({ answers, led }) => {
+  answers.splice(0, answers.length, PUBLIC, "93.184.216.35");
+  const real = globalThis.fetch;
+  const tried: string[] = [];
+  let code = "ECONNRESET";
+  globalThis.fetch = (async (u: string) => { tried.push(new URL(u).hostname); if (tried.length === 1) throw Object.assign(new Error(code), { code }); return new Response("ok"); }) as any;
+  const send = async (method?: string) => { tried.length = 0; try { await vettedFetch(new URL(`https://${HOST}/x`), { method }); } catch {} return tried.length; };
+  try {
+    expect(await send("POST")).toBe(1);
+    expect(led.rows.at(-1).outcome).toBe("failed");
+    // A read is asked for again, and so is anything the first address never took.
+    expect([await send(), await send("HEAD")]).toEqual([2, 2]);
+    code = "ECONNREFUSED";
+    expect(await send("POST")).toBe(2);
+  } finally { globalThis.fetch = real; }
 }));

@@ -28,7 +28,9 @@ under `~/.cache/keel-work/bun/research/`.
   in the system role (developer on OpenAI Responses) after the user message they end, where the provider documents it, the
   cached prefix unchanged: `TextBlock.system`, `operatorTail` in `src/providers/wires/common.ts`), long tool output spilled to a
   file past an inline part sized by what carrying it costs the session
-  (`src/tools/spill.ts`, `src/tools/carry.ts`), long material (pages, files, logs, a saved output)
+  (`src/tools/spill.ts`, `src/tools/carry.ts`; a failed command's cut result names its log, and a Gemini or Grok success is cut once, by the
+  engine: `shellOutput` in `src/tools/shell.ts`. A path, an id or a time Keel writes anew in each result is left out where
+  `src/engine/repeat.ts` compares results, and a saved output is compared by what its file holds), long material (pages, files, logs, a saved output)
   read in parts by cheaper reader models and compiled into one answer
   (`src/engine/reader.ts`, `src/engine/readers.ts`), a long text file read with a family's read form
   (Claude's Read, Gemini's read_file; a shell returns its command's output) answered by default with the
@@ -86,8 +88,9 @@ under `~/.cache/keel-work/bun/research/`.
   that runs it (`cold_clear`, a trial's arm) sends old tool results as a line each (what the call was, its size,
   the file with its full text) and leaves out the thinking of earlier turns where the wire takes the oldest run
   out (`src/engine/cold-clear.ts`). The decision is a stored note of the session, so every later request projects
-  the same bytes; a warm cache is never touched, and the newest results, errors, the owner's answers, results with
-  anything but text and files a later call of another tool named stay whole.
+  the same bytes; a warm cache is never touched, and the newest results, errors, the owner's answers, loaded
+  instructions (a skill's body, a result a subfolder's file came with), results with anything but text and files a later
+  call of another tool named stay whole.
 - A session the owner talks to compacts at the window's line, and by price as an agent does when he turns it on
   from its menu (`owner_compact_by_price`, `src/engine/owner-compact.ts`): the summary is written when a turn ends
   and takes the history's place only at a turn's first step (not a run that continues a turn a restart cut) or a
@@ -118,16 +121,33 @@ under `~/.cache/keel-work/bun/research/`.
   request is tried past the count, the backoff growing to five minutes, until
   the model has room (`overloaded` in `src/engine/retry.ts`); an agent's parent
   is told once that it still waits, and its answers are one Errors row a model.
-  A gateway's own 503 keeps the bounded retries. Readers, side
+  A gateway's own 503 keeps the bounded retries. A failure inside a chat or Responses stream is
+  typed in `src/providers/stream-failure.ts`, by its name, status or words (a throttle's
+  words before an overflow's, under any name or status that covers them, but not beside an
+  overflow's own phrase, nor under a 401, 402, 404 or 413); one that says nothing is
+  a server fault with the bounded retries, never an unreachable provider. Readers, side
   answers and summaries made ahead do not join the wait. The policy judge still
   fails closed when it cannot give a verdict.
+- A reply that ends a turn and answers nothing (empty, thinking alone, a tool call the server left as text) is
+  asked again, twice in a row at most, then the turn ends `no_answer` and reads Failed
+  (`src/engine/no-answer.ts`; `sessions.ask_again`, on by default). The call in the text is never run. An empty
+  reply or thinking alone is accepted where nothing is owed or something else starts the next turn (the
+  `goesOn` hook). The count is read from the branch, so a restart does not start it again. A new `turn_end`
+  reason goes to every reader of one in the same change (grep `no_answer`): one a reader does not know reads as Done.
+- A model that makes the same one to five steps again with the same results is told at the third round (`src/engine/cycle.ts`,
+  pure; its state per session in `src/server/routes/repeat.ts`). Only with `sessions.repeats` at `"stop"` is the sixth
+  round refused and the turn ended `looping` after three refusals in a row. The default stays `"note"` until the replay
+  of a real store (`scripts/bench/repeat-replay.ts`, counts and event ids only) says otherwise. A successful result
+  that differs in its times alone is never refused.
 - Every model request passes its account's line for its model
   (`src/providers/admission.ts`, in the registry's wrap): limits are counted per
   model, so a 429 holds that model's line, and the whole account only when the
   headers name a limit of the plan (a subscription that refused, a ChatGPT plan
-  window used up). A request is held only on the account's own word: a 429 (its
-  retry-after, else a refused plan's reset, else the earliest reset of a window
-  its headers say is spent, else one retry's backoff). An answer whose headers
+  window used up). A request is held only on the account's own word: a 429 (the
+  wait it states, in a header or its body, else a refused plan's reset, else the
+  earliest reset of a window its headers say is spent, else one retry's backoff).
+  `src/providers/throttle.ts` alone tells a 429 that is a rate from a spent quota,
+  and no 429 is a full context unless it carries an overflow's own code. An answer whose headers
   say a model's requests or tokens window has nothing left holds nothing for a
   time (a bucket refills continuously; its reset is when it is full): that
   model's next request goes alone. A plan's percentage and a spent quota hold
@@ -163,7 +183,8 @@ under `~/.cache/keel-work/bun/research/`.
   file held kept as `<name>.prev`. The MCP manager reads and writes the file
   it is given (`configPath()` from the daemon's route) and merges a file that
   changed under it. `bun test` gets scratch config and state folders before
-  any test loads (`test/preload.ts`, from the repository root), and the
+  any test loads (`test/preload.ts`, from the repository root; never under
+  `/tmp`, which Keel's rules take for throwaway), and the
   defaults refuse the owner's folders under a test. A probe or script that
   imports Keel source sets `KEEL_CONFIG_DIR` and a state folder first.
 - The loop is never held by a read over a whole table. A report over the
@@ -446,9 +467,12 @@ under `~/.cache/keel-work/bun/research/`.
   pushed, and the outcome says why the step waited; the Trust panel shows it whole. The queue's push is read for
   private words as a session's own `git push` is (`publicSend`, `src/safety/public-send.ts`): a hit or a part it
   could not read skips the push with the words, and the step is told nothing was pushed. This repository lands
-  through its own queue: the land block runs typecheck, both conventions tests, the touched tests
+  through its own queue: the land block gives each entry the packages its own `bun.lock` names
+  (`scripts/packages.ts`: the owner's, linked, when they are those, else an install in the queue's worktree; never
+  one through a link, which would rewrite the owner's), then runs typecheck, both conventions tests, the touched tests
   (`scripts/touched-tests.ts`) and the scripts tests (`bun test ./scripts`),
-  pushes to origin, and `.keel/land-install.sh` builds the landed commit from a checkout of its own and installs
+  pushes to origin, and `.keel/land-install.sh` builds the landed commit from a checkout of its own, with its
+  lockfile's packages (the newest three finished installs keep their binaries), and installs
   over the compiled daemon that landed it what changed (`scripts/install-kind.ts`): nothing when no file the
   binary is compiled from (its import graph, `src/core/api-stamp.ts`), no file of the build and no toolchain file
   changed and the built page is the one served (by digest); the page alone through `keel ui install`, with no
@@ -485,7 +509,9 @@ under `~/.cache/keel-work/bun/research/`.
   stores their prompt (`flush` in `src/automation/core.ts`). A stopping daemon
   starts no turn: a queue it left with a prompt owed a start is started by the
   next one (`queue_owed`), again when its model lists if it does not yet. A
-  hold says who made it (`queue_holds.by`): nothing but the owner starts a
+  hold says who made it (`queue_holds.by`) and which turn that stop ended
+  (`turn`, so a daemon killed before the turn's end is stored closes it as
+  stopped and does not go on with it): nothing but the owner starts a
   session the owner stopped, so a message to it waits in its queue behind the
   hold and its sender is told, and a sender's message releases only a hold
   that sender's own stop made. A message read in the turn of an agent's final
@@ -497,11 +523,24 @@ under `~/.cache/keel-work/bun/research/`.
   its scope (`src/automation/undelivered.ts`), never dropped in silence.
 - Text bound for a public place under the owner's name is read for private words before it leaves
   (`src/safety/public-send.ts`, the words in `private-words.ts`): the commits a `git push` sends (messages, authors,
-  file names, branch and tag names, added lines), what a commit made on the same command line will hold (its `-m`/`-F`
-  messages, the index and working tree against HEAD), and the text of the `gh` writes that publish (pr, issue, release,
-  gist when public, repo edit, api, with a body file the line writes itself). Public is asked of the remote (`gh repo
-  view`, else an anonymous `git ls-remote`, kept ten minutes, each probe cut at its end with its process group); a
-  private repository is not read. A push after the same line changes where a remote leads in a way that is not
+  file names, branch and tag names, tag messages, added lines, what a merge adds beyond its parents, and the text of a
+  file an attribute hides or that is UTF-16; of a picture or a program its name only; with no refspec what the settings
+  make it send, `bySettings`), what a commit made on the same command line will hold (its `-m`/`-F`/`--trailer`
+  messages, the message `-C` or `--fixup` takes of another commit, the index and working tree against HEAD,
+  the ignored files a `git add -f` names,
+  the lines the files it writes and adds have over HEAD, one it moves or copies (`mv`, `cp`) under its new name and one it removes (`rm`) not at all, where a text a program made is not known and holds nothing, but for what the line shows of it, `wroteFor`), the
+  commits the line merges, checks out, rebases or picks before the push (`moveOf`, `movedInto`; a branch or tag it
+  makes is read by what it starts from; a pull from elsewhere than the push goes is not read, and says nothing new when that repository is public itself), and the text of the `gh` writes that publish
+  (pr, issue, release, gist when public, repo create when public,
+  repo edit, api, with a body file the line writes itself; a GraphQL query is a read, a mutation is not). A pull request review Keel posts by itself
+  is read the same (`heldText`): a hit keeps it a draft with the words, for the owner to post or not. A message or body a substitution or a variable makes is read
+  from what makes it (a here-document, `cat FILE`, a value the line sets), else it counts as not read (`madeInto`). Public is asked of the remote (`gh repo
+  view`, else an anonymous `git ls-remote`, each probe cut at its end with its process group; only a public answer is kept,
+  ten minutes: a private or missing repository may be public by the next push, and one the line itself makes public
+  counts as public); a private repository is not read. A `gh` write goes where gh sends it: the address of the pull
+  request or issue, `-R`, `GH_REPO`, then the folder's remotes (`ghRepo`). A remote with several push addresses is read when any of them is public, and commits
+  the clone knows only from the remote's fetch address count as new when it pushes to another repository, unless the
+  fetched one is public. A push after the same line changes where a remote leads in a way that is not
   followed (a second address, a rename, a setting or a config of the line's own) is read as going to a public place,
   and so is one to an address written on the line (one it gives a remote, or one the push names) where a url rewrite
   is in force, the repository's or the owner's.
@@ -524,9 +563,10 @@ under `~/.cache/keel-work/bun/research/`.
   it: `Engine.byOwner`). A turn started on the owner's word is a prompt they sent, or a message from their
   agent's card or a review's fix; an agent's task and its parent's or a peer's messages carry that word only
   when the sender's turn held it. This is a guard against an unattended turn doing those acts by their usual
-  commands (gh, glab, git, a request to a forge's merge or approve route from any program, a gh alias or a git
-  alias made to run them), not a sandbox: a program that reaches the forge by a route it does not know, or a
-  script on disk, is beyond it. `--force-with-lease` and the delete of a branch are refused there by design,
+  commands (gh, glab, git, a request to a forge's merge or approve route or one that deletes a branch or tag
+  from any program, a gh alias or a git alias made to run them), also in a script the line itself hands a shell or a
+  program that runs one (`bash <<<`, `echo ... | bash`, `trap`, `tmux`, `git rebase -x`), not a sandbox: a program that reaches the
+  forge by a route it does not know, or a script on disk, is beyond it. `--force-with-lease` and the delete of a branch are refused there by design,
   an agent's own branch included. A stored shell rule covers nothing in Read only and Plan.
 - A card is the last resort, and one call opens one. A push or a gh write the owner would be asked about because the
   line spells where it goes or what it sends with a variable or a substitution (`cd "$D" && git push`,
@@ -546,11 +586,12 @@ under `~/.cache/keel-work/bun/research/`.
   last three only on a line with no code its words do not show (a sourced file, an eval, a trap, a command an
   expansion names). What
   the owner alone can allow for one call (private words, a target outside content named, an account beyond his) is
-  said on one card.
+  said on one card, with why the rules rate the line high risk.
 - A repository with a land block lands through its queue, not by hand (`src/safety/land-push.ts`, the gate's
   `landBack`). A model's `git push` that moves the base of the session's own repository (a commit, a branch or HEAD to
   `main`, `--all`; the base is the local branch the queue lands, and the push goes to the land block's push remote,
-  origin by default, or names none: a fork, another remote, a URL, a path or a dry run is no landing) goes back to the model once with the `keel__landing_queue` call to make and the branches at that
+  origin by default, or names none: a fork, another remote, a URL, a path or a dry run is no landing;
+  one in a script the line hands a shell, by `sh -c`, `eval` or a here-document, counts as the plain one) goes back to the model once with the `keel__landing_queue` call to make and the branches at that
   commit, before what it sends is read; the same line again is judged as it is. A turn nobody started is refused it every
   time, as a merge is, when the line names its folder (one spelled with a variable is only written out). A push of the commit the base already is here (the queue landed it and its push did not go) is no
   landing, and the owner's own terminal is never judged.
@@ -647,7 +688,8 @@ under `~/.cache/keel-work/bun/research/`.
   nearest first, at most `PAIR_TESTS` (`pairs` in `.keel/checks.json` names others, or `false`). A hub
   file (one much of the base's recent work touches, or many files import: `hubsOf`) relates a pair
   only where both change lines of it near each other; an import of a hub relates nothing. The sides
-  run a failing check alone only when it failed together, and red together, green apart and red again
+  run a failing check alone only when it failed together (after the `cache: false` checks named before it,
+  which make each tree ready: `stepsFor`), and red together, green apart and red again
   is told to each agent's parent once and shown on both cards; red on both sides alone (or a setup
   that fails) is the base's or the setup's, told to the owner once, and holds the repository's pairs
   until its base or its checks change. A result is kept by the two heads; a pair whose head moves is
@@ -664,7 +706,8 @@ under `~/.cache/keel-work/bun/research/`.
   time per agent, at most `checks.beside.per_hour` runs an agent an hour
   (`PER_HOUR`: a change inside the gap waits for it, and the gap's changes are
   one run), only for a tree that is not the one checked last and that
-  changes something over the base, never for an agent past the owner's Stop.
+  changes something over the base, never for an agent past the owner's Stop or
+  one in read-only mode (a goal's verifier: the files' faults are not its own).
   It runs on a copy of the agent's files in a folder of Keel's own (its
   installed packages linked from its `inputs`, their real places shown to the
   sandbox), in the agent's sandbox, behind every other command of the heavy
@@ -684,6 +727,14 @@ under `~/.cache/keel-work/bun/research/`.
   it), to one that waits on its own at its next step, and of a finished one
   to its parent's failures notice (kind `check`, riding its next input): it
   never gives a finished agent new work. A green one says nothing.
+- A goal's verifier only reads, so Keel answers the repository's named checks for it before it starts
+  (`src/automation/proofs.ts`): from the ledger on the goal session's tree, else one run each on a copy of the
+  files (`runNamed` in `src/checks/beside-run.ts`), in that session's own sandbox and only a command it could run
+  now without a card (`Gate.runsUnasked`), within the first third of the verification's time. A result is an exit
+  status, kept in the goal's row and shown on its card whatever the model says; a met over a red check that is
+  neither flaky nor red on the base is asked about once, then stands. What was not run says why (a
+  run whose summary says it got to its tests is a failure, whatever its output mentions; with no summary Keel
+  reads, only a line that names a missing package or program is the copy's), and no failure here decides a goal. `checks.verify_goals: false` turns it off.
 - A branch head that changes the page has before and after pictures, taken
   when someone looks (`src/pictures/`): the Review panel, the tree review or a
   work board card's pictures opening a head whose tree names them
@@ -709,7 +760,9 @@ under `~/.cache/keel-work/bun/research/`.
   and so does any write to a sandboxed terminal. The program in the terminal's foreground
   (`src/tools/foreground.ts`) decides the reading: a shell takes commands, an interpreter or remote login
   is code and asks, any other program is answered at its prompt. A line edited by keys whose result Keel
-  cannot follow (history, completion) asks (`src/tools/typed-lines.ts`).
+  cannot follow (history, completion) asks (`src/tools/typed-lines.ts`), and so does a key that file does not name
+  after text (it may run the line without Enter), and any line with an editing key in it in a shell with no line
+  editor (dash, sh).
 - A session's agent slots are its tree's and count the agents that work. An
   agent that waits on a wait of its own holds none. Its wake, and an agent
   asked for while every slot works, wait in line as owed and take the next
@@ -735,11 +788,17 @@ under `~/.cache/keel-work/bun/research/`.
   removal: what else is new in its repositories since it started is only listed, with what is in it, in
   its report and on Settings > Leftovers (and `keel leftovers`). There the owner removes an item, or all
   that lose nothing at once; each act names the item as it was listed and is refused when it changed since.
+- Tool arguments that are not JSON are refused and never repaired (`src/core/call-args.ts`): a missing quote or
+  bracket is never guessed. The block keeps an empty input, which is what every wire sends back, and the text beside
+  it (`json`), which none does. `runTool` answers before any hook or gate with the fault, its place and the text
+  around it (`jsonProblem` in `src/tools/validate.ts`), and `telemetry_tools.args_json` counts the kinds of fault. A
+  `{ _raw }` input stored by an older build is replayed as it is.
 - A target that outside content named first is held. A host, an email address, a git remote or a branch name is
   kept per session with where it first appeared (`src/safety/provenance.ts`, read from the stored events;
   `src/safety/provenance-books.ts` for the sessions above, the agents below and the repository). Outside content is
   a page, an MCP server's answer (every server but Keel's own until servers are classed), the output of curl,
-  wget or gh, a channel event, an imported transcript, and an agent's report when that agent read any of these.
+  wget or gh, a channel event, an imported transcript, and an agent's report
+  (a message, or the result of `wait_agent`, `Agent` and their kind) when that agent read any of these or is gone.
   Of a session copied from the owner's own store here (Claude Code, Codex; not Antigravity, whose store does not
   say whether a person or a script entered a prompt),
   the prompts a person typed are the owner's words: the reader marks them `typed` from its format's own record
@@ -761,13 +820,20 @@ under `~/.cache/keel-work/bun/research/`.
   outside content's), and it then holds a send to any target it has no sighting of that is not the owner's or
   the repository's: what the model's own call spells after that is no sighting (the call is stored before the
   gate sees it). A host is any name in a URL or an ssh form (any
-  top-level domain, punycode, an IPv6 literal, a trailing dot); a bare name needs a known one. Not covered: a
-  subdomain or an IP of a host the page named is another target (a name that carries data in a label, or a
-  host a program computed, is not followed). A call that sends to such a target (a fetch, a
+  top-level domain, punycode, an IPv6 literal, a trailing dot); a bare name needs a known one. A send is also read from
+  the variables its line sets, a function's arguments and input, and the script files it runs (`src/safety/provenance-line.ts`;
+  a script counts only for the places it spells; an address the line's variables write out is a plain read only where
+  `surely` finds each was given before it, in the same shell, by a part that always runs). A send to another name under a domain that outside content was
+  the first to name is held, unless the owner or the repository names that domain or it is a host many customers
+  share (`SHARED`). A plain read by a link that pages or searches gave is counted, and past `FOLLOWED_MAX` since the
+  owner's last message (for an agent, one in a session above it too) it is held: which link is opened tells its
+  server something. Not covered: a host a program computed or put together from pieces; the rest is in the
+  header of `provenance.ts` and in the README, which say the same limits. A call that sends to such a target (a fetch, a
   push, curl, ssh, scp, mail, an MCP tool that does not only read) asks the owner in every mode, a hook's or a
   grant's allow included, and its card says where the target first appeared; an agent is refused with the same
-  words. A target the owner typed, one the repository held before the session, one the model's own call named
-  first, or one the owner allowed on a card is not held; a push to a remote the repository holds is not held
+  words. A target the owner typed, one the repository held before the session (a remote, or a file as of the last
+  commit dated before the first session of the tree, or the session a fork or a plan came from, began), one the
+  model's own call named first, or one the owner allowed on a card is not held; a push to a remote the repository holds is not held
   even when a page named its forge's host. A session on another machine reads no repository there: a remote
   it names by name (`git push origin`) is no target, a URL it spells is held as any other. In an unbounded
   session a branch no sighting names is not held when it goes to a remote the repository holds, or when the
@@ -787,6 +853,10 @@ under `~/.cache/keel-work/bun/research/`.
   and time come from the rate new trees start at; it ends when its sample is settled, at its time limit, or when a
   guard finds harm. Keep sets the owner's setting for agents (`agents` in the settings), Drop leaves it. A new
   trial is a row of `SETTING_TRIALS` plus the session setting an agent reads up its tree (`src/engine/agent-defaults.ts`).
+- An offline experiment names a winner on another metric than the pass rate only when that arm, control or variant, is
+  shown to pass as often: the interval of the difference rules out a drop of `stop.ok_margin` (15 points by default;
+  `src/admin/experiment-report.ts`, `Quality`). The margin is set before the first run, never after a result; a
+  result that stays open asks for a new experiment, not for more runs. `scripts/bench/run.ts --plan` says what a size can tell.
 - A repository names a setup for the worktrees Keel makes (`.keel/worktree.json`, `src/worktree/setup.ts`):
   commands that run once in each new worktree after git made it and `.worktreeinclude` was copied in, so agents
   do not each install. It runs commands, so it is held like a hooks file: only while the owner's pin holds the
@@ -795,7 +865,14 @@ under `~/.cache/keel-work/bun/research/`.
   is not held, and a link of `.keel/` or the file out of the repository is refused). The head of a pull request
   from a fork runs no setup until the owner trusts the head (`create` takes `setup: false`, the route calls
   `settleSetup` after the head's trust is decided; `headHeld` and `setupHook.headTrusted` are what the head-trust
-  code fills). Each step runs in a job scope of its own (`sessionScope`, a `keel-setup-` unit; else a process
+  code fills). A worktree made from a held head, by any caller of `create`, is held as that one is, from when it is made, until the owner
+  trusts it (`headHeld.from` and `carry`); one started from a held tree's branch too, by name or as
+  what the folder has or had out (its reflog, its branch's, and that of any branch that had one of the head's commits out, from there on: one made on the head or renamed, then amended or rebased), its session deleted, its folder gone or its head amended, or from a branch built on those commits before the base or origin's default branch took them, unless a tree whose head is trusted
+  holds the commit or a branch of origin held it at the start (the one the request is built on, `origin_had`). Any session
+  working in the held folder shows the head and takes the trust, which is of the folder; not seen, once the folder is gone, are
+  the head's work squashed or cherry-picked onto a clean branch, and a branch of an amended head whose own branch was deleted; a checkout made to review a request (`HeadTrust.hold`), and what is made from it, is held whoever wrote the head, is not
+  shown and takes no trust. Work handed to a new worktree moves first and the setup runs after (the same `settleSetup`). One the
+  daemon stopped in the middle of is a failure told at the next start (`cutSetups`), never run again by itself. Each step runs in a job scope of its own (`sessionScope`, a `keel-setup-` unit; else a process
   group), stopped at the step's end and at the time limit, so a process that started a session of its own goes too. It
   runs under the session's own sandbox and network rules (nothing when its sandbox is read-only), its output is a
   file, a failure is a failure of the session and shows on its worktree chip and its agent's card. The NAME=value
@@ -878,6 +955,7 @@ under `~/.cache/keel-work/bun/research/`.
 | `src/landing/` | the landing queue: branches built on the base and the entries ahead, checked on that tree, landed by fast-forward; and live branches checked together (`together.ts`, the pair choice in `pairs.ts`) |
 | `src/core/checkpoint.ts` | the checkpoint thread: the log's syncs off the loop |
 | `src/admin/stall-watch.ts` | the stall watcher's thread: what the main thread did while the loop was held |
+| `src/automation/line-match.ts` | a wait's or monitor's `match` pattern: one that repeats anything runs in a process that is killed at a time limit, never on the loop |
 | `ui/` | React 19 UI, bundled by Bun from `ui/index.html` |
 | `test/e2e/` | Playwright e2e per feature |
 | `desktop/` | the desktop app: a native window, tray mark and notifications around the page (Rust; the page drawn by Qt WebEngine through `desktop/qt/` where it is installed, else by GTK 4 and the system web view) |
@@ -891,6 +969,8 @@ scripts/dev.sh <port>          # dev daemon with hot reload on Bedrock, scratch 
                                #  one that was free can be taken before the bind; the daemon then exits and says so)
                                # (scripts/dev-watch.ts is its launcher: it reloads imported stylesheets and files a rebase
                                #  brought back, follows a daemon that restarted itself, and stopping it stops the daemon)
+                               # (a worktree's node_modules that links to another checkout's stays while it holds what
+                               #  this bun.lock names, else the worktree gets its own: scripts/packages.ts)
 bunx tsc --noEmit -p .          # typecheck
 KEEL_URL=http://127.0.0.1:<port> bunx playwright test   # e2e against that dev daemon (required)
 scripts/smoke.sh [SPEC...]       # browser specs with no credentials and no network: a daemon of its own on the

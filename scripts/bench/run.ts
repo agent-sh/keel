@@ -10,11 +10,13 @@
 //   bun scripts/bench/run.ts ... --without run_code   (a shared tool left out, to measure what it brings)
 //   bun scripts/bench/run.ts ... --no-defer   (Claude with every tool eager and the search_tools/mcp_call pair)
 //   bun scripts/bench/run.ts compare base lever1 ...
-//   bun scripts/bench/run.ts --experiment readers --tasks readlog,readspec,readcode --reps 3 --model ID
+//   bun scripts/bench/run.ts --experiment readers --tasks readlog,readspec,readcode,readnotes,catalog,... --model ID
 //     (an experiment: a template id, a JSON file, or --daemon URL --experiment ID; the arms run
 //      interleaved per task and repetition, the report has per-arm intervals and the effect;
 //      --daemon also uploads each run to that daemon's experiment, under a receipt kept in
 //      $KEEL_BENCH_DIR/receipts, and stops the experiment there once every run is acknowledged)
+//     (it first prints what a pass of that size can tell: a winner on cost has to be shown to pass
+//      as often, which a few tasks at a few repetitions cannot do; --plan prints that and stops)
 //     (a pass over a stopped experiment, or over one the daemon already has runs of, is refused
 //      before anything runs: it would be refused there, or be a second sample of the same tasks)
 //   bun scripts/bench/run.ts --resume FILE   (a receipt file whose runs the daemon did not all
@@ -26,7 +28,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import type { RunUpload } from "../../src/admin/experiments.ts";
-import { offlineReport, receiptOf, runMetrics, runnable, RUN_SCOPE, Uploads } from "../../src/admin/offline.ts";
+import { offlineReport, planText, receiptOf, runMetrics, runnable, RUN_SCOPE, Uploads } from "../../src/admin/offline.ts";
 import { TASKS } from "./tasks.ts";
 
 const OUT = process.env.KEEL_BENCH_DIR ?? join(homedir(), ".cache/keel-work/bun/tokens");
@@ -271,7 +273,7 @@ function compare(labels: string[]) {
   }
 }
 
-async function experiment(opts: { spec: string; daemon?: string; model?: string; reps?: number; tasks: string[] }) {
+async function experiment(opts: { spec: string; daemon?: string; model?: string; reps?: number; tasks: string[]; plan: boolean }) {
   const ex = await import("../../src/admin/experiments.ts");
   type Exp = import("../../src/admin/experiments.ts").Experiment;
   let e: Exp;
@@ -288,10 +290,16 @@ async function experiment(opts: { spec: string; daemon?: string; model?: string;
   }
   // Before anything is run or started: a stopped experiment, or one the daemon already has runs of, takes no new pass.
   runnable(e);
+  const tasks = [...new Set(opts.tasks.length ? opts.tasks : e.stop.tasks ?? [])];
+  if (!tasks.length) throw new Error("name the tasks (--tasks) or put them in the experiment's stop.tasks");
+  const unknown = tasks.filter((id) => !TASKS.some((t) => t.id === id));
+  if (unknown.length) throw new Error(`no task ${unknown.join(", ")}: ${TASKS.map((t) => t.id).join(", ")}`);
+  const reps = opts.reps ?? e.stop.reps ?? ex.REPS;
+  if (!(Number.isInteger(reps) && reps >= 1)) throw new Error("the repetitions (--reps) are a whole number of 1 or more");
+  console.log(planText(e, tasks.length, reps));
+  if (opts.plan) return true;
   const model = opts.model ?? e.stop.model;
   if (!model) throw new Error("name the model the arms run on (--model), or put it in the experiment's stop.model");
-  const tasks = opts.tasks.length ? opts.tasks : e.stop.tasks ?? [];
-  if (!tasks.length) throw new Error("name the tasks (--tasks) or put them in the experiment's stop.tasks");
   if (daemon && e.state === "draft") {
     const r = await fetch(`${daemon}/api/experiments/${e.id}/start`, { method: "POST" });
     if (!r.ok) throw new Error(`could not start it on the daemon: ${r.status} ${await r.text()}`);
@@ -302,7 +310,7 @@ async function experiment(opts: { spec: string; daemon?: string; model?: string;
   // Every run is kept in a local receipt file before it is sent; a failed upload is sent again with the next one.
   const receipts = join(OUT, "receipts", `${label}.json`);
   const up = daemon ? Uploads.start(receipts, { daemon, experiment: e.id, label }) : null;
-  await bench({ model, label, reps: opts.reps ?? e.stop.reps ?? 3, tasks, without: [], arms: e.arms,
+  await bench({ model, label, reps, tasks, without: [], arms: e.arms,
     onRow: async (r) => {
       rows.push(r);
       // One object per run: what the report below reads is what the daemon is sent.
@@ -313,7 +321,7 @@ async function experiment(opts: { spec: string; daemon?: string; model?: string;
       if (!(await up.flush())) console.error(`upload not acknowledged, ${up.pending.length} pending in ${receipts}: ${up.problem}`);
     } });
   const rep = offlineReport(e, runs);
-  console.log(`\n${e.name}: ${e.hypothesis}\nmodel ${model}, tasks ${tasks.join(", ")}, unit: ${rep.unit}. Means with 95% BCa bootstrap intervals; effects are arm minus ${e.arms[0]!.name}.\nEach run is measured over ${RUN_SCOPE}. A metric a run could not measure (a cost with no price) is left out of that run, shown as - when no run of an arm has it.\n`);
+  console.log(`\n${e.name}: ${e.hypothesis}\nmodel ${model}, tasks ${tasks.join(", ")}, unit: ${rep.unit}. Means with 95% BCa bootstrap intervals (the effect on ok: a score interval); effects are arm minus ${e.arms[0]!.name}.\nEach run is measured over ${RUN_SCOPE}. A metric a run could not measure (a cost with no price) is left out of that run, shown as - when no run of an arm has it.\n`);
   const show = (m: string, v: number) => (m === "cost_usd" ? `${v < 0 ? "-" : ""}$${Math.abs(v).toFixed(5)}` : m === "ok" || m === "error" || m === "cache_read_share" ? `${(v * 100).toFixed(0)}%` : m === "ms" ? `${(v / 1000).toFixed(1)}s` : v.toFixed(0));
   const metrics = ["cost_usd", "prompt_tokens", "output_tokens", "cache_read_share", "ms", "ok", "error", "requests", "tool_errors"];
   console.log(`| metric | ${rep.arms.map((a) => `${a.arm} (n=${a.units})`).join(" | ")} | effect | significant |`);
@@ -332,14 +340,17 @@ async function experiment(opts: { spec: string; daemon?: string; model?: string;
   }
   console.log(`\nGuards: ${rep.guards.map((g) => `${g.arm} ${g.metric}: likelihood ratio ${g.lr.toFixed(2)}${g.worse ? " (worse)" : ""}`).join("; ") || "none"}`);
   console.log(`Decision: ${rep.decision.text} ${rep.decision.remove}`);
-  return up ? finish(up) : true;
+  return up ? finish(up, rep.decision.text) : true;
 }
 
 // Stops the experiment on the daemon when it has every run; says how to recover when it does not.
-async function finish(up: Uploads): Promise<boolean> {
+// `ours`: the decision of the runner's own report. The daemon's is the final one: it is said when it is another.
+async function finish(up: Uploads, ours?: string): Promise<boolean> {
   const f = await up.finalize("the offline run finished");
   if (f.finalized) {
     console.log(`The daemon has all ${up.ledger.runs.length} runs and stopped the experiment: its report is final.`);
+    if (!f.decision) console.log("Its decision there is the final one.");
+    else if (f.decision.text !== ours) console.log(`Its decision, the final one: ${f.decision.text} ${f.decision.remove}`);
     return true;
   }
   console.error(`Not finalized: ${f.pending ? `${f.pending} of ${up.ledger.runs.length} runs are not acknowledged by the daemon` : "the daemon did not stop the experiment"} (${f.problem}). The experiment stays running there and nothing is final.\nSend them again, each counted once, with: bun scripts/bench/run.ts --resume ${up.file}`);
@@ -348,16 +359,21 @@ async function finish(up: Uploads): Promise<boolean> {
 
 const { values, positionals } = parseArgs({
   args: Bun.argv.slice(2), allowPositionals: true,
-  options: { resume: { type: "string" }, experiment: { type: "string" }, daemon: { type: "string" }, model: { type: "string" }, label: { type: "string" }, reps: { type: "string", default: "1" }, tasks: { type: "string", default: "" }, gap: { type: "string" }, without: { type: "string", default: "" }, "no-defer": { type: "boolean", default: false } },
+  options: { resume: { type: "string" }, experiment: { type: "string" }, daemon: { type: "string" }, model: { type: "string" }, plan: { type: "boolean", default: false }, label: { type: "string" }, reps: { type: "string", default: "1" }, tasks: { type: "string", default: "" }, gap: { type: "string" }, without: { type: "string", default: "" }, "no-defer": { type: "boolean", default: false } },
 });
+// Without this a plan asked of a plain bench would start the paid run.
+if (values.plan && (!values.experiment || values.resume || positionals.length)) {
+  console.error("--plan needs --experiment: only an experiment has a plan");
+  process.exit(2);
+}
 if (positionals[0] === "compare") compare(positionals.slice(1));
 else if (values.resume) process.exit((await finish(Uploads.open(values.resume))) ? 0 : 1);
 else if (values.experiment) {
-  const done = await experiment({ spec: values.experiment, daemon: values.daemon, model: values.model, reps: Bun.argv.includes("--reps") ? Number(values.reps) : undefined, tasks: values.tasks ? values.tasks.split(",") : [] });
+  const done = await experiment({ spec: values.experiment, daemon: values.daemon, model: values.model, reps: Bun.argv.includes("--reps") ? Number(values.reps) : undefined, tasks: values.tasks ? values.tasks.split(",") : [], plan: values.plan });
   process.exit(done ? 0 : 1);
 } else {
   if (!values.model || !values.label) {
-    console.error("usage: run.ts --model ID --label NAME [--reps N] [--tasks a,b] [--without tool,tool] [--no-defer] | run.ts compare LABEL... | run.ts --experiment SPEC [--daemon URL] | run.ts --resume FILE");
+    console.error("usage: run.ts --model ID --label NAME [--reps N] [--tasks a,b] [--without tool,tool] [--no-defer] | run.ts compare LABEL... | run.ts --experiment SPEC [--daemon URL] [--plan] | run.ts --resume FILE");
     process.exit(2);
   }
   await bench({ model: values.model, label: values.label, reps: Number(values.reps), tasks: values.tasks ? values.tasks.split(",") : [], gapMin: values.gap ? Number(values.gap) : undefined, without: values.without ? values.without.split(",") : [], noDefer: values["no-defer"] });

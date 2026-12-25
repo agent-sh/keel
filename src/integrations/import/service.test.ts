@@ -327,6 +327,173 @@ test("an OpenCode compaction that kept its newest messages: the model reads the 
   db.close();
 });
 
+// Grok's file starts at what it kept, and Goose compacts a session in its first turn: nothing stands before the kept part.
+test("a compaction that kept everything before it: the model reads the kept prompt, the summary and what followed", async () => {
+  const { store, imports, o, found } = fixture();
+  const { toMessages } = await import("../../engine/turn.ts");
+  const { Builder } = await import("./types.ts");
+  const b = new Builder();
+  b.user("Make plum jam.", T0);
+  b.compacted("Summary: the plums are washed.", T0 + 1000, { tail: 1 });
+  b.assistant([{ type: "text", text: "Now the sugar." }], T0 + 2000);
+  const f = found();
+  imports.read = async () => ({ found: f, events: b.events, counts: b.counts, notes: [] });
+  const made = await imports.import(f, o);
+  const sent = JSON.stringify(toMessages(store.lineage(made.session.id)));
+  for (const t of ["Make plum jam.", "Summary: the plums are washed.", "Now the sugar."]) expect(sent).toContain(t);
+  // A later compaction that kept from the prompt's reply on finds its place past the first summary.
+  b.user("And then?", T0 + 3000);
+  b.compacted("Summary: sugar added.", T0 + 4000, { tail: 2 });
+  expect((await imports.import(f, { ...o, mode: "update" })).action).toBe("updated");
+  const after = JSON.stringify(toMessages(store.lineage(made.session.id)));
+  for (const t of ["Summary: sugar added.", "Now the sugar.", "And then?"]) expect(after).toContain(t);
+  expect(after).not.toContain("Make plum jam.");
+});
+
+// A Goose database with its writer still open: what it adds stays in the write-ahead log.
+async function gooseFixture() {
+  const { imports, store, o } = fixture();
+  const { Database } = await import("bun:sqlite");
+  const home = join(root, `goose-${n}`);
+  mkdirSync(join(home, "sessions"), { recursive: true });
+  const before = process.env.KEEL_IMPORT_GOOSE_DIR;
+  process.env.KEEL_IMPORT_GOOSE_DIR = home;
+  const db = new Database(join(home, "sessions", "sessions.db"), { create: true });
+  db.exec("PRAGMA journal_mode = WAL");
+  db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT, description TEXT, user_set_name BOOLEAN, session_type TEXT DEFAULT 'user', working_dir TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, provider_name TEXT, model_config_json TEXT, archived_at TIMESTAMP, parent_session_id TEXT, extension_data TEXT, total_tokens INTEGER)");
+  db.exec("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT, session_id TEXT, role TEXT, content_json TEXT, created_timestamp INTEGER, metadata_json TEXT)");
+  db.query("INSERT INTO sessions (id, name, working_dir) VALUES ('g1', 'Jam', ?)").run(root);
+  let i = 0;
+  const say = (role: string, content: any[]) => db.query("INSERT INTO messages (message_id, session_id, role, content_json, created_timestamp, metadata_json) VALUES (?, 'g1', ?, ?, ?, '{}')").run(`m${++i}`, role, JSON.stringify(content), Math.floor(T0 / 1000) + i);
+  const { moreOf } = await import("./more.ts");
+  const found = () => moreOf("goose")!.list().find((f) => f.id === "g1")!;
+  const done = () => { db.close(); if (before === undefined) delete process.env.KEEL_IMPORT_GOOSE_DIR; else process.env.KEEL_IMPORT_GOOSE_DIR = before; };
+  return { imports, store, o, db, say, found, done };
+}
+
+test("a session of a database that went on is offered for an update while its rows are still in the write-ahead log", async () => {
+  const { imports, o, say, found, done } = await gooseFixture();
+  try {
+    say("user", [{ type: "text", text: "Make jam." }]);
+    say("assistant", [{ type: "text", text: "Which fruit?" }]);
+    await imports.import(found(), o);
+    const grew = () => (imports as any).importedAs(found()).grew;
+    expect(grew()).toBe(false);
+    say("user", [{ type: "text", text: "Plums." }]);
+    expect(grew()).toBe(true);
+    expect((await imports.import(found(), { ...o, mode: "update" })).action).toBe("updated");
+    expect(grew()).toBe(false);
+  } finally { done(); }
+});
+
+// What a copy holds of the talk: each stored event as its kind and what it carries.
+const talk = (store: any, id: string) => store.lineage(id).flatMap((e: any) =>
+  e.kind === "assistant" ? [`assistant ${e.data.blocks.map((b: any) => b.text ?? b.id).join("+")}`]
+    : e.kind === "tool_result" ? [`result ${e.data.results.map((r: any) => `${r.tool_use_id}=${r.content}`).join("+")}`]
+      : e.kind === "user" ? [`user ${e.data.text}`] : []);
+
+test("a source copied in the middle of a reply is updated with the rest of that reply", async () => {
+  const { store, imports, id, path, found, o } = fixture();
+  let i = 0;
+  const rec = (type: string, message: any) => JSON.stringify({ ...JSON.parse(line(id, i, "user", "x")), type, uuid: `r-${i}`, parentUuid: i ? `r-${i - 1}` : null, timestamp: new Date(T0 + i++ * 1000).toISOString(), message }) + "\n";
+  const said = (block: any, stop: string | null = null) => rec("assistant", { id: "m1", role: "assistant", model: "claude-test", content: [block], stop_reason: stop });
+  const done = (tool: string, content: string) => rec("user", { role: "user", content: [{ type: "tool_result", tool_use_id: tool, content }] });
+  const use = (tool: string) => ({ type: "tool_use", id: tool, name: "Bash", input: { command: "ls" } });
+  writeFileSync(path, rec("user", { role: "user", content: "List the plums" }) + said({ type: "text", text: "I will look." }));
+  const made = await imports.import(found(), o);
+  const update = async () => { const r = await imports.import(found(), { ...o, mode: "update" }); return [r.action, r.imported_events]; };
+  appendFileSync(path, said(use("c1"), "tool_use"));
+  expect(await update()).toEqual(["updated", 1]);
+  expect(await update()).toEqual(["opened", 0]);
+  appendFileSync(path, said(use("c2"), "tool_use") + done("c1", "three"));
+  expect(await update()).toEqual(["updated", 2]);
+  appendFileSync(path, done("c2", "four") + rec("assistant", { id: "m2", role: "assistant", model: "claude-test", content: [{ type: "text", text: "Seven." }], stop_reason: "end_turn" }));
+  expect(await update()).toEqual(["updated", 2]);
+  expect(talk(store, made.session.id)).toEqual(["user List the plums", "assistant I will look.", "assistant c1", "assistant c2", "result c1=three", "result c2=four", "assistant Seven."]);
+  // A reply that says something else now is another one: nothing is spliced.
+  writeFileSync(path, readFileSync(path, "utf8").replace("Seven.", "Eight."));
+  await expect(imports.import(found(), { ...o, mode: "update" })).rejects.toThrow("the original changed");
+});
+
+// A copy an earlier version made: its events and its link are the older reading's.
+const olderCopy = async (imports: Imports, f: Found, o: any) => {
+  const { read } = imports;
+  imports.read = async (x) => { const r = await read.call(imports, x); return { ...r, events: r.older!.events }; };
+  try { return (await imports.import(f, o)).session.id; } finally { imports.read = read; }
+};
+
+test("a copy made before a reply's other results were read is updated with what its source gained", async () => {
+  const { store, imports, id, path, found, o } = fixture();
+  let i = 0;
+  const rec = (uuid: string, parentUuid: string | null, type: string, message: any) => JSON.stringify({ ...JSON.parse(line(id, i, "user", "x")), type, uuid, parentUuid, timestamp: new Date(T0 + i++ * 1000).toISOString(), message: { role: type, ...message } }) + "\n";
+  const said = (uuid: string, parent: string, mid: string, block: any) => rec(uuid, parent, "assistant", { id: mid, model: "claude-test", content: [block], stop_reason: null });
+  const use = (tool: string) => ({ type: "tool_use", id: tool, name: "Bash", input: { command: "ls" } });
+  const done = (uuid: string, parent: string, tool: string) => rec(uuid, parent, "user", { content: [{ type: "tool_result", tool_use_id: tool, content: `OUT-${tool}` }] });
+  const text = (t: string) => ({ type: "text", text: t });
+  const start = rec("u", null, "user", { content: "Look at both" });
+  const more = rec("u2", "a3", "user", { content: "And then?" }) + said("a4", "u2", "m3", text("Nothing."));
+  const calls: [string, string[]][] = [
+    // Both calls, then both results; and each result right after its call.
+    [said("a1", "u", "m1", use("t1")) + said("a2", "a1", "m1", use("t2")) + done("r1", "a1", "t1") + done("r2", "a2", "t2"), ["assistant t1+t2", "result t2=OUT-t2"]],
+    [said("a1", "u", "m1", use("t1")) + done("r1", "a1", "t1") + said("a2", "a1", "m1", use("t2")) + done("r2", "a2", "t2"), ["assistant t1+t2", "result t2=OUT-t2"]],
+  ];
+  for (const [round, held] of calls) {
+    writeFileSync(path, start + round + said("a3", "r2", "m2", text("Done.")));
+    const copy = await olderCopy(imports, found(), { ...o, mode: "new" });
+    const update = async () => { const r = await imports.import(found(), { ...o, mode: "update", session_id: copy }); return [r.action, r.imported_events]; };
+    const was = ["user Look at both", ...held, "assistant Done."];
+    expect(talk(store, copy)).toEqual(was);
+    expect(await update()).toEqual(["opened", 0]);
+    appendFileSync(path, more);
+    expect(await update()).toEqual(["updated", 2]);
+    expect(talk(store, copy)).toEqual([...was, "user And then?", "assistant Nothing."]);
+    // From there it is a copy of what is read now.
+    expect(await update()).toEqual(["opened", 0]);
+    appendFileSync(path, rec("u3", "a4", "user", { content: "Thanks" }));
+    expect(await update()).toEqual(["updated", 1]);
+    // One whose source rewound is still refused.
+    const second = await olderCopy(imports, found(), { ...o, mode: "new" });
+    appendFileSync(path, rec("b1", "u", "user", { content: "Another way" }));
+    await expect(imports.import(found(), { ...o, mode: "update", session_id: second })).rejects.toThrow("the original changed");
+  }
+  // Copied when the reply had made its first call: the second one comes with the update, and its result after it.
+  const first = said("a1", "u", "m1", use("t1"));
+  writeFileSync(path, start + first);
+  const { session } = await imports.import(found(), { ...o, mode: "new" });
+  store.db.query("UPDATE import_links SET last = NULL WHERE session_id = ?").run(session.id); // a link of then
+  appendFileSync(path, said("a2", "a1", "m1", use("t2")) + done("r2", "a2", "t2") + done("r1", "a1", "t1"));
+  await imports.import(found(), { ...o, mode: "update", session_id: session.id });
+  expect(talk(store, session.id)).toEqual(["user Look at both", "assistant t1", "assistant t2", "result t2=OUT-t2+t1=OUT-t1"]);
+});
+
+test("a source copied while a call ran is updated with the call's result, and a compaction after it keeps its place", async () => {
+  const { store, imports, o, say, found, done } = await gooseFixture();
+  const { toMessages } = await import("../../engine/turn.ts");
+  const ask = (id: string) => ({ type: "toolRequest", id, toolCall: { status: "success", value: { name: "shell", arguments: {} } } });
+  const answer = (id: string, text: string) => ({ type: "toolResponse", id, toolResult: { status: "success", value: { content: [{ type: "text", text }] } } });
+  try {
+    say("user", [{ type: "text", text: "Count the jars." }]);
+    say("assistant", [ask("c1"), ask("c2")]);
+    say("user", [answer("c1", "nine jars")]);
+    const made = await imports.import(found(), o);
+    // The model is told of the open call as of any call with no result.
+    expect(JSON.stringify(toMessages(store.lineage(made.session.id)))).toContain('"tool_use_id":"c2"');
+    say("user", [answer("c2", "two lids")]);
+    say("assistant", [{ type: "text", text: "Nine and two." }]);
+    const r = await imports.import(found(), { ...o, mode: "update" });
+    expect([r.action, r.imported_events]).toEqual(["updated", 2]);
+    expect(talk(store, made.session.id)).toEqual(["user Count the jars.", "assistant c1+c2", "result c1=nine jars", "result c2=two lids", "assistant Nine and two."]);
+    const sent = JSON.stringify(toMessages(store.lineage(made.session.id)));
+    for (const t of ["nine jars", "two lids"]) expect(sent).toContain(t);
+    // A summary whose kept part starts before the round that came in two finds its place all the same.
+    const { read } = imports;
+    imports.read = async (f) => { const x = await read.call(imports, f); x.events.push({ kind: "compaction", data: { mode: "summary", summary: "Jars counted.", imported: true, tail: 3 }, ts: T0 }); return x; };
+    await imports.import(found(), { ...o, mode: "update" });
+    const line = store.lineage(made.session.id);
+    expect(line.find((e) => e.id === line.at(-1)!.data.covered)!.data.text).toBe("Count the jars.");
+  } finally { done(); }
+});
+
 test("a search inside the transcripts reads the files of the index off the loop and names the rows it found by rowid", async () => {
   const { store, imports, path, found } = fixture();
   const f = found();

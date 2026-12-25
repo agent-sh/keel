@@ -4,6 +4,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { ProviderError } from "./http.ts";
 import type { SseEvent } from "./sse.ts";
+import { read429 } from "./throttle.ts";
 
 export type AwsCreds = { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
 
@@ -37,8 +38,8 @@ export function sigv4(o: {
 }
 
 // What a passing Bedrock stream exception means for the retry logic.
-function exceptionKind(type: string): ProviderError["kind"] {
-  if (/throttl|toomanyrequests/i.test(type)) return "rate";
+function exceptionKind(type: string, msg: string): ProviderError["kind"] {
+  if (/throttl|toomanyrequests/i.test(type)) return read429(msg, type).kind;
   if (/serviceunavailable/i.test(type)) return "overloaded";
   if (/internalserver|modelstreamerror|modeltimeout/i.test(type)) return "server";
   if (/accessdenied|unrecognizedclient|expiredtoken/i.test(type)) return "auth";
@@ -104,9 +105,12 @@ export class EventStreamDecoder {
       const type = h[":exception-type"] ?? "exception";
       let msg = payload;
       try { msg = JSON.parse(payload).message ?? payload; } catch {}
-      throw new ProviderError(/too long|too many tokens|context/i.test(msg) && type === "validationException" ? "context" : exceptionKind(type), `Bedrock: ${type}: ${msg}`);
+      throw new ProviderError(/too long|too many tokens|context/i.test(msg) && type === "validationException" ? "context" : exceptionKind(type, msg), `Bedrock: ${type}: ${msg}`);
     }
-    if (kind === "error") throw new ProviderError(exceptionKind(h[":error-code"] ?? ""), `Bedrock: ${h[":error-code"] ?? "error"}: ${h[":error-message"] ?? payload}`);
+    if (kind === "error") {
+      const msg = h[":error-message"] ?? payload;
+      throw new ProviderError(exceptionKind(h[":error-code"] ?? "", msg), `Bedrock: ${h[":error-code"] ?? "error"}: ${msg}`);
+    }
     if (h[":event-type"] !== "chunk") return null;
     const b64 = JSON.parse(payload).bytes;
     if (typeof b64 !== "string") return null;

@@ -5,13 +5,13 @@
 // age and by a size budget (evictOf).
 //
 // An entry is `<state>/checks/packages/<key>/`: `tree/` holds the packages folders where the install made them
-// (relative to the lockfile's folder: `node_modules`, `packages/a/node_modules`), and `root` is a link to the
-// lockfile's folder of the scratch checkout that uses the entry now. A link the install made out of the packages
-// folders (a workspace package, `node_modules/a -> ../packages/a`) points through `root`, so it reaches the
-// checkout of the run that uses the entry. One run at a time per repository (the run's lane) and a key per
-// repository keep `root` one run's.
+// (relative to the lockfile's folder: `node_modules`, `packages/a/node_modules`). A link the install made out of the
+// packages folders (a workspace package, `node_modules/a -> ../packages/a`) points through `root`, a link to the
+// lockfile's folder of the scratch checkout that uses the entry now; an entry with no such link has no `root`. Runs
+// share an entry without one (each holds it until its end). One with a `root` is one run's at a time (`taken`):
+// another run that needs it meanwhile installs for itself (packagesFor).
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, symlinkSync, unlinkSync, type Dirent } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, symlinkSync, unlinkSync, type Dirent } from "node:fs";
 import { readdir, readlink, rename, rm, symlink, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { contains } from "../core/paths.ts";
@@ -49,9 +49,9 @@ CREATE TABLE IF NOT EXISTS package_cache (
 type Row = { key: string; repo: string; lock: string; state: "ok" | "failed"; why: string | null; dirs: string | null; bytes: number | null; made: number; used: number };
 
 // What an entry is known by: the repository (its common git directory), the lockfile's folder in it, the
-// lockfile's name and its bytes.
+// lockfile's name and its bytes. (`2`: how entries are kept. One from before always had a `root`; it goes by its age.)
 export function cacheKey(common: string, lockDir: string, lockFile: string, bytes: Uint8Array): string {
-  const h = createHash("sha256").update(`${common}\0${lockDir}\0${lockFile}\0`).update(bytes);
+  const h = createHash("sha256").update(`2\0${common}\0${lockDir}\0${lockFile}\0`).update(bytes);
   return h.digest("hex").slice(0, 32);
 }
 
@@ -100,8 +100,8 @@ export function madeOutside(before: string, after: string): string[] {
 
 let store: Store | undefined;
 const dir = () => join(store!.stateDir, ...CACHE_DIR);
-// The entries a run uses now (kept by the process: a module loaded again sees the runs of the one before it).
-const inUse = ((globalThis as any).__keelPackageCache ??= new Set<string>()) as Set<string>;
+// The entries runs use now, and how many use each (kept by the process: a module loaded again sees the runs of the one before it).
+const inUse = ((globalThis as any).__keelPackageHolds ??= new Map<string, number>()) as Map<string, number>;
 
 // The table, and what an earlier daemon left: an entry it was still making, one without a row, a row without its
 // folder. Then the entries over the age and the budget go.
@@ -111,7 +111,7 @@ export async function bindCache(s: Store): Promise<void> {
   const rows = new Map(s.db.query<Row, []>("SELECT * FROM package_cache WHERE state = 'ok'").all().map((r) => [r.key, r]));
   let names: string[] = [];
   try { names = readdirSync(dir()); } catch {} // none made yet
-  for (const n of names) if (!rows.has(n) && !inUse.has(n) && ![...inUse].some((k) => n.startsWith(`${k}.`))) await rm(join(dir(), n), { recursive: true, force: true }); // made in part, or evicted
+  for (const n of names) if (!rows.has(n) && !inUse.has(n) && ![...inUse.keys()].some((k) => n.startsWith(`${k}.`))) await rm(join(dir(), n), { recursive: true, force: true }); // made in part, or evicted
   for (const k of rows.keys()) if (!names.includes(k)) s.db.query("DELETE FROM package_cache WHERE key = ?").run(k);
   await evict();
 }
@@ -135,15 +135,19 @@ export function failed(key: string, repo: string, lock: string, why: string) {
   store?.db.query("INSERT OR REPLACE INTO package_cache (key, repo, lock, state, why, made, used) VALUES (?, ?, ?, 'failed', ?, ?, ?)").run(key, repo, lock, why, Date.now(), Date.now());
 }
 
-// The entry is the run's until `release`: it is not evicted, and its `root` is the run's checkout.
-export const hold = (key: string) => { inUse.add(key); };
-export const release = (key: string) => { inUse.delete(key); };
+// The entry is the run's until its `release`: it is not evicted, and its `root`, if it has one, is the run's checkout.
+export const hold = (key: string) => { inUse.set(key, (inUse.get(key) ?? 0) + 1); };
+export const release = (key: string) => { const left = (inUse.get(key) ?? 1) - 1; if (left) inUse.set(key, left); else inUse.delete(key); };
+export const held = (key: string) => inUse.has(key);
+// Whether another run's checkout is the one the entry's links reach now.
+export const taken = (key: string, hit: Extract<Hit, { state: "ok" }>) => held(key) && rooted(hit.dir);
+const rooted = (entry: string) => { try { lstatSync(join(entry, "root")); return true; } catch { return false; } };
 
 // Links an entry's packages folders into the lockfile's folder of a scratch checkout (`lockDir`), and its `root`
-// to that folder. A folder whose place is not in the checkout is left out (the base has no such package any more).
+// (when it has one) to that folder. A folder whose place is not in the checkout is left out (the base has no such package any more).
 export function linkInto(key: string, hit: Extract<Hit, { state: "ok" }>, lockDir: string) {
   const root = join(hit.dir, "root"), next = `${root}.${process.pid}`;
-  try { unlinkSyncQuiet(next); symlinkSync(lockDir, next); renameSync(next, root); } catch (e) { throw new Error(`the cached packages could not be pointed at the checkout: ${(e as Error).message}`); }
+  if (rooted(hit.dir)) try { unlinkSyncQuiet(next); symlinkSync(lockDir, next); renameSync(next, root); } catch (e) { throw new Error(`the cached packages could not be pointed at the checkout: ${(e as Error).message}`); }
   for (const rel of hit.dirs) {
     const to = join(lockDir, rel);
     if (!existsSync(dirname(to)) || existsSync(to)) continue;
@@ -177,7 +181,9 @@ export async function adopt(key: string, meta: { repo: string; lock: string }, s
   }
   try {
     const folders = rels.map((r) => join(lockDir, r));
-    for (const rel of rels) await relinkAll(join(part, "tree", rel), join(lockDir, rel), { folders, lockDir, scratch, entry });
+    let out = false;
+    for (const rel of rels) if (await relinkAll(join(part, "tree", rel), join(lockDir, rel), { folders, lockDir, scratch, entry })) out = true;
+    if (out) await symlink(lockDir, join(part, "root"));
     await rm(entry, { recursive: true, force: true });
     await rename(part, entry);
   } catch (e) {
@@ -194,19 +200,22 @@ export async function adopt(key: string, meta: { repo: string; lock: string }, s
   return hit;
 }
 
-// Every link under `real` (a packages folder moved into an entry; `was`: where it was), rewritten by relinkOf.
-async function relinkAll(real: string, was: string, p: Parameters<typeof relinkOf>[2]) {
+// Every link under `real` (a packages folder moved into an entry; `was`: where it was), rewritten by relinkOf. Whether one leaves the
+// packages folders (through the entry's `root`).
+async function relinkAll(real: string, was: string, p: Parameters<typeof relinkOf>[2]): Promise<boolean> {
+  let out = false;
   let list: Dirent[];
-  try { list = await readdir(real, { withFileTypes: true }); } catch { return; }
+  try { list = await readdir(real, { withFileTypes: true }); } catch { return out; }
   for (const d of list) {
     const at = join(real, d.name);
-    if (d.isDirectory()) await relinkAll(at, join(was, d.name), p);
+    if (d.isDirectory()) out = (await relinkAll(at, join(was, d.name), p)) || out;
     else if (d.isSymbolicLink()) {
       const target = await readlink(at).catch(() => undefined);
       const next = target === undefined ? undefined : relinkOf(join(was, d.name), target, p);
-      if (next) { await unlink(at); await symlink(next, at); }
+      if (next) { await unlink(at); await symlink(next, at); out ||= contains(join(p.entry, "root"), next); }
     }
   }
+  return out;
 }
 
 async function sizeOf(p: string): Promise<number> {
@@ -223,7 +232,7 @@ export async function evict(now = Date.now()) {
   if (!store) return;
   store.db.query("DELETE FROM package_cache WHERE state = 'failed' AND made < ?").run(now - FAILED_MS);
   const rows = store.db.query<Row, []>("SELECT * FROM package_cache WHERE state = 'ok'").all();
-  for (const key of evictOf(rows.map((r) => ({ key: r.key, bytes: r.bytes ?? 0, used: r.used })), now, inUse)) {
+  for (const key of evictOf(rows.map((r) => ({ key: r.key, bytes: r.bytes ?? 0, used: r.used })), now, new Set(inUse.keys()))) {
     store.db.query("DELETE FROM package_cache WHERE key = ?").run(key);
     await rm(join(dir(), key), { recursive: true, force: true });
   }

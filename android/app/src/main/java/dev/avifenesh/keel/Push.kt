@@ -86,15 +86,15 @@ object Notify {
         runCatching { nm.notify(LIVE, LIVE_ID, b.build()) }
     }
 
-    /** The app is in front and shows what runs itself: the notification goes, and a swipe of it is still kept. */
+    /** The app shows what runs itself, or the pairing is over: the notification goes, and a swipe of it is still kept. */
     fun hideLive(c: Context) { runCatching { c.getSystemService(NotificationManager::class.java).cancel(LIVE, LIVE_ID) } }
 
     /**
-     * A "live" push. In front, the app shows what runs itself, and the notification is set as it goes to
-     * the back: none is put up then. One that says nothing runs still takes a shown one down. True when
+     * A "live" push. In front and level, the app shows what runs itself, and the notification is set as it goes
+     * to the back: none is put up then. One that says nothing runs still takes a shown one down. True when
      * the notification was set.
      */
-    fun livePush(c: Context, l: Live): Boolean = (!Ui.inFront || !l.shown).also { if (it) live(c, l) }
+    fun livePush(c: Context, l: Live): Boolean = (!Ui.showsWork || !l.shown).also { if (it) live(c, l) }
 
     private fun idOf(key: String) = key.hashCode()
 
@@ -172,7 +172,7 @@ class NotifyReceiver : BroadcastReceiver() {
         Hub.scope.launch {
             val r = runCatching { Hub.resolve(aid, Wire.answerBody("deny", null, via = "notification"), emptyMap()) }
             withContext(Dispatchers.Main) {
-                Notify.cancelCard(c, aid)
+                if (cardOver(r.exceptionOrNull())) Notify.cancelCard(c, aid)
                 Toast.makeText(c, if (r.isSuccess) "Denied" else "Not sent: ${r.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
             }
             done.finish()
@@ -257,8 +257,8 @@ class CheckWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
     override suspend fun doWork(): Result {
         if (!Prefs.paired || Prefs.pushState == "on") return Result.success()
         val pulse = runCatching { Hub.pulse() }.getOrElse { return Result.retry() }
-        // The lasting notification follows the check while the app is in the back (push off).
-        if (!Ui.inFront) Notify.live(applicationContext, Live.of(pulse, Hub.errors.value?.unread ?: 0))
+        // The lasting notification follows the check while the app does not show the work itself (push off).
+        if (!Ui.showsWork) Notify.live(applicationContext, Live.of(pulse, Hub.errors.value?.unread ?: 0))
         val seen = Prefs.notified.orEmpty().split('\n').filter { it.isNotBlank() }.toMutableSet()
         val open = pulse.cards.filter { it.pending }
         val titles = pulse.sessions.associate { it.id to it.title }

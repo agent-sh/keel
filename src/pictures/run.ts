@@ -232,11 +232,15 @@ export async function startFor(o: StartIn): Promise<PictureRun | undefined> {
   const mb = base ? (await git(repo.top, ["merge-base", head, base], { read: true, timeout: 30_000 })).out.trim() || null : null;
   // (Kept by the repository's main checkout: the folder may be an agent's worktree, gone after its end.)
   const fresh = { repo: mainTop(repo), common: repo.common, branch, head, base, merge_base: mb, session_id: o.session_id, agent_id: o.agent_id ?? null };
-  if (had) { await dropFiles(had.id); d.store.db.query("DELETE FROM pictures WHERE id = ?").run(had.id); }
   const insert = (state: RunState, why: string | null, selection: Selection | null) => {
     const sides = { before: { state: (state === "queued" ? "waiting" : "none") as SideState, commit: mb }, after: { state: (state === "queued" ? "waiting" : "none") as SideState, commit: head } };
-    const id = Number(d!.store.db.query("INSERT INTO pictures (repo, common, branch, head, base, merge_base, session_id, agent_id, state, why, selection, sides, created, ended) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(fresh.repo, fresh.common, branch, head, base, mb, fresh.session_id, fresh.agent_id, state, why, selection ? JSON.stringify(selection) : null, JSON.stringify(sides), Date.now(), state === "queued" ? null : Date.now()).lastInsertRowid);
+    // An id is never used again: a picture's address is its run's id, side and name, and a browser keeps it. (SQLite
+    // would give a deleted newest row's id to the next.)
+    const id = d!.store.db.query<{ id: number }, []>("SELECT COALESCE(MAX(id), 0) + 1 AS id FROM pictures").get()!.id;
+    if (had) d!.store.db.query("DELETE FROM pictures WHERE id = ?").run(had.id);
+    d!.store.db.query("INSERT INTO pictures (id, repo, common, branch, head, base, merge_base, session_id, agent_id, state, why, selection, sides, created, ended) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(id, fresh.repo, fresh.common, branch, head, base, mb, fresh.session_id, fresh.agent_id, state, why, selection ? JSON.stringify(selection) : null, JSON.stringify(sides), Date.now(), state === "queued" ? null : Date.now());
+    if (had) void dropFiles(had.id).catch((e) => d!.capture(e, { at: "pictures again", run: had.id }));
     const run = byId(id)!;
     save(run);
     return run;

@@ -73,7 +73,8 @@ import { storeFd, storePath } from "../core/store-files.ts";
 // read back, and why. `newest_whole`: the newest backup of the list that is
 // known whole (itself, and for a delta the full backup it is read over).
 // `told`: a delta whose pages were named by the log (see the top of this file).
-export type Backup = { name: string; path: string; created_ms: number | null; reason: string; sessions: number | null; events: number | null; bytes: number | null; unreadable?: string; config?: string; kind?: "full" | "delta"; base?: string; base_missing?: true; checked?: "whole" | "pages"; failed?: string; newest_whole?: true; told?: true };
+// `grown`: a delta that holds a large share of the store (DbInfo).
+export type Backup = { name: string; path: string; created_ms: number | null; reason: string; sessions: number | null; events: number | null; bytes: number | null; unreadable?: string; config?: string; kind?: "full" | "delta"; base?: string; base_missing?: true; checked?: "whole" | "pages"; failed?: string; newest_whole?: true; told?: true; grown?: true };
 
 // The later check of a backup, written beside its manifest.
 export const CHECKED = "checked.json";
@@ -100,7 +101,10 @@ export type ManifestFile = { name: string; bytes: number; sha256: string; mtime_
 // `sha256` is empty for a delta made from what the log told: `pages_sha256`
 // is then what it must read back to. `at`: the place in the write-ahead log
 // the snapshot was taken at, from which the next backup asks the log.
-export type DbInfo = { kind: "full" | "delta"; page_size: number; pages: number; sha256: string; pages_sha256?: string; frames: number[]; base?: string; base_sha256?: string; changed?: number; source: "file" | "vacuum"; checked?: "whole" | "pages"; told?: true; at?: LogAt };
+// `grown`: a delta that holds more than a thirty-second of the store (and 32 MiB of pages): every
+// backup after it reads, packs and reads back all of that again, so the daemon makes a full one soon
+// (the one that starts next, where the delta was a restart's).
+export type DbInfo = { kind: "full" | "delta"; page_size: number; pages: number; sha256: string; pages_sha256?: string; frames: number[]; base?: string; base_sha256?: string; changed?: number; source: "file" | "vacuum"; checked?: "whole" | "pages"; told?: true; at?: LogAt; grown?: true };
 export type Manifest = { created_ms: number; reason: string; sessions: number; events: number; files: ManifestFile[]; database?: DbInfo; config?: { dir: string; skipped: { name: string; why: string }[] } };
 
 const FULL = "keel.db.zst", PAGES = "keel.db.pages", DELTA = "keel.db.delta.zst";
@@ -142,7 +146,7 @@ export function listBackups(root: string): Backup[] {
         return {
           name, path, created_ms: m.created_ms, reason: m.reason, sessions: m.sessions, events: m.events, bytes: (m.files as { bytes: number }[]).reduce((n, f) => n + f.bytes, 0),
           ...(typeof m.config?.dir === "string" ? { config: m.config.dir } : {}),
-          ...(d ? { kind: d.kind, checked: later?.ok ? "whole" as const : d.checked ?? "whole" as const, ...(d.told ? { told: true as const } : {}) } : {}),
+          ...(d ? { kind: d.kind, checked: later?.ok ? "whole" as const : d.checked ?? "whole" as const, ...(d.told ? { told: true as const } : {}), ...(d.grown ? { grown: true as const } : {}) } : {}),
           ...(later && !later.ok ? { failed: later.why ?? "it does not read back" } : {}),
           ...(d?.kind === "delta" && d.base ? { base: d.base, ...(existsSync(join(root, d.base, "manifest.json")) ? {} : { base_missing: true as const }) } : {}),
         };
@@ -272,6 +276,7 @@ export function verifyFiles(dir: string): { ok: true; manifest?: Manifest } | { 
   if (!m.database && !existsSync(join(dir, "keel.db"))) return { ok: false, why: "no keel.db in it" };
   for (const f of m.files) {
     if (f.older_keel) continue; // a sentence for a keel that cannot restore this backup, not a file
+    if (f.name === CHECKED) continue; // carried from a restored state by an earlier keel: this backup's own check writes over it
     if (f.name === PAGES) continue; // what the next backup compares with: a restore never reads it, and a damaged one makes that backup a full one
     if (!existsSync(join(dir, f.name))) return { ok: false, why: `${f.name} is missing` };
     const sha = hashFile(join(dir, f.name));
@@ -320,15 +325,13 @@ const counts = (db: Database) => ({
 // `compare`: every page is compared whatever the log tells (the scheduled check of what it told).
 // `logWaitMs`: how long the rows of the log's last frames are waited for, where another thread writes them a moment after the snapshot.
 // `rowsSeen`: the newest row of the log's pages when the backup was asked for (before its snapshot).
-// `grownPages`: from how many pages a delta counts as grown (see BackupDone), where it is not the usual number.
+// `grownPages`: from how many pages a delta counts as grown (see DbInfo), where it is not the usual number.
 export type BackupJob = { stateDir: string; root: string; tmp: string; reason: string; config?: string; keep?: number; full?: true; dbFd?: number; walFd?: number; shmFd?: number; quick?: true; compare?: true; logWaitMs?: number; rowsSeen?: number; grownPages?: number };
 // `owed`: a quick backup that was not made, and why: nothing is in `tmp`.
 // `forget`: the rows of the log this backup read through (PageLog.forget), for once it has its name.
 // `missed`: a compare found pages that changed and that the log had not named: how many, and the
 // backup before this one, from whose place the log was asked.
-// `grown`: a delta that holds more than a thirty-second of the store (and 32 MiB of pages): every
-// backup after it reads, packs and reads back all of that again, so the daemon makes a full one soon.
-export type BackupDone = { sessions: number; events: number; skipped: { name: string; why: string }[]; config?: string; owed?: string; forget?: { id: number; s1: number; s2: number }; missed?: { pages: number; since: string }; grown?: true };
+export type BackupDone = { sessions: number; events: number; skipped: { name: string; why: string }[]; config?: string; owed?: string; forget?: { id: number; s1: number; s2: number }; missed?: { pages: number; since: string } };
 // A delta is grown past one page in GROWN_SHARE of the store, when that is GROWN_PAGES pages and more.
 const GROWN_SHARE = 32, GROWN_PAGES = 8192;
 // A backup that is not made while a restart waits.
@@ -518,7 +521,8 @@ export function makeBackup(job: BackupJob, snap?: Snapshot): BackupDone {
     for (const f of (JSON.parse(readFileSync(join(prev.path, "manifest.json"), "utf8")) as Manifest).files) was.set(f.name, f);
   } catch {} // nothing to share with
   for (const f of readdirSync(stateDir)) {
-    if (!f.endsWith(".json") || f.endsWith(".tmp")) continue;
+    // (A checked.json there came with a restore: it is what a check found of another backup.)
+    if (!f.endsWith(".json") || f === CHECKED || GRANT_FILES.has(f)) continue;
     const from = join(stateDir, f), to = join(tmp, f);
     try {
       const old = was.get(f);
@@ -550,6 +554,7 @@ export function makeBackup(job: BackupJob, snap?: Snapshot): BackupDone {
     }
   }
   const carried = job.config ? carryConfig(job.config, tmp, job.root) : null;
+  const grown = made.info.kind === "delta" && (made.info.changed ?? 0) >= (job.grownPages ?? GROWN_PAGES) && (made.info.changed ?? 0) * GROWN_SHARE > made.info.pages;
   const manifest: Manifest = {
     created_ms: Date.now(), reason: job.reason, sessions: made.sessions, events: made.events,
     files: [
@@ -558,7 +563,7 @@ export function makeBackup(job: BackupJob, snap?: Snapshot): BackupDone {
       ...files.map((f) => ({ name: f, bytes: statSync(join(tmp, f)).size, sha256: hashFile(join(tmp, f)) })),
       ...(carried?.files ?? []),
     ],
-    database: made.info,
+    database: { ...made.info, ...(grown ? { grown: true as const } : {}) },
     ...(carried ? { config: { dir: carried.dir, skipped: carried.skipped } } : {}),
   };
   writeFileSync(join(tmp, "manifest.json"), JSON.stringify(manifest, null, 2), { mode: 0o600 });
@@ -574,8 +579,7 @@ export function makeBackup(job: BackupJob, snap?: Snapshot): BackupDone {
   }
   syncPath(join(tmp, "manifest.json"));
   for (const d of [...folders].sort((a, b) => b.length - a.length)) syncPath(d);
-  const grown = made.info.kind === "delta" && (made.info.changed ?? 0) >= (job.grownPages ?? GROWN_PAGES) && (made.info.changed ?? 0) * GROWN_SHARE > made.info.pages;
-  return { sessions: made.sessions, events: made.events, skipped: carried?.skipped ?? [], ...(carried ? { config: carried.dir } : {}), ...(made.forget ? { forget: made.forget } : {}), ...(made.missed ? { missed: made.missed } : {}), ...(grown ? { grown: true as const } : {}) };
+  return { sessions: made.sessions, events: made.events, skipped: carried?.skipped ?? [], ...(carried ? { config: carried.dir } : {}), ...(made.forget ? { forget: made.forget } : {}), ...(made.missed ? { missed: made.missed } : {}) };
 }
 
 // makeBackup for the worker: a quick backup that cannot be made is an answer, not a failure.
@@ -985,7 +989,7 @@ export function streamImage(dir: string, info: DbInfo, sink: (b: Buffer) => void
 // be looked at and removed.
 export function materialize(dir: string, info: DbInfo, dest: string, sync = true) {
   const proof = prover(info);
-  const fd = openSync(dest, "w", 0o644);
+  const fd = openSync(dest, "w", 0o600);
   try {
     try {
       streamImage(dir, info, (b) => { proof.take(b); writeAll(fd, b); });

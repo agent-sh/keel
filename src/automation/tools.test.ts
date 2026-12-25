@@ -1,12 +1,17 @@
 // The model's waits, agents and notices run with no card (they act only on what Keel keeps for the session),
 // so what each refuses is the whole of its permission.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ownEnv, tempTree } from "../../test/env.ts";
 import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
+import { Gate } from "../safety/gate.ts";
+import { sandboxStatus } from "../safety/sandbox.ts";
+import { hasCallEnv, setCallEnv } from "../tools/jobs.ts";
 import { setDeps } from "./core.ts";
+import * as activity from "./activity.ts";
 import * as loops from "./loops.ts";
 import * as waits from "./waits.ts";
 import { automationTools, bindWait, portNext } from "./tools.ts";
@@ -14,9 +19,11 @@ import { automationTools, bindWait, portNext } from "./tools.ts";
 const store = new Store(mkdtempSync(join(tmpdir(), "keel-auto-")));
 // The fleet's column, before the first read of a session (a read prepared before it would not see it).
 if (!store.columnExists("sessions", "machine")) store.migrate("ALTER TABLE sessions ADD COLUMN machine TEXT");
-setDeps({ store, bus: new Bus(), errors: { capture() {} } } as any);
+const engine = { isRunning: () => false, isDraining: () => false, send: (id: string, text: string, o: any) => ({ event: store.append(id, "user", { text, ...o?.meta }) }) };
+setDeps({ store, bus: new Bus(), errors: { capture() {} }, engine, providers: { current: () => [] } } as any);
 loops.migrate();
 waits.migrate();
+activity.migrate();
 const s = store.createSession({ model: "m", workspace: "/", title: "t" });
 const ctx = { sessionId: s.id, cwd: "/", signal: new AbortController().signal, spillDir: "/", seen: new Map() };
 const tool = (name: string) => automationTools.find((t) => t.name === name)!;
@@ -291,4 +298,54 @@ test("CronCreate offers no gate, and a gate sent anyway is refused with the owne
   expect(text(r)).toContain("A check command for a loop is set by the owner, in the Loops panel; this loop runs its prompt each time.");
   expect(loops.list()).toHaveLength(n);
   expect((await tool("CronCreate").run({ cron: "10m", prompt: "check" }, ctx)).is_error).toBeFalsy();
+});
+
+ownEnv({ ANTHROPIC_API_KEY: "planted-value" });
+// A monitor of `command` as the Monitor tool starts it, once it ended: what it delivered or said at its end.
+async function monitored(command: string, more: Record<string, unknown> = {}) {
+  const r = await tool("Monitor").run({ command }, { ...ctx, ...more } as typeof ctx);
+  expect(r.is_error).toBeFalsy();
+  const id = /Monitor (\S+) started/.exec(text(r))![1]!;
+  for (let i = 0; i < 250 && waits.get(id)!.status === "active"; i++) await Bun.sleep(20);
+  return waits.get(id)!;
+}
+
+test("a monitor's command gets the environment of a session's command, with no provider key", async () => {
+  const w = await monitored('echo "key=[$ANTHROPIC_API_KEY] session=$KEEL_SESSION"');
+  expect(w.tail).toEqual([`key=[] session=${s.id}`]);
+});
+
+test("a monitor's command runs in the confinement its call was let through with, with the variables set for the call", async () => {
+  const wrapped: string[][] = [];
+  setCallEnv(s.id, "call-mon", { FOR_CALL: "guard" });
+  const w = await monitored('echo "$WRAPPED $FOR_CALL"', { callId: "call-mon", wrapSpawn: (argv: string[]) => (wrapped.push(argv), ["env", "WRAPPED=1", ...argv]) });
+  expect(wrapped).toEqual([["bash", "-c", 'echo "$WRAPPED $FOR_CALL"']]);
+  expect(w.tail).toEqual(["1 guard"]);
+  expect(hasCallEnv(s.id, "call-mon")).toBe(false);
+});
+
+test.skipIf(!sandboxStatus().available)("the gate's sandbox holds a monitor's command to the session's folder (needs a sandbox)", async () => {
+  const g = new Gate(store, new Bus(), () => true);
+  const workspace = tempTree("keel-mon-"), outside = join(tempTree("keel-mon-out-"), "wrote");
+  const own = store.createSession({ model: "m", workspace, title: "t" });
+  g.setPerm(own.id, { mode: "auto-edits", sandbox: "workspace-write", network: false });
+  const mine = { ...ctx, sessionId: own.id, cwd: workspace, spillDir: join(workspace, "spill") };
+  const command = `echo in > inside; echo out > ${outside}; true`;
+  const r = await g.beforeTool(own, { id: "c1", tool: tool("Monitor"), input: { command }, ctx: mine } as any);
+  expect(typeof (r as any)?.ctx?.wrapSpawn).toBe("function");
+  await monitored(command, { ...mine, ...(r as any).ctx });
+  expect(existsSync(join(workspace, "inside"))).toBe(true);
+  expect(existsSync(outside)).toBe(false);
+  // Cancelled, it stops with everything in its sandbox.
+  const beat = "while :; do date +%N > beat; sleep 0.1; done";
+  const again = await g.beforeTool(own, { id: "c2", tool: tool("Monitor"), input: { command: beat }, ctx: mine } as any);
+  await tool("Monitor").run({ command: beat }, { ...mine, ...(again as any).ctx });
+  const read = () => (existsSync(join(workspace, "beat")) ? readFileSync(join(workspace, "beat"), "utf8") : "");
+  for (let i = 0; i < 250 && !read(); i++) await Bun.sleep(20);
+  for (const w of waits.list(own.id, 0)) waits.cancel(w.id, own.id);
+  await Bun.sleep(300);
+  const last = read();
+  await Bun.sleep(400);
+  expect(last).not.toBe("");
+  expect(read()).toBe(last);
 });

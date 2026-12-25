@@ -266,6 +266,10 @@ test("nothing stands when a change touches what a test reads beside its imports:
   const reach = (t: string) => reachOf(t, refsOf, files);
   const every = reachOf("test/preload.ts", refsOf, files);
   expect(preloadOf(`[test]\nroot = "./src"\npreload = ["./test/preload.ts"]`)).toEqual(["test/preload.ts"]);
+  // (Its blank lines are read once, not from each of them.)
+  const t0 = performance.now();
+  expect(preloadOf("\n".repeat(65_000))).toEqual([]);
+  expect(performance.now() - t0).toBeLessThan(300);
   expect(pathsOf(`join(import.meta.dir, "run.ts")`, "src/x/a.test.ts")).toContain("src/x/run.ts");
   const green = ["src/x/spawn.test.ts", "src/x/fix.test.ts", "src/x/plain.test.ts"];
   // A module a test spawns by its path, and what that module imports, are read.

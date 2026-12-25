@@ -369,7 +369,7 @@ const send = command("send", SEND_USAGE, {
   });
   if (v.json) console.log(JSON.stringify(resultObject(w, { sessionId: s.id, url: c.url(s.id), ms: Date.now() - t0, onAsk })));
   for (const e of w.errors) console.error(`keel send: ${clean(e)}`);
-  if (w.pending) console.error(`keel send: the session waits for the owner; answer with keel approve ${s.id}`);
+  if (w.pending) console.error(`keel send: the session waits for the owner; answer with keel approve ${s.id}, or in the workbench (a plan or a secret only there): ${c.url(s.id)}`);
   if (w.held) console.error(`keel send: ${heldNote(s.id)}`);
   return exitOf(w);
 });

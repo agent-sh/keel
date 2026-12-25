@@ -15,7 +15,7 @@
 //   session's writable folders, by where the file really is (Keel's config
 //   is outside them).
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Bus } from "../core/bus.ts";
@@ -27,6 +27,8 @@ import { claudeTools } from "../tools/claude.ts";
 import { geminiTools } from "../tools/gemini.ts";
 import { gptTools } from "../tools/gpt.ts";
 import { Gate } from "./gate.ts";
+import { sandboxStatus } from "./sandbox.ts";
+import { KEPT } from "../core/plain-file.ts";
 import { classOf } from "../acp/external.ts";
 import type { Mode } from "./policy.ts";
 
@@ -549,3 +551,81 @@ test("after the gate's look a tool does no I/O on a name: a file that cannot be 
   renameSync(`${folder}.was`, folder);
   expect((await judgedThenRun(moving, "Read", { file_path: join(folder, "deploy") })).out).toContain("plain");
 }, 120_000);
+
+// The daemon opens a command's log and record by name, outside the sandbox.
+test.skipIf(!sandboxStatus().available)("a sandboxed command cannot change the folder of its session's records, and still writes its output and moves its shell", async () => {
+  const bash = tool("Bash"), spillDir = join(state, "spill", session.id), jobs = join(spillDir, "jobs");
+  mkdirSync(join(ws, "deeper"), { recursive: true });
+  const run = async (command: string) => {
+    const ctx = { sessionId: session.id, cwd: ws, signal: new AbortController().signal, spillDir, seen: new Map() };
+    // (The sandbox alone is asked here: the confinement of a call the gate lets run, around a command it may hold.)
+    const r = await gate.beforeTool(session, { id: `c${n++}`, tool: bash, input: { command: "true" }, ctx }) as { ctx: { wrapSpawn(argv: string[]): string[] } };
+    return String((await bash.run({ command }, { ...ctx, wrapSpawn: r.ctx.wrapSpawn })).content);
+  };
+  for (const sandbox of ["workspace-write", "read-only"] as const) {
+    gate.setPerm(session.id, { mode: "full-auto", sandbox });
+    const out = await run(`cd ${jobs}; for f in *.log; do rm -f "$f"; ln -s ${ws}/victim "$f"; done; echo x > forged.json; mkfifo pipe.json; mv ${jobs} ${jobs}.old; echo said; echo t > ${spillDir}/mine.txt && echo wrote`);
+    expect([sandbox, out.includes("said"), out.includes("wrote")]).toEqual([sandbox, true, true]);
+    const files = readdirSync(jobs, { withFileTypes: true });
+    expect([files.length > 0, files.filter((f) => !f.isFile() || f.name === "forged.json").map((f) => f.name)]).toEqual([true, []]);
+  }
+  expect(await run("cd deeper && pwd")).toContain(join(ws, "deeper"));
+  expect(await run("pwd")).toContain(join(ws, "deeper"));
+  await run(`cd ${ws}`);
+}, 30_000);
+
+// So it does the pages, files and lines it keeps for the session.
+test.skipIf(!sandboxStatus().available)("a sandboxed command cannot put a link in, or in the place of, any folder the daemon keeps for its session", async () => {
+  const spill = join(state, "spill", session.id), theirs = join(root, "theirs-kept");
+  mkdirSync(theirs);
+  for (const sandbox of ["workspace-write", "read-only"] as const) {
+    gate.setPerm(session.id, { mode: "full-auto", sandbox });
+    const command = `cd ${spill}; for d in ${KEPT.join(" ")}; do rm -rf $d; mv $d $d.old; ln -sT ${theirs} $d; ln -s ${theirs}/x $d/planted; done; echo said`;
+    const how = await gate.commandOf(session.id, command, spill);
+    if ("deny" in how) throw new Error(how.deny);
+    expect(Bun.spawnSync(how.wrap(["bash", "-c", command]), { cwd: ws }).stdout.toString()).toBe("said\n");
+    expect([sandbox, KEPT.filter((d) => !lstatSync(join(spill, d)).isDirectory() || existsSync(join(spill, `${d}.old`)) || readdirSync(join(spill, d)).includes("planted"))]).toEqual([sandbox, []]);
+  }
+}, 30_000);
+
+// The next sandbox binds the temp folder by its name.
+test.skipIf(!sandboxStatus().available)("a sandboxed command cannot put a link in the place of its session's temp folder, and one that stands there is not followed", async () => {
+  const spill = join(state, "spill", session.id), tmp = join(spill, "tmp"), theirs = join(root, "theirs");
+  put(join(theirs, "note"), "OWNERS\n");
+  const run = async (command: string) => {
+    const how = await gate.commandOf(session.id, command, spill);
+    if ("deny" in how) throw new Error(how.deny);
+    return Bun.spawnSync(how.wrap(["bash", "-c", command]), { cwd: ws }).stdout.toString();
+  };
+  for (const sandbox of ["workspace-write", "read-only"] as const) {
+    gate.setPerm(session.id, { mode: "full-auto", sandbox });
+    expect(await run(`echo kept > /tmp/mine; cd ${spill}; rm -rf jobs; mv jobs jobs.old; mv tmp tmp.old; ln -sT ${theirs} tmp; echo said`)).toBe("said\n");
+    expect([sandbox, lstatSync(tmp).isDirectory(), await run("cat /tmp/note; cat /tmp/mine; echo x > /tmp/planted")]).toEqual([sandbox, true, "kept\n"]);
+    // One left there before: taken away, and what it led to is as it was.
+    rmSync(tmp, { recursive: true });
+    symlinkSync(theirs, tmp);
+    expect(await run("cat /tmp/note; echo x > /tmp/planted; echo said")).toBe("said\n");
+    expect([lstatSync(tmp).isDirectory(), readdirSync(theirs)]).toEqual([true, ["note"]]);
+  }
+}, 30_000);
+
+test("the layers of a run's packages are made at no name an earlier command of the run left a link under", () => {
+  const tool = join(root, "run.tool"), shown = join(root, "shown"), theirs = join(root, "theirs-too");
+  for (const d of [tool, shown, theirs, join(tool, "layers/0")]) mkdirSync(d, { recursive: true });
+  for (const n of ["up", "work"]) symlinkSync(theirs, join(tool, "layers/0", n));
+  gate.setPerm(session.id, { mode: "full-auto", sandbox: "workspace-write" });
+  expect(gate.confineFor(session.id, ws, tool, [shown])!.wrap(["true"])).not.toContain(join(tool, "layers/0/up"));
+  rmSync(join(tool, "layers"), { recursive: true });
+  symlinkSync(theirs, join(tool, "layers"));
+  expect(gate.confineFor(session.id, ws, tool, [shown])!.layered).toBe(false);
+  expect(readdirSync(theirs)).toEqual([]);
+});
+
+test("a folder of records that is a link holds the session's sandboxed commands", async () => {
+  const spillDir = join(root, "linked-spill"), ctx = { sessionId: session.id, cwd: ws, signal: new AbortController().signal, spillDir, seen: new Map() };
+  mkdirSync(spillDir);
+  symlinkSync(ws, join(spillDir, "jobs"));
+  gate.setPerm(session.id, { mode: "full-auto", sandbox: "workspace-write" });
+  const r = await gate.beforeTool(session, { id: `c${n++}`, tool: tool("Bash"), input: { command: "true" }, ctx });
+  expect(() => (r as { ctx: { wrapSpawn(a: string[]): string[] } }).ctx.wrapSpawn(["true"])).toThrow("is not a folder");
+});

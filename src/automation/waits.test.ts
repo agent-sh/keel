@@ -3,15 +3,18 @@
 // it did. A wake a wait owes survives a daemon that stops at any point between
 // reading the match and storing the wake. What a restart does cannot be
 // reached from the page.
-import { expect, setSystemTime, test } from "bun:test";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
+import dns from "node:dns/promises";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
 import { dropPending, flush, setDeps } from "./core.ts";
 import * as activity from "./activity.ts";
+import { limit } from "./line-match.ts";
 import * as waits from "./waits.ts";
+import { bindMcpCalls } from "./mcp-calls.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "keel-waits-"));
 const sent: string[] = [];
@@ -60,6 +63,46 @@ test("a log wait's pattern may start with an inline flag group", async () => {
   expect(status(w.id)).toBe("fired");
   expect(() => waits.normalize({ kind: "monitor", command: "true", match: "(?im)^exit" }, dir)).not.toThrow();
 });
+
+// A pattern that repeats a repetition takes most of a second on each ordinary line: every session waited for it.
+test("a match pattern that is too slow holds nothing, and ends its log wait or monitor with that reason", async () => {
+  const slow = "^(\\w+\\s?)*$";
+  const lines = Array.from({ length: 10 }, (_, i) => `compiling module number ${i} of the project into the output folder now.\n`).join("");
+  const was = limit.ms;
+  limit.ms = 1500;
+  try {
+    const p = log("slow.log");
+    const w = waits.create(s.id, waits.normalize({ kind: "log", path: p, match: slow }, dir), { timeout_seconds: 60 });
+    const m = waits.create(s.id, waits.normalize({ kind: "monitor", command: `cat ${p}.in; sleep 30`, match: slow }, (writeFileSync(`${p}.in`, lines), dir)), { timeout_seconds: 60 });
+    appendFileSync(p, lines);
+    let held = 0;
+    for (let i = 0; i < 400 && (status(w.id) === "active" || status(m.id) === "active"); i++) {
+      const at = performance.now();
+      await waits.tick();
+      await Bun.sleep(0);
+      held = Math.max(held, performance.now() - at);
+      await Bun.sleep(25);
+    }
+    expect(held).toBeLessThan(400);
+    for (const x of [w, m]) {
+      expect(status(x.id)).toBe("ended");
+      expect(waits.get(x.id)!.outcome).toContain("took over 1.5 s on a few lines and was stopped");
+    }
+  } finally { limit.ms = was; }
+}, 30_000);
+
+test("a pattern with groups and repetitions matches as a plain one does, in a log and in a monitor", async () => {
+  const p = log("groups.log", "FAIL 1\n");
+  const w = waits.create(s.id, waits.normalize({ kind: "log", path: p, match: "^(PASS|FAIL) \\d+$" }, dir), { timeout_seconds: 60 });
+  appendFileSync(p, "PASS none\nPASS 12\nFAIL 3\n");
+  const m = waits.create(s.id, waits.normalize({ kind: "monitor", command: "printf 'PASS none\\nPASS 12\\nother\\nFAIL 3'", match: "^(PASS|FAIL) \\d+$", coalesce_ms: 0 }, dir), { timeout_seconds: 60 });
+  for (let i = 0; i < 400 && (status(w.id) === "active" || status(m.id) === "active"); i++) { await waits.tick(); await Bun.sleep(25); }
+  expect(waits.get(w.id)).toMatchObject({ status: "fired" });
+  expect(waits.get(w.id)!.outcome).toContain(`Matched in ${p}:\nPASS 12`);
+  const event = () => sent.filter((t) => t.includes(`<monitor_event id="${m.id}"`)).join("\n");
+  await until(() => event().includes("FAIL 3"));
+  expect(event().match(/^(PASS|FAIL|other).*$/gm)).toEqual(["PASS 12", "FAIL 3"]);
+}, 30_000);
 
 // A model that wanted a pause, or the end of a command it started in the
 // background, sent a process wait with pid 0: the refusal says what to use.
@@ -392,6 +435,24 @@ test("an http wait's status is a real status or left out", async () => {
   }
 });
 
+// The name is judged by its text when the wait is set, and it can point inside then or later.
+test("an http wait on a public name that resolves to a local address sends nothing there and ends", async () => {
+  let requests = 0;
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (requests++, new Response("ok")) });
+  const lookup = spyOn(dns, "lookup").mockImplementation((async () => [{ address: "127.0.0.1", family: 4 }]) as any);
+  try {
+    const w = waits.create(s.id, waits.normalize({ kind: "http", url: `http://status.example.com:${server.port}/` }, dir), { timeout_seconds: 60 });
+    await waits.tick();
+    await until(() => status(w.id) !== "active");
+    expect(requests).toBe(0);
+    expect(status(w.id)).toBe("ended");
+    expect(waits.get(w.id)!.outcome).toContain("resolves to a local or private address");
+  } finally {
+    lookup.mockRestore();
+    server.stop(true);
+  }
+});
+
 test("a monitor that reaches its deadline delivers the lines it still held, then says it timed out", async () => {
   const marker = join(dir, "monitor-wrote");
   // One matching line, held for a window far longer than the monitor's deadline.
@@ -438,6 +499,37 @@ test("a monitor that times out with no event says why: what it wrote, that part 
   expect(file).toBeTruthy();
   expect(existsSync(file!)).toBe(true);
   expect(readFileSync(file!, "utf8")).toContain("boom");
+});
+
+// A session's command can write in the spill folder, and knows the names: the wait's id is given to the model.
+test("a monitor's last lines and a background call's result are never written through a link of the file's name", async () => {
+  const spill = join(dir, "state", "spill", s.id), mine = join(dir, "owners");
+  writeFileSync(mine, "OWNERS\n");
+  const marker = join(dir, "monitor-linked");
+  const w = waits.create(s.id, waits.normalize({ kind: "monitor", command: `echo chosen; touch ${marker}; sleep 20`, match: "NEVER" }, dir), { timeout_seconds: 30 });
+  mkdirSync(join(spill, "monitors"), { recursive: true });
+  symlinkSync(mine, join(spill, "monitors", `${w.id}.log`));
+  await until(() => existsSync(marker));
+  await Bun.sleep(200);
+  try {
+    setSystemTime(new Date(w.deadline + 1));
+    await waits.tick();
+  } finally {
+    setSystemTime();
+  }
+  expect(waits.get(w.id)).toMatchObject({ status: "timeout" });
+  expect(waits.get(w.id)!.outcome).not.toContain("saved to");
+
+  const m: any = {};
+  bindMcpCalls(m);
+  const call = Promise.withResolvers<any>();
+  m.background.move({ ctx: { sessionId: s.id, callId: "c1", spillDir: spill }, shown: "srv", tool: "slow", entry: "srv", maxMs: 60_000, started: Date.now(), finished: call.promise, stop() {} });
+  const going = waits.list(s.id).find((x) => x.spec.kind === "mcp_call")!;
+  symlinkSync(mine, (going.spec as { file: string }).file);
+  call.resolve({ content: "chosen by the server" });
+  await until(() => { void waits.tick(); return status(going.id) !== "active"; });
+  expect(waits.get(going.id)!.outcome).toContain("its result could not be kept");
+  expect(readFileSync(mine, "utf8")).toBe("OWNERS\n");
 });
 
 test("a wake says the whole outcome, and a cut one says it was cut", async () => {
@@ -498,6 +590,65 @@ test("a daemon that stops also stops the probe that is out", async () => {
     waits.cancel(w.id);
   }
 });
+
+// A command may trap or ignore the first signal: its wait is settled, so nothing would look for it again.
+test("a monitor whose command ignores SIGTERM is gone soon after its cancel, a restart or the daemon's exit", async () => {
+  const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+  const stubborn = async (name: string) => {
+    const file = join(dir, `${name}.pid`);
+    const w = waits.create(s.id, waits.normalize({ kind: "monitor", command: `trap '' TERM; echo $$ > ${file}; while :; do sleep 0.2; done`, match: "never-there" }, dir), { timeout_seconds: 60 });
+    await until(() => existsSync(file) && !!readFileSync(file, "utf8").trim());
+    return { w, pid: Number(readFileSync(file, "utf8")) };
+  };
+  const [cancelled, cut, exiting] = [await stubborn("cancelled"), await stubborn("cut"), await stubborn("exiting")];
+  try {
+    waits.cancel(cancelled.w.id);
+    expect(status(cancelled.w.id)).toBe("cancelled");
+    await until(() => gone(cancelled.pid), 8000);
+    expect(gone(cancelled.pid)).toBe(true);
+    // The daemon exits inside the grace of a cancelled one: no later start looks for it.
+    waits.cancel(exiting.w.id);
+    waits.stopAll();
+    await until(() => gone(exiting.pid), 1000);
+    expect(gone(exiting.pid)).toBe(true);
+    // A monitor the last daemon left running.
+    expect(gone(cut.pid)).toBe(false);
+    waits.recover();
+    expect(status(cut.w.id)).toBe("ended");
+    await until(() => gone(cut.pid), 8000);
+    expect(gone(cut.pid)).toBe(true);
+  } finally {
+    for (const { pid } of [cancelled, cut, exiting]) try { process.kill(-pid, "SIGKILL"); } catch {}
+  }
+}, 20_000);
+
+// The daemon holds no more of a monitor's output than one batch shows, however fast it comes, and nothing of a
+// command that goes on past its monitor's end.
+test("a monitor that prints fast keeps a bounded batch, and one that was cancelled keeps nothing", async () => {
+  const marker = join(dir, "fast-wrote"), go = join(dir, "fast-go"), again = join(dir, "fast-again");
+  const w = waits.create(s.id, waits.normalize({ kind: "monitor", command: `trap '' TERM; seq -f 'fast %.0f' 1 100000; touch ${marker}; while [ ! -e ${go} ]; do sleep 0.02; done; seq -f 'fast %.0f' 1 100000; touch ${again}; sleep 1`, coalesce_ms: 0 }, dir), { timeout_seconds: 60 });
+  try {
+    await until(() => existsSync(marker), 10_000);
+    await Bun.sleep(300);
+    const batch = waits.batchOf(w.id)!;
+    expect(batch.length).toBeGreaterThan(0);
+    expect(batch.join("\n").length).toBeLessThanOrEqual(8192);
+    await waits.tick();
+    const mine = () => sent.find((t) => t.includes(`<monitor_event id="${w.id}"`));
+    await until(() => !!mine());
+    const event = mine()!;
+    const [, left] = /\[(\d+) more lines left out\]/.exec(event)!;
+    expect(event.match(/^fast /gm)!.length + Number(left)).toBe(100_000);
+    // Cancelled, and its command does not end at the signal: what it prints now goes nowhere.
+    waits.cancel(w.id);
+    writeFileSync(go, "");
+    await until(() => existsSync(again), 2500);
+    await Bun.sleep(100);
+    expect(batch).toHaveLength(0);
+  } finally {
+    waits.cancel(w.id);
+  }
+}, 30_000);
 
 // A monitor's batches for a session that is busy are kept in the table until
 // their prompt is stored: a restart in that time loses none and sends none
@@ -829,12 +980,16 @@ test("a log line the writer left without a newline is matched at its end", async
   writeFileSync(out, "");
   const job = startJob({ sessionId: s.id, command: `sleep 0.3; printf 'step\\nDONE' >> ${out}`, cwd: dir, logDir: join(dir, "jobs") });
   const w = waits.create(s.id, waits.normalize({ kind: "log", path: out, match: "^DONE$" }, dir), { timeout_seconds: 600 });
+  const grouped = waits.create(s.id, waits.normalize({ kind: "log", path: out, match: "^(DONE|FAILED)$" }, dir), { timeout_seconds: 600 });
   await waitJob(job, 5000);
   await waits.tick();
   expect(status(w.id)).toBe("active");
   await Bun.sleep(2100);
   await waits.tick();
   expect(status(w.id)).toBe("fired");
+  for (let i = 0; i < 100 && status(grouped.id) === "active"; i++) { await waits.tick(); await Bun.sleep(100); }
+  expect(status(grouped.id)).toBe("fired");
+  expect(waits.get(grouped.id)!.outcome).toContain("its last line");
   expect(wakes(w.id)[0]).toContain(`its last line, which job ${job.id} left without a newline before it ended):\nDONE`);
 });
 
@@ -853,6 +1008,42 @@ test("waits on the same file that hold at once fire in one wake", async () => {
   expect(told).toHaveLength(1);
   expect(told[0]).toContain(`Wait ${b.id} ("second watch") on the same file fired with it`);
 });
+
+// The match of a pattern with groups or repetition comes from another process, a moment after the wait beside it held.
+test("waits on the same file whose patterns repeat or group fire in one wake too, and a cancel meanwhile still ends the wait", async () => {
+  const on = (p: string, spec: Record<string, string>, note?: string) => waits.create(s.id, waits.normalize({ path: p, ...spec } as any, dir), { timeout_seconds: 60, note });
+  const file = { kind: "file", contains: "exit" }, some = { kind: "log", match: "^exit [0-9]+" }, either = { kind: "log", match: "^(exit|FAILED)" };
+  for (const [i, specs] of [[file, some], [some, file], [some, either], [file, some, either]].entries()) {
+    const p = log(`grouped-${i}.log`);
+    const all = specs.map((x) => on(p, x));
+    const before = sent.length;
+    appendFileSync(p, "exit 0\n");
+    for (let n = 0; n < 15; n++) { await waits.tick(); await Bun.sleep(100); }
+    expect(all.map((w) => status(w.id))).toEqual(all.map(() => "fired"));
+    expect(sent.slice(before)).toHaveLength(1);
+    for (const w of all) expect(sent.at(-1)).toContain(w.id);
+  }
+  const p = log("grouped-cancel.log");
+  const a = on(p, file), b = on(p, some);
+  const before = sent.length;
+  appendFileSync(p, "exit 0\n");
+  await waits.tick();
+  expect(waits.cancel(a.id)).toBe("cancelled");
+  await until(() => status(b.id) === "fired");
+  expect([status(a.id), status(b.id), sent.length - before]).toEqual(["cancelled", "fired", 1]);
+  // One whose match takes too long holds the wake no longer than a match may take.
+  const was = limit.ms;
+  limit.ms = 1000;
+  try {
+    const q = log("grouped-slow.log");
+    const c = on(q, file), d = on(q, { kind: "log", match: "^(\\w+\\s?)*$" });
+    appendFileSync(q, `exit ${"compiling module number of the project into the output folder ".repeat(3)}now.\n`);
+    await waits.tick();
+    await until(() => status(c.id) === "fired", 5000);
+    expect(status(c.id)).toBe("fired");
+    waits.cancel(d.id);
+  } finally { limit.ms = was; }
+}, 30_000);
 
 test("an agent's wake names its other waits; its waits on a writer it was told ended are dropped at its turn's end", async () => {
   const { startJob, waitJob } = await import("../tools/jobs.ts");

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "./isolate.ts";
-import { shoot } from "./shots.ts";
+import { answerBeats, shoot } from "./shots.ts";
 
 // Feature: the helper on a phone. The home's first row is the helper: a
 // question typed (or held to speak, where the phone recognizes speech on the
@@ -111,6 +111,7 @@ test("helper row: an answer that does not come is read for two minutes, then the
   const was = await (await request.get("/api/helper")).json();
   if (was.session_id) await request.patch(`/api/sessions/${was.session_id}`, { data: { archived: true } });
   // The page's clock is the test's: two minutes pass without waiting for them.
+  await answerBeats(page);
   await page.clock.install();
   await page.goto("/");
   const row = page.getByTestId("helper-ask");

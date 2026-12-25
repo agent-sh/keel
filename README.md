@@ -49,6 +49,9 @@ agent gets its environment from launchd.
 The Mac app uses AppKit and system WebKit. The GTK/Qt desktop shell,
 bubblewrap command sandbox and cgroup resource limits are Linux features.
 Keel's local shell commands on a Mac run with the permissions of your account.
+On a Mac Keel cannot tell which account made a local connection, so any other
+account on that Mac can use the daemon as you, without the access token. Run it
+only on a Mac whose accounts you trust.
 Settings > Resources shows the daemon's CPU and memory use on macOS. Detailed
 accounting for child processes uses Linux `/proc`.
 
@@ -231,9 +234,9 @@ to capitals. State words are in sentence case.
 | A restart cut the turn and Keel goes on with it | Waiting | to resume |
 | A message you sent that its session has not taken yet | Queued | held until its current step ends, until its turn ends, or until it is resumed |
 | Its last turn ended | Done | |
-| Its last turn failed | Failed | one class: rate limit, overloaded, server error, stream dropped, provider unreachable, context full, sign-in, billing, image refused, invalid request, output limit |
+| Its last turn failed | Failed | one class: rate limit, overloaded, server error, stream dropped, provider unreachable, context full, sign-in, billing, image refused, invalid request, output limit, no answer (its replies were empty, only thinking, or a tool call written as text; Keel asks again twice first, Settings > Models) |
 | The model refused the turn | Declined | |
-| You or its parent stopped it, its step budget ran out, or a restart cut a turn that is not resumed | Stopped | at the step budget, by a restart |
+| You or its parent stopped it, its step budget ran out, it was ended for repeating itself, or a restart cut a turn that is not resumed | Stopped | at the step budget, repeating itself, by a restart |
 | No turn yet | Not started | |
 | Its machine does not answer | Offline | as of the time it last told |
 
@@ -318,16 +321,25 @@ or cached prefix changes for it.
 
 **Auto** keeps Keel's existing read permissions. In-scope edits, read-only
 or confined commands, and standing grants run without review. The configured
-judge reviews other ordinary calls and flagged high-risk calls.
+judge reviews other ordinary calls and flagged high-risk calls, and a confined
+command that visibly sends data out: a request with a body, an upload or a
+writing method, a substitution in an address, a copy to a remote, `ssh` fed on
+its input, `git push`, a `gh` call that writes, inline code that posts. Plain
+fetches, clones, installs, sends to this machine, and a session whose network
+is off are not reviewed for it. This reads the words of the command only: a
+send inside a script, a `make` target or a test is not seen.
 A refusal or unavailable judge does not open an approval
 card. Auto also refuses actions it cannot review in full, including
 login shells and actions that require secret substitution. Explicit sandbox
 escalation and other owner-only actions still ask. What the judge is sent of
 a high-risk action is its first 4,000 characters, so a longer one (a command,
 a list of files, a tool's input) is refused instead of run partly unread;
-Reviewer mode sends such an action to you. **Full auto** checks nothing: every
-call runs without review, high-risk ones too, and no judge is asked; the
-activity list names each call the rules flagged as "ran unreviewed". A
+Reviewer mode sends such an action to you. **Full auto** reviews nothing: calls
+run as they come, high-risk ones too, and no judge is asked; the
+activity list names each call the rules flagged as "ran unreviewed". A few
+things still stop for you there: a send to a place that outside content named
+first (below), private words bound for a public place, a write beyond your
+accounts, and a command Keel cannot read. A
 sandbox, if the session has one, still confines its commands, and its file
 tools the same way: they read what its commands can read and write where
 its commands can write. That is containment you turned on, not a check of
@@ -344,6 +356,61 @@ imports those as Auto, Auto edits and Full auto, respectively.
 sandboxing separately from approvals and can review eligible approvals
 automatically. [OpenCode](https://opencode.ai/docs/permissions/) uses
 `allow`, `ask` and `deny` rules scoped by action and resource.
+
+## Sends to a place outside content named
+
+A web page, an issue or an MCP server's answer can tell the model where to
+send something. Keel keeps where each host, email address, git remote and
+branch name first appeared in a session. A push, an upload, a mail or a fetch
+that carries data, to a place that outside content named before you, the
+project or the model did, opens your card in every mode, Full auto too; an
+agent is refused. The card says where the place first appeared. This is
+decided by rules, with no model asked.
+
+The place is also read from a variable the command sets, a list it loops
+over, a function's argument or input, and a shell, Python, JavaScript, Ruby, Perl or
+PHP script the command runs. A host your repository's files named when the
+session began is the project's; one committed since is not. A fork began when
+the session it was made from did.
+
+Another name under a domain that outside content named first counts as that
+domain. So after a search listed `docs.stripe.com`, a first send to
+`api.stripe.com` asks you, unless you or the project named the domain. Hosts
+where many customers have names (`vercel.app`, `amazonaws.com`,
+`googleapis.com` and others Keel knows) are left out of this.
+
+Plain reads of links go on, so a page can still learn something from which of
+its links the session opens. After 24 pages opened by links that pages and
+searches gave (one opened twice counts twice), the next asks you; an agent is
+refused. Your next message starts the count again, for the agents under that
+session too. That bounds what leaves this way, about six bits a page where 64 links
+are offered. It does not stop it.
+
+What this does not catch:
+
+- a host the model or a program puts together from pieces, or one read from
+  the environment, a data file or another program's output when the command
+  runs;
+- in a function: input it takes with `$(cat)` or `$(</dev/stdin)`, what another
+  function of the line prints, the choice of a `select`, and an argument it
+  hands on to a script or an inner shell (`bash -c`);
+- a script on another machine, over 256 KB, in `node_modules` or a virtual
+  environment, a module a script imports, or what `make`, `find -exec`, a
+  `package.json` script or a Python module (`python3 -m coverage run x.py`) runs;
+- a host named in the files of a repository cloned during the session, or in a
+  commit that a script dated back, which counts as the project's;
+- another customer's name on a shared host;
+- the choices below the limit of 24, a limit each agent and each fork has for
+  itself, and which a restart of the daemon starts again. Reads on a site you
+  or the model named first are not counted.
+
+It can also ask when it need not. On a line with several groups, loops or
+functions, text that one of them prints or is given can count as the input of
+another. In a very long line that builds many variables from one another, any
+place the line names can count for each.
+
+It reads what a call says, and is no sandbox: to keep a session off the
+network, turn the sandbox's network off.
 
 ## What makes a command high risk
 
@@ -424,7 +491,8 @@ the judge are what hold a command the reading misses. Known gaps:
 
 With a session's sandbox on (workspace-write), a command runs in
 [bubblewrap](https://github.com/containers/bubblewrap): it writes only in the
-session's folder, its own temporary folder and the session's own scratch, it
+session's folder, its own temporary folder and the session's own scratch (not
+the logs, records, pages and files Keel keeps there itself), it
 reads the system and your toolchains but not the rest of your home folder,
 and it has a network of its own (below).
 
@@ -432,7 +500,8 @@ and it has a network of its own (below).
 
 A sandboxed command runs without a card in Auto edits, Auto and Full auto,
 so what it can read it can pass on to any public host when the session's
-network is on. It reads, by design:
+network is on. (In Auto a judge reviews the sends the command line shows, not
+one inside a script it runs.) It reads, by design:
 
 - the session's folder, `.env` files in it included (the task may need
   them: keep a secret out of a folder you let a sandboxed session work in);
@@ -451,7 +520,8 @@ network is on. It reads, by design:
   directly in your home (`~/.tool/bin`), only `bin` and the folders named
   `lib`, `lib64`, `libexec`, `share` and `include` beside it;
 - git's global config and the ignore and attributes files it names, and
-  version files (`.tool-versions`, `.nvmrc`);
+  version files (`.tool-versions`, `.nvmrc`). A git config that holds a
+  sign-in (a token in a URL, an `extraHeader`) is passed on without it;
 - your package caches, as they are: cargo's registry, the Go module cache,
   bun's, npm's, pnpm's, uv's, pip's, Playwright's browsers and the like
   (`CACHES` and `XDG_CACHES` in `src/safety/sandbox-view.ts`). A build of
@@ -609,10 +679,12 @@ A path is judged where it is, and what is judged is what is opened:
   reads and writes through the handle's own path. Refused, with "not the
   file this call was checked for": a name that became a link, a folder that
   became one, a file that is not the one the gate saw under that name
-  (another file's hard link moved there). A folder a write has to make is
-  made one step at a time under the deepest folder that exists, each step
-  inside a held descriptor. Glob and the readers list a folder from its
-  handle the same way.
+  (another file's hard link moved there). One such file is accepted: the
+  one Keel's own `apply_patch` put in the place of the file the gate saw,
+  in the last 30 seconds. A folder a write has to make is made one step at
+  a time under the deepest folder that exists, each step inside a held
+  descriptor. Glob and the readers list a folder from its handle the same
+  way.
 - A named pipe, a socket or a device at the name is not a file: nothing is
   read from it or written to it, and the tool says what it is. Opening one
   can hang a call, so none is opened.
@@ -650,7 +722,7 @@ through a hard link or through `..`:
   sandbox's lists, settings) is yours alone to change. A session you ask to
   write a skill or add a hook there gets your card in Ask, Auto edits and
   Auto: one call at a time, with no standing rule offered and no judge.
-  Full auto checks nothing, so there the edit runs like any other, named
+  Full auto does not review edits, so there the edit runs like any other, named
   in the activity list as "ran unreviewed"; with a sandbox on, the folder
   is outside what the session can write.
 - A file of that configuration you keep somewhere else by a variable
@@ -819,9 +891,10 @@ A command that runs into the read-only top, the read-only config or a
 network that is off is told so in its result, with the way its tool asks to
 run outside the sandbox: Claude Code's Bash takes
 `dangerouslyDisableSandbox: true`, Codex's shell takes
-`sandbox_permissions: "require_escalated"`. Each such call is approved
-first: by you on a card, and in full auto by what settles a high-risk call
-there, which reads the command whole or refuses it.
+`sandbox_permissions: "require_escalated"`. You approve each such call on a
+card first, except in Full auto: there it runs outside the sandbox without
+review, and the activity list names it as "ran unreviewed" (a command that
+cannot be parsed still asks you).
 
 `git submodule update` of a submodule that is already checked out writes in
 that submodule's git directory, which is read-only: it fails in a sandboxed
@@ -957,7 +1030,12 @@ Keel reads hooks in the shape Claude Code and Codex share:
 Your own file, `hooks.json` in Keel's config folder, always runs. A
 repository's `.keel/hooks.json` runs only after you read it and pin it in
 Settings, Hooks. The pin holds the file and every script under `.keel/` its
-commands run. A changed file or script runs nothing until you pin it again.
+commands run, up to 500 files; with more the file is not pinned and says so. A
+command that works from inside `.keel/` (`cd .keel && ./check.sh`) or writes a
+path Keel does not read to its end (a space, a pattern) has the whole folder held.
+Name the folder plainly: a command that builds the name `.keel` itself from a
+variable, an escape or a bare `.*` shows no script in the list you pin.
+A changed file or script runs nothing until you pin it again.
 
 ### Events
 
@@ -992,7 +1070,7 @@ These fire, most used first:
 | `PostToolUseFailure` | A call's result is an error, or its tool threw | tool name | `tool_name`, `tool_input`, `tool_use_id`, `error`, `is_interrupt`, `duration_ms` | Add context to the result |
 | `UserPromptExpansion` | You run a slash command, before its prompt is stored | command name | `expansion_type`, `command_name`, `command_args`, `command_source`, `prompt` | Block the command, add context |
 | `PreToolUse` | Before a call, before the permission gate | tool name | `tool_name`, `tool_input`, `tool_use_id` | Block, ask, allow, change the input, add context (see below) |
-| `StopFailure` | A turn ends in an error, or at the output limit | error type: `rate_limit`, `authentication_failed`, `billing_error`, `server_error`, `invalid_request`, `max_output_tokens`, `unknown` | `error`, `error_details`, `last_assistant_message` | Told only |
+| `StopFailure` | A turn ends in an error, at the output limit, or with no answer | error type: `rate_limit`, `authentication_failed`, `billing_error`, `server_error`, `invalid_request`, `max_output_tokens`, `unknown` | `error`, `error_details`, `last_assistant_message` | Told only |
 | `SubagentStop` | A subagent's turn ends by itself | agent type | `stop_hook_active`, `agent_transcript_path` (`null`), `last_assistant_message` | Told only: the agent's report is already on its way to its parent |
 | `SessionEnd` | A session is archived or deleted, once | `reason`: `other` | `reason`, `keel_reason` (`archived`, `deleted`) | Told only. 1.5 s unless the hook names a timeout, 60 s at most |
 | `PermissionRequest` | An approval card is about to open | tool name | `tool_name`, `tool_input`, `keel_risk`, `keel_reason`, `keel_rule` (the class of a high-risk command, in its few words) | `decision.behavior` `deny` refuses the call. `allow` answers the card where a `PreToolUse` allow would (see below). An allow that carries `updatedInput` or `updatedPermissions` is not taken. Exit code 2 does nothing here |
@@ -1144,7 +1222,9 @@ scripts a pinned file covers are read only for an event the file names.
 
 ### What a PreToolUse hook can do to a call
 
-A `PreToolUse` hook runs before the permission gate. It answers with
+A `PreToolUse` hook runs before the permission gate. (A call whose arguments
+were not valid JSON never reaches one: the model is told the fault and where it
+is, nothing runs, and the call's card shows the text it sent.) It answers with
 `hookSpecificOutput.permissionDecision` and, to change the call,
 `hookSpecificOutput.updatedInput`.
 
@@ -1172,7 +1252,7 @@ else. Exactly:
 | A command with no sandbox to confine it | Still asks |
 | A tool (an MCP tool too) or a message into another session | Still asks: only your own rule allows it |
 | Anything in Auto or Reviewer | The judge or the reviewer still decides, and the Auto size limit holds |
-| Anything in Full auto | Unchanged: everything runs, nothing is checked |
+| Anything in Full auto | Unchanged: it runs without review, and the few sends that stop for you there still do |
 | A high-risk action, a tool that confirms every call, an escalation out of the sandbox | Still asks |
 | A command that never runs without you | Still refused or asked |
 | Anything in Read only or Plan | Still refused |
@@ -1185,8 +1265,9 @@ nothing there. The sandbox still confines whatever a hook allowed. A
 Some changes are yours alone, one card each, whatever a hook, a grant, the
 sandbox, the reviewer or the judge says:
 
-- a file a repository runs later: git hooks, `.envrc`, the project's hook and
-  MCP files, the hook scripts under `.keel/hooks/` and `.claude/hooks/`;
+- a file a repository runs later: git's hooks and config (a submodule's and a
+  worktree's too, and a `.git` file), `.envrc`, the project's hook and MCP
+  files, the hook scripts under `.keel/hooks/` and `.claude/hooks/`;
 - any file in Keel's own config folder: your hooks file there runs with no
   pin, as do its MCP servers, skills and agents;
 - a script your hooks, or a pinned repository's hooks, run by its path;
@@ -1258,11 +1339,11 @@ keel plugin remove review-kit
 ```
 
 The same is in Customize > Plugins. Reading a plugin runs nothing. Each hook
-command and each MCP server command or address it would run is shown line by
-line, and nothing of it runs before a yes to those lines; an update that
-changes them asks again. A copy is kept under `<config>/plugins/<id>/` by
-version, with a `data/` folder that outlives updates (`${CLAUDE_PLUGIN_DATA}`),
-and its record in `<config>/plugins.json`. Installing never writes your
+command (those in a skill's or command's own frontmatter too) and each MCP
+server command or address it would run is shown line by line, and nothing of
+it runs before a yes to those lines; an update that changes them asks again. A
+copy is kept under `<config>/plugins/<id>/` by version, with a `data/` folder
+that outlives updates (`${CLAUDE_PLUGIN_DATA}`), and its record in `<config>/plugins.json`. Installing never writes your
 `mcp.json`, `hooks.json` or skills. An MCP server keeps its name unless one of
 yours, a built-in one or another plugin's has it; then the plugin's id goes
 before it. A plugin that a repository's `.claude/settings.json` names
@@ -1721,6 +1802,46 @@ can notify again; the Errors panel remains the record. A notice already written
 to the coordinator's transcript is part of its normal session history and that
 turn follows the usual restart behavior.
 
+## The same call again and again
+
+When one call returns the same result three times in a row within a turn, the
+third result says so and names the wait tool. The sixth such call is refused
+before it runs. Another call or a changed result starts the count again. A call
+that a `run_code` program makes is not counted: a program may loop. What
+Keel itself writes anew each time does not count as a change: the run id and
+time of a GPT shell result, the wait for a heavy-command slot, and the name of
+the file that holds a cut output. So the rule covers GPT sessions and long
+outputs too. Of a cut output the whole saved file is compared, so a change in
+the part that is not shown counts. When that file cannot be compared (it is over
+16 MB, or on another machine), a failed command is compared by the part shown,
+and a successful one always counts as changed.
+
+A failed command whose output was cut names its log and asks the model to
+search it before running the command again.
+
+A model can also go round: two calls in turn, or an edit and the test it does
+not mend. When the same one to five steps (a step is every call of one reply)
+come back a third time with the same results, the model is told once that they
+repeat, and the transcript shows it. Times, process ids and temporary names in
+a result do not count as a change here; every other number does, and so does
+another edit. A new message, an agent's report and a compaction start this count
+and the one for a single call again.
+
+By default that is all. With "End a turn that keeps repeating itself" (Settings >
+Models, `sessions.repeats`: `"note"` or `"stop"`) the sixth round is refused before
+it runs, and after three such steps in a row, or three the rule for a single
+call refused, the model writes one last reply and the turn ends as Stopped:
+repeating itself, with an alert. Your next message goes on from there. A goal
+is paused, and an agent reports as incomplete. Some steps are never refused: a
+shell command that only waits; a call that succeeds with only its times changed (a poll);
+and a tool whose answer does not show what it did, such as a browser click,
+unless it fails. A call you or a rule denied is asked again each time, but it
+does count towards the end.
+
+Before you turn it on, `bun scripts/bench/repeat-replay.ts COPY/keel.db --spill
+COPY/spill` shows what it would have done in your own sessions. It reads a copy
+of the store read-only and prints counts and event ids, no session text.
+
 ## Failures in a session's own work
 
 A session is told what went wrong in its own scope without asking: its agents,
@@ -1788,10 +1909,15 @@ What was open when the watch began is not reviewed unless asked.
 
 Each head is reviewed once, ever, across restarts. The review is Keel's own
 reviewer in a session of its own, read-only and sandboxed, in a checkout of
-that head. Its findings are a draft you read in the session's Pull request
+that head. Its instruction files are the base's: the head's own `AGENTS.md`,
+skills and hooks are read as code under review, never loaded. Its findings
+are a draft you read in the session's Pull request
 panel and post with one button. Turn on Post by itself for a repository and
 each review is posted as a comment review: findings on changed lines inline,
-the rest in its body. It never approves or requests changes. The Inbox
+the rest in its body. One for a repository that is not known to be private is
+read for private words first (your machines, home path, secrets, the words
+under Settings > private): a hit keeps the draft and names them, and you
+decide. It never approves or requests changes. The Inbox
 tells you each draft, post and failure.
 
 Credentials: a token saved in Settings > Pull requests (kept in the system
@@ -1851,10 +1977,11 @@ A backup is made in a worker, so the daemon keeps answering meanwhile. The
 database is kept compressed (`keel.db.zst`, which `zstd -d` reads too). When
 few pages changed since the newest full backup, a backup holds only those
 pages (`keel.db.delta.zst`) and names that full backup; `keel restore` reads
-both. A delta is taken while the changed pages are at most one in `keep`
-(the number of backups kept, 5 by default), so the deltas beside a full
-backup never outweigh a second one. A full backup stays for as long as a
-kept backup is read over it. Each backup records the SHA-256 of the
+both. A delta is taken while the changed pages are at most one in
+`backup.keep` (5 by default), so a delta stays small beside its full backup.
+`keep` does not say how many backups stay: the newest `backup.recent` (2) do,
+and the newest of each of the last `backup.days` (7) days. A full backup stays
+for as long as a kept backup is read over it. Each backup records the SHA-256 of the
 database it restores to (of the file, or of its pages' hashes in order), and
 a restore checks it.
 
@@ -2116,9 +2243,10 @@ wait. `tools` counts tool calls the store was not asked about
 `request_waits` with `request_wait_ms`: requests that waited for such an
 answer, and how long in all. `degraded` says which kinds of call had a
 quarter of their last 20 answers late.
-`processes` counts hook processes: the most alive at once and their limit,
-calls not made because one of the same session and hook was still out
-unanswered, and probes. `owed_dropped` counts lines dropped because more was
+`processes` counts hook processes: the most of one kind (asking, tool, a
+compaction's dream) alive at once and the limit of each kind (the machine's
+threads), calls not made during an outage because one of the same session and
+hook was still out unanswered or no place was free, and probes. `owed_dropped` counts lines dropped because more was
 waiting for a session than may wait. `out` names the kinds of call (asking,
 tool) the store is not answering in time right now.
 The endpoint includes no prompts, transcripts, facts, or session identifiers.

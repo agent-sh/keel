@@ -391,8 +391,11 @@ export function binding(c: McpServerConfig, key: Uint8Array): string {
 }
 
 // The part of a config the source decides. The owner's own choices in Keel
-// (on or off, which tools are reads, what it follows) are not the source's.
+// (on or off, what it follows, and OWNERS) are not the source's.
 export function sourced(c: McpServerConfig): McpServerConfig {
-  const { enabled: _e, read_tools: _r, sync: _s, channel: _c, class: _k, owner_env_vars: _o, ...rest } = c;
+  const rest = { ...c };
+  for (const k of ["enabled", "sync", "owner_env_vars", ...OWNERS] as const) delete rest[k];
   return rest;
 }
+// The settings only Keel has, which no source's entry holds: a copy keeps its own when its source changes.
+export const OWNERS = ["read_tools", "channel", "class", "close_idle_browser", "offer_twin", "keep_running", "share"] as const;

@@ -1,7 +1,7 @@
 import { expect, test } from "./isolate.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { HAIKU, scriptBash, shoot, inHead, leaveHead } from "./shots.ts";
+import { HAIKU, scriptBash, shoot, inHead, leaveHead, openPanel } from "./shots.ts";
 
 // Feature: `/loop 10m <prompt>` in the composer makes a loop that runs now and
 // again on its interval; the Loops panel lists it with its run history; it can
@@ -335,4 +335,78 @@ test("loops: a gate that says no twice and yes once runs one prompt", async ({ p
   for (const l of (await (await request.get("/api/loops")).json()).loops) await request.delete(`/api/loops/${l.id}`);
   const errors = (await (await request.get("/api/errors")).json()).errors;
   expect(errors.length, JSON.stringify(errors.slice(0, 3))).toBe(errorsBefore);
+});
+
+// What a row can do is reached without a mouse too: by Tab from the row, and by a finger, where nothing hovers.
+test("loops and tasks: a row's actions are reached by keyboard and by touch", async ({ page, request, browser, baseURL }) => {
+  const { session } = await (await request.post("/api/sessions", { data: { model: HAIKU, title: "Row actions" } })).json();
+  const { id } = await (await request.post("/api/loops", { data: { session_id: session.id, name: "Row actions loop", schedule: "10h", prompt: "Check later." } })).json();
+  const enabled = async () => (await (await request.get(`/api/loops/${id}/runs`)).json()).loop.enabled;
+  const tasks = async () => (await (await request.get(`/api/sessions/${session.id}/tasks`)).json()).tasks.length;
+  for (const text of ["By keyboard", "By touch"]) await request.post(`/api/sessions/${session.id}/tasks`, { data: { text } });
+  const ctx = await browser.newContext({ baseURL, viewport: { width: 1024, height: 1000 }, hasTouch: true, isMobile: true });
+  try {
+    await page.goto(`/s/${session.id}`);
+    await openPanel(page, "tasks");
+    const task = page.getByTestId("task-row").filter({ hasText: "By keyboard" });
+    // (The pointer is off the rows, so what shows is the focus's doing.)
+    await page.mouse.move(0, 0);
+    await task.getByTestId("task-check").focus();
+    for (const act of ["task-start", "task-remove"]) { await page.keyboard.press("Tab"); await expect(task.getByTestId(act)).toBeFocused(); }
+    await page.keyboard.press("Enter");
+    await expect.poll(tasks).toBe(1);
+    await page.getByTestId("loops-button").click();
+    const item = page.getByTestId("loop-item").filter({ hasText: "Row actions loop" });
+    await item.click();
+    await page.mouse.move(0, 0);
+    // (By its name: a control that has the focus shows its title as a tip, and has none meanwhile.)
+    for (const act of ["Run now", "Turn off"]) { await page.keyboard.press("Tab"); await expect(item.getByRole("button", { name: act })).toBeFocused(); }
+    await page.keyboard.press("Enter");
+    await expect.poll(enabled).toBe(false);
+
+    const touch = await ctx.newPage();
+    await touch.goto(`/s/${session.id}`);
+    await openPanel(touch, "tasks");
+    await touch.getByTestId("task-row").filter({ hasText: "By touch" }).getByTestId("task-remove").tap();
+    await expect.poll(tasks).toBe(0);
+    await touch.reload();
+    await touch.getByTestId("loops-button").tap();
+    await touch.getByTestId("loop-item").filter({ hasText: "Row actions loop" }).getByRole("button", { name: "Turn on" }).tap();
+    await expect.poll(enabled).toBe(true);
+  } finally {
+    await ctx.close();
+    await request.delete(`/api/loops/${id}`);
+    await request.delete(`/api/sessions/${session.id}`);
+  }
+});
+
+test("loops: on a phone the list and a loop or the form each take the whole sheet", async ({ browser, baseURL, request }) => {
+  const { session } = await (await request.post("/api/sessions", { data: { model: HAIKU, title: "Loops on a phone" } })).json();
+  const { id } = await (await request.post("/api/loops", { data: { session_id: session.id, name: "Phone loop", schedule: "10h", prompt: "Check later." } })).json();
+  const ctx = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const wide = async (l: import("@playwright/test").Locator) => { await expect(l).toBeInViewport(); expect((await l.boundingBox())!.width).toBeGreaterThan(280); };
+  try {
+    const page = await ctx.newPage();
+    await page.goto("/");
+    await page.getByTestId("show-sidebar").tap();
+    await page.getByTestId("loops-button").tap();
+    const list = page.getByTestId("loop-list");
+    await wide(list);
+    await expect(page.getByTestId("loop-history")).toBeHidden();
+    await shoot(page, "loops-10-phone-list");
+    await page.getByTestId("new-loop-button").tap();
+    await wide(page.getByTestId("new-loop-prompt"));
+    await expect(list).toBeHidden();
+    await shoot(page, "loops-11-phone-form");
+    await page.getByTestId("loops-back").tap();
+    await page.getByTestId("loop-item").filter({ hasText: "Phone loop" }).tap();
+    await wide(page.getByTestId("loop-history"));
+    await shoot(page, "loops-12-phone-history");
+    await page.getByTestId("loops-back").tap();
+    await wide(list);
+  } finally {
+    await ctx.close();
+    await request.delete(`/api/loops/${id}`);
+    await request.delete(`/api/sessions/${session.id}`);
+  }
 });

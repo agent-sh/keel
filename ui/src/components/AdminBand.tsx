@@ -6,9 +6,10 @@ import { HardDrive, RotateCw, Unplug } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { drainWords, setDrain, setRestartWait, useDrain, useRestartWait, waitWords } from "../lib/drain.ts";
 import { shell, shellReconnect } from "../lib/shell.ts";
-import { api, downSince, onFeature, readAtOpen, reportError, setLocalHome, useStore } from "../lib/store.ts";
+import { api, downSince, onFeature, readAtOpen, reportError, setLocalHome, unheardSince, useStore } from "../lib/store.ts";
 import { usePhoneWidth } from "../lib/list-hold.ts";
 import { setUI, useUI, type Route } from "../lib/ui.ts";
+import { every } from "../lib/clock.ts";
 import { clock } from "../lib/utils.ts";
 
 // A drop this short is a blip (the socket opened again at once): nothing is said.
@@ -88,7 +89,10 @@ export function AdminBand() {
   useEffect(() => {
     if (connected) return setAway(null);
     const since = downSince();
-    if (since === null) return; // the page's first socket has not opened yet: it is loading
+    if (since === null) {
+      // The page's first socket has not opened yet: it is loading, or was opened from its kept files with no daemon there.
+      return every(1_000, () => setAway(unheardSince()));
+    }
     const t = setTimeout(() => setAway(since), Math.max(0, since + AWAY_AFTER_MS - Date.now()));
     return () => clearTimeout(t);
   }, [connected]);

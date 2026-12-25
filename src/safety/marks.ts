@@ -12,10 +12,11 @@
 // events are read here, and every command is parsed here.
 import { mcpFields, mcpInvocation } from "../core/mcp-call.ts";
 import type { Database } from "bun:sqlite";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { commandOf } from "../core/command.ts";
 import { contains, realOf } from "../core/paths.ts";
+import { readPlain } from "../core/plain-file.ts";
 import type { ToolKind } from "../tools/types.ts";
 import { located } from "./autonomy.ts";
 import { classify, decide, ESCALATES, ownPath, pathsNamed, writesOf, type CallClass, type Facts, type Rule } from "./policy.ts";
@@ -115,7 +116,7 @@ export function foldersOf(dir: string): Map<string, string> {
   try { files = readdirSync(dir).filter((f) => f.endsWith(".json") && !read.has(f)); } catch {}
   for (const f of files) {
     try {
-      const m = JSON.parse(readFileSync(join(dir, f), "utf8")) as { call_id?: string; cwd?: string };
+      const m = JSON.parse(readPlain(join(dir, f))) as { call_id?: string; cwd?: string };
       if (m.call_id && typeof m.cwd === "string") by.set(m.call_id, m.cwd);
       read.add(f);
     } catch {}
@@ -219,7 +220,7 @@ export function classOf(u: { id: string; name: string; input: any }, a: Pick<Mar
     const args = viaCall?.args ?? input;
     const known = a.mcp.find((x) => x.qualified === name || `mcp__${x.qualified}` === name) ?? (viaCall ? a.mcp.find((x) => x.name === name) : undefined);
     if (known?.readOnly) return { name, cls: { kind: "read" } };
-    const paths = pathsNamed(args);
+    const paths = pathsNamed(args, cwd);
     return { name, cls: paths.length ? { kind: "other", paths } : { kind: "other" } };
   }
   const tool = {
@@ -232,7 +233,7 @@ export function classOf(u: { id: string; name: string; input: any }, a: Pick<Mar
   if (cls.kind === "refused" && t.kind === "shell") { const command = commandOf(input); if (command) cls = { kind: "shell", command, cwd }; }
   if (cls.kind === "shell") cls = { ...cls, cwd };
   // A tool the policy knows only by name is given the paths its input names.
-  if (cls.kind === "other" && !cls.paths) { const paths = pathsNamed(input); if (paths.length) cls = { ...cls, paths }; }
+  if (cls.kind === "other" && !cls.paths) { const paths = pathsNamed(input, cwd); if (paths.length) cls = { ...cls, paths }; }
   return { name: u.name, cls: landing(cls) };
 }
 

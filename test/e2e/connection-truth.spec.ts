@@ -832,3 +832,15 @@ test("connection truth: a session on another machine is followed like one here, 
     await exited(far.proc);
   }
 });
+
+// A page can open with no daemon to speak to: an installed page, or a window of the desktop app, has its files kept.
+test("a page whose first connection is refused says that Keel is not reachable, and opens once it is", async ({ page }) => {
+  let away = true;
+  await page.routeWebSocket(/\/ws$/, (ws) => { if (away) void ws.close(); else ws.connectToServer(); });
+  await page.route("**/api/**", (r) => (away ? r.abort("connectionrefused") : r.fallback()));
+  await page.goto("/");
+  await expect(page.getByTestId("daemon-away")).toContainText(/Keel is not reachable since \d\d:\d\d/, { timeout: 10_000 });
+  away = false;
+  await expect(page.getByTestId("daemon-away")).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByTestId("composer")).toBeVisible();
+});

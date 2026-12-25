@@ -3,7 +3,8 @@ import { expect, test } from "bun:test";
 import { retained, type Retainable } from "./retain.ts";
 
 const H = 3_600_000;
-const NOW = Date.UTC(2026, 10, 25, 8, 0, 0);
+// In the evening: the backups of the last 14 hours are of the same local day.
+const NOW = new Date(2026, 10, 25, 20).getTime();
 // Newest first: a restart every four hours, a full backup after most.
 const at = (hoursAgo: number, name: string, extra: Partial<Retainable> = {}): Retainable => ({ name, created_ms: NOW - hoursAgo * H, ...extra });
 
@@ -16,6 +17,21 @@ test("one backup of each of the last days stays, and none older", () => {
   const list = [at(1, "a"), at(2, "b"), at(25, "c"), at(27, "d"), at(24 * 6 + 3, "e"), at(24 * 8, "old")];
   expect([...retained(list, NOW, { recent: 1, days: 7 })].sort()).toEqual(["a", "c", "e"]);
   expect([...retained(list, NOW, { recent: 1, days: 0 })]).toEqual(["a"]);
+});
+
+test("pruned after each of a month of backups, however often they are made, one of each of the last seven days is left", () => {
+  const day = (ms: number) => new Date(ms).toDateString();
+  for (const every of [1, 3, 4, 6, 8, 12, 24]) {
+    let list: Retainable[] = [];
+    for (let h = 30 * 24; h >= 0; h -= every) {
+      const now = NOW - h * H;
+      list.unshift({ name: `h${h}`, created_ms: now });
+      const keep = retained(list, now, { recent: 2, days: 7 });
+      list = list.filter((b) => keep.has(b.name));
+    }
+    expect([every, new Set(list.map((b) => day(b.created_ms!))).size]).toEqual([every, 7]);
+    expect(list.length).toBeLessThanOrEqual(8);
+  }
 });
 
 test("the newest backup stays whatever is set, and the newest known whole stays with its base", () => {

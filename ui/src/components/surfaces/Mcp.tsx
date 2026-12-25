@@ -15,10 +15,12 @@ import { api, reportError, failed, useStore } from "../../lib/store.ts";
 import type { Outcome } from "../../../../src/mcp/channel.ts";
 import { ownerStop } from "../../../../src/core/stoppers.ts";
 import { Select } from "../Select.tsx";
+import { Spelled } from "../Spelled.tsx";
 import { ago, clock, cn, when } from "../../lib/utils.ts";
 import { dur } from "../../../../src/admin/timeline-rows.ts";
 import { Connect } from "./McpConnect.tsx";
 import { inMs } from "../../lib/automation.ts";
+import { adding, inTurn } from "../../lib/in-turn.ts";
 import { navigate } from "../../lib/ui.ts";
 import { STATE_WORD } from "../../../../src/core/state-words.ts";
 import { Blank, FolderLine, Ledger, ReaderHead, Seg, tail, tilde, Toggle, type Group, type Mark } from "./kit.tsx";
@@ -49,7 +51,8 @@ export const mcpMark = (s: McpServerState): Mark =>
 const offered = (s: McpServerState) => s.state === "ready" || s.state === "idle" || s.state === "armed" || s.state === "not_armed";
 const toolCount = (s: McpServerState) =>
   s.state === "armed" || s.state === "not_armed" ? `${LABEL[s.state]} · ${s.tools} tools` : s.state === "ready" || s.state === "idle" ? `${s.tools} tool${s.tools === 1 ? "" : "s"}` : LABEL[s.state];
-type Act = (path: string, body?: unknown, method?: string) => Promise<void>;
+// A body that holds a whole list is a function of the servers as the save before it left them (lib/in-turn.ts).
+type Act = (path: string, body?: unknown | ((now: McpServerState[]) => unknown), method?: string) => Promise<void>;
 
 function IconButton({ title, onClick, children, danger, testid }: { title: string; onClick: () => void; children: React.ReactNode; danger?: boolean; testid?: string }) {
   return (
@@ -86,7 +89,7 @@ function ProjectReader({ p, x, decide }: { p: ProjectState; x: ProjectServer; de
       >
         {/* The whole entry as the file holds it, unexpanded: what an approval holds. */}
         <div className="k-sub k-label mt-3">{p.agent ? "The entry in the agent file" : "The entry in .mcp.json"}</div>
-        <pre className="mt-1 max-h-[24rem] overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap break-all" data-testid="mcp-project-entry-text">{JSON.stringify(x.entry, null, 2)}</pre>
+        <pre className="mt-1 max-h-[24rem] overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap break-all" data-testid="mcp-project-entry-text"><Spelled text={JSON.stringify(x.entry, null, 2) ?? ""} /></pre>
         <div className="mt-3.5 flex flex-wrap items-center gap-2">
           {x.state !== "approved" && <button type="button" className="k-btn" data-ink data-testid="mcp-project-approve" onClick={() => decide("approved")}>Approve</button>}
           {x.state !== "rejected" && <button type="button" className="k-btn" data-quiet data-testid="mcp-project-reject" onClick={() => decide("rejected")}>Reject</button>}
@@ -204,7 +207,7 @@ function AppsSection({ s, base, act }: { s: McpServerState; base: string; act: A
   const on = new Set(apps.on);
   const listed = new Set(apps.connectors.map((c) => c.id));
   const gone = apps.on.filter((id) => !listed.has(id));
-  const put = (ids: string[]) => act(`${base}/apps`, { connectors: ids }, "PUT");
+  const put = (next: (now: string[]) => string[]) => act(`${base}/apps`, (now: McpServerState[]) => ({ connectors: next(now.find((x) => x.name === s.name)?.apps?.on ?? []) }), "PUT");
   return (
     <div data-testid="mcp-apps" data-on={apps.on.length}>
       <div className="k-sub k-label">Apps: which ones every session gets</div>
@@ -222,14 +225,14 @@ function AppsSection({ s, base, act }: { s: McpServerState; base: string; act: A
             <span className="min-w-0 max-w-[55%] text-right text-caption tabular-nums text-muted" data-testid="mcp-app-counts">
               {c.reads} read{(c.fetches ?? 0) > 0 ? ` · ${c.fetches} read outside` : ""}{c.tools - c.reads - (c.fetches ?? 0) > 0 ? ` · ${c.tools - c.reads - (c.fetches ?? 0)} ask you` : ""}
             </span>
-            <Toggle testid="mcp-app-toggle" on={on.has(c.id)} label={`${on.has(c.id) ? "Stop offering" : "Offer"} ${c.name} to every session`} onChange={(v) => put(v ? [...apps.on, c.id] : apps.on.filter((x) => x !== c.id))} />
+            <Toggle testid="mcp-app-toggle" on={on.has(c.id)} label={`${on.has(c.id) ? "Stop offering" : "Offer"} ${c.name} to every session`} onChange={(v) => put((now) => (v ? adding(now, c.id) : now.filter((x) => x !== c.id)))} />
           </li>
         ))}
       </ul>
       {gone.length > 0 && (
         <div className="mt-1 flex flex-wrap items-center gap-x-2 text-micro text-faint" data-testid="mcp-apps-gone">
           <span>Turned on, no longer listed by the account: <span className="font-mono">{gone.join(", ")}</span></span>
-          <button type="button" className="k-link hover:text-fg hover:underline" onClick={() => put(apps.on.filter((id) => listed.has(id)))}>Drop</button>
+          <button type="button" className="k-link hover:text-fg hover:underline" onClick={() => put((now) => now.filter((id) => listed.has(id)))}>Drop</button>
         </div>
       )}
     </div>
@@ -416,11 +419,11 @@ function ToolChanges({ s, base, act }: { s: McpServerState; base: string; act: A
             <div className="mt-1 grid grid-cols-2 gap-1.5">
               <div className="min-w-0">
                 <div className="k-label">instructions, accepted</div>
-                <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words text-muted" data-testid="mcp-held-was">{held.instructions.was ?? "(none)"}</pre>
+                <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words text-muted" data-testid="mcp-held-was"><Spelled text={held.instructions.was ?? "(none)"} /></pre>
               </div>
               <div className="min-w-0">
                 <div className="k-label">instructions, given now</div>
-                <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words" data-testid="mcp-held-now">{held.instructions.now ?? "(none)"}</pre>
+                <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words" data-testid="mcp-held-now"><Spelled text={held.instructions.now ?? "(none)"} /></pre>
               </div>
             </div>
           </li>
@@ -428,16 +431,16 @@ function ToolChanges({ s, base, act }: { s: McpServerState; base: string; act: A
         {held.skills?.map((k) => (
           <li key={k.uri} data-testid="mcp-held-skill" data-skill={k.name} data-kind={k.kind}>
             <div className="flex flex-wrap items-baseline gap-x-2">
-              <span className="font-mono text-micro text-fg">{k.name}</span>
+              <span className="font-mono text-micro text-fg"><Spelled text={k.name} /></span>
               <span className="text-micro text-faint">{k.kind === "added" ? "new skill" : "its files changed since you allowed it"} · {k.files} {k.files === 1 ? "file" : "files"}, {k.bytes} bytes · {k.uri}</span>
             </div>
-            <p className="mt-0.5 text-muted">{k.description}</p>
+            <p className="mt-0.5 text-muted"><Spelled text={k.description} /></p>
           </li>
         ))}
         {held.changes.map((c: ToolChange) => (
           <li key={c.name} data-testid="mcp-held-tool" data-tool={c.name} data-kind={c.kind}>
             <div className="flex flex-wrap items-baseline gap-x-2">
-              <span className="font-mono text-micro text-fg">{c.name}</span>
+              <span className="font-mono text-micro text-fg"><Spelled text={c.name} /></span>
               <span className="text-micro text-faint">{c.kind === "added" ? "new tool" : `changed: ${c.fields.map((f) => FIELD_WORD[f]).join(", ")}`}</span>
             </div>
             {(c.kind === "added" ? (["description", "input_schema", ...(c.now.outputSchema ? ["output_schema"] : [])] as ToolField[]) : c.fields).map((f) => (
@@ -445,12 +448,12 @@ function ToolChanges({ s, base, act }: { s: McpServerState; base: string; act: A
                 {c.kind === "changed" && (
                   <div className="min-w-0">
                     <div className="k-label">{FIELD_WORD[f]}, accepted</div>
-                    <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words text-muted" data-testid="mcp-held-was">{fieldText(c.was, f)}</pre>
+                    <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words text-muted" data-testid="mcp-held-was"><Spelled text={fieldText(c.was, f)} /></pre>
                   </div>
                 )}
                 <div className="min-w-0">
                   <div className="k-label">{FIELD_WORD[f]}, {c.kind === "changed" ? "listed now" : "as listed"}</div>
-                  <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words" data-testid="mcp-held-now">{fieldText(c.now, f)}</pre>
+                  <pre className="mt-0.5 max-h-[12rem] overflow-auto rounded-md bg-code px-2 py-1 font-mono text-micro whitespace-pre-wrap break-words" data-testid="mcp-held-now"><Spelled text={fieldText(c.now, f)} /></pre>
                 </div>
               </div>
             ))}
@@ -502,7 +505,7 @@ function ToolReads({ s, base, act }: { s: McpServerState; base: string; act: Act
   // longer offers is listed apart, kept until the owner drops it.
   const current = s.read_tools.filter((t) => s.tool_names.includes(t));
   const gone = s.read_tools.filter((t) => !s.tool_names.includes(t));
-  const put = (tools: string[]) => act(`${base}/reads`, { tools }, "PUT");
+  const put = (next: (now: string[]) => string[]) => act(`${base}/reads`, (now: McpServerState[]) => ({ tools: next(now.find((x) => x.name === s.name)?.read_tools ?? []) }), "PUT");
   const shown = all ? s.tool_names : s.tool_names.slice(0, 10);
   return (
     <div data-testid="mcp-tool-reads">
@@ -522,7 +525,7 @@ function ToolReads({ s, base, act }: { s: McpServerState; base: string; act: Act
               data-hints={says.join(" ") || undefined}
               aria-pressed={read}
               title={`${read ? "Counts as a read: runs without asking. Click to ask first again." : "Asks before it runs. Click to count it as a read."}${hint ? " The server calls it read-only." : ""}${says.map((w) => ` ${HINT_SAYS[w]}`).join("")}`}
-              onClick={() => put(read ? s.read_tools.filter((x) => x !== t) : [...s.read_tools, t])}
+              onClick={() => put((now) => (read ? now.filter((x) => x !== t) : adding(now, t)))}
               className={cn(
                 "inline-flex items-center gap-1 rounded-md border px-1.5 py-px font-mono text-micro transition-colors",
                 read ? "border-accent/40 bg-accent-soft text-accent-ink" : "border-line text-muted hover:border-line-strong hover:text-fg",
@@ -545,16 +548,16 @@ function ToolReads({ s, base, act }: { s: McpServerState; base: string; act: Act
       <div className="mt-1 flex flex-wrap items-center gap-x-3 text-micro text-faint">
         <span data-testid="mcp-reads-count">{current.length ? `${current.length} of ${s.tool_names.length} current tools count as reads` : "Every tool asks first"}</span>
         {hinted.length > 0 && (
-          <button type="button" data-testid="mcp-reads-hinted" onClick={() => put([...s.read_tools, ...hinted])} className="k-link text-accent hover:underline">
+          <button type="button" data-testid="mcp-reads-hinted" onClick={() => put((now) => [...now, ...hinted])} className="k-link text-accent hover:underline">
             Count the {hinted.length} it calls read-only as reads
           </button>
         )}
-        {reads.size > 0 && <button type="button" onClick={() => put([])} className="k-link hover:text-fg hover:underline">Ask for all</button>}
+        {reads.size > 0 && <button type="button" onClick={() => put(() => [])} className="k-link hover:text-fg hover:underline">Ask for all</button>}
       </div>
       {gone.length > 0 && (
         <div className="mt-1 flex flex-wrap items-center gap-x-2 text-micro text-faint" data-testid="mcp-reads-gone">
           <span>Marked as reads, no longer offered: <span className="font-mono">{gone.join(", ")}</span></span>
-          <button type="button" onClick={() => put(current)} className="k-link hover:text-fg hover:underline">Forget them</button>
+          <button type="button" onClick={() => put((now) => now.filter((t) => s.tool_names.includes(t)))} className="k-link hover:text-fg hover:underline">Forget them</button>
         </div>
       )}
     </div>
@@ -886,6 +889,9 @@ function ImportList({ rows, taken, onImport }: { rows: Row[]; taken: Set<string>
 
 export default function McpServers() {
   const [servers, setServers] = useState<McpServerState[] | null>(null);
+  const now = useRef<McpServerState[]>([]);
+  const [turn] = useState(inTurn);
+  const took = useCallback((list: McpServerState[]) => { now.current = list; setServers(list); }, []);
   const [importable, setImportable] = useState<ImportableServer[]>([]);
   const [unread, setUnread] = useState<{ file: string; error: string }[]>([]);
   const [sel, setSel] = useState<string | null>(null);
@@ -893,7 +899,7 @@ export default function McpServers() {
   const [projects, setProjects] = useState<ProjectState[]>([]);
   const load = useCallback(() => {
     api<{ projects: ProjectState[] }>("/api/mcp/projects").then((r) => setProjects(r.projects)).catch(reportError);
-    return api<{ servers: McpServerState[] }>("/api/mcp/servers").then((r) => setServers(r.servers)).catch(reportError);
+    return api<{ servers: McpServerState[] }>("/api/mcp/servers").then((r) => took(r.servers)).catch(reportError);
   }, []);
   const loadImportable = useCallback(() => api<{ servers: ImportableServer[]; failed: { file: string; error: string }[] }>("/api/mcp/importable").then((r) => { setImportable(r.servers); setUnread(r.failed ?? []); }).catch(reportError), []);
   // States change on the daemon (connects, crashes): read them again while the page is open.
@@ -906,9 +912,10 @@ export default function McpServers() {
   useEffect(() => { if (servers && !sel) setSel(servers.find((s) => !s.bundled)?.name ?? servers[0]?.name ?? "+add"); }, [servers]);
 
   const act: Act = async (path, body, method = "POST") => {
+    if (typeof body === "function") return turn(() => act(path, body(now.current), method));
     try {
       const r = await api<{ servers: McpServerState[] }>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
-      setServers(r.servers);
+      took(r.servers);
       if (method === "DELETE") { loadImportable(); setSel(null); }
     } catch (e) {
       setNote(failed(e, { at: "Mcp" }));
@@ -959,12 +966,12 @@ export default function McpServers() {
         {sel === "+connect" ? (
           <>
             <ReaderHead title="Connect an app" desc="The apps' own MCP servers, run by their makers. What each needs to sign in is read from the server itself; a sign-in opens the maker's page and the token stays with Keel." />
-            <div className="k-reader-body"><Connect onDone={(s, name) => { setServers(s); setNote(`${name} is added.`); }} /></div>
+            <div className="k-reader-body"><Connect onDone={(s, name) => { took(s); setNote(`${name} is added.`); }} /></div>
           </>
         ) : sel === "+add" ? (
           <>
             <ReaderHead title="Add a server" desc="It is written to Keel's mcp.json. Its tools stay out of every request until the model searches for them, so a server costs no tokens until it is used." />
-            <div className="k-reader-body"><AddServer onAdded={(s, name) => { setServers(s); loadImportable(); setSel(name); }} /></div>
+            <div className="k-reader-body"><AddServer onAdded={(s, name) => { took(s); loadImportable(); setSel(name); }} /></div>
           </>
         ) : sel === "+import" ? (
           <>
@@ -973,14 +980,14 @@ export default function McpServers() {
                 <button type="button" className="k-btn" data-testid="mcp-reload" onClick={async () => {
                   try {
                     const r = await api<{ line: string; servers: McpServerState[] }>("/api/mcp/reload", { method: "POST", body: "{}" });
-                    setServers(r.servers);
+                    took(r.servers);
                     setNote(r.line);
                   } catch (e) { setNote(failed(e, { at: "Mcp" })); }
                 }}><RefreshCw /> Read mcp.json again</button>
                 <button type="button" className="k-btn" data-ink data-testid="mcp-import-all" disabled={!freshAll} onClick={async () => {
                   try {
                     const r = await api<{ imported: string[]; skipped: { name: string; source: string; why: string }[]; servers: McpServerState[] }>("/api/mcp/import-all", { method: "POST", body: "{}" });
-                    setServers(r.servers);
+                    took(r.servers);
                     loadImportable();
                     setNote(`Imported ${r.imported.length}${r.imported.length ? `: ${r.imported.join(", ")}` : ""}.${r.skipped.length ? ` Not imported: ${r.skipped.map((x) => `${x.name} from ${x.source} (${x.why})`).join("; ")}.` : ""}`);
                   } catch (e) { setNote(failed(e, { at: "Mcp" })); }

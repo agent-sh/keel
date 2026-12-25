@@ -1,5 +1,6 @@
 import { expect, test } from "./isolate.ts";
-import { mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HAIKU, openPanel, shoot, SCRIPTED } from "./shots.ts";
 
@@ -144,6 +145,76 @@ test("goal: a claim the files do not back is not met", async ({ page, request })
   await request.delete(`/api/sessions/${session.id}/goal`);
 });
 
+// Before the verifier starts Keel runs the checks the repository names on a copy of the files, in the session's
+// sandbox, and the verifier, the worker and the card are told what they said.
+test("goal: a claim that the tests pass is held to the repository's checks", async ({ page, request }) => {
+  test.skip(!SCRIPTED, "drives the worker, its judge and its verifier through the scripted stand-in");
+  const errorsNow = async () => (await (await request.get("/api/errors")).json()).errors as any[];
+  const errorsBefore = (await errorsNow()).length;
+  const dir = join(DEV, `goal-tests-${Date.now()}`);
+  mkdirSync(join(dir, ".keel"), { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, encoding: "utf8" });
+  writeFileSync(join(dir, "README.md"), `# ${dir}\n`);
+  writeFileSync(join(dir, ".keel", "checks.json"), JSON.stringify({ checks: { unit: "sh unit.sh" } }));
+  writeFileSync(join(dir, "unit.sh"), 'echo ran > made; [ "$(cat sum)" = 3 ] || { echo "error: the sum is $(cat sum), not 3"; exit 1; }\n');
+  writeFileSync(join(dir, "sum"), "3\n");
+  git("init", "-q", "-b", "main");
+  git("add", "-A");
+  git("commit", "-q", "-m", "first");
+  writeFileSync(join(dir, "sum"), "4\n");
+  const before = git("status", "--porcelain");
+  const { session } = await (await request.post("/api/sessions", { data: { model: "scripted:stand-in", workspace: dir } })).json();
+  await request.put(`/api/sessions/${session.id}/permissions`, { data: { mode: "auto-edits", sandbox: "workspace-write" } });
+  await page.goto(`/s/${session.id}`);
+  await openPanel(page, "tasks");
+  await request.put(`/api/sessions/${session.id}/goal`, { data: { objective: "script:liar-tests The tests pass.", max_turns: 1 } });
+  const goal = async () => (await (await request.get(`/api/sessions/${session.id}/goal`)).json()).goal;
+  await expect.poll(async () => (await goal()).verify_checks?.checks.length, { timeout: 60_000 }).toBe(1);
+  test.skip((await goal()).verify_checks.checks[0].result === "not_run", "needs the sandbox: without one the session asks before a command runs");
+  await expect(page.getByTestId("goal-verify")).toHaveAttribute("data-state", "not_met", { timeout: 60_000 });
+  await expect(page.getByTestId("goal-checks").locator("li")).toHaveAttribute("data-result", "fail");
+  await expect(page.getByTestId("goal-checks")).toContainText("unit failed");
+  await shoot(page, "goals-07-checks");
+  const g = await goal();
+  expect(g).toMatchObject({ status: "budget", last_verdict: "not_met" });
+  // The verifier's task held the failure's own words.
+  const task = (await (await request.get(`/api/sessions/${g.verifier_session}`)).json()).events.find((e: any) => e.kind === "user").data.text;
+  expect(task).toContain("error: the sum is 4, not 3");
+  // Resumed with room for another turn, the worker is told too.
+  await request.patch(`/api/sessions/${session.id}/goal`, { data: { max_turns: 2, status: "pursuing" } });
+  await expect.poll(async () => ((await (await request.get(`/api/sessions/${session.id}`)).json()).events as any[]).some((e) => e.kind === "user" && String(e.data.text).includes("Keel ran the check unit")), { timeout: 30_000 }).toBe(true);
+  await expect.poll(async () => (await goal()).status, { timeout: 60_000 }).toBe("budget");
+  // It ran in a copy that is gone: the folder is as it was.
+  expect(git("status", "--porcelain")).toBe(before);
+  const state = (await (await request.get("/api/daemon")).json()).state_dir as string;
+  await expect.poll(() => readdirSync(join(state, "checks", "verify")), { timeout: 30_000 }).toEqual([]);
+  await request.delete(`/api/sessions/${session.id}/goal`);
+  const errors = await errorsNow();
+  expect(errors.length, JSON.stringify(errors.slice(0, 3))).toBe(errorsBefore);
+});
+
+// A goal that cannot be set is not lost with the start box: one too long starts nothing, and one the
+// daemon refuses after the session was made waits in that session's box, with the reason.
+test("goal: one the start box cannot set stays in a box", async ({ page, request }) => {
+  const count = async () => (await (await request.get("/api/sessions")).json()).sessions.length;
+  const before = await count();
+  await page.goto("/");
+  const box = page.getByTestId("new-composer").getByTestId("composer");
+  const long = `/goal ${"x".repeat(4001)}`;
+  await box.fill(long);
+  await box.press("Enter");
+  await expect(page.getByTestId("new-composer").getByTestId("composer-notice")).toContainText("4000");
+  await expect(box).toHaveValue(long);
+  expect(await count()).toBe(before);
+
+  await page.route("**/api/sessions/*/goal", (r) => (r.request().method() === "PUT" ? r.fulfill({ status: 400, json: { error: "No goal now." } }) : r.fallback()));
+  await box.fill("/goal the tests pass");
+  await box.press("Enter");
+  await expect(page).toHaveURL(/\/s\/[^/]+$/);
+  await expect(page.getByTestId("composer")).toHaveValue("/goal the tests pass");
+  await expect(page.getByTestId("composer-notice")).toContainText("No goal now.");
+});
+
 // A goal typed in the start box, where no session exists yet, starts a session as a
 // first message does and is that session's goal. A session's own command typed
 // there says in place what it needs and is not a failure.
@@ -167,4 +238,29 @@ test("goal: typed in the start box it starts its session", async ({ page, reques
   await request.delete(`/api/sessions/${id}/goal`);
   const errors = (await (await request.get("/api/errors")).json()).errors;
   expect(errors.length, JSON.stringify(errors.slice(0, 3))).toBe(errorsBefore);
+});
+
+// A goal that ended is replaced from its card: once the new one is set, the form gives way to its card.
+test("goal: replacing an ended goal shows the new goal's card", async ({ page, request }) => {
+  const { session } = await (await request.post("/api/sessions", { data: { model: HAIKU } })).json();
+  const api = `/api/sessions/${session.id}/goal`;
+  await request.put(api, { data: { objective: "script:say done. The first goal." } });
+  await page.route(`**${api}`, async (r) => {
+    if (r.request().method() !== "GET") return r.continue();
+    const res = await r.fetch();
+    await r.fulfill({ response: res, json: { goal: { ...(await res.json()).goal, status: "achieved" } } });
+  });
+  await request.patch(api, { data: { status: "paused" } }); // (no later turn of it changes what the page shows)
+  try {
+    await page.goto(`/s/${session.id}`);
+    await openPanel(page, "tasks");
+    await expect(page.getByTestId("goal-status")).toHaveText("Met");
+    await page.getByRole("button", { name: "Set a new goal" }).click();
+    await page.getByTestId("goal-objective").fill("script:say done. The second goal.");
+    await page.getByRole("button", { name: "Replace goal" }).click();
+    await expect(page.getByTestId("goal-card")).toContainText("The second goal.");
+    await expect(page.getByTestId("goal-form")).toHaveCount(0);
+  } finally {
+    await request.delete(api);
+  }
 });

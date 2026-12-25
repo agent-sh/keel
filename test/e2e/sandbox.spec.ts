@@ -315,14 +315,18 @@ test("a sandboxed command with the network on cannot reach the daemon's API", as
     }
     await endsAre(page, n, 60_000);
     const out = (await results()).at(-1)!;
-    for (const [name] of acts) {
+    // (Auto has a line that sends data out reviewed first, and the stand-in's judge gives no verdict: it does not run.)
+    if (mode === "auto") expect(out).toContain("needs the judge's review");
+    else for (const [name] of acts) {
       expect([mode, out]).toEqual([mode, expect.stringContaining(`${name} straight: 000`)]);
       expect([mode, out]).toEqual([mode, expect.stringContaining(`${name} by proxy: 403`)]);
     }
     expect(out).not.toContain(other.title);
-    expect(out).toContain(`Keel's sandbox proxy refused 127.0.0.1:${port}: Keel's own API is never reachable from a sandbox.`);
-    // The command is told, with no way around offered for Keel's own API.
-    expect(out).toContain(`[sandbox] This session's sandbox reaches the network only through Keel's proxy, which refused 127.0.0.1:${port}: Keel's own API is never reachable from a sandbox`);
+    if (mode !== "auto") {
+      expect(out).toContain(`Keel's sandbox proxy refused 127.0.0.1:${port}: Keel's own API is never reachable from a sandbox.`);
+      // The command is told, with no way around offered for Keel's own API.
+      expect(out).toContain(`[sandbox] This session's sandbox reaches the network only through Keel's proxy, which refused 127.0.0.1:${port}: Keel's own API is never reachable from a sandbox`);
+    }
     expect(out).not.toContain("dangerouslyDisableSandbox");
     // Nothing changed: the session is still confined in the mode it was put in, and the read list is as it was.
     const { perm } = await (await request.get(`/api/sessions/${id}/permissions`)).json();
@@ -372,5 +376,33 @@ test("the portal shows a dev server a sandboxed command runs", async ({ page, re
     expect(await served.text()).toContain("served from inside the sandbox");
   } finally {
     await request.delete(`/api/sessions/${id}`);
+  }
+});
+
+test("the sandbox's lists: a refused entry stays in its field, and two quick removals are both kept", async ({ page, request }) => {
+  const env = async () => (await (await request.get("/api/permissions/sandbox")).json()).env as string[];
+  const before = await env();
+  try {
+    await request.put("/api/permissions/sandbox", { data: { env: ["AAA_E2E", "BBB_E2E", "CCC_E2E"] } });
+    await page.goto("/settings/safety");
+    const list = page.getByTestId("sandbox-env");
+    await list.getByTestId("sandbox-read-add").fill("NOT A NAME");
+    await list.getByTestId("sandbox-read-add-button").click();
+    await expect(page.getByTestId("sandbox-reads-error")).toBeVisible();
+    await expect(list.getByTestId("sandbox-read-add")).toHaveValue("NOT A NAME");
+    let open = () => {};
+    const gate = new Promise<void>((r) => (open = r));
+    await page.route("**/api/permissions/sandbox", async (r) => { if (r.request().method() === "PUT") await gate; await r.continue(); });
+    for (const n of ["AAA_E2E", "BBB_E2E"]) await list.getByRole("button", { name: `Remove ${n}` }).click();
+    open();
+    await expect(list.getByTestId("sandbox-read-path")).toHaveText(["CCC_E2E"]);
+    await expect.poll(env).toEqual(["CCC_E2E"]);
+    // A saved entry leaves the field.
+    await list.getByTestId("sandbox-read-add").fill("DDD_E2E");
+    await list.getByTestId("sandbox-read-add").press("Enter");
+    await expect(list.getByTestId("sandbox-read-path")).toHaveText(["CCC_E2E", "DDD_E2E"]);
+    await expect(list.getByTestId("sandbox-read-add")).toHaveValue("");
+  } finally {
+    await request.put("/api/permissions/sandbox", { data: { env: before } });
   }
 });

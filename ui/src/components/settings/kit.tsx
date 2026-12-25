@@ -11,6 +11,7 @@
 //            (`stack`: a wide control under them).
 //   List, Item  a list with actions: a mark, a name and its line, figures, a status, the
 //            actions. Narrow, what is beside the name goes under it.
+//   NumberField  a whole number, saved when the field is left or Enter is pressed.
 //   More     the "show all" line under a list cut short.
 //   Status   a status in a chip: one of six tones, a word of the vocabulary
 //            (src/core/state-words.ts) where it has one.
@@ -27,7 +28,9 @@
 // its own (src/ui-conventions.test.ts holds it to that).
 import { Popover } from "@base-ui/react/popover";
 import { CircleHelp } from "lucide-react";
-import { Children, Fragment, createContext, isValidElement, useContext, type MouseEvent, type ReactElement, type ReactNode } from "react";
+import { Children, Fragment, createContext, isValidElement, useContext, useState, type MouseEvent, type ReactElement, type ReactNode } from "react";
+import { composing } from "../../lib/keys.ts";
+import { reportError } from "../../lib/store.ts";
 import { cn } from "../../lib/utils.ts";
 
 type Data = Record<`data-${string}`, string | number | boolean | undefined>;
@@ -78,6 +81,27 @@ export function SettingRow({ label, hint, help, children, stack, testid, ...data
       </div>
       <div className={stack ? "min-w-0" : "shrink-0"}>{children}</div>
     </div>
+  );
+}
+
+// What is typed is the field's own until it is left: a number on the way to another is never saved, an empty field
+// goes back to the saved number, and one that could not be saved stays to be tried again.
+export function NumberField({ value, min, max, step, onSave, label, testid, className }: { value: number | null; min: number; max: number; step?: number; onSave: (v: number) => unknown; label: string; testid: string; className?: string }) {
+  const [text, setText] = useState<string | null>(null);
+  const save = async () => {
+    if (text === null) return;
+    const v = Math.min(max, Math.max(min, Math.round(Number(text))));
+    if (text.trim() !== "" && Number.isFinite(v) && v !== value) {
+      try { await onSave(v); } catch (e) { return reportError(e); }
+    }
+    setText((t) => (t === text ? null : t));
+  };
+  return (
+    <input
+      type="number" min={min} max={max} step={step} aria-label={label} data-testid={testid} className={className}
+      value={text ?? value ?? ""} onChange={(e) => setText(e.target.value)} onBlur={() => void save()}
+      onKeyDown={(e) => { if (e.key === "Enter" && !composing(e)) e.currentTarget.blur(); }}
+    />
   );
 }
 

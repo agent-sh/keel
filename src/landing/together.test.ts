@@ -27,14 +27,16 @@ let n = 0;
 // A repository whose one check is `sh check.sh`, and branches that each change one line of shared.txt
 // (a file no other work touches: they are related by it, and merge clean).
 // `from`: a clone of that repository's head instead (its own checks, its own files).
-function setup(o: { confine?: (argv: string[], who: string | null, folder: string, shown?: string[]) => string[]; check?: string; land?: Record<string, unknown>; files?: Record<string, string>; from?: string; checks?: Record<string, unknown> }) {
+function setup(o: { confine?: (argv: string[], sessions: string[], folder: string, shown?: string[]) => string[]; check?: string; land?: Record<string, unknown>; files?: Record<string, string>; from?: string; checks?: Record<string, unknown>; pairs?: string[] }) {
   const dir = join(root, `case-${++n}`);
   const repo = join(dir, "repo");
   if (o.from) {
     mkdirSync(dir, { recursive: true });
     const head = g(o.from, "rev-parse", "HEAD");
     g(dir, "clone", "-q", "--no-hardlinks", "--no-checkout", o.from, "repo");
-    g(repo, "checkout", "-q", "-B", "main", head);
+    // One commit of its files: how often this repository's own recent commits touch a file (a hub, pairs.ts) decides nothing here.
+    g(repo, "checkout", "-q", "-B", "main", g(repo, "commit-tree", `${head}^{tree}`, "-m", "its files"));
+    g(repo, "remote", "remove", "origin");
   } else {
     mkdirSync(join(repo, ".keel"), { recursive: true });
     g(repo, "init", "-q", "-b", "main");
@@ -42,7 +44,7 @@ function setup(o: { confine?: (argv: string[], who: string | null, folder: strin
     writeFileSync(join(repo, "check.sh"), o.check!);
     writeFileSync(join(repo, ".gitignore"), "dep\n");
     for (const [f, t] of Object.entries(o.files ?? {})) { mkdirSync(dirname(join(repo, f)), { recursive: true }); writeFileSync(join(repo, f), t); }
-    writeFileSync(join(repo, ".keel/checks.json"), JSON.stringify({ checks: o.checks ?? { typecheck: "sh check.sh" }, ...(o.land ? { land: o.land } : {}) }));
+    writeFileSync(join(repo, ".keel/checks.json"), JSON.stringify({ checks: o.checks ?? { typecheck: "sh check.sh" }, ...(o.land ? { land: o.land } : {}), ...(o.pairs ? { pairs: { checks: o.pairs } } : {}) }));
     g(repo, "add", "-A");
     g(repo, "commit", "-qm", "init");
   }
@@ -210,12 +212,28 @@ test("a repository with no setup gets its base's installed packages in the pair'
   expect(t.broken).toEqual([]);
 });
 
+test("a pair's checks run under the rules of both sides' sessions", async () => {
+  expect(patchSettings({ together: { quiet_s: 0, at_once: 1, host: null } }).ok).toBe(true);
+  const under: string[][] = [];
+  const t = setup({ check: "true\n", confine: (argv, sessions) => { under.push(sessions); return argv; } });
+  t.commit("keel/x", 2); t.commit("keel/y", 30);
+  // Of another session's tree, so held by that session's rules.
+  const other = t.store.createSession({ model: "scripted:stand-in", workspace: t.repo, title: "other" }).id;
+  t.store.db.run("UPDATE sessions SET parent_id = ? WHERE title = 'keel/y'", [other]);
+  await t.pass();
+  await t.tg.idle(t.repo);
+  expect(t.rows().map((r) => r.state)).toEqual(["green"]);
+  const coord = t.store.db.query<{ id: string }, []>("SELECT id FROM sessions WHERE title = 'coord'").get()!.id;
+  expect(under.length).toBeGreaterThan(0);
+  for (const s of under) expect([...s].sort()).toEqual([coord, other].sort());
+});
+
 test("a confined pair is shown the linked packages, and links them only where its sandbox reads them", async () => {
   expect(patchSettings({ together: { quiet_s: 0, at_once: 2, host: null } }).ok).toBe(true);
   const files = { "package.json": '{"dependencies":{"dep":"1"}}', "bun.lock": "lock v1\n" };
   const seen: { probe: boolean; shown: string[] }[] = [];
   let hides = false;
-  const confine = (argv: string[], _w: string | null, _f: string, shown: string[] = []) => {
+  const confine = (argv: string[], _s: string[], _f: string, shown: string[] = []) => {
     const probe = argv.includes("probe");
     seen.push({ probe, shown });
     return probe && hides ? ["false"] : argv;
@@ -293,12 +311,12 @@ test("checks that could not start for want of a package are the setup's: told wi
 });
 
 // The probe (not inside a pair run, which would run it again): the daemon's pair runs on two clean branches of a copy of this repository, with the repository's own
-// checks (typecheck and unit) and no land.setup. Its packages are the main checkout's: this tree's node_modules
+// checks (packages, typecheck and unit) and its land.setup. Its packages are the main checkout's: this tree's node_modules
 // (a link to them, as a worktree's is) when its lockfile is the one the base holds.
 const HERE = join(import.meta.dir, "../..");
 const modules = join(HERE, "node_modules");
 const ready = existsSync(modules) && existsSync(join(realpathSync(modules), "../bun.lock")) && readFileSync(join(realpathSync(modules), "../bun.lock")).equals(readFileSync(join(HERE, "bun.lock")));
-test.skipIf(!ready || !!process.env.KEEL_PAIR)("a real pair of two clean branches of a copy of this repository passes typecheck and unit", async () => {
+test.skipIf(!ready || !!process.env.KEEL_PAIR)("a real pair of two clean branches of a copy of this repository passes its packages, typecheck and unit checks", async () => {
   expect(patchSettings({ together: { quiet_s: 0, at_once: 2, host: null } }).ok).toBe(true);
   const t = setup({ from: HERE });
   // The main checkout's packages, as the daemon's repository has them (a link to this tree's, which are shared).
@@ -313,9 +331,46 @@ test.skipIf(!ready || !!process.env.KEEL_PAIR)("a real pair of two clean branche
   expect(row?.state, row?.state === "green" ? "" : `${JSON.stringify(row)}\n${why()}`).toBe("green");
   expect(t.broken).toEqual([]);
   const ran = JSON.parse((t.store.db.query("SELECT runs FROM pair_checks").get() as { runs: string }).runs)[0].ran as { check: string; exit: number }[];
-  expect(ran.map((r) => r.check).sort()).toEqual(["typecheck", "unit"]);
+  expect(ran.map((r) => r.check).sort()).toEqual(["packages", "typecheck", "unit"]);
   expect(ran.every((r) => r.exit === 0)).toBe(true);
 }, 600_000);
+
+// One branch moves what the lockfile names, the other needs what it named before: each is green with its own packages.
+function bumped(packages: string) {
+  const t = setup({ check: "[ ! -e needs ] || cmp needs dep\n", files: { lock: "v1\n" }, pairs: ["packages", "typecheck"],
+    checks: { packages: { run: packages, cache: false }, typecheck: "sh check.sh" } });
+  for (const [name, file, text, line] of [["keel/bump", "lock", "v2\n", 2], ["keel/user", "needs", "v1\n", 12]] as const) {
+    g(t.repo, "checkout", "-q", "-b", name, "main");
+    writeFileSync(join(t.repo, file), text);
+    g(t.repo, "add", file); g(t.repo, "commit", "-qm", file);
+    t.commit(name, line);
+  }
+  const ran = () => (JSON.parse((t.store.db.query("SELECT runs FROM pair_checks").get() as { runs: string }).runs) as { on: string; ran: { check: string; exit: number }[] }[])
+    .map((r) => `${r.on}: ${r.ran.map((x) => `${x.check} ${x.exit}`).join(", ")}`);
+  return { ...t, ran };
+}
+
+test("each side alone, and the merged tree again, is checked with its own packages: a branch that needs the old ones is not red by itself", async () => {
+  expect(patchSettings({ together: { quiet_s: 0, at_once: 1, host: null } }).ok).toBe(true);
+  const t = bumped("cp lock dep");
+  await t.pass(); await t.tg.idle(t.repo);
+  expect(t.rows().map((r) => r.state)).toEqual(["red"]);
+  expect(t.ran()).toEqual(["together: packages 0, typecheck 1", "keel/bump: packages 0, typecheck 0", "keel/user: packages 0, typecheck 0", "together again: packages 0, typecheck 1"]);
+  expect(t.told.length).toBeGreaterThan(0);
+  expect(t.told[0]).toStartWith("typecheck fails with ");
+  expect(t.errors).toEqual([]);
+});
+
+test("a side whose packages could not be made is an error of the run: its red is not said of the branch", async () => {
+  expect(patchSettings({ together: { quiet_s: 0, at_once: 1, host: null } }).ok).toBe(true);
+  // Made for the merged tree and for the first side, and not after.
+  const t = bumped('echo x >> "$KEEL_LAND_REPO/../n"; [ $(wc -l < "$KEEL_LAND_REPO/../n") -lt 3 ] && cp lock dep');
+  // (The first side leaves v2, which the second one's check does not take.)
+  await t.pass(); await t.tg.idle(t.repo);
+  expect(t.rows().map((r) => `${r.state}: ${r.error}`)).toEqual(["error: setup missing: packages failed for keel/user, exit 1"]);
+  expect(t.told).toEqual([]);
+  expect(t.broken).toEqual([]);
+});
 
 test("a setup that fails is broken too, told once", async () => {
   expect(patchSettings({ together: { quiet_s: 0, at_once: 2, host: null } }).ok).toBe(true);
@@ -343,7 +398,8 @@ test("on a host: the pair's refs go from its repository after the run, and a wor
   chmodSync(join(bin, "ssh"), 0o755);
   ownEnv({ PATH: `${bin}:${process.env.PATH}`, STUB_HOME: home });
   expect(patchSettings({ together: { quiet_s: 0, at_once: 1, host: "stubhost", load_share: 4 } }).ok).toBe(true);
-  const t = setup({ check: "test -f shared.txt\n" });
+  // (Its output ends in no newline: the exit is read all the same.)
+  const t = setup({ check: "test -f shared.txt && printf ok\n" });
   t.commit("keel/x", 2); t.commit("keel/y", 30);
   await t.pass();
   await t.tg.idle(t.repo);

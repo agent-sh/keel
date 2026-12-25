@@ -183,6 +183,7 @@ test("the classes read from words alone", () => {
   expect(shellClass("cd pkg && npm test")).toBeNull();
   expect(shellClass("git push origin main")).toBeNull();
   expect(shellClass("git push --force origin main")?.cls).toBe("delete");
+  for (const c of ["git push -uf origin main", "git push -qd origin feature"]) expect(shellClass(c)?.cls).toBe("delete");
   expect(shellClass("docker push ghcr.io/me/app:1")?.cls).toBe("publish");
   expect(shellClass("git -C . push --tags")?.cls).toBe("publish");
   expect(toolClass(toolWords("mcp_call", { tool: "create_issue" }))).toBeNull();
