@@ -1,4 +1,4 @@
-import { mixedEdit, notebookEdit } from "../../../src/safety/summary.ts";
+import { keptStart, mixedEdit, notebookEdit } from "../../../src/safety/summary.ts";
 
 // What an edit would write, for the card that asks for it. An approval is
 // given only for what was read, and an edit's summary is its paths alone: the
@@ -20,7 +20,8 @@ export function editBody(input: unknown): EditBody | null {
   if (typeof input === "string") return patchBody(input);
   if (!input || typeof input !== "object") return null;
   const i = input as Record<string, unknown>;
-  if (typeof i._clipped === "string") return { lines: split(i._clipped).map((text) => ({ text })), clipped: true };
+  const start = keptStart(i);
+  if (start !== null) return { lines: split(start).map((text) => ({ text })), clipped: true };
   const sent = (): EditBody => ({ lines: split(JSON.stringify(i, null, 2)).map((text) => ({ text })) });
   if (mixedEdit(i)) return sent();
   const cell = notebookEdit(i);

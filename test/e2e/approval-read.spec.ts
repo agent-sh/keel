@@ -603,6 +603,25 @@ test("a command for another machine names the machine on its card", async ({ pag
     await expect(card.getByTestId("approval-summary")).toContainText("rm -rf ./release");
     await expect(card.getByTestId("approval-machine")).toHaveText("on build-box, in /srv/app");
     await shoot(page, "approval-read-13-machine");
+    // A field named as the gate's own mark of a cut input, sent beside the others, hides none of them.
+    await page.route(/\/api\/sessions\/[^/]+\/approvals/, async (route) => {
+      const res = await route.fetch(), body = await res.json();
+      for (const a of body.approvals ?? []) a.input = { ...a.input, _clipped: "ls" };
+      await route.fulfill({ response: res, json: body });
+    });
+    await page.reload();
+    await expect(card.getByTestId("approval-machine")).toHaveText("on build-box, in /srv/app");
+    // And a call shown in part opens to all of its input.
+    await page.unroute(/\/api\/sessions\/[^/]+\/approvals/);
+    await page.route(/\/api\/sessions\/[^/]+\/approvals/, async (route) => {
+      const res = await route.fetch(), body = await res.json();
+      for (const a of body.approvals ?? []) Object.assign(a, { kind: "other", cut: true, input: { sql: "DROP TABLE users", _clipped: "SELECT 1" } });
+      await route.fulfill({ response: res, json: body });
+    });
+    await page.reload();
+    await card.getByTestId("approval-expand").click();
+    await expect(card.getByTestId("approval-summary")).toContainText("DROP TABLE users");
+    await expect(card).toContainText("The whole input.");
   } finally {
     await drop(request, [s.id]);
   }

@@ -2,7 +2,7 @@ import { runsAt, type Where } from "../lib/runs-at.ts";
 import { Popover } from "@base-ui/react/popover";
 import { Check, CheckCheck, ChevronDown, Clock, FilePen, Globe, MessageSquareShare, ShieldAlert, SquareTerminal, Wrench, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent as ReactFocusEvent, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
-import { partSpan, shownInPart } from "../../../src/safety/summary.ts";
+import { keptStart, partSpan, shownInPart } from "../../../src/safety/summary.ts";
 import { batches, batchName, coverName, hold, keyPressable, KEY_MS, nextAction, paintedReader, pressable, readOnSteps, READ_MS, sawLines, settled, SETTLE_MS, spentAction, stand, unseenLines, type Action, type Batch, type Hold, type Lines, type PaintedReader, type Stand } from "../lib/approvals.ts";
 import { arrivalOf, arriving, useAuto } from "../lib/automation.ts";
 import { wasBrought } from "../lib/shell.ts";
@@ -847,7 +847,7 @@ function Card({ a, first, place: at, lead, asker, where, list, many, plain, hot,
   const left = unseen && (told || (unseen.begun && (cut || unseen.tall))) ? unseen.out : 0;
   // What is counted is what is seen: the text's lines where none of them wraps, and rows (the
   // lines as the card draws them) where one does, so one long line is not called twenty.
-  const kept = part ? (typeof a.input?._clipped === "string" ? a.input._clipped : JSON.stringify(a.input ?? {}, null, 2)) : "";
+  const kept = part ? keptStart(a.input) ?? JSON.stringify(a.input ?? {}, null, 2) : "";
   const written = (whole && part ? kept : shown.text).replace(/\n$/, "").split("\n").length;
   const unit = unseen && unseen.total !== written ? "row" : "line";
   const count = (n: number) => `${n} ${unit}${n === 1 ? "" : "s"}`;
@@ -1114,7 +1114,7 @@ function Card({ a, first, place: at, lead, asker, where, list, many, plain, hot,
   // (Where it runs, which machine and which call are words in the head's quiet ink: no pill around a fact.)
   // A command for another machine of the fleet says which, and where there: the same text is a
   // different act on another machine. (The names are the model's words: shown with nothing hidden.)
-  const far = a.kind === "shell" && a.input && typeof a.input === "object" && !("_clipped" in a.input) && typeof a.input.machine === "string" && a.input.machine
+  const far = a.kind === "shell" && a.input && typeof a.input === "object" && typeof a.input.machine === "string" && a.input.machine
     ? { machine: a.input.machine as string, cwd: typeof a.input.cwd === "string" && a.input.cwd ? (a.input.cwd as string) : "" } : null;
   const machine = far && (
     <span className="text-micro text-warn" dir="ltr" data-testid="approval-machine">
@@ -1252,7 +1252,7 @@ function Card({ a, first, place: at, lead, asker, where, list, many, plain, hot,
           )}
           {whole && part && (
             <span className="text-muted">
-              {typeof a.input?._clipped === "string" ? "The start of the input: the rest was not kept. It is answered on its own" : "The whole input. It is answered on its own"}
+              {keptStart(a.input) !== null ? "The start of the input: the rest was not kept. It is answered on its own" : "The whole input. It is answered on its own"}
             </span>
           )}
         </div>

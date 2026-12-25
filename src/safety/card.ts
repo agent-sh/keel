@@ -7,7 +7,7 @@
 import type { Approval } from "./gate.ts";
 import { marked, marksOf, marksSaid, plainAscii, SHORT_MAX, spelled, type Marks } from "./chars.ts";
 import { RULE_WORDS } from "./risk-words.ts";
-import { mixedEdit, notebookEdit, partSpan, shownInPart } from "./summary.ts";
+import { keptStart, mixedEdit, notebookEdit, partSpan, shownInPart } from "./summary.ts";
 
 // The most of a text a form carries. The gate keeps this much of an input
 // (its `clip`), and the page shows this much: a longer one says that only its
@@ -83,7 +83,7 @@ function editText(input: unknown): string | null {
 // The whole of what a card asks for, before any bound. `kept`: only the start
 // of the input was kept, so the text ends where the gate cut it.
 function wholeText(a: Approval): { text: string; kept?: true } {
-  const clipped = a.input && typeof a.input === "object" && typeof a.input._clipped === "string" ? (a.input._clipped as string) : null;
+  const clipped = keptStart(a.input);
   if (a.kind === "edit") {
     if (clipped !== null) return { text: `${a.summary}\n${clipped}`, kept: true };
     const body = editText(a.input);

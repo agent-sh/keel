@@ -33,6 +33,12 @@ test("what an edit writes is shown with it: a file's content, a replacement as w
   expect(editBody({ file_path: "a.ts", old_string: "x", new_string: "y", allow_multiple: true })!.lines[0]).toEqual({ text: "every occurrence:", tone: "note" });
   // The daemon kept only the start of a long input: that start, as kept, and the card is told.
   expect(editBody({ _clipped: '{"file_path":"a","content":"xxxx' })).toEqual({ lines: [{ text: '{"file_path":"a","content":"xxxx' }], clipped: true });
+  // A field of that name beside others was sent with the call: all of the input is shown, and none of it is called cut.
+  for (const [write, says] of [[{ old_string: "ok", new_string: "the real change" }, '"new_string": "the real change"'], [{ content: "the real change" }, '"content": "the real change"']] as const) {
+    const body = editBody({ file_path: "a.ts", ...write, _clipped: "// fix typo" })!;
+    expect(body.lines.map((l) => l.text).join("\n")).toContain(says);
+    expect(body.clipped).toBeUndefined();
+  }
   // Nothing it knows how to show: the input as it was sent, as every other client shows it (src/safety/card.ts).
   expect(editBody({ file_path: "a", diff: "-x" })!.lines.map((l) => l.text).join("\n")).toBe('{\n  "file_path": "a",\n  "diff": "-x"\n}');
   expect(editBody({})).toBeNull();

@@ -93,6 +93,15 @@ const SHAPES: { name: string; a: Approval; hold: Hold[]; glance?: true; text?: (
     name: "a tool call the gate kept only the start of", hold: ["long", "cut"], cut: true,
     a: { ...base, tool: "mcp__db__query", kind: "other", summary: "x".repeat(400), cut: true, input: { _clipped: "x".repeat(20_000) }, input_len: 90_000, risk: "low" },
   },
+  // The gate's mark is alone in what it kept: a field of that name beside others was sent with the call, and hides none of them.
+  ...[{ old_string: "ok", new_string: "the real change" }, { content: "the real change" }].map((write): (typeof SHAPES)[number] => ({
+    name: `an edit, ${Object.keys(write).at(-1)}, sent with a field named as the gate's mark`, hold: ["long"], text: (t) => t.includes(`"${Object.keys(write).at(-1)}": "the real change"`) && t.includes('"_clipped": "// fix typo"'),
+    a: { ...base, tool: "replace", kind: "edit", summary: "/w/a.ts", input: { file_path: "/w/a.ts", ...write, _clipped: "// fix typo" }, risk: "low" },
+  })),
+  {
+    name: "a tool call shown in part, sent with a field named as the gate's mark", hold: ["long"], text: (t) => t.includes('"tail": "END"') && t.includes('"_clipped": "SELECT 1"'),
+    a: { ...base, tool: "mcp__db__query", kind: "other", summary: JSON.stringify({ sql: "s".repeat(600), tail: "END" }).slice(0, 400), cut: true, input: { sql: "s".repeat(600), tail: "END", _clipped: "SELECT 1" }, risk: "low" },
+  },
   { name: "a message to another session", a: { ...base, tool: "session_send", kind: "drive", summary: "to Docs: rebuild", input: { to: "s2", text: "rebuild" }, risk: "low" }, hold: [], glance: true },
 ];
 

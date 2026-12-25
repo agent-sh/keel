@@ -15,11 +15,18 @@ const WHOLE = ["shell", "edit", "drive", "send"];
 export const shownInPart = (a: { cut?: boolean; kind: string; summary: string }): boolean =>
   !!a.cut || (!WHOLE.includes(a.kind) && a.summary.length === SUMMARY_LIMIT);
 
+// The start the gate kept of an input too long to keep whole (its `clip`), or null for an input kept as it was
+// sent. The gate's mark stands alone: beside other fields it is a field the call was sent with, and hides none of them.
+export const keptStart = (input: unknown): string | null => {
+  const i = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+  return typeof i._clipped === "string" && Object.keys(i).length === 1 ? i._clipped : null;
+};
+
 // An edit's input that holds more than one form of edit: a replacement, a whole file, a notebook's cell, a patch.
 // A tool reads its own form and leaves the others, so a card that showed one could show the one that is
-// not written: such an input is shown as it was sent.
+// not written: such an input is shown as it was sent. So is one with a field of the gate's own mark, which no tool reads.
 export const mixedEdit = (i: Record<string, unknown>): boolean =>
-  [i.old_string ?? i.new_string, i.content, i.new_source ?? i.notebook_path, i.patch, i.input].filter((v) => v !== undefined && v !== null).length > 1;
+  i._clipped !== undefined || [i.old_string ?? i.new_string, i.content, i.new_source ?? i.notebook_path, i.patch, i.input].filter((v) => v !== undefined && v !== null).length > 1;
 
 // What an edit of a notebook does, and to which cell: the source alone reads the same for a cell that is
 // replaced, added or removed. `source`: what is written, null when the cell goes. Null for no notebook edit,
