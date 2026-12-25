@@ -476,6 +476,41 @@ test("the owner's branch a stranger's request is built on is the repository's ow
   expect(await t.head((await t.copy("start", main, "origin/pr/7")).id)).toMatchObject({ held: true, number: 7 });
 });
 
+test("a branch pushed from a held head's folder stays held when the head is amended or rebased again there, its folder gone or not", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  for (const how of ["amend", "rebase", "detached"]) {
+    const t = scenario();
+    const s = await t.start(), main = { id: s.id, workspace: t.repo };
+    if (how === "detached") run(s.workspace, "checkout", "-q", "--detach");
+    const rewrite = (text: string) => {
+      if (how !== "rebase") return change(s.workspace, "--amend", "-m", text);
+      writeFileSync(join(t.repo, "moved.txt"), `${text}\n`);
+      run(t.repo, "add", "moved.txt");
+      run(t.repo, "commit", "-qm", text);
+      run(s.workspace, "rebase", "-q", "main");
+    };
+    const pushedHeld = async () => {
+      const c = await t.copy("start", main, "origin/pushed");
+      expect([how, await t.head(c.id)]).toMatchObject([how, { held: true, number: 7 }]);
+      const l = loaded(c.workspace, t.store);
+      expect(l.prompt).toContain("BASE-RULE");
+      expect(l.prompt).not.toContain("HEAD-RULE");
+      expect(l.hookEvents).toEqual([]);
+      // (The copy holds the commit under its own name: gone, so that the next one is held for the folder's sake.)
+      t.store.db.query("DELETE FROM head_trust WHERE path = ?").run(c.workspace);
+      t.restart();
+    };
+    rewrite("one");
+    run(s.workspace, "push", "-q", "origin", "HEAD:refs/heads/pushed");
+    rewrite("two");
+    await pushedHeld();
+    expect(await t.head((await t.copy("start", main, "main")).id)).toBeNull();
+    if (how === "detached") continue; // (what a detached HEAD had out goes with its folder)
+    run(t.repo, "worktree", "remove", "--force", s.workspace);
+    await pushedHeld();
+  }
+});
+
 test("the diff before trusting shows every changed line, one that reads like a diff's own header too", async () => {
   const t = scenario({ "AGENTS.md": "one\n-- old rule\ntwo\n" });
   expect((await t.trustFile(t.repo, "AGENTS.md")).status).toBe(200);

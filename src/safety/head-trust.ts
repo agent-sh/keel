@@ -242,7 +242,7 @@ export class HeadTrust {
   }
 
   // The held tree whose head a new worktree at `commit` would carry, by its path. From inside a held tree that is any
-  // commit but one of the base's own; from anywhere else, one that another held tree's branch holds, unless a tree
+  // commit but one of the base's own; from anywhere else, one that another held tree's branch holds or held, unless a tree
   // whose head is trusted holds it too.
   async from(workspace: string, commit: string): Promise<string | undefined> {
     const known = new Map<string, boolean>(); // (most rows share their base: each ref is asked about once)
@@ -260,7 +260,7 @@ export class HeadTrust {
       // So is what other branches of origin held then.)
       if (await some([...(r.base_ref ? [r.base_ref, `refs/heads/${r.base_ref.replace(/^origin\//, "")}`] : []), ...(r.merge_base ? [r.merge_base] : []), ...r.origin_had.split(" ").filter(Boolean)])) continue;
       if (r.path !== own) {
-        if (!(await some(await this.tips(r)))) continue;
+        if (!(await some(await this.tips(r))) && !(await this.hadOut(r, workspace, commit))) continue;
         if (trusted === undefined) {
           trusted = false;
           for (const t of this.rows.values()) if (t.state !== "held" && (trusted = await some(await this.tips(t)))) break;
@@ -291,8 +291,22 @@ export class HeadTrust {
   // when the folder is gone (an amended or rebased head is no longer under the first).
   private async tips(r: HeadRow): Promise<string[]> {
     const out = existsSync(r.path) ? (await git(r.path, ["rev-parse", "--verify", "HEAD"], { read: true })).out.trim() : "";
-    const branches = this.store.db.query<{ branch: string }, [string]>("SELECT branch FROM worktrees WHERE path = ?").all(r.path);
-    return [r.head_commit, ...(out ? [out] : []), ...branches.map((b) => `refs/heads/${b.branch}`)];
+    return [r.head_commit, ...(out ? [out] : []), ...this.branches(r).map((b) => `refs/heads/${b}`)];
+  }
+
+  // Whether a held tree had the commit out before: one its folder made, that was pushed and then amended or rebased away, is
+  // under none of the tips. The reflogs of its folder and of its branch say what was out. (Read for held trees only: what a
+  // trusted tree once had out does not make it trusted.)
+  private async hadOut(r: HeadRow, workspace: string, commit: string): Promise<boolean> {
+    const log = async (dir: string, ref: string) => (await git(dir, ["log", "-g", "--format=%H", ref, "--"], { read: true })).out.split("\n").filter(Boolean);
+    const had = new Set(existsSync(r.path) ? await log(r.path, "HEAD") : []);
+    for (const b of this.branches(r)) for (const c of await log(workspace, `refs/heads/${b}`)) had.add(c);
+    // (Its merge base with all of them at once is the commit itself when any of them holds it.)
+    return had.size > 0 && (await git(workspace, ["merge-base", commit, ...had], { read: true })).out.trim() === commit;
+  }
+
+  private branches(r: HeadRow): string[] {
+    return this.store.db.query<{ branch: string }, [string]>("SELECT branch FROM worktrees WHERE path = ?").all(r.path).map((w) => w.branch);
   }
 
   // A tree made from a held one is held as it is, until the owner trusts the head from a session in it.
