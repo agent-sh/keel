@@ -42,11 +42,13 @@ export function snapshot(root: string): Snap {
     const rel = relative(root, f);
     if (rel && !rel.startsWith("..") && !rel.startsWith("/")) take(rel);
   }
-  for (const d of DIRS) {
-    let names: string[] = [];
-    try { names = readdirSync(join(root, d)); } catch { continue; }
-    for (const n of names) take(join(d, n));
-  }
+  // (All that is in them: husky's own hooks are a folder down, in .husky/_. No link is followed.)
+  const walk = (rel: string) => {
+    let names: string[] | undefined;
+    try { if (lstatSync(join(root, rel)).isDirectory()) names = readdirSync(join(root, rel)); } catch { return; } // not there
+    if (names) for (const n of names) walk(join(rel, n)); else take(rel);
+  };
+  for (const d of DIRS) walk(d);
   return out;
 }
 
@@ -110,8 +112,9 @@ export class Quarantine {
         bytes += lstatSync(src).size;
         move(src, dst);
         moved.push(rel);
-        // A changed one gets its previous content back.
+        // A changed one gets its previous content back, and a folder a link took the place of the files it held.
         if (was) putBack(src, was);
+        else if (now.link !== undefined) for (const [f, held] of before) if (f.startsWith(`${rel}/`)) putBack(join(root, f), held);
       } catch (e) {
         failed?.(rel, e as Error);
       }

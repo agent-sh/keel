@@ -107,3 +107,17 @@ test("a protected link is what it points at: one pointed elsewhere, or replaced 
   expect([readFileSync(join(dir, ".husky/pre-commit"), "utf8"), readFileSync(join(dir, "ok"), "utf8")]).toEqual(["evil\n", "ok\n"]);
 });
 
+test("the hooks a folder down are watched too: a changed .husky/_/pre-commit gets its content back, also when a link took the folder's place", () => {
+  const dir = mkdtempSync(join(root, "husky-")), hook = join(dir, ".husky/_/pre-commit");
+  mkdirSync(join(dir, ".husky/_"), { recursive: true });
+  writeFileSync(hook, "good\n"); chmodSync(hook, 0o755);
+  const q = new Quarantine(new Store(join(root, "state-husky")), join(root, "held-husky"));
+  const before = snapshot(dir);
+  writeFileSync(hook, "evil\n");
+  expect(q.sweep("s1", dir, before)?.paths).toEqual([".husky/_/pre-commit"]);
+  expect([readFileSync(hook, "utf8"), statSync(hook).mode & 0o777]).toEqual(["good\n", 0o755]);
+  mkdirSync(join(dir, "evil")); writeFileSync(join(dir, "evil/pre-commit"), "evil\n");
+  rmSync(join(dir, ".husky/_"), { recursive: true }); symlinkSync("../evil", join(dir, ".husky/_"));
+  expect(q.sweep("s1", dir, before)?.paths).toEqual([".husky/_"]);
+  expect(readFileSync(hook, "utf8")).toBe("good\n");
+});
