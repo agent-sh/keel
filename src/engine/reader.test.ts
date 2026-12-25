@@ -451,3 +451,14 @@ test("a page with a part no reader read keeps the answer of the parts that were 
   // The parts that were read held nothing and another went unread: that is not an answer about the page.
   await expect(job((k) => k === "2", NOTHING)).rejects.toThrow("every reader failed");
 });
+
+// The check runs on the daemon's loop: an answer that is one long run takes time in its length, not in its square.
+test("an answer of one long unbroken run is checked at once", () => {
+  const items = [{ source: "src/a.ts", text: "one\ntwo" }];
+  for (const run of ["-", "a.", "\u201c"]) {
+    const t0 = performance.now();
+    checkAnswer(run.repeat(200_000), items);
+    expect([run, performance.now() - t0 < 1_000]).toEqual([run, true]);
+  }
+  expect(checkAnswer(`${"-".repeat(50)} src/a.ts:2, (src/a.ts:1-2) and \`src/a.ts:1\``, items)).toMatchObject({ refs: 3, valid: 3 });
+});

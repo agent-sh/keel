@@ -409,8 +409,10 @@ export type Span = { source: string; from: number; to: number; start?: number; e
 type LineRange = { from: number; to: number; start: number; end: number };
 
 const norm = (s: string) => s.replace(/[\u201c\u201d]/g, '"').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, " ").trim();
-const REF = /([\w@.\/-]*[\w-]\.[A-Za-z0-9]+):(\d+)(?:\s*[-\u2013]\s*(\d+))?|(?<![\w.\/])`?:(\d+)(?:\s*[-\u2013]\s*(\d+))?/g;
-const QUOTE = /"([^"\n]{12,})"|\u201c([^\u201d\n]{12,})\u201d/g;
+// A path starts where its run of path characters does: tried from inside the run too, one long run
+// (a rule of dashes) takes time in the square of its length. An open quote mark ends a quote for the same reason.
+const REF = /(?<![\w@.\/-])([\w@.\/-]*[\w-]\.[A-Za-z0-9]+):(\d+)(?:\s*[-\u2013]\s*(\d+))?|(?<![\w.\/])`?:(\d+)(?:\s*[-\u2013]\s*(\d+))?/g;
+const QUOTE = /"([^"\n]{12,})"|\u201c([^\u201c\u201d\n]{12,})\u201d/g;
 // A quote with an ellipsis is checked piece by piece.
 const pieces = (q: string) => q.split(/\.\.\.|\u2026/).map((p) => p.trim().replace(/[.,;:!?]+$/, "")).filter((p) => p.length >= 12);
 
