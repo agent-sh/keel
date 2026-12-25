@@ -353,3 +353,10 @@ test("failed parts of many files are named shortly, the card's count is of sourc
     setConcealer(undefined as any);
   }
 });
+
+test("a path with brackets in its name is that file or folder, not a pattern", async () => {
+  for (const d of ["[id]", "i"]) { mkdirSync(join(DIR, "next/app", d), { recursive: true }); writeFileSync(join(DIR, "next/app", d, "page.tsx"), `page of ${d}\n`); }
+  for (const p of ["next/app/[id]/page.tsx", "next/app/[id]"]) expect(await gather({ paths: [p] }, ctxOf(), { budget: 1_000 })).toMatchObject({ items: [{ source: "next/app/[id]/page.tsx", text: "page of [id]\n" }], skipped: [] });
+  // A name that is not there is a pattern still.
+  expect((await gather({ paths: ["next/app/[ij]/page.tsx"] }, ctxOf(), { budget: 1_000 })).items.map((m) => m.source)).toEqual(["next/app/i/page.tsx"]);
+});

@@ -120,15 +120,17 @@ export async function gather(input: { paths?: unknown; urls?: unknown }, ctx: To
   const found = (got: string[]) => got.filter((f) => { if (!credential(f)) return true; skipped.push(`${show(f, ctx.cwd)} (holds credentials: name it by itself to ask the owner)`); return false; });
   for (const p of list(input.paths)) {
     stop();
-    if (WILD.test(p)) {
+    const full = realOf(atCwd(ctx.cwd, p));
+    let st;
+    try { st = statSync(full); } catch {}
+    // (A name that is there is that name, whatever characters it holds: `app/[id]/page.tsx`.)
+    if (!st && WILD.test(p)) {
       const got = await globbed(p, ctx.cwd, ctx);
       if (!got.length) skipped.push(`${p} (no file matches)`);
       files.push(...found(got));
       continue;
     }
-    const full = realOf(atCwd(ctx.cwd, p));
-    let st;
-    try { st = statSync(full); } catch { skipped.push(`${p} (not found)`); continue; }
+    if (!st) { skipped.push(`${p} (not found)`); continue; }
     if (st.isDirectory()) { const got = await filesIn(full, ctx.signal, ctx); if ("skip" in got) skipped.push(`${p} (${got.skip})`); else files.push(...found(got)); }
     else if (st.isFile()) files.push(full);
     else skipped.push(`${p} (not a regular file)`);
