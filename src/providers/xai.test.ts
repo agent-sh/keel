@@ -18,7 +18,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const put = (n: number, left = 3600_000) => writeFileSync(file, JSON.stringify({ access_token: `access-${n}`, refresh_token: `refresh-${n}`, expires_at_ms: Date.now() + left, obtained_at_ms: 1, surface: "api" }));
+const put = (n: number, left = 3600_000, more = {}) => writeFileSync(file, JSON.stringify({ access_token: `access-${n}`, refresh_token: `refresh-${n}`, expires_at_ms: Date.now() + left, obtained_at_ms: 1, surface: "api", ...more }));
 const stored = () => JSON.parse(readFileSync(file, "utf8"));
 // xAI, where every request but a revocation is answered when the test says so.
 function held() {
@@ -81,4 +81,44 @@ test("a renewal and a listing with no sign-out between them are stored", async (
   await p.list();
   expect(stored()).toMatchObject({ access_token: "access-new", refresh_token: "refresh-new", surface_confirmed: true });
   expect(revoked).toEqual([]);
+});
+
+test("a request the API refuses after another one renewed the sign-in moves to the proxy with the renewed tokens", async () => {
+  for (const [signedIn, confirmed, moves] of [[7, undefined, true], [7, true, false], [8, undefined, false]] as const) {
+    put(1, 3600_000, { signed_in_at_ms: 7 });
+    const p = new XaiProvider(), xai = held();
+    const asked = p.list().catch((e) => e);
+    await xai.asked;
+    // (Another sign-in's grant is not the one that was refused, and one the API has answered since stays there.)
+    put(2, 3600_000, { signed_in_at_ms: signedIn, surface_confirmed: confirmed });
+    const sent: string[] = [];
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      sent.push(`${new URL(url).host} ${new Headers(init.headers).get("authorization")}`);
+      return Response.json({ data: [{ id: "a-model" }] });
+    }) as unknown as typeof fetch;
+    xai.answer.resolve(Response.json({ error: "no" }, { status: 403 }));
+    const got = await asked;
+    if (moves) expect(got.map((m: any) => m.model)).toEqual(["a-model"]);
+    else expect(got.status).toBe(403);
+    expect(sent).toEqual(moves ? ["cli-chat-proxy.grok.com Bearer access-2"] : []);
+    expect(stored()).toMatchObject({ access_token: "access-2", refresh_token: "refresh-2", surface: moves ? "cli_proxy" : "api" });
+  }
+});
+
+test("a renewal keeps the sign-in it renews", async () => {
+  put(1, -1000, { signed_in_at_ms: 7 });
+  held().answer.resolve(renewed());
+  await (new XaiProvider() as any).fresh();
+  expect(stored()).toMatchObject({ access_token: "access-new", signed_in_at_ms: 7 });
+});
+
+test("a request that waits for a renewal that fails for now is not sent after a sign-out", async () => {
+  put(1, 60_000);
+  const p = new XaiProvider(), xai = held();
+  const g = (p as any).fresh().catch((e: unknown) => e);
+  await xai.asked;
+  await p.signOut();
+  xai.answer.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
+  expect(await g).toMatchObject({ kind: "server", status: 503 });
+  expect(existsSync(file)).toBe(false);
 });

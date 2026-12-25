@@ -33,6 +33,7 @@ type Grant = {
   id_token?: string;
   expires_at_ms: number;
   obtained_at_ms: number;
+  signed_in_at_ms?: number; // the sign-in every renewal of it keeps
   surface: "api" | "cli_proxy";
   surface_confirmed?: boolean;
   client_version?: string;
@@ -210,6 +211,7 @@ export class XaiProvider implements Provider {
       id_token: b.id_token ?? prev?.id_token,
       expires_at_ms: now + life,
       obtained_at_ms: now,
+      signed_in_at_ms: prev ? prev.signed_in_at_ms : now,
       surface: prev?.surface ?? "api",
       surface_confirmed: prev?.surface_confirmed,
       client_version: prev?.client_version,
@@ -239,7 +241,9 @@ export class XaiProvider implements Provider {
     this.refreshing ??= this.renew(g).finally(() => (this.refreshing = null));
     return this.refreshing.catch((e) => {
       // The sign-in server fails for now: the token still works until it expires.
-      if (!force && (e as ProviderError).retryable && g.expires_at_ms > Date.now()) return g;
+      // (Not one the owner signed out meanwhile.)
+      const held = !force && (e as ProviderError).retryable && g.expires_at_ms > Date.now() ? this.held(g) : null;
+      if (held) return held;
       throw e;
     });
   }
@@ -307,9 +311,11 @@ export class XaiProvider implements Provider {
   private moveToProxy(g: Grant, why: ProviderError): Grant | null {
     if (g.surface !== "api" || g.surface_confirmed || this.broker.value) return null;
     if (!(why.status === 401 || why.status === 403 || why.status === 402 || why.kind === "quota")) return null;
-    const held = this.held(g);
-    if (!held) return null;
-    const next = { ...held, surface: "cli_proxy" as const };
+    // A renewal by another request meanwhile keeps the sign-in: its tokens are the ones that go on.
+    const now = this.grant();
+    const same = now && (now.refresh_token === g.refresh_token || (g.signed_in_at_ms !== undefined && now.signed_in_at_ms === g.signed_in_at_ms));
+    if (!same || (now.surface === "api" && now.surface_confirmed)) return null;
+    const next = { ...now, surface: "cli_proxy" as const };
     this.save(next);
     return next;
   }
