@@ -581,13 +581,13 @@ const PICKED_FOLDER = /^(\.{1,2}|\/.*|\.{1,2}\/.*)$/;
 // changes where remotes lead in a way that is not followed: the place is not read (no repository, and not a folder).
 // `fresh`: the place is not the one the clone's remote-tracking refs are of (an address the line gave, or one not
 // read): what it already has is not known, and every commit of the revisions counts.
-// `also`: or the place the disk has for the remote (null: one that is not read): a command of the line that gives it
-// another address may not have run before the push.
+// `also`: the other places it goes, or may go (null: one that is not read): git pushes to every push address a remote
+// has, and a command of the line that gives a remote another address may not have run before the push.
 // An address written on the line (one it gave a remote, or one the push names) is where the push goes only while no
 // url rewrite is in force there: with one (url.<base>.insteadOf or .pushInsteadOf in the repository's config or the
 // owner's, or a config that includes a file, which may hold one) git may send it elsewhere, and the place is not read.
 // (The remotes the disk holds are listed as git rewrites them.)
-type Sent = Target & { also?: Repo | null; refs: string[]; wide: string[]; local?: true; del?: true; fresh?: true };
+type Sent = Target & { also: (Repo | null)[]; refs: string[]; wide: string[]; local?: true; del?: true; fresh?: true };
 const ADDRESS = /^[a-z][a-z0-9+.-]*:\/\/|@/i;
 const sameRepo = (a: Repo | null, b: Repo | null) => !!a && !!b && a.host === b.host && a.path.join("/") === b.path.join("/");
 async function pushTarget(dir: string, args: string[], added?: ReadonlyMap<string, Given>, rewired = false): Promise<Sent> {
@@ -596,7 +596,7 @@ async function pushTarget(dir: string, args: string[], added?: ReadonlyMap<strin
   const remotes = listed === "late" || listed?.includes ? null : listed;
   const rewrites = listed === "late" || !!listed?.includes || !!listed?.rewrites;
   const named = pos[0];
-  const there: Sent = { repo: null, remotes, refs: [], wide: [], local: true };
+  const there: Sent = { repo: null, also: [], remotes, refs: [], wide: [], local: true };
   // A push to a folder of this machine (`git push . x:y`, a path, file://) goes to no public place.
   const known = (n: string) => !!added?.has(n) || (!!remotes && (n in remotes.push || n in remotes.fetch));
   if (!rewired && named !== undefined && !known(named) && LOCAL_PLACE.test(named)) return there;
@@ -617,7 +617,8 @@ async function pushTarget(dir: string, args: string[], added?: ReadonlyMap<strin
   // A `set-url` the push may run without (not joined to it by `&&`) may not have run: the remote then leads where the
   // disk says, which counts too (`also`); where the line gave the name an address before as well, the place is not read.
   const given = remote !== undefined && url === undefined ? added?.get(remote) : undefined;
-  let lost = rewired, also: string | undefined, folder = false;
+  let lost = rewired, folder = false;
+  const also: string[] = [];
   if (url !== undefined && rewrites) lost = true;
   if (given && !lost) {
     const push = remotes?.push[remote!] ?? [], fetch = remotes?.fetch[remote!];
@@ -629,23 +630,25 @@ async function pushTarget(dir: string, args: string[], added?: ReadonlyMap<strin
     const unsure = given.how !== "add" && !given.sure, was = push[0] ?? fetch;
     if (leads === null || (unsure && given.again) || (leads !== undefined && rewrites)) lost = true;
     else if (leads !== undefined) {
-      if (unsure && was !== undefined && was !== leads && !LOCAL_PLACE.test(was)) also = was;
-      if (LOCAL_PLACE.test(leads)) { if (also === undefined) return there; folder = true; }
+      if (unsure && was !== undefined && was !== leads && !LOCAL_PLACE.test(was)) also.push(was);
+      if (LOCAL_PLACE.test(leads)) { if (!also.length) return there; folder = true; }
       url = leads;
       // (The remote-tracking refs under the name are of the address it had: of the same repository, or of another.)
       if (folder || !sameRepo(slug(leads), slug(was ?? ""))) fresh = true;
     }
   }
-  const or = also === undefined ? {} : { also: ADDRESS.test(also) ? slug(also) : null };
   // (A remote the repository's settings picked that is no remote's name is an address to git.)
-  if (url === undefined && remote && remotes) url = remotes.push[remote]?.[0] ?? remotes.fetch[remote] ?? (ADDRESS.test(remote) ? remote : undefined);
+  if (url === undefined && remote && remotes) {
+    url = remotes.push[remote]?.[0] ?? remotes.fetch[remote] ?? (ADDRESS.test(remote) ? remote : undefined);
+    also.push(...(remotes.push[remote] ?? []).slice(1).filter((u) => !LOCAL_PLACE.test(u)));
+  }
   // (One they picked that is neither is a folder of this machine only when it is written as one: `.`, as a branch that
   // follows a local one has it, `..`, or a path that starts with `/`, `./` or `../`. Any other is a place the rules do
   // not read: a name a url rewrite makes an address of, or one of a file under .git/remotes or .git/branches, which
   // holds an address. It is taken as public.)
   if (!lost && remote && remotes && url === undefined && named === undefined && PICKED_FOLDER.test(remote) && remote === (remotes.branchPushRemote || remotes.pushDefault || remotes.branchRemote)) return there;
-  if (lost) return { repo: null, remotes, refs, wide, fresh: true, ...(del ? { del: true as const } : {}) };
-  return { repo: url && !folder ? slug(url) : null, ...(folder ? { local: true as const } : {}), ...or, ...(fresh ? {} : { remote }), remotes, refs, wide, ...(del ? { del: true as const } : {}), ...(fresh ? { fresh: true as const } : {}) };
+  if (lost) return { repo: null, also: [], remotes, refs, wide, fresh: true, ...(del ? { del: true as const } : {}) };
+  return { repo: url && !folder ? slug(url) : null, ...(folder ? { local: true as const } : {}), also: also.map((u) => (ADDRESS.test(u) ? slug(u) : null)), ...(fresh ? {} : { remote }), remotes, refs, wide, ...(del ? { del: true as const } : {}), ...(fresh ? { fresh: true as const } : {}) };
 }
 // ---- what is in it ----
 
@@ -1191,16 +1194,17 @@ export async function held(command: string, cwd: string, deps: Deps, session: st
         if (!(await aside(a))) unread.push(`git push: the same line makes a repository where it runs (${a.dir}), which is not on the disk yet: what it would send could not be read`);
         continue;
       }
-      const t: Sent = a.fills ? { repo: a.fills.repo, remotes: null, refs: [], wide: [], fresh: true } : await pushTarget(a.dir, a.args, a.added, !!a.rewired);
-      // (To a folder of this machine, or to a private repository: and so is the other place it may go, when there is one.)
-      const goes = a.fills ? true : t.local ? false : await publicly(t.repo), other = t.also === undefined ? false : await publicly(t.also);
-      if (!goes && !other) continue;
+      const t: Sent = a.fills ? { repo: a.fills.repo, also: [], remotes: null, refs: [], wide: [], fresh: true } : await pushTarget(a.dir, a.args, a.added, !!a.rewired);
+      // (Not to a folder of this machine, nor to a private repository.)
+      const places: (Repo | null)[] = [];
+      for (const p of [...(t.local ? [] : [t.repo]), ...t.also]) if (a.fills || (await publicly(p))) places.push(p);
+      if (!places.length) continue;
       sends = true;
       if (!t.del && !(t.refs.length && !t.wide.length && t.refs.every((x) => x.startsWith(":")))) pushes = true;
-      for (const x of [goes ? t.repo : null, other ? t.also : null]) if (x) targets.push(x);
-      const to = goes ? t.repo : t.also;
-      if (!to) placed = false;
-      said.push(`git push${to ? ` to ${to.host}/${to.path.join("/")}` : ""}`);
+      for (const to of places) {
+        if (to) targets.push(to); else placed = false;
+        said.push(`git push${to ? ` to ${to.host}/${to.path.join("/")}` : ""}`);
+      }
       const base = baseOf(a.dir, t);
       firstBase ??= base;
       const r = await pushUnits(a.dir, t, budget, base, a.moves);

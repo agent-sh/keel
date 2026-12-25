@@ -314,3 +314,13 @@ test("a public repository made from a folder with --push is read whole, whatever
   expect((await held("git add -A && git commit -m x && gh repo create acme/new --public --source . --push", clean, d, "s"))?.found[0]?.where).toBe("working tree:b.txt");
   for (const c of ["gh repo create acme/new --private --source . --push", "gh repo create acme/new --public --source ."]) expect([c, await held(c, dir, d, "s")]).toEqual([c, null]);
 });
+
+const openOnly = (p: Part = {}): Deps => ({ ...deps(p), visibility: async (r) => (r.path[1] === "open" ? "public" : "private") });
+test("a push to a remote with several push addresses is read when any of them is public", async () => {
+  const dir = await repo("ran on buildbox", "a.txt", "plain\n", "git@github.com:acme/closed.git");
+  await sh(dir, "remote", "set-url", "--add", "--push", "origin", "git@github.com:acme/closed.git");
+  await sh(dir, "remote", "set-url", "--add", "--push", "origin", "../mirror");
+  for (const c of ["git push origin main", "git push"]) expect([c, await held(c, dir, openOnly(), "s")]).toEqual([c, null]);
+  await sh(dir, "remote", "set-url", "--add", "--push", "origin", "git@github.com:acme/open.git");
+  for (const c of ["git push origin main", "git push"]) expect(await held(c, dir, openOnly(), "s")).toMatchObject({ acts: ["git push to github.com/acme/open"], to: ["github.com/acme/open"], found: [{ word: "buildbox" }] });
+});
