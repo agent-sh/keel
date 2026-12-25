@@ -229,11 +229,11 @@ export function initSearchIndex(db: Database): IndexState {
 // waited, and the next start writes them from the events. An event stored
 // with many others (an import) has its rows written in that transaction,
 // after the ones that waited.
-export function keepIndexed(store: Pick<Store, "db" | "side"> & { stored?: Store["stored"] }) {
+export function keepIndexed(store: Pick<Store, "db" | "side"> & { stored?: Store["stored"]; sideFailed?: Store["sideFailed"] }) {
   const db = store.db;
   // While the old index is read, it is kept current too (until the fill thread drops it).
   let old = !!searchMeta(db)?.reads_old;
-  const write = (rowid: number, kind: string) => {
+  const rows = (rowid: number, kind: string) => {
     const of = ROWS_OF[kind] ?? [];
     for (const i of of) db.query(ONE[i]!).run(rowid);
     if (old && of.length) {
@@ -245,6 +245,14 @@ export function keepIndexed(store: Pick<Store, "db" | "side"> & { stored?: Store
         if (/no such (table|view)/.test(String((e as Error)?.message))) old = false;
         else throw e;
       }
+    }
+  };
+  // An event SQLite cannot read (JSON nested deeper than it takes) has no rows, as in the fill (fillOne):
+  // it is said, and `upto` passes it, so no later start stops at it.
+  const write = (rowid: number, kind: string) => {
+    try { rows(rowid, kind); } catch (e) {
+      if ((e as { code?: string })?.code?.startsWith?.("SQLITE_BUSY")) throw e;
+      store.sideFailed?.(e, "an event's search rows");
     }
     db.query("UPDATE search_meta SET upto = MAX(COALESCE(upto, 0), ?)").run(rowid);
   };

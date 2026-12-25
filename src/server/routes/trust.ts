@@ -57,8 +57,9 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
   headsRef = heads;
   // A fork head the owner has not trusted runs no setup (src/worktree/setup.ts); the owner's trust runs it, once.
   headHeld.of = (p) => { const h = heads.held(p); return h ? { why: h.why } : undefined; };
-  headHeld.carry = (from, to, madeFor) => heads.carry(from, to, madeFor);
-  headHeld.adopted = (path, sessionId) => heads.adopted(path, sessionId);
+  // A worktree made from such a head (a fork, a clone, an agent's own) is held as it is (src/worktree/manager.ts).
+  headHeld.from = (workspace, commit) => heads.from(workspace, commit);
+  headHeld.carry = (from, to) => heads.carry(from, to);
   const quarantine = new Quarantine(store, join(store.stateDir, "quarantine"));
   instructionFilter.file = (path, text, look) => trust.instructionText(path, text, look);
   skillFilter.allow = (dir) => trust.skillAllowed(dir);
@@ -198,18 +199,20 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
         if (g) return g;
         const id = req.params.id;
         const before = heads.forSession(id);
-        if (!before) return bad("this session did not start at a pull request", 404);
+        if (!before) return bad("this session is not at a pull request's head", 404);
         if (before.state !== "held") return json({ head: heads.view(id) });
-        const freed = new Set(heads.trust(id).map((r) => r.session_id));
-        for (const sid of freed) setupHook.headTrusted?.(sid);
+        heads.trust(id);
+        setupHook.headTrusted?.(before.session_id); // (the worktree and its setup are of the session it was made for)
         // The owner has looked at the head: its instruction files and skills are pinned as they are now, the way a
         // repository's files are on first sight.
         const cwd = before.path;
         for (const f of trust.files(cwd)) {
           if ((f.state === "new" || f.state === "changed") && f.sha256 && !f.refused && !f.outside?.length) trust.trust(cwd, f.path, f.sha256);
         }
-        for (const sid of sessionsIn(cwd)) bus.emit({ t: "feature", name: "trust", session_id: sid, data: { cwd } });
-        for (const sid of freed) bus.emit({ t: "feature", name: "worktree", session_id: sid, data: { changed: true } });
+        for (const sid of new Set([id, ...sessionsIn(cwd)])) {
+          bus.emit({ t: "feature", name: "trust", session_id: sid, data: { cwd } });
+          bus.emit({ t: "feature", name: "worktree", session_id: sid, data: { changed: true } });
+        }
         return json({ head: heads.view(id) });
       })(),
     },
@@ -218,6 +221,9 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
       PUT: async (req: any) => {
         const b = await body(req);
         if (b.new_files !== "auto" && b.new_files !== "ask") return bad('new_files is "auto" or "ask"');
+        // "auto" loads a new repository's files unasked.
+        const no = b.new_files === "auto" ? needs(req, "trust") : null;
+        if (no) return no;
         trust.setNewFiles(b.new_files);
         return json({ new_files: trust.newFiles() });
       },

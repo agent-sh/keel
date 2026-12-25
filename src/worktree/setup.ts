@@ -77,9 +77,11 @@ export function readSetup(cwd: string): SetupFile | null {
 // which fills this where that is built; the same hold the hooks file is under). Nothing here until it is.
 export const headHeld: {
   of?: (path: string) => { why?: string } | undefined;
-  // A worktree was made at `to` from the folder `from`, for a session of `madeFor`; and the session that works in one now.
-  carry?: (from: string, to: string, madeFor: string) => void;
-  adopted?: (path: string, sessionId: string) => void;
+  // A worktree made from a held head's commits holds the same files: `from` names the held tree a new one at `commit` is
+  // made from (the workspace's own, or another whose branch holds it; `apart`: the commit, when none of the
+  // head's is under it), and `carry` holds the new tree as that one is.
+  from?: (workspace: string, commit: string) => Promise<{ path: string; apart?: string } | undefined>;
+  carry?: (from: { path: string; apart?: string }, to: { path: string; sessionId: string; commit: string }) => void;
 } = {};
 export const HEAD_HELD = "this folder is the head of a pull request from a fork, which nobody the repository trusts wrote: the owner trusts the head on the session's chip first";
 

@@ -226,11 +226,11 @@ export class UiBundles {
     return m;
   }
 
-  // Drops the served bundle: back to the one before, or to the embedded page when none is kept.
+  // Drops the served bundle: back to the one before, or to the embedded page when none built from these sources is kept.
   rollback(): Promise<void> {
     return this.enqueue(async () => {
       const prev = this.ptr.previous;
-      const p = prev && this.held.get(prev) ? { current: prev } : {};
+      const p = prev && this.held.get(prev)?.manifest.api === this.api ? { current: prev } : {};
       await this.writePointer(p);
       await this.publish(p);
     });

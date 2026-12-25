@@ -7,13 +7,14 @@
 //   any other text in the tree, and are never added to the prompt);
 // - the head's skills, hook file and check names do not load or run;
 // - the owner trusts the head from the session's chip, and then it behaves as any repository's tree;
-// - a worktree made from a held one (an agent's, a forked session's) holds the same files, so it is held with it,
-//   and the owner's trust of the head frees them all.
+// - a worktree made from a held one (an agent's, a forked session's) holds the same files, so it is held as that
+//   one is; the owner's trust is of one folder.
 //
 // A checkout Keel makes to review a pull request (src/prreview/watch.ts) is held whoever wrote it.
 //
 // The lookup asks the code host's own tool (`gh`, `glab`) for the request's author and whether it is a fork,
 // then for the author's permission on the base repository. Pure parts are exported for the tests.
+import { existsSync } from "node:fs";
 import type { Store } from "../core/store.ts";
 import { git, gitEnv, type GitOpts } from "../core/git.ts";
 import { outputOf } from "../core/proc.ts";
@@ -36,8 +37,10 @@ export type HeadRow = {
   head_commit: string;
   base_files: string;      // JSON: the base's instruction files, by path from the root
   decided: number;
-  made_from: string | null; // for a worktree made from a held one: the worktree the head was recorded for
+  origin_had: string;      // the commits under the head that branches of origin held at the start, apart by spaces: the newest ones
+  apart: string;           // for a copy made in a held tree at a commit with none of the head's under it (a branch of the owner's): that commit
 };
+type Entry = { commit: string; branch: string; how: string }; // one line of a reflog
 export type Held = { root: string; session_id: string; number: number; why: string; base(path: string): string | null };
 
 // What is asked of the host, as the lookup reads it.
@@ -139,19 +142,25 @@ const FILES_MAX = 100;
 // the head held at a path, if the path is in one.
 export const headHold: { of?: (path: string) => Held | undefined } = {};
 
+// (A row outlives its session: the branch and the folder it speaks of do too.)
 const SCHEMA = `
-CREATE TABLE IF NOT EXISTS head_trust (path TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, number INTEGER NOT NULL, host TEXT NOT NULL,
-  author TEXT, fork INTEGER, state TEXT NOT NULL, why TEXT NOT NULL, base_ref TEXT, merge_base TEXT, head_commit TEXT NOT NULL, base_files TEXT NOT NULL DEFAULT '{}', decided INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS head_trust_session ON head_trust(session_id);
+CREATE TABLE IF NOT EXISTS head_trust (path TEXT PRIMARY KEY, session_id TEXT NOT NULL, number INTEGER NOT NULL, host TEXT NOT NULL,
+  author TEXT, fork INTEGER, state TEXT NOT NULL, why TEXT NOT NULL, base_ref TEXT, merge_base TEXT, head_commit TEXT NOT NULL, base_files TEXT NOT NULL DEFAULT '{}', decided INTEGER NOT NULL, origin_had TEXT NOT NULL DEFAULT '', apart TEXT NOT NULL DEFAULT '');
 `;
+const COLUMNS = "path, session_id, number, host, author, fork, state, why, base_ref, merge_base, head_commit, base_files, decided, origin_had, apart";
 
 export class HeadTrust {
   private rows = new Map<string, HeadRow>();
   private files = new Map<string, Record<string, string>>();
 
   constructor(private store: Store, private run: Run = runTool) {
-    store.migrate(SCHEMA);
-    if (!store.columnExists("head_trust", "made_from")) store.migrate("ALTER TABLE head_trust ADD COLUMN made_from TEXT");
+    store.db.transaction(() => {
+      store.migrate(SCHEMA);
+      for (const c of ["origin_had", "apart"]) if (!store.columnExists("head_trust", c)) store.migrate(`ALTER TABLE head_trust ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
+      // A table of an earlier build (its rows went with their session, or named the worktree they were made from) is made again with what it holds.
+      if (store.db.query("PRAGMA foreign_key_list(head_trust)").all().length || store.columnExists("head_trust", "made_from"))
+        store.migrate(`ALTER TABLE head_trust RENAME TO head_trust_old; ${SCHEMA} INSERT INTO head_trust (${COLUMNS}) SELECT ${COLUMNS} FROM head_trust_old; DROP TABLE head_trust_old`);
+    })();
     for (const r of store.db.query<HeadRow, []>("SELECT * FROM head_trust").all()) this.rows.set(r.path, r);
     headHold.of = (p) => this.held(p);
   }
@@ -166,26 +175,22 @@ export class HeadTrust {
     return undefined;
   }
 
-  // A worktree was made at `to` from what the folder `from` has: held as that is, before anything of it is read. Its
-  // own session may not be there yet: `madeFor` stands for it until it takes the worktree (adopted).
-  carry(from: string, to: string, madeFor: string) {
-    const r = this.heldRow(from);
-    if (r) this.put({ ...r, path: to, session_id: madeFor, made_from: r.made_from ?? r.path });
-  }
-  adopted(path: string, sessionId: string) {
-    const r = this.rows.get(path);
-    if (r && r.session_id !== sessionId) this.put({ ...r, session_id: sessionId });
-  }
-
   private baseText(r: HeadRow, path: string): string | null {
     let files = this.files.get(r.path);
     if (!files) { files = json(r.base_files) ?? {}; this.files.set(r.path, files!); }
     return files![path.slice(r.path.length + 1)] ?? null;
   }
 
+  // The row of the folder the session works in, whoever's session started it (the hold is the folder's, and that session
+  // may be gone), else the session's own: the newest, as one that moved to the main checkout and out again has one for each.
   forSession(sessionId: string): HeadRow | undefined {
-    for (const r of this.rows.values()) if (r.session_id === sessionId) return r;
-    return undefined;
+    const s = this.store.session(sessionId);
+    let last: HeadRow | undefined;
+    for (const r of this.rows.values()) {
+      if (s && !s.machine && (s.workspace === r.path || s.workspace.startsWith(r.path + "/"))) return r;
+      if (r.session_id === sessionId && (!last || r.decided >= last.decided)) last = r;
+    }
+    return last;
   }
 
   // The instruction files of the base's tree: every file a model family's chain loads (src/safety/instruction-files.ts), by path from the root.
@@ -223,13 +228,15 @@ export class HeadTrust {
     const v = judge(who);
     let base: { ref: string; commit: string } | null = null;
     let files: Record<string, string> = {};
+    let had: string[] = [];
     if (!v.trusted) {
+      had = await this.originHad(o.top, o.commit);
       base = await this.mergeBase(o.top, o.commit, who.baseRef);
       if (base) files = await this.baseFiles(o.top, base.commit);
     }
     return this.put({
       path: o.path, session_id: o.sessionId, number: o.number, host: o.host, author: who.author ?? null, fork: who.fork === undefined ? null : who.fork ? 1 : 0,
-      state: v.trusted ? "trusted" : "held", why: v.why, base_ref: base?.ref ?? null, merge_base: base?.commit ?? null, head_commit: o.commit, base_files: JSON.stringify(files), decided: Date.now(), made_from: null,
+      state: v.trusted ? "trusted" : "held", why: v.why, base_ref: base?.ref ?? null, merge_base: base?.commit ?? null, head_commit: o.commit, base_files: JSON.stringify(files), decided: Date.now(), origin_had: had.join(" "), apart: "",
     });
   }
 
@@ -238,31 +245,188 @@ export class HeadTrust {
   async hold(o: { sessionId: string; path: string; top: string; number: number; author: string; commit: string; base: { ref: string; commit: string }; git: GitOpts }): Promise<HeadRow> {
     return this.put({
       path: o.path, session_id: o.sessionId, number: o.number, host: "github", author: o.author || null, fork: null, state: "review", why: "the head is under review, so its reviewer is given the base's files",
-      base_ref: o.base.ref, merge_base: o.base.commit, head_commit: o.commit, base_files: JSON.stringify(await this.baseFiles(o.top, o.base.commit, o.git)), decided: Date.now(), made_from: null,
+      base_ref: o.base.ref, merge_base: o.base.commit, head_commit: o.commit, base_files: JSON.stringify(await this.baseFiles(o.top, o.base.commit, o.git)), decided: Date.now(), origin_had: "", apart: "",
     });
   }
+
   private put(row: HeadRow): HeadRow {
-    this.store.db.query(`INSERT INTO head_trust (path, session_id, number, host, author, fork, state, why, base_ref, merge_base, head_commit, base_files, decided, made_from)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET session_id = excluded.session_id, number = excluded.number, host = excluded.host, author = excluded.author, fork = excluded.fork,
-      state = excluded.state, why = excluded.why, base_ref = excluded.base_ref, merge_base = excluded.merge_base, head_commit = excluded.head_commit, base_files = excluded.base_files, decided = excluded.decided, made_from = excluded.made_from`)
-      .run(row.path, row.session_id, row.number, row.host, row.author, row.fork, row.state, row.why, row.base_ref, row.merge_base, row.head_commit, row.base_files, row.decided, row.made_from);
+    this.store.db.query(`INSERT INTO head_trust (${COLUMNS})
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET session_id = excluded.session_id, number = excluded.number, host = excluded.host, author = excluded.author, fork = excluded.fork,
+      state = excluded.state, why = excluded.why, base_ref = excluded.base_ref, merge_base = excluded.merge_base, head_commit = excluded.head_commit, base_files = excluded.base_files, decided = excluded.decided, origin_had = excluded.origin_had, apart = excluded.apart`)
+      .run(row.path, row.session_id, row.number, row.host, row.author, row.fork, row.state, row.why, row.base_ref, row.merge_base, row.head_commit, row.base_files, row.decided, row.origin_had, row.apart);
     this.rows.set(row.path, row);
     this.files.delete(row.path);
     return row;
   }
 
-  // The owner trusts the session's head: its files load as any repository's tree does, in every worktree that was held
-  // for it. The rows it freed.
-  trust(sessionId: string): HeadRow[] {
-    const r = this.forSession(sessionId);
-    if (r?.state !== "held") return [];
-    const of = (x: HeadRow) => x.made_from ?? x.path;
-    const freed = [...this.rows.values()].filter((x) => x.state === "held" && of(x) === of(r)).map((x): HeadRow => ({ ...x, state: "owner", decided: Date.now() }));
-    for (const x of freed) {
-      this.store.db.query("UPDATE head_trust SET state = 'owner', decided = ? WHERE path = ?").run(x.decided, x.path);
-      this.rows.set(x.path, x);
+  // The held tree whose head a new worktree at `commit` would carry, by its path (`apart`: see HeadRow). From inside a held
+  // tree that is any commit but one of the base's own; from anywhere else, one that another held tree's branch holds or held, or that is
+  // built on such a one, unless a tree whose head is trusted holds that too.
+  async from(workspace: string, commit: string): Promise<{ path: string; apart?: string } | undefined> {
+    const known = new Map<string, boolean>(); // (most rows share their base: each ref is asked about once)
+    const within = async (ref: string) => {
+      let is = known.get(ref);
+      if (is === undefined) known.set(ref, (is = (await git(workspace, ["merge-base", "--is-ancestor", commit, `${ref}^{commit}`], { read: true })).code === 0));
+      return is;
+    };
+    const some = async (refs: string[]) => { for (const r of refs) if (await within(r)) return true; return false; };
+    // The base as it is now on origin and here, and as it was at the start: what the base holds is the repository's own.
+    // So is what other branches of origin held then, and what origin's default branch holds now: a request on a branch that
+    // was merged and deleted lands there.
+    const main = await this.originDefault(workspace);
+    const baseOf = (r: HeadRow) => [...(r.base_ref ? [r.base_ref, `refs/heads/${r.base_ref.replace(/^origin\//, "")}`] : []), ...(r.merge_base ? [r.merge_base] : []), ...r.origin_had.split(" ").filter(Boolean), ...main];
+    let trust: Promise<string[]> | undefined;
+    const trusted = () => (trust ??= Promise.all([...this.rows.values()].filter((t) => t.state === "trusted" || t.state === "owner").map((t) => this.tips(t))).then((t) => t.flat()));
+    let logs: Promise<Map<string, Entry[]>> | undefined;
+    const once = new Map<string, Promise<string[]>>();
+    const had = (r: HeadRow) => {
+      let h = once.get(r.path);
+      if (!h) once.set(r.path, (h = this.branchesHad(r, workspace, (logs ??= this.branchLogs(workspace)), async () => [...baseOf(r), ...(await trusted())])));
+      return h;
+    };
+    // Whether the commit is of a held head: under it or a branch of it, built on it, or on what its folder made.
+    const ofHead = async (r: HeadRow) => !(r.apart && (await within(r.apart)))
+      && ((await some([r.head_commit, ...this.branches(r).map((b) => `refs/heads/${b}`)])) || (await this.isUnder(workspace, commit, await had(r)))
+        || (await this.builtOn(r, workspace, commit, baseOf(r), [...(await had(r)), ...(await this.madeIn(r))])).length > 0);
+    const own = this.heldRow(workspace);
+    for (const r of new Set([...(own ? [own] : []), ...this.rows.values()])) {
+      // (A checkout made for a review speaks for what is made from inside it only: its hold says nothing of who wrote the commits.)
+      if (r.state !== "held" && r !== own) continue;
+      const base = baseOf(r);
+      if (await some(base)) continue;
+      if (r !== own) {
+        const its = (await some(await this.tips(r))) || (await this.hadOut(r, workspace, commit, await had(r))) ? [commit] : await this.builtOn(r, workspace, commit, base, await had(r));
+        if (!its.length) continue;
+        if (!(await this.commits(workspace, "-1", ...its, "--not", ...(await trusted()))).length) continue;
+        return { path: r.path };
+      }
+      for (const h of new Set([r, ...this.rows.values()])) if ((h === r || h.state === "held") && (await ofHead(h))) return { path: r.path };
+      return { path: r.path, apart: commit };
     }
-    return freed;
+    return undefined;
+  }
+
+  // The branch origin points at, as origin has it; where that is not recorded here, its main or master.
+  private async originDefault(workspace: string): Promise<string[]> {
+    const lines = async (...args: string[]) => (await git(workspace, args, { read: true })).out.split("\n").filter(Boolean);
+    const named = await lines("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD");
+    return named.length ? named : (await lines("for-each-ref", "--format=%(refname)", "refs/remotes/origin/main", "refs/remotes/origin/master")).slice(0, 1);
+  }
+
+  // The newest commits under a head that branches of origin hold: a request built on another branch than its base has that
+  // branch's commits under its head, and they are the repository's own. Read once, before anyone works on the head: a
+  // branch pushed from the held folder later says nothing of who wrote it. Neither does a branch with the head itself, nor
+  // a ref the owner's config fetches from anything but origin's branches (refs/pull/*).
+  private async originHad(top: string, head: string): Promise<string[]> {
+    const lines = async (...args: string[]) => (await git(top, args, { read: true })).out.split("\n").filter(Boolean);
+    const others = (await lines("config", "--get-all", "remote.origin.fetch"))
+      .filter((l) => l.includes(":") && !/^\+?refs\/heads\//.test(l)).map((l) => l.slice(l.indexOf(":") + 1).split("*"));
+    const refs = (await lines("for-each-ref", "--format=%(refname)", "--no-contains", head, "refs/remotes/origin/"))
+      .filter((ref) => !others.some(([pre, post]) => (post === undefined ? ref === pre : ref.startsWith(pre!) && ref.endsWith(post))));
+    if (!refs.length) return [];
+    const edge = (await lines("rev-list", "--boundary", head, "--not", ...refs)).filter((l) => l.startsWith("-")).map((l) => l.slice(1));
+    return edge.length > 1 ? lines("merge-base", "--independent", ...edge) : edge;
+  }
+
+  // Where a tree's commits are found: the head it started at, what its folder has out, and its branch, which is there
+  // when the folder is gone (an amended or rebased head is no longer under the first).
+  private async tips(r: HeadRow): Promise<string[]> {
+    const out = existsSync(r.path) ? (await git(r.path, ["rev-parse", "--verify", "HEAD"], { read: true })).out.trim() : "";
+    return [r.head_commit, ...(out ? [out] : []), ...this.branches(r).map((b) => `refs/heads/${b}`)];
+  }
+
+  // Whether a held tree had the commit out before: one its folder made, that was pushed and then amended or rebased away, is
+  // under none of the tips. The reflogs of its folder and of its branches say what was out. (Read for held trees only: what a
+  // trusted tree once had out does not make it trusted.)
+  private async hadOut(r: HeadRow, workspace: string, commit: string, had: string[]): Promise<boolean> {
+    return this.isUnder(workspace, commit, [...(existsSync(r.path) ? (await this.log(r.path, "HEAD")).map((e) => e.commit) : []), ...had]);
+  }
+  // (Its merge base with all of them at once is the commit itself when any of them holds it.)
+  private async isUnder(workspace: string, commit: string, of: string[]): Promise<boolean> {
+    return of.length > 0 && (await git(workspace, ["merge-base", commit, ...new Set(of)], { read: true })).out.trim() === commit;
+  }
+
+  // The held head's commits under `commit`: another branch made on the head and worked on holds them, whether the held folder
+  // is there or not. What the base holds by now is the repository's own, and so is what is built on it. (Not all the folder
+  // had out: it may have had a branch of the owner's out, whose later work is not the head's.
+  // Nor what a copy was started at when that is such a branch.)
+  private async builtOn(r: HeadRow, workspace: string, commit: string, base: string[], had: string[]): Promise<string[]> {
+    const made = await this.commits(workspace, "--no-walk", r.head_commit, ...this.branches(r).map((b) => `refs/heads/${b}`), ...new Set(had));
+    if (!made.length) return []; // (another repository's)
+    const under = new Set(await this.commits(workspace, commit, "--not", ...base, ...(r.apart ? [r.apart] : [])));
+    return made.filter((c) => under.has(c));
+  }
+
+  // (A name or a commit this repository does not have counts for nothing.)
+  private async commits(dir: string, ...of: string[]): Promise<string[]> {
+    return (await git(dir, ["rev-list", "--ignore-missing", ...of, "--"], { read: true })).out.split("\n").filter(Boolean);
+  }
+  // A reflog, newest first.
+  private async log(dir: string, of: string): Promise<Entry[]> {
+    return (await git(dir, ["log", "-g", "--format=%H%x00%gD%x00%gs", of, "--"], { read: true })).out.split("\n").filter(Boolean)
+      .map((l) => { const [commit, at, how] = l.split("\0"); return { commit: commit!, branch: at!.replace(/^(refs\/)?heads\/|@\{[^}]*\}$/g, ""), how: how ?? "" }; });
+  }
+  private async branchLogs(workspace: string): Promise<Map<string, Entry[]>> {
+    const by = new Map<string, Entry[]>();
+    for (const e of await this.log(workspace, "--branches")) by.get(e.branch)?.push(e) ?? by.set(e.branch, [e]);
+    return by;
+  }
+
+  // What the head's branches had out, by their reflogs, which outlive the folder and go with a rename: its own branch, and
+  // any other from where it had one of the head's commits out (made in the folder on the head, then amended or rebased).
+  // Not what such a branch had before that, nor what is the base's or a trusted head's (`not`) or the owner's (`apart`).
+  private async branchesHad(r: HeadRow, workspace: string, logs: Promise<Map<string, Entry[]>>, not: () => Promise<string[]>): Promise<string[]> {
+    const left = new Map(await logs), names = new Set(this.branches(r));
+    const out = [...names].flatMap((n) => (left.get(n) ?? []).map((e) => e.commit));
+    for (const n of names) left.delete(n);
+    const of = async (commits: string[], before: string[]) => {
+      const some = new Set(await this.commits(workspace, ...commits, "--not", ...(await not()), ...(r.apart ? [r.apart] : []), ...before));
+      return commits.filter((c) => some.has(c));
+    };
+    const heads = new Set(await of([r.head_commit, ...out], []));
+    for (let more = true; more; ) {
+      more = false;
+      for (const [name, log] of left) {
+        const from = log.some((e) => names.has(/^Branch: renamed refs\/heads\/(\S+) to /.exec(e.how)?.[1] ?? "")) ? log.length - 1 : log.findLastIndex((e) => heads.has(e.commit));
+        if (from < 0) continue;
+        // (Back at a commit it had before, what it takes after that is its own again, until it has the head's out once more.)
+        const before = log.slice(from + 1).map((e) => e.commit), had = new Set(before), span: string[] = [];
+        for (let k = from, on = true; k >= 0; k--) {
+          const c = log[k]!.commit;
+          if (heads.has(c)) on = true;
+          else if (had.has(c)) on = false;
+          if (on) span.push(c);
+        }
+        const its = await of(span, before);
+        for (const c of its) heads.add(c);
+        out.push(...its);
+        names.add(name);
+        left.delete(name);
+        more = true;
+      }
+    }
+    return out;
+  }
+
+  // The commits made in a tree's folder, on a branch or on none, for as long as it is there. (Not those it only had out.)
+  private async madeIn(r: HeadRow): Promise<string[]> {
+    return existsSync(r.path) ? (await this.log(r.path, "HEAD")).filter((e) => /^(commit|cherry-pick|am|revert)\b|\((pick|reword|edit|squash|fixup|continue)\)/.test(e.how)).map((e) => e.commit) : [];
+  }
+
+  private branches(r: HeadRow): string[] {
+    return this.store.db.query<{ branch: string }, [string]>("SELECT branch FROM worktrees WHERE path = ?").all(r.path).map((w) => w.branch);
+  }
+
+  // A tree made from a held one is held as it is, until the owner trusts the head from a session in it (never, for a review's).
+  carry(from: { path: string; apart?: string }, to: { path: string; sessionId: string; commit: string }) {
+    const r = this.rows.get(from.path);
+    if (r) this.put({ ...r, path: to.path, session_id: to.sessionId, state: r.state === "review" ? "review" : "held", head_commit: to.commit, apart: from.apart ?? r.apart, decided: Date.now() });
+  }
+
+  // The owner trusts the head of the session's folder: its files load as any repository's tree does.
+  trust(sessionId: string) {
+    const r = this.forSession(sessionId);
+    if (r?.state === "held") this.put({ ...r, state: "owner", decided: Date.now() });
   }
 
   // What the page shows: nothing for a checkout made for a review, whose head is not the owner's to trust.

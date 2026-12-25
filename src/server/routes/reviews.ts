@@ -104,7 +104,9 @@ export const reviewRoutes: RouteModule = (deps: Deps) => {
         for (const r of open) {
           const of = r.agent_id ? store.session(agents.get(r.agent_id)?.session_id ?? "") : s;
           const sha = of ? await wts.committedAs(of, r.from!, r.to!).catch(() => null) : null;
-          if (sha) Object.assign(r, save({ ...r, committed: sha.slice(0, 12) }));
+          // (Read again: a finding answered while git was asked keeps its answer.)
+          const now = sha && get(r.id);
+          if (now) Object.assign(r, save({ ...now, committed: sha.slice(0, 12) }));
         }
         return json({ reviews: list });
       },

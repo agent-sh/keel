@@ -10,7 +10,7 @@ import { blockTexts } from "../../engine/prompt-note.ts";
 import { promptOf } from "../../engine/prompt-store.ts";
 import { conceal } from "../../core/conceal.ts";
 import type { Store } from "../../core/store.ts";
-import type { Session } from "../../core/types.ts";
+import type { Session, SessionSettings } from "../../core/types.ts";
 import { loadedPaths } from "../../engine/nested.ts";
 import type { RouteModule } from "../app.ts";
 import { speedOffer } from "../../providers/registry.ts";
@@ -98,14 +98,16 @@ export const profileRoutes: RouteModule = ({ store, bus, providers, engine }) =>
         let info: ModelInfo;
         try { info = (await providers.resolve(id)).info; } catch (e) { return json({ error: (e as Error).message }, 400); }
         if (b!.reasoning && !info.efforts.includes(b!.reasoning)) return json({ error: `${info.name} takes ${info.efforts.length ? info.efforts.join(", ") : "no reasoning setting"}` }, 400);
-        const settings = { ...s.settings };
-        if (b!.reasoning) settings.effort = b!.reasoning; else delete settings.effort;
-        if (b!.speed && b!.speed !== "standard") {
-          const o = speedOffer(info, b!.speed);
-          if (!o) return json({ error: `${info.name} has no ${b!.speed} speed on ${info.provider}` }, 400);
-          settings.speed = o.id;
-        } else if (b!.speed === "standard" || !speedOffer(info, settings.speed)) delete settings.speed;
-        bus.emit({ t: "session", session: await commitSwitch(store, bus, providers, s, info, { settings }, { running: engine.isRunning(s.id) }) });
+        const named = b!.speed && b!.speed !== "standard" ? speedOffer(info, b!.speed) : undefined;
+        if (b!.speed && b!.speed !== "standard" && !named) return json({ error: `${info.name} has no ${b!.speed} speed on ${info.provider}` }, 400);
+        const settings = (now: SessionSettings) => {
+          const out = { ...now };
+          if (b!.reasoning) out.effort = b!.reasoning; else delete out.effort;
+          if (named) out.speed = named.id;
+          else if (b!.speed === "standard" || !speedOffer(info, out.speed)) delete out.speed;
+          return out;
+        };
+        bus.emit({ t: "session", session: await commitSwitch(store, bus, providers, s, info, {}, settings, { running: engine.isRunning(s.id) }) });
         return json(await answer(s.id));
       },
     },
@@ -117,14 +119,10 @@ export const profileRoutes: RouteModule = ({ store, bus, providers, engine }) =>
         if (!s) return json({ error: "no such session" }, 404);
         const b = (await req.json().catch(() => null)) as { speed?: string } | null;
         const info = (await providers.models()).find((m) => m.id === s.model);
-        const settings = { ...s.settings };
-        if (!b?.speed || b.speed === "standard") delete settings.speed;
-        else {
-          const o = info && speedOffer(info, b.speed);
-          if (!o) return json({ error: `${info?.name ?? s.model} has no ${b.speed} speed on ${info?.provider ?? "its route"}` }, 400);
-          settings.speed = o.id;
-        }
-        bus.emit({ t: "session", session: store.updateSession(s.id, { settings }) });
+        const plain = !b?.speed || b.speed === "standard";
+        const o = !plain && info ? speedOffer(info, b!.speed) : undefined;
+        if (!plain && !o) return json({ error: `${info?.name ?? s.model} has no ${b!.speed} speed on ${info?.provider ?? "its route"}` }, 400);
+        bus.emit({ t: "session", session: store.mergeSettings(s.id, { speed: o?.id }) ?? s });
         return json(await answer(s.id));
       },
     },

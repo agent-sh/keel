@@ -5,6 +5,7 @@ import { ghSignedIn, learnFromGh, learnNamespaces } from "../../safety/account-l
 import { say } from "../../safety/accounts.ts";
 import { accountNames, addNamespace } from "../../safety/account-settings.ts";
 import { readsOf } from "../reads.ts";
+import { presence } from "./permissions.ts";
 
 export const accountRoutes: RouteModule = ({ store }) => ({
   "/api/accounts/candidates": {
@@ -30,6 +31,8 @@ export const accountRoutes: RouteModule = ({ store }) => ({
   // One namespace more: what "Mine" on a card adds.
   "/api/accounts/namespaces": {
     POST: async (req: Request) => {
+      // As a change of the section itself (admin.ts changeSettings).
+      if (presence && !presence.allows(req, "settings")) return Response.json({ error: "this needs your passkey from a remote device", presence: { action: "settings" } }, { status: 428 });
       const b = (await req.json().catch(() => ({}))) as { namespace?: unknown };
       if (typeof b.namespace !== "string") return Response.json({ error: "namespace is a string" }, { status: 400 });
       const r = addNamespace(b.namespace);

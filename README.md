@@ -49,6 +49,9 @@ agent gets its environment from launchd.
 The Mac app uses AppKit and system WebKit. The GTK/Qt desktop shell,
 bubblewrap command sandbox and cgroup resource limits are Linux features.
 Keel's local shell commands on a Mac run with the permissions of your account.
+On a Mac Keel cannot tell which account made a local connection, so any other
+account on that Mac can use the daemon as you, without the access token. Run it
+only on a Mac whose accounts you trust.
 Settings > Resources shows the daemon's CPU and memory use on macOS. Detailed
 accounting for child processes uses Linux `/proc`.
 

@@ -554,7 +554,6 @@ const SessionComposer = memo(function SessionComposer({
 
   const heldText = useRef(false);
   useEffect(() => {
-    if (text && session?.id) typing(session.id);
     storeDraft(draftKey(session?.id), text);
     // (An empty box takes the kept text out only when it held some in this page's life: a box
     // that starts empty has yet to ask for what was kept.)
@@ -1502,7 +1501,7 @@ const SessionComposer = memo(function SessionComposer({
         aria-controls={open ? listId : undefined}
         aria-activedescendant={open && options[sel] ? optionId(sel) : undefined}
         placeholder={cardKeys && !TOUCH.matches ? `${cardKeys}; Tab to the box to steer` : busy ? (TOUCH.matches ? (calm && asking ? "Tap to steer the turn" : onQueue ? (crowded ? "Steer it" : "Steer or queue") : "Send steers the running turn") : `Enter steers, ${queueKeys} queues`) : rest ? (session ? "Reply" : "Start a session") : session ? (TOUCH.matches && short ? MIC_AWAY : "Reply, / for commands, @ for files and sessions") : "Describe the task, / for commands, @ for files and sessions"}
-        onChange={(e) => { setText(e.target.value); detect(e.target.value, e.target.selectionStart); }}
+        onChange={(e) => { if (e.target.value && session?.id) typing(session.id); setText(e.target.value); detect(e.target.value, e.target.selectionStart); }}
         onSelect={(e) => detect(e.currentTarget.value, e.currentTarget.selectionStart)}
         onBlur={() => setTimeout(() => setMenu(null), 100)}
         onPaste={(e) => {

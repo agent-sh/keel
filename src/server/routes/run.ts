@@ -26,7 +26,7 @@ import { secretsWaiting } from "./secrets.ts";
 import { jobsOf, running } from "../../tools/jobs.ts";
 import { fitted } from "../../engine/image-fit.ts";
 import { sessionRef } from "../../admin/session-ref.ts";
-import { seesOutside } from "../admission.ts";
+import { accessToken, ownUrl, seesOutside } from "../admission.ts";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS cli_runs (key TEXT PRIMARY KEY, session_id TEXT NOT NULL, after_seq INTEGER NOT NULL, event_id TEXT, created INTEGER NOT NULL);`;
 
@@ -79,6 +79,15 @@ export const runRoutes: RouteModule = (deps) => {
   // and the queued prompt it became when the session was busy.
   if (!store.columnExists("cli_runs", "fingerprint")) store.migrate("ALTER TABLE cli_runs ADD COLUMN fingerprint TEXT");
   if (!store.columnExists("cli_runs", "queue_id")) store.migrate("ALTER TABLE cli_runs ADD COLUMN queue_id TEXT");
+
+  // The keyed requests being carried out now: a receipt is stored only once its prompt is.
+  const inflight = new Map<string, { fingerprint: string | null; done: Promise<void> }>();
+  const carrying = (key: string, fingerprint: string | null) => {
+    const { promise: done, resolve: end } = Promise.withResolvers<void>();
+    inflight.set(key, { fingerprint, done });
+    return { [Symbol.dispose]: () => { inflight.delete(key); end(); } };
+  };
+  const reused = () => fail("this idempotency key was used for a different request (another prompt, files, session or option); use a new key", 409);
 
   const model = async (want?: string, provider?: string) => {
     if (!want) {
@@ -143,7 +152,13 @@ export const runRoutes: RouteModule = (deps) => {
       },
     },
     "/api/run": {
-      POST: async (req: Request) => {
+      POST: async (req: Request, srv: Bun.Server<unknown>) => {
+        // The daemon's own routes, for a caller it let in already. Never through a proxy the environment names: the token goes along.
+        const call = (path: string, body?: unknown) => fetch(new URL(path, ownUrl(srv)), {
+          proxy: false,
+          headers: { authorization: `Bearer ${accessToken()}`, ...(body ? { "content-type": "application/json" } : {}) },
+          ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+        });
         const b = ((await req.json().catch(() => null)) ?? {}) as any;
         const text = typeof b.text === "string" ? b.text.trim() : "";
         // An image or a file may go without words, as in the workbench.
@@ -156,13 +171,17 @@ export const runRoutes: RouteModule = (deps) => {
           ? String(Bun.hash(JSON.stringify([text, b.images ?? [], b.session_id ?? null, !!b.continue, b.session_id ? null : resolve(b.cwd || deps.workspace), b.model ?? null, b.provider ?? null, b.permission_mode ?? null, b.effort ?? null, b.worktree ?? null, b.peer ?? null, b.mode ?? null])))
           : null;
         if (key) {
+          // The same key while its first request is still at work: this one waits for that receipt. A first
+          // one that was refused left none: one that waited is carried out in its place.
+          for (let now; (now = inflight.get(key)); await now.done) if (now.fingerprint !== fingerprint) throw reused();
           const prior = store.db.query<{ session_id: string; after_seq: number; event_id: string | null; queue_id: string | null; fingerprint: string | null }, [string]>("SELECT session_id, after_seq, event_id, queue_id, fingerprint FROM cli_runs WHERE key = ?").get(key);
           if (prior && store.session(prior.session_id)) {
-            if (prior.fingerprint && prior.fingerprint !== fingerprint) throw fail("this idempotency key was used for a different request (another prompt, files, session or option); use a new key", 409);
+            if (prior.fingerprint && prior.fingerprint !== fingerprint) throw reused();
             const { fingerprint: _f, queue_id, ...receipt } = prior;
             return json({ ...receipt, ...(queue_id ? { queue_id, queued: true } : {}), replayed: true });
           }
         }
+        using _held = key ? carrying(key, fingerprint) : null;
         if (b.permission_mode !== undefined && !isMode(b.permission_mode)) throw fail(`unknown permission mode ${b.permission_mode}`);
         if (b.mode !== undefined && !["send", "steer", "queue"].includes(b.mode)) throw fail(`unknown mode ${b.mode}`);
 
@@ -185,7 +204,7 @@ export const runRoutes: RouteModule = (deps) => {
         const info = (await providers.models()).find((m) => m.id === target);
         if (b.effort && info && !info.efforts.includes(b.effort)) throw fail(`${info.name} does not take effort ${b.effort} (it takes ${info.efforts.join(", ") || "none"})`);
         if (s) {
-          if (target !== s.model && info) s = await commitSwitch(store, bus, providers, s, info, { settings: carrySettings(s.settings, info) }, { by: "cli" });
+          if (target !== s.model && info) s = await commitSwitch(store, bus, providers, s, info, {}, (now) => carrySettings(now, info), { by: "cli" });
           else if (target !== s.model) s = store.updateSession(s.id, { model: target });
         } else {
           const workspace = resolve(b.cwd || deps.workspace);
@@ -193,11 +212,7 @@ export const runRoutes: RouteModule = (deps) => {
           const m = target;
           if (typeof b.worktree === "string") {
             // The worktree route makes the session in a fresh worktree of the folder's repository.
-            const r = await fetch(new URL("/api/worktrees", req.url), {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ workspace, model: m, ...(b.worktree ? { title: b.worktree } : { prompt: text }) }),
-            });
+            const r = await call("/api/worktrees", { workspace, model: m, ...(b.worktree ? { title: b.worktree } : { prompt: text }) });
             const w = (await r.json()) as any;
             if (!r.ok) throw fail(w.error ?? `the worktree was not made (HTTP ${r.status})`, r.status);
             s = store.session(w.session.id)!;
@@ -206,21 +221,20 @@ export const runRoutes: RouteModule = (deps) => {
             bus.emit({ t: "session", session: s });
           }
         }
-        if (b.effort) s = store.updateSession(s.id, { settings: { ...s.settings, effort: b.effort } });
+        if (b.effort) s = store.mergeSettings(s.id, { effort: b.effort })!;
         if (b.permission_mode) gate?.setPerm(s.id, { mode: b.permission_mode });
         bus.emit({ t: "session", session: store.session(s.id)! });
         // Its tools run on a peer machine: the fleet moves the session there first.
         if (b.peer && (s.machine ?? "local") !== b.peer) {
-          const at = (p: string) => new URL(p, req.url);
-          const { machines } = (await (await fetch(at("/api/fleet/machines"))).json()) as { machines: { id: string; name: string }[] };
+          const { machines } = (await (await call("/api/fleet/machines")).json()) as { machines: { id: string; name: string }[] };
           const m = machines.find((x) => x.id === b.peer || x.name === b.peer);
           if (!m) throw fail(`no fleet machine ${b.peer} (the Fleet settings list them)`, 404);
           if ((s.machine ?? "local") !== m.id) {
-            const r = await fetch(at(`/api/sessions/${s.id}/handoff`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ machine_id: m.id, carry: "none" }) });
+            const r = await call(`/api/sessions/${s.id}/handoff`, { machine_id: m.id, carry: "none" });
             const h = (await r.json()) as any;
             if (!r.ok) throw fail(`the session could not move to ${m.name}: ${h.error ?? r.status}`, r.status);
             for (let i = 0; i < 240; i++) {
-              const { handoff } = (await (await fetch(at(`/api/sessions/${s.id}/handoff`))).json()) as any;
+              const { handoff } = (await (await call(`/api/sessions/${s.id}/handoff`)).json()) as any;
               if (handoff?.state === "done") break;
               if (handoff?.state === "failed") throw fail(`the session could not move to ${m.name}: ${handoff.error ?? "the move failed"}`, 409);
               await Bun.sleep(250);
