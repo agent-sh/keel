@@ -2,7 +2,7 @@ import { mcpFields } from "../core/mcp-call.ts";
 import { crossingIn, routeOf, RouteRefused, sayCrossing } from "../safety/content-routes.ts";
 import { allowedOnly, allows, providerOf } from "../safety/route-rule.ts";
 import type { Database } from "bun:sqlite";
-import { closeSync, existsSync, fstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { bareBy } from "../core/bare-index.ts";
 import { git as gitRun } from "../core/git.ts";
 import { basename, dirname, join, resolve } from "node:path";
@@ -587,8 +587,9 @@ function readDir(dir: string, source: string, plugin = false): AgentDef[] {
   return readFiles(readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => join(dir, f)), source, plugin);
 }
 
-// A definition file's text; undefined for one past the bound.
+// A definition file's text; undefined for one past the bound, or that is no file (a repository's link to a device).
 function readAgentFile(path: string): string | undefined {
+  if (!statSync(path).isFile()) return undefined;
   const fd = openRegular(path);
   try { return fstatSync(fd).size > AGENT_FILE_MAX ? undefined : readFileSync(fd, "utf8"); } finally { closeSync(fd); }
 }
