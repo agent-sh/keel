@@ -505,9 +505,11 @@ function revsIn(text: string, parts: Simple[], k: number, dirs: (string | null)[
   const mine = (p.dyn ?? []).filter((n) => (word === undefined ? p.words[n]!.endsWith(text) : n === word));
   const m = mine.length === 1 ? p.how?.[p.dyn!.indexOf(mine[0]!)] : undefined;
   if (text !== "$(...)" || !m || m.rest || m.vars.length || m.subs.length !== 1 || m.subs[0]!.length !== 1) return null;
-  const [git, sub, ...rest] = m.subs[0]![0]!.words, opts = rest.filter((w) => w.startsWith("-")), pos = rest.filter((w) => !w.startsWith("-"));
+  const [git, sub, ...given] = m.subs[0]![0]!.words, n = given.indexOf("-n"), rest = n >= 0 && given[n + 1] === "1" ? given.toSpliced(n, 2, "-n1") : given, opts = rest.filter((w) => w.startsWith("-")), pos = rest.filter((w) => !w.startsWith("-"));
   if (git !== "git" || pos.length > 1 || /[$`]/.test(pos[0] ?? "")) return null;
   if (sub === "rev-parse") return pos.length && opts.every((o) => /^(--short(=\d+)?|--verify|-q|--quiet)$/.test(o)) ? pos : null;
+  // (A word that is a file there is no revision: the last commit that touched it, which is not known.)
+  if (pos[0] && (!dirs[k] || existsSync(resolve(dirs[k]!, pos[0])))) return null;
   return sub === "log" && opts.length === 2 && opts.some((o) => /^-(n?1)$/.test(o)) && opts.some((o) => /^--(format|pretty)=(format:)?%[hH]$/.test(o)) ? [pos[0] ?? "HEAD"] : null;
 }
 

@@ -602,7 +602,7 @@ test("a commit whose reused message is named by a variable or a text is read for
   await sh(dir, "checkout", "-q", "main");
   const why = async (c: string) => { const h = await held(`${c} && git push origin main`, dir, deps(), "s"); return h && (h.found[0]?.word ?? h.unread[0] ?? ""); };
   for (const c of ["SHA=$(git rev-parse HEAD); git commit --allow-empty --fixup=$SHA", "SHA=$(git rev-parse --short HEAD) && git commit --allow-empty --fixup \"${SHA}\"", "git commit --allow-empty --fixup ':/Fix it'",
-    "git commit --squash=\"$(git log -1 --format=%h)\" -m x", "A=$(git rev-parse HEAD) B=$(git rev-parse other); git commit --allow-empty -C $A", "git commit --allow-empty -m 'New thing' && git commit --allow-empty --fixup ':/New thing'"]) expect([c, await why(c)]).toEqual([c, null]);
+    "git commit --squash=\"$(git log -1 --format=%h)\" -m x", "git commit --allow-empty --fixup=$(git log -n 1 --pretty=%H main)", "A=$(git rev-parse HEAD) B=$(git rev-parse other); git commit --allow-empty -C $A", "git commit --allow-empty -m 'New thing' && git commit --allow-empty --fixup ':/New thing'"]) expect([c, await why(c)]).toEqual([c, null]);
   // One of the private branch, however it is named, and one that is not known: any branch's message may be it.
   for (const c of ["SHA=$(git rev-parse other); git commit --allow-empty -C $SHA", "git commit --allow-empty -C \"$(git log -1 --format=%H other)\"", "git commit --allow-empty -C ':/wip buildbox'", "for c in main other; do git commit --allow-empty -C $c; done",
     "SHA=$(git rev-parse HEAD); SHA=$(git rev-parse other); git commit --allow-empty -C $SHA", "SHA=$(pick-one); git commit --allow-empty -C $SHA", "A=$(git rev-parse HEAD) B=$(git rev-parse other); git commit --allow-empty -C $B", "git commit --allow-empty -C \"$(git log -1 --format=%h --grep=wip --all)\"", "git commit --allow-empty -C $SHA"]) expect([c, await why(c)]).toEqual([c, "buildbox"]);
@@ -613,6 +613,8 @@ test("a commit whose reused message is named by a variable or a text is read for
   await sh(dir, "commit", "-q", "--amend", "-m", "wip");
   await sh(dir, "checkout", "-q", "main");
   expect(await why("git commit --allow-empty -C $SHA")).toBeNull();
+  // The last commit that touched a file, which is no revision.
+  for (const c of ["git commit -a --fixup $(git log -1 --format=%h a.txt)", "SHA=$(git log -n 1 --format=%h a.txt); git commit -a --fixup=$SHA"]) expect([c, await why(c)]).toEqual([c, null]);
 });
 
 test("a tracked file rewritten through a temporary one is read as that file, for the lines it has not yet", async () => {
