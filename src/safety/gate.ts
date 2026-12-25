@@ -1842,6 +1842,7 @@ export class Gate {
   }
 
   async check(session: Session, call: ToolCall): Promise<CheckResult> {
+    this.allowedCalls.delete(callKey(session.id, call.id)); // (an earlier call of the same id: its card was not for this one)
     try { return await this.checked(session, call); } finally { this.checking.delete(callKey(session.id, call.id)); }
   }
   private async checked(session: Session, call: ToolCall): Promise<CheckResult> {
@@ -2377,9 +2378,10 @@ export class Gate {
   // Set by the hooks module: what the owner's PermissionRequest hooks answer for a card about to open.
   requestHook?: (session: Session, call: ToolCall, name: string, ask: { risk: "high" | "low"; why?: string; rule?: string }) => Promise<{ allow: true } | { deny: string } | void>;
 
-  // Calls the owner allowed on a card (the protected-path sweep leaves their work alone).
-  ownerAllowed(callId: string | undefined): boolean {
-    return !!callId && this.allowedCalls.has(callId);
+  // Calls the owner allowed on a card (the protected-path sweep leaves their work alone). One run of the call: some
+  // servers repeat call ids, so it is kept by session too and taken back when a call of that id is checked again.
+  ownerAllowed(sessionId: string, callId: string): boolean {
+    return this.allowedCalls.has(callKey(sessionId, callId));
   }
 
   private async card(session: Session, call: ToolCall, name: string, cls: CallClass, summary: string,
@@ -2467,7 +2469,7 @@ export class Gate {
   private async wait(a: Approval, session: Session, call: ToolCall, name: string, cls: CallClass): Promise<{ deny: string } | void> {
     if (a.state === "denied") return { deny: a.choice === "deny" ? ownerDenial(a.reason) : a.reason ?? ownerDenial() };
     if (a.state === "cancelled") return { deny: "The turn was stopped before the owner answered." };
-    if (a.state === "allowed") return void this.allowedCalls.add(call.id);
+    if (a.state === "allowed") return void this.allowedCalls.add(callKey(session.id, call.id));
     this.save(a);
     const signal = call.ctx.signal;
     // The turn's signal is shared by all its calls: the listener goes when
@@ -2489,7 +2491,7 @@ export class Gate {
       else signal.addEventListener("abort", onAbort, { once: true });
     }).finally(() => signal.removeEventListener("abort", onAbort));
     if ("deny" in out) return out;
-    this.allowedCalls.add(call.id);
+    this.allowedCalls.add(callKey(session.id, call.id));
     if (this.allowedCalls.size > 2000) this.allowedCalls.delete(this.allowedCalls.values().next().value!);
   }
 

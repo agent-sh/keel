@@ -68,6 +68,7 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
     }) });
 
   const snaps = new Map<string, { root: string; snap: Snap }>();
+  const snapKey = (s: { id: string }, call: ToolCall) => `${s.id}\u0000${call.id}`; // (servers repeat call ids)
 
   registerHooks({
     // Once per session (the prompt is frozen): say which of the repository's
@@ -98,7 +99,7 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
       if (cls.kind !== "read" && cls.kind !== "control" && gate?.perm(s.id).mode !== "full-auto") {
         const root = rootOf(s.workspace) ?? s.workspace;
         if (snaps.size > 500) snaps.delete(snaps.keys().next().value!); // calls that failed before afterTool
-        snaps.set(call.id, { root, snap: snapshot(root) });
+        snaps.set(snapKey(s, call), { root, snap: snapshot(root) });
       }
     },
     afterTool(s, call: ToolCall, result) {
@@ -106,9 +107,9 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
         if (typeof result.content === "string") result.content = `${result.content}\n\n${text}`;
         else result.content = [...result.content, { type: "text", text }];
       };
-      const before = snaps.get(call.id);
-      snaps.delete(call.id);
-      if (before && !gate?.ownerAllowed(call.id)) {
+      const before = snaps.get(snapKey(s, call));
+      snaps.delete(snapKey(s, call));
+      if (before && !gate?.ownerAllowed(s.id, call.id)) {
         try {
           const b = quarantine.sweep(s.id, before.root, before.snap);
           if (b) {
