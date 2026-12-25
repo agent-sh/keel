@@ -62,6 +62,15 @@ test("grep_search's exclude_pattern leaves out matches, before they are counted,
   expect(await run({ exclude_pattern: "(" })).toBe(`x/a:1:hit locked\nx/c:2:hit${note}`);
 });
 
+test("a search of one file without line numbers keeps blank lines, and says so when it found nothing else", async () => {
+  put("blank", "a\n\n\nhit\n\n");
+  const one = (out: string, o: Partial<RgOpts> = {}) => search({ path: join(root, "blank"), mode: "content", lineNumbers: false, ...o }, said(out, "", out ? 0 : 1));
+  expect((await one("\n\n\n", { pattern: "^$" })).text).toBe("[3 matching lines, all blank]");
+  expect((await one("\n", { pattern: "^$" })).text).toBe("[1 matching line blank]");
+  expect((await one("\n\nhit\n\n", { context: 2 })).text).toBe("\n\nhit\n");
+  expect((await one("")).text).toBe("No matches found.");
+});
+
 test.skipIf(!rgHere || process.getuid?.() === 0)("a real unreadable file", async () => {
   put("real/a", "hit\n"); put("real/b", "hit\n"); chmodSync(join(root, "real/b"), 0);
   try { expect((await search({ path: join(root, "real") })).text).toContain("[1 path could not be read, so matches there are missing: real/b]"); } finally { chmodSync(join(root, "real/b"), 0o600); }

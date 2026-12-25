@@ -960,7 +960,7 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   const skipped = new Set<string>();
   const kept = (path: string) => { if (!credential(path)) return true; skipped.add(rel(path)); return false; };
   let lines: string[];
-  if (!folder) lines = out.trimEnd().split("\n").filter(Boolean).map(rel);
+  if (!folder) lines = out ? out.replace(/\n$/, "").split("\n").map(rel) : [];
   else if (mode === "files_with_matches") lines = out.split("\0").map((l) => l.replace(/^\n/, "")).filter((l) => l && kept(l)).sort(byText).map(rel);
   else lines = inPathOrder(out, mode, kept, rel);
   if (o.exclude) lines = lines.filter((l) => !o.exclude!.test(l));
@@ -973,5 +973,7 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   const limit = o.headLimit ?? 250;
   const more = lines.length - offset - limit;
   lines = lines.slice(offset, offset + limit);
-  return { text: lines.join("\n") + (more > 0 ? `\n[${more} more; continue with offset ${offset + limit}]` : "") + total + note };
+  // (Without line numbers a blank line that matched prints nothing to see.)
+  const shown = lines.some((l) => l.trim()) ? lines.join("\n") : `[${lines.length} matching line${lines.length === 1 ? "" : "s, all"} blank]`;
+  return { text: shown + (more > 0 ? `\n[${more} more; continue with offset ${offset + limit}]` : "") + total + note };
 }
