@@ -6,7 +6,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { pinnedFetch } from "./pinned.ts";
 import { setEgressSink } from "../safety/egress.ts";
-import { fetched, fetchFor, MARKUP_MAX, plainFetch, webFetch } from "./web.ts";
+import { fetched, fetchFor, htmlToText, MARKUP_MAX, plainFetch, webFetch } from "./web.ts";
 import { viaProxy } from "./pinned.ts";
 import { pdf, png } from "../../test/e2e/fixtures/files.ts";
 import { nameLocal, PUBLIC } from "../../test/e2e/fixtures/local-names.ts";
@@ -95,6 +95,7 @@ function files() {
         case "/img": return body(png, "image/png");
         case "/file": return body(zip, "application/zip");
         case "/anon": return body(zip);
+        case "/long": return body("<p>word</p>".repeat(Math.ceil((MARKUP_MAX + 10) / 11)), "text/html");
         case "/big": return body(new Uint8Array(MARKUP_MAX + 10), "application/octet-stream");
         default: return body("# A page\n\nSome words.\n", "text/markdown");
       }
@@ -288,6 +289,27 @@ test("a page served as an image type that is not an image is saved as a file and
   expect(r.images).toBeUndefined();
   expect(r.text).toMatch(/^\[application\/octet-stream, \d+ bytes, saved to \S+\/files\/\S+\.bin\]$/);
   expect(r.files).toHaveLength(1);
+}));
+
+test("the text of a page: headings, lists, links and line ends, without its scripts and tags", () => {
+  const page = `<head><title>t</title></head><h2 class="x">Top</h2><p>a &amp; b   \n</p><ul><li>one<li><a class="c" href="/u?q=a>b">two <b>bold</b></a></ul>` +
+    `<svg><p>drawn</p></svg><svg><p>drawn</p></svg>if 1 < 2<br><a href="/open">left open<SCRIPT>var a = "</p>";</script>`;
+  expect(htmlToText(page)).toBe("## Top\na & b\n\n- one\n- [two bold](/u?q=a>b)if 1 < 2\nleft open");
+});
+
+test("the text of a page is made in time that grows with its length, whatever the markup is", () => {
+  const long = (unit: string, tail = "") => unit.repeat(Math.floor((1 << 20) / unit.length)) + tail;
+  for (const page of [long("<a "), long("<a ", ">"), long("<"), long("<", ">"), long("<li"), long("<script>"), long("<svg></svg"), long('<a href="'), long('<a href=">x'), long('<a href="x">'), long(" "), long(" \t", "\n")]) for (const cut of [false, true]) {
+    const at = performance.now();
+    htmlToText(page, cut);
+    expect([page.slice(0, 12), performance.now() - at < 2000]).toEqual([page.slice(0, 12), true]);
+  }
+}, 60_000);
+
+test("a page is read to the bound on markup without a budget too, and says so", () => scene(async ({ dir }) => {
+  const r = await plainFetch(new URL(`https://${HOST}/long`), { spillDir: dir, whole: true });
+  expect(r.cut).toBe(true);
+  expect(r.text.slice(-120)).toContain("the rest was not read.]");
 }));
 
 // The transport itself: the request goes to the address it is given, the name is the Host header and the name the

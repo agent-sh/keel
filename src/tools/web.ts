@@ -120,7 +120,7 @@ export type FetchOpts = { method?: string; body?: string; headers?: Record<strin
 // `files`: the file the page was saved as, for the transcript's list of files.
 export type Fetched = { text: string; error?: boolean; cut?: boolean; took?: number; images?: ImageBlock[]; files?: SavedFile[] };
 
-// The most markup read for one page when a budget is given: the fetch CLI's
+// The most markup read for one page, with a budget or without: the fetch CLI's
 // own hard cap for a response (10 MB), which the built-in path stands in for.
 export const MARKUP_MAX = 10 * 1024 * 1024;
 
@@ -219,8 +219,8 @@ export async function plainFetch(u: URL, o: FetchOpts, signal?: AbortSignal, ref
   if (kind !== "text") return fileFetch(u, rest, kind, mime, o, res.ok, signal);
   const markup = /html/.test(type) && o.extract !== "raw";
   const pool = o.whole ? o.budget : undefined;
-  const raw = await bodyText(rest, pool && markup ? { left: MARKUP_MAX } : pool);
-  const page = `HTTP ${res.status}\n\n${markup ? htmlToText(raw.text, raw.cut) : raw.text}`;
+  const raw = await bodyText(rest, markup ? { left: MARKUP_MAX } : pool);
+  const page = `HTTP ${res.status}\n\n${markup ? htmlToText(raw.text, raw.cut) : raw.text}${raw.cut && !pool ? `\n\n[The page has more than ${sizeWords(MARKUP_MAX)} of markup; the rest was not read.]` : ""}`;
   if (!o.whole) return { text: await spill(page, o.spillDir, "webfetch"), error: !res.ok };
   return { text: page, error: !res.ok, ...(raw.cut ? { cut: true } : {}), ...(pool && !markup ? { took: raw.taken } : {}) };
 }
@@ -322,16 +322,56 @@ export async function fetchFor(url: string, prompt: string, ctx: Pick<ToolContex
 
 // A plain reading of an HTML page for when the extractor is not installed.
 // `cut`: the body stopped before its end, so an open script or tag at the tail is not text.
+// It runs on the daemon's loop over a page anyone wrote, so it goes over the markup once: a search that could start
+// again at every `<` and find nothing (a `>`, a closing tag) is remembered, and no pattern tries a run of the page
+// from each place in it.
+const BLOCK = /<(script|style|noscript|svg|head)\b/iy;
+const LINK = /<a [^>]*href="([^"]+)"[^>]*>/iy;
+const BREAK = /^<(?:br|\/p|\/div|\/tr|\/h[1-6]|\/li|\/pre)/i;
 export function htmlToText(html: string, cut = false): string {
-  const whole = html.replace(/<(script|style|noscript|svg|head)[\s\S]*?<\/\1>/gi, "");
-  return (cut ? whole.replace(/<(script|style|noscript|svg)\b[\s\S]*$/i, "").replace(/<[^>]*$/, "") : whole)
-    .replace(/<h([1-6])[^>]*>/gi, (_m, n) => "\n\n" + "#".repeat(Number(n)) + " ")
-    .replace(/<li[^>]*>/gi, "\n- ")
-    .replace(/<a [^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, "[$2]($1)")
-    .replace(/<(br|\/p|\/div|\/tr|\/h[1-6]|\/li|\/pre)[^>]*>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
+  const out: string[] = [];
+  const ends = new Map<string, number>(); // where each block next ends, -1 for nowhere
+  const endOf = (name: string, from: number) => {
+    let end = ends.get(name);
+    if (end === undefined || (end >= 0 && end <= from)) {
+      const close = new RegExp(`</${name}>`, "gi");
+      close.lastIndex = from;
+      ends.set(name, (end = close.test(html) ? close.lastIndex : -1));
+    }
+    return end;
+  };
+  const sticky = (re: RegExp, at: number) => { re.lastIndex = at; return re.exec(html); };
+  let link: { at: number; href: string } | undefined;
+  let from = 0, gt = -1; // the start of the text not yet kept, the next `>`
+  for (let lt = html.indexOf("<"); lt >= 0; ) {
+    const block = sticky(BLOCK, lt)?.[1]!.toLowerCase();
+    const over = block ? endOf(block, lt) : -1;
+    if (gt < lt) gt = html.indexOf(">", lt);
+    if (over < 0 && ((cut && block && block !== "head") || gt < 0)) {
+      if (cut) html = html.slice(0, lt);
+      break;
+    }
+    let end = over, as = "";
+    if (over < 0) {
+      // (A `<` that opens no tag is text.)
+      if (!/[a-z/!?]/i.test(html[lt + 1]!)) { lt = html.indexOf("<", lt + 1); continue; }
+      const href = link ? null : sticky(LINK, lt);
+      end = href ? LINK.lastIndex : gt + 1;
+      const tag = html.slice(lt, Math.min(end, lt + 5)), h = /^<h([1-6])/i.exec(tag);
+      if (href) { out.push(html.slice(from, lt)); from = lt; link = { at: out.length, href: href[1]! }; as = "["; }
+      else if (link && end - lt === 4 && /^<\/a>$/i.test(tag)) { as = `](${link.href})`; link = undefined; }
+      else as = h ? `\n\n${"#".repeat(Number(h[1]))} ` : /^<li/i.test(tag) ? "\n- " : BREAK.test(tag) ? "\n" : "";
+    }
+    if (from < lt) out.push(html.slice(from, lt));
+    out.push(as);
+    from = end;
+    lt = html.indexOf("<", end);
+  }
+  out.push(html.slice(from));
+  if (link) out[link.at] = ""; // never closed: its text alone
+  return out.join("")
     .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&")
-    .replace(/[ \t]+\n/g, "\n")
+    .replace(/[ \t]+(\n?)/g, (run, end) => end || run)
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
