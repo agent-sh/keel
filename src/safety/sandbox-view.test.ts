@@ -385,6 +385,30 @@ test.skipIf(!sandboxStatus().available)("the sandbox's own folders are made agai
   expect(existsSync(join(scopeDir(at), "rw/.keel-sandbox/cache"))).toBe(true);
 });
 
+test.skipIf(!sandboxStatus().available)("a command runs when what an earlier one of its session was shown is gone: a tool folder, or the repository's own sandbox folder", async () => {
+  forgetProfiles();
+  const at = join(home, "away/repo"), ran = () => { const r = Bun.spawnSync(confine(["echo", "ran"], { sandbox: "workspace-write", network: false }, at), { cwd: at, stdout: "pipe", stderr: "pipe", env: process.env as Record<string, string> }); return r.stdout.toString() + r.stderr.toString(); };
+  mkdirSync(at, { recursive: true });
+  tool(".deno/bin/deno", "deno-ran");
+  try {
+    expect(ran()).toBe("ran\n");
+    rmSync(join(home, ".deno"), { recursive: true });
+    expect(ran()).toBe("ran\n");
+    setProfileAge(0);
+    tool(".deno/bin/deno", "deno-ran");
+    forgetProfiles();
+    expect(ran()).toBe("ran\n");
+    rmSync(join(home, ".deno"), { recursive: true });
+    expect(ran()).toBe("ran\n");
+    setProfileAge(5_000);
+    // The repository is away while the sandboxes are tended, and is back.
+    renameSync(at, `${at}-moved`);
+    await tendSandboxes();
+    renameSync(`${at}-moved`, at);
+    expect(ran()).toBe("ran\n");
+  } finally { setProfileAge(5_000); }
+});
+
 test.skipIf(!sandboxStatus().available)("the owner's list opens a folder for a workspace; the credential stores and Keel's own folders stay hidden whatever is bound", () => {
   expect(run(can(["~/projects/other/.env", "~/notes/plan.md"]), { read: ["~/projects", join(home, "notes")] })).toBe("~/projects/other/.env yes\n~/notes/plan.md yes\n");
   // A list that names the whole home (the settings refuse it; the view holds anyway): the stores are hidden in it, and Keel's own folders.
