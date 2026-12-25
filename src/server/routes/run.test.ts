@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../../core/store.ts";
 import { personTyped } from "../../safety/imported.ts";
+import { accessToken, addAllowedHosts, admit, initAccess } from "../admission.ts";
 import { runRoutes } from "./run.ts";
 
 // A prompt of `keel run` is a program's as often as a person's: what the route sends is never marked as the owner's
@@ -53,6 +54,40 @@ test("a retry that comes while its first request is still at work gets that one'
     expect(await Promise.all(again)).toEqual(["no such model", 201]);
     expect(store.sessions().length).toBe(2);
   } finally {
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a run that needs a worktree or another machine works for a caller under a public name, with the token", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "run-route-"));
+  const store = new Store(dir);
+  initAccess(dir);
+  addAllowedHosts(() => ["keel.example.com"]);
+  const seen: string[] = [];
+  const routes = runRoutes({ store, bus: { emit() {} }, engine: { send: () => ({}) }, providers: { models: async () => [{ id: "p:m", provider: "p", model: "m", name: "M", efforts: [] }], resolve: async () => ({}) }, workspace: dir } as any) as any;
+  // The other routes a run calls, behind the same door.
+  const srv = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: async (req, s) => {
+      const refused = await admit(req, s);
+      if (refused) return refused;
+      const path = new URL(req.url).pathname;
+      if (path === "/api/run") return routes[path].POST(req, s);
+      seen.push(`${req.method} ${path.replace(/[0-9a-f-]{36}/, "ID")}`);
+      if (path === "/api/worktrees") return Response.json({ session: store.createSession({ workspace: dir, model: "p:m" }) }, { status: 201 });
+      if (path === "/api/fleet/machines") return Response.json({ machines: [{ id: "m1", name: "far" }] });
+      return Response.json({ handoff: { state: "done" } });
+    },
+  });
+  const run = (headers: Record<string, string>) => fetch(`http://127.0.0.1:${srv.port}/api/run`, { method: "POST", headers: { host: "keel.example.com", ...headers }, body: JSON.stringify({ text: "go", model: "p:m", worktree: "x", peer: "far" }) });
+  try {
+    expect((await run({})).status).toBe(403);
+    expect(seen).toEqual([]);
+    const r = await run({ authorization: `Bearer ${accessToken()}` });
+    expect([r.status, seen]).toEqual([201, ["POST /api/worktrees", "GET /api/fleet/machines", "POST /api/sessions/ID/handoff", "GET /api/sessions/ID/handoff"]]);
+  } finally {
+    srv.stop(true);
     store.db.close();
     rmSync(dir, { recursive: true, force: true });
   }

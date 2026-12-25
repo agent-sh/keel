@@ -317,6 +317,10 @@ const peerUid = uidLookup(readTables, Date.now, process.platform === "linux", ke
 const WILDCARD = /^(0\.0\.0\.0|::|\[::\]|)$/;
 const boundAddress = (hostname: string | undefined) => (hostname && !WILDCARD.test(hostname) && tableAddresses(hostname).length ? hostname : undefined);
 
+// Where the daemon calls itself: the address it listens on, never the name a request came under (a public name leads
+// out of the machine, and is refused without the token).
+export const ownUrl = (srv: Bun.Server<unknown>) => (WILDCARD.test(srv.hostname ?? "") ? `http://127.0.0.1:${srv.port}/` : srv.url.href);
+
 let token = "";
 // The access token, made once per state folder with mode 0600.
 export function initAccess(stateDir: string) {

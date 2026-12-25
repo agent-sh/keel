@@ -14,7 +14,8 @@ not know. Every other route under `/api` belongs to the workbench and can change
 
 - The address is the daemon's bind (`keel serve --bind`, default `127.0.0.1:47960`). The daemon
   writes it to `daemon.lock` in its state folder.
-- A call on loopback from the daemon's own user needs no credential. Any other call sends
+- A call on loopback, under a loopback name (`127.0.0.1`, `localhost`), from the daemon's own user
+  needs no credential. Any other call, one under another name included, sends
   `Authorization: Bearer TOKEN`, with the token from `api-token` in the state folder.
   Off Linux (macOS) the daemon cannot read which account made a loopback connection: every
   account on that machine counts as its own user there.

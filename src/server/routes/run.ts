@@ -26,7 +26,7 @@ import { secretsWaiting } from "./secrets.ts";
 import { jobsOf, running } from "../../tools/jobs.ts";
 import { fitted } from "../../engine/image-fit.ts";
 import { sessionRef } from "../../admin/session-ref.ts";
-import { seesOutside } from "../admission.ts";
+import { accessToken, ownUrl, seesOutside } from "../admission.ts";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS cli_runs (key TEXT PRIMARY KEY, session_id TEXT NOT NULL, after_seq INTEGER NOT NULL, event_id TEXT, created INTEGER NOT NULL);`;
 
@@ -152,7 +152,12 @@ export const runRoutes: RouteModule = (deps) => {
       },
     },
     "/api/run": {
-      POST: async (req: Request) => {
+      POST: async (req: Request, srv: Bun.Server<unknown>) => {
+        // The daemon's own routes, for a caller it let in already.
+        const call = (path: string, body?: unknown) => fetch(new URL(path, ownUrl(srv)), {
+          headers: { authorization: `Bearer ${accessToken()}`, ...(body ? { "content-type": "application/json" } : {}) },
+          ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+        });
         const b = ((await req.json().catch(() => null)) ?? {}) as any;
         const text = typeof b.text === "string" ? b.text.trim() : "";
         // An image or a file may go without words, as in the workbench.
@@ -206,11 +211,7 @@ export const runRoutes: RouteModule = (deps) => {
           const m = target;
           if (typeof b.worktree === "string") {
             // The worktree route makes the session in a fresh worktree of the folder's repository.
-            const r = await fetch(new URL("/api/worktrees", req.url), {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ workspace, model: m, ...(b.worktree ? { title: b.worktree } : { prompt: text }) }),
-            });
+            const r = await call("/api/worktrees", { workspace, model: m, ...(b.worktree ? { title: b.worktree } : { prompt: text }) });
             const w = (await r.json()) as any;
             if (!r.ok) throw fail(w.error ?? `the worktree was not made (HTTP ${r.status})`, r.status);
             s = store.session(w.session.id)!;
@@ -224,16 +225,15 @@ export const runRoutes: RouteModule = (deps) => {
         bus.emit({ t: "session", session: store.session(s.id)! });
         // Its tools run on a peer machine: the fleet moves the session there first.
         if (b.peer && (s.machine ?? "local") !== b.peer) {
-          const at = (p: string) => new URL(p, req.url);
-          const { machines } = (await (await fetch(at("/api/fleet/machines"))).json()) as { machines: { id: string; name: string }[] };
+          const { machines } = (await (await call("/api/fleet/machines")).json()) as { machines: { id: string; name: string }[] };
           const m = machines.find((x) => x.id === b.peer || x.name === b.peer);
           if (!m) throw fail(`no fleet machine ${b.peer} (the Fleet settings list them)`, 404);
           if ((s.machine ?? "local") !== m.id) {
-            const r = await fetch(at(`/api/sessions/${s.id}/handoff`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ machine_id: m.id, carry: "none" }) });
+            const r = await call(`/api/sessions/${s.id}/handoff`, { machine_id: m.id, carry: "none" });
             const h = (await r.json()) as any;
             if (!r.ok) throw fail(`the session could not move to ${m.name}: ${h.error ?? r.status}`, r.status);
             for (let i = 0; i < 240; i++) {
-              const { handoff } = (await (await fetch(at(`/api/sessions/${s.id}/handoff`))).json()) as any;
+              const { handoff } = (await (await call(`/api/sessions/${s.id}/handoff`)).json()) as any;
               if (handoff?.state === "done") break;
               if (handoff?.state === "failed") throw fail(`the session could not move to ${m.name}: ${handoff.error ?? "the move failed"}`, 409);
               await Bun.sleep(250);
