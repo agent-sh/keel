@@ -16,6 +16,7 @@ import { sandboxStatus } from "../safety/sandbox.ts";
 import { gate, permissionRoutes } from "../server/routes/permissions.ts";
 import { headsRef, trustRoutes } from "../server/routes/trust.ts";
 import { skillFilter } from "../tools/skills.ts";
+import { Worktrees } from "../worktree/manager.ts";
 import { headHeld, setupHook } from "../worktree/setup.ts";
 import { forgetToken } from "./github.ts";
 import { PrWatcher, type Auto } from "./watch.ts";
@@ -28,7 +29,7 @@ alertHook.raise = undefined;
 afterAll(() => {
   alertHook.raise = raiseBefore;
   for (const h of [...allHooks()]) if (!hooksBefore.has(h)) allHooks().splice(allHooks().indexOf(h), 1);
-  instructionFilter.file = undefined; headHold.of = undefined; headHeld.of = undefined; setupHook.headTrusted = undefined; for (const k of Object.keys(skillFilter)) delete (skillFilter as any)[k];
+  instructionFilter.file = undefined; headHold.of = undefined; headHeld.of = headHeld.from = headHeld.carry = undefined; setupHook.headTrusted = undefined; for (const k of Object.keys(skillFilter)) delete (skillFilter as any)[k];
 });
 
 test.skipIf(!sandboxStatus().available)("a review's prompt holds the base's instruction files, not the head's", async () => {
@@ -63,6 +64,18 @@ test.skipIf(!sandboxStatus().available)("a review's prompt holds the base's inst
   expect(prompts).toHaveLength(1);
   expect(prompts[0]).toContain("BASE-RULE");
   expect(prompts[0]).not.toContain("HEAD-");
+  // A worktree made from the checkout holds the same files: held as it is, and no more the owner's to trust.
+  const wts = new Worktrees(store, join(root, "wt")), from = store.session(w.review(review.id)!.session_id!)!;
+  const { wt, cwd } = await wts.create("copy-aaaaaa", from.workspace, "part", undefined, from.id);
+  const copy = store.createSession({ model: "m", workspace: cwd, title: "part" });
+  wts.adopt(copy.id, wt);
+  expect(instructionFiles(cwd)).toContain("BASE-RULE");
+  expect(instructionFiles(cwd)).not.toContain("HEAD-");
+  headsRef!.trust(copy.id);
+  expect(headHold.of?.(cwd)).toMatchObject({ root: wt.path, number: 3 });
+  expect(headsRef!.view(copy.id)).toBeNull();
+  // The review says nothing of who wrote the commits: the same head in the owner's own checkout is not held for it.
+  expect(await headHeld.from!(work, head)).toBeUndefined();
   // A newer head's review begins while this one's reviewer works: this one's checkout stays until its turn ends.
   commit({ "a.py": "x = 2\n" });
   g(work, "push", "-q", bare, "HEAD:refs/pull/3/head");

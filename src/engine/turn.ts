@@ -1634,7 +1634,8 @@ export class Engine {
     }
     const mode = opts.mode ?? "send";
     // A queue request must not start a held session, even if nothing else is queued.
-    if (this.running.has(id) || (mode === "queue" && (this.held.has(id) || this.store.queue(id).length)) || this.inputHeld(id, opts.meta)) {
+    // (Nor one whose next turn, or whose rewind, is under way: see replace.)
+    if (this.running.has(id) || this.replacing.has(id) || (mode === "queue" && (this.held.has(id) || this.store.queue(id).length)) || this.inputHeld(id, opts.meta)) {
       const q = this.store.enqueue(id, text, mode !== "queue" && this.running.has(id), opts.images, opts.meta);
       this.emitQueue(id);
       if (q.steer && ownersMeta(opts.meta)) queueMicrotask(() => this.steerSlotWait(id));
@@ -1760,6 +1761,7 @@ export class Engine {
         this.owe(id);
         return wait(true);
       }
+      if (this.replacing.has(id)) return wait(true);
       const earlier = this.store.queue(id).filter((q) => q.meta?.kind === meta.kind && !this.offBranch(q));
       if (earlier.length) {
         for (const q of earlier) if (!q.steer) this.store.updateQueueItem(q.id, { steer: true });
@@ -1795,6 +1797,7 @@ export class Engine {
   async edit(id: string, eventId: string, text: string, opts: { files?: boolean; stopShells?: boolean } = {}) {
     const old = this.store.event(eventId);
     if (!old || old.session_id !== id || old.kind !== "user") throw Object.assign(new Error("not a prompt of this session"), { status: 400 });
+    this.refuseRewinding(id);
     // The running turn ends for the owner's new version of the prompt: their act, and not a Stop.
     return this.replace(id, async () => {
       await this.interrupt(id, "edit");
@@ -1823,8 +1826,8 @@ export class Engine {
   }
 
   // While the owner's message takes the running turn's place: nothing else starts a turn in the
-  // session between the old turn's end and the new one's start (next, and what the automation
-  // delivers: startsNext). What was kept back goes if no turn started after all.
+  // session between the old turn's end and the new one's start (next, what is sent meanwhile, and
+  // what the automation delivers: startsNext). What was kept back goes if no turn started after all.
   private async replace<T>(id: string, work: () => Promise<T>): Promise<T> {
     this.replacing.set(id, (this.replacing.get(id) ?? 0) + 1);
     const stops = this.running.has(id);
@@ -1847,6 +1850,18 @@ export class Engine {
       }
     }
   }
+  // While a rewind puts the files back and moves the head no turn starts either: what is sent waits in the queue,
+  // and one written on the branch the rewind left waits there for the owner to say where it goes (offBranch).
+  private rewinds = new Set<string>();
+  async whileRewinding<T>(id: string, work: () => Promise<T>): Promise<T> {
+    this.refuseRewinding(id);
+    if (this.replacing.has(id)) throw Object.assign(new Error("a turn is about to start; stop it first"), { status: 409 });
+    this.rewinds.add(id);
+    try { return await this.replace(id, work); } finally { this.rewinds.delete(id); }
+  }
+  private refuseRewinding(id: string) {
+    if (this.rewinds.has(id)) throw Object.assign(new Error("the session is being rewound; try again when that is done"), { status: 409 });
+  }
   // Whether the owner's own message is about to be the session's next turn (see replace).
   startsNext(id: string) {
     return this.replacing.has(id);
@@ -1861,6 +1876,7 @@ export class Engine {
   // `here`: on the branch shown now, also when it was queued on another one.
   async sendNow(id: string, qid: string, here = false) {
     if (this.sending.has(qid)) throw Object.assign(new Error("this queued prompt is already sending"), { status: 409 });
+    this.refuseRewinding(id);
     const gone = () => Object.assign(new Error("no such queued prompt"), { status: 404 });
     const q = this.store.queueItem(qid);
     if (q && q.session_id === id && !here && this.offBranch(q)) throw this.offBranchError();
@@ -1939,6 +1955,7 @@ export class Engine {
   // Continue a session whose last turn was stopped, failed or was cut.
   resume(id: string) {
     if (this.running.has(id)) throw Object.assign(new Error("a turn is running"), { status: 409 });
+    this.refuseRewinding(id);
     this.release(id);
     // A turn that sent nothing has nothing to continue from: its prompt is asked again as it stands.
     // Otherwise said as what happened: a turn that failed was not stopped.
@@ -2038,7 +2055,7 @@ export class Engine {
     if (this.draining) return;
     this.store.mergeSettings(id, { continue_at: null });
     this.emitSession(id);
-    if (s.archived || this.running.has(id) || this.held.has(id) || this.lineage(id).at(-1)?.id !== c.after) return;
+    if (s.archived || this.running.has(id) || this.replacing.has(id) || this.held.has(id) || this.lineage(id).at(-1)?.id !== c.after) return;
     this.accept(id, { text: "[harness] The wait the provider asked for is over. Continue where the previous turn left off.", origin: "harness", continued: (c.round ?? 0) + 1 });
     this.start(id);
     this.emitQueue(id);

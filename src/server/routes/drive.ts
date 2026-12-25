@@ -40,6 +40,8 @@ export const driveRoutes: RouteModule = (deps: Deps) => {
     }),
   });
 
+  // What a remote device does here is the owner's (naming the program Keel runs, a send, an answer, a model switch): their passkey.
+  const needs = (req: Request) => (!presence || presence.allows(req, "outside") ? null : json({ error: "this needs your passkey from a remote device", presence: { action: "outside" } }, 428));
   const id = (req: any) => decodeURIComponent(req.params.id);
   const body = async (req: Request) => ((await req.json().catch(() => ({}))) ?? {}) as any;
 
@@ -67,6 +69,8 @@ export const driveRoutes: RouteModule = (deps: Deps) => {
     "/api/fleet/outside/settings": {
       GET: () => json({ agent_view: av.settings().agent_view ?? "" }),
       PUT: async (req: any) => {
+        const guard = needs(req);
+        if (guard) return guard;
         const b = await body(req);
         const p = typeof b.agent_view === "string" ? b.agent_view.trim() : "";
         if (p && (!existsSync(p) || !statSync(p).isFile())) return bad(`not a file: ${p}`);
@@ -87,8 +91,8 @@ export const driveRoutes: RouteModule = (deps: Deps) => {
         }
       },
       POST: async (req: any) => {
-        // A send, an answer or a model switch from a remote device is the owner's: their passkey.
-        if (presence && !presence.allows(req, "outside")) return json({ error: "this needs your passkey from a remote device", presence: { action: "outside" } }, 428);
+        const guard = needs(req);
+        if (guard) return guard;
         const b = await body(req);
         try {
           if (b.action === "send") {

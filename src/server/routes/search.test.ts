@@ -393,6 +393,34 @@ test("an event's rows wait for the next side commit, are found at once, and surv
   }
 });
 
+test("an event nested deeper than SQLite reads stops no start, and the events after it are found", async () => {
+  const first = open();
+  first.start();
+  const s = talk(first.store, "numbat");
+  first.store.side.flush();
+  const deep = (store: Store) => store.append(s, "assistant", { blocks: [{ type: "tool_use", id: "d", name: "Bash", input: JSON.parse(`{"a":${"[".repeat(1001)}${"]".repeat(1001)}}`) }] });
+  // Killed with the event's rows waiting.
+  deep(first.store);
+  first.store.db.close();
+  const next = open(first.dir);
+  const said: string[] = [];
+  next.store.sideFailed = (e, what) => said.push(`${what}: ${(e as Error).message}`);
+  const get = next.start();
+  expect(said).toEqual(["an event's search rows: malformed JSON"]);
+  // Stored while the daemon runs: `upto` passes it too, so the start after has nothing to try again.
+  deep(next.store);
+  next.store.side.flush();
+  expect(said.length).toBe(2);
+  expect(searchMeta(next.store.db)?.upto).toBe(next.store.db.query<{ n: number }, []>("SELECT MAX(rowid) AS n FROM events").get()!.n);
+  next.store.append(s, "user", { text: "the pangolin came after" });
+  expect((await next.hits(get, "pangolin")).length).toBe(1);
+  expect((await next.hits(get, "numbat")).length).toBe(6);
+  intact(next.store);
+  next.store.deleteSession(s);
+  expect(await next.hits(get, "pangolin")).toEqual([]);
+  next.store.db.close();
+});
+
 // Among hundreds of sessions named alike (agents), the title asked for by its own words is ranked
 // before the ones that merely share them, whichever was used last.
 test("a title that holds the words as typed, as whole words, comes before one that shares them", async () => {

@@ -3,7 +3,7 @@
 // a side answer is not the session's conversation: a notice there would be
 // sent to a model and a server the owner never saw it go to.
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Bus } from "../../core/bus.ts";
 import { Store } from "../../core/store.ts";
@@ -15,7 +15,8 @@ import { toolRoutes } from "./tools.ts";
 const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "tools-routes-"));
 const store = new Store(dir);
 const before = allHooks().length;
-toolRoutes({ store, bus: new Bus(), engine: { isRunning: () => false, isHeld: () => false }, errors: { capture: () => {} } } as any);
+const sent: string[] = [];
+const routes = toolRoutes({ store, bus: new Bus(), engine: { isRunning: () => false, isHeld: () => false, send: (id: string) => { sent.push(id); return { id: "sent" }; } }, errors: { capture: () => {} } } as any) as any;
 const hook = allHooks().slice(before).find((h) => h.beforeRequest)!;
 afterAll(() => {
   allHooks().length = before;
@@ -53,4 +54,22 @@ test("a command's end a note already tells is not told again, found without a se
   } finally {
     (store.db as any).query = query;
   }
+});
+
+test("a skill starts no turn in an archived session", async () => {
+  mkdirSync(join(dir, ".claude/skills/tidy"), { recursive: true });
+  writeFileSync(join(dir, ".claude/skills/tidy/SKILL.md"), "---\nname: tidy\ndescription: tidies\n---\nTidy up.\n");
+  const s = store.createSession({ workspace: dir, model: "p:m" });
+  const run = (): Promise<Response> => routes["/api/sessions/:id/skill"].POST(Object.assign(new Request("http://keel/x", { method: "POST", body: JSON.stringify({ name: "tidy" }) }), { params: { id: s.id } }));
+  const now = () => [store.events(s.id).length, sent.filter((id) => id === s.id).length];
+  expect((await run()).status).toBe(201);
+  expect(now()).toEqual([1, 1]);
+  // Archived while the command is read, then before it is asked for.
+  const late = run();
+  store.updateSession(s.id, { archived: true });
+  for (const r of [await late, await run()]) {
+    expect(r.status).toBe(409);
+    expect((await r.json()).error).toBe("the session is archived");
+  }
+  expect(now()).toEqual([1, 1]);
 });

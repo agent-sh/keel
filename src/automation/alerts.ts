@@ -477,7 +477,7 @@ const ASKED_IN = "COALESCE(json_extract(data, '$.open_session'), session_id, far
 // session goes on, and the inbox lists it with one retry to let through.
 const INTERRUPTS = new Set(["desktop", "push"]);
 export const LONG_TURN_MS = 5 * 60_000;
-const waits = (a: Pick<Alert, "kind" | "session_id" | "data" | "read">) => (a.data?.far ? !a.read : stillOpen(a));
+export const waits = (a: Pick<Alert, "kind" | "session_id" | "data" | "read">) => (a.data?.far ? !a.read : stillOpen(a));
 // A word about a machine is a notice, not a failure of work: it stays in the inbox too.
 const routine = (kind: AlertKind, data: unknown, st: AlertSettings) =>
   kind === "snooze_over" || kind === "refused" || kind === "machine"

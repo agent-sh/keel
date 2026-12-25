@@ -22,7 +22,7 @@ import { catalogReady } from "../../tools/catalog.ts";
 import { RUN_CODE } from "../../tools/codemode.ts";
 import { EVENTS_MAX } from "../../safety/marks.ts";
 import { readsOf } from "../reads.ts";
-import { Gate, type SandboxProfile } from "../../safety/gate.ts";
+import { confinesLess, Gate, type SandboxProfile } from "../../safety/gate.ts";
 import { asksLess, isMode, MODE_GROUPS, MODES } from "../../safety/policy.ts";
 import { makeJudge } from "../../safety/judge.ts";
 import { PRECISION_SQL, precisionOf, type VerdictCount } from "../../safety/precision.ts";
@@ -41,6 +41,7 @@ const MANY = 100;
 
 export let gate: Gate | undefined;
 export let presence: Presence | undefined;
+export const usePresence = (p: Presence | undefined) => void (presence = p);
 
 // A mode that asks less than another (a remote device needs the owner's passkey to loosen one).
 export { asksLess };
@@ -169,19 +170,14 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
         const guard = needs(req, "settings");
         if (guard) return guard;
         const b = await body(req);
-        if (b.default_mode !== undefined) {
-          if (!isMode(b.default_mode)) return bad(`unknown mode: ${b.default_mode}`);
-          g.setDefaultMode(b.default_mode);
-        }
+        // The whole change is checked before anything is written.
+        if (b.default_mode !== undefined && !isMode(b.default_mode)) return bad(`unknown mode: ${b.default_mode}`);
+        if (b.default_sandbox !== undefined && !PROFILES.includes(b.default_sandbox)) return bad(`unknown sandbox profile: ${b.default_sandbox}`);
+        if (b.reviewer_model) await deps.providers.resolve(String(b.reviewer_model));
+        if (b.default_mode !== undefined) g.setDefaultMode(b.default_mode);
         if (typeof b.reviewer_policy === "string") g.setSetting("reviewer_policy", b.reviewer_policy.trim().slice(0, 8000) || null);
-        if (b.reviewer_model !== undefined) {
-          if (b.reviewer_model) await deps.providers.resolve(String(b.reviewer_model));
-          g.setSetting("reviewer_model", b.reviewer_model ? String(b.reviewer_model) : null);
-        }
-        if (b.default_sandbox !== undefined) {
-          if (!PROFILES.includes(b.default_sandbox)) return bad(`unknown sandbox profile: ${b.default_sandbox}`);
-          g.setDefaultSandbox(b.default_sandbox as SandboxProfile);
-        }
+        if (b.reviewer_model !== undefined) g.setSetting("reviewer_model", b.reviewer_model ? String(b.reviewer_model) : null);
+        if (b.default_sandbox !== undefined) g.setDefaultSandbox(b.default_sandbox as SandboxProfile);
         return json(settings());
       },
     },
@@ -223,14 +219,15 @@ export const permissionRoutes: RouteModule = (deps: Deps) => {
         if (b.mode !== undefined && !isMode(b.mode)) return bad(`unknown mode: ${b.mode}`);
         if (b.sandbox !== undefined && !PROFILES.includes(b.sandbox)) return bad(`unknown sandbox profile: ${b.sandbox}`);
         if (b.sandbox && b.sandbox !== "off" && !sandboxStatus().available) return bad(`the sandbox is unavailable: ${sandboxStatus().reason}`, 409);
+        if (b.network !== undefined && typeof b.network !== "boolean") return bad("network is true or false");
         const cur = g.perm(s.id);
-        const looser = (b.mode !== undefined && asksLess(b.mode, cur.mode)) || (b.sandbox === "off" && cur.sandbox !== "off") || (b.network === true && !cur.network);
+        const looser = (b.mode !== undefined && asksLess(b.mode, cur.mode)) || (b.sandbox !== undefined && confinesLess(b.sandbox, cur.sandbox)) || (b.network && !cur.network);
         const guard = looser ? needs(req, `perm:${s.id}`) : null;
         if (guard) return guard;
         const patch: any = {};
         if (b.mode !== undefined) patch.mode = b.mode;
         if (b.sandbox !== undefined) patch.sandbox = b.sandbox;
-        if (b.network !== undefined) patch.network = !!b.network;
+        if (b.network !== undefined) patch.network = b.network;
         const perm = g.setPerm(s.id, patch);
         return json({ perm, rev: deps.bus.rev() });
       },

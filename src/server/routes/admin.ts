@@ -4,7 +4,8 @@
 // GET   /api/bootstrap                     build id, pid, draining, folders, settings
 // GET   /api/settings                      { settings }
 // PATCH /api/settings                      a JSON merge patch -> { settings }; 400 leaves nothing changed,
-//                                          409 while settings.json cannot be read (its bytes are kept)
+//                                          409 while settings.json cannot be read (its bytes are kept),
+//                                          428 for a section of the owner's authority from a remote device
 // POST  /api/settings/reset                moves an unreadable settings.json aside -> { moved_to, settings }
 // GET   /api/storage?refresh=1             sizes by kind and by session
 // POST  /api/storage/cleanup               { older_than_days, sessions? } | { leftovers: true }
@@ -40,6 +41,7 @@ import type { Tracer } from "../../admin/trace.ts";
 import { checkpoints } from "./checkpoints.ts";
 import { tracer } from "./observe.ts";
 import type { RouteModule } from "../app.ts";
+import { presence } from "./permissions.ts";
 import { resources } from "./resources.ts";
 import { runMode } from "../../core/runmode.ts";
 import { buildId } from "../../core/build.ts";
@@ -70,6 +72,27 @@ export function redact(v: unknown): unknown {
 }
 
 export { buildId };
+
+// The settings that carry the owner's authority: they name a program or a host Keel runs things on, widen what
+// passes without asking, or say where a folder's content may go. From a remote device a change of one needs the
+// passkey, as the routes that do the same do. A section, or one key of it.
+const AUTHORITY = ["terminal", "accounts", "worktree_setup", "checks", "together", "diagnostics.servers", "chatgpt_apps", "content_routes", "private", "observe"];
+const touches = (patch: any, at: string) => {
+  const [section, key] = at.split(".") as [string, string?];
+  const v = patch?.[section];
+  // (null takes the whole section back to its defaults.)
+  return v !== undefined && (!key || v === null || (typeof v === "object" && key in v));
+};
+
+export async function changeSettings(req: Request): Promise<Response> {
+  const patch = await body(req);
+  if (presence && AUTHORITY.some((at) => touches(patch, at)) && !presence.allows(req, "settings")) return json({ error: "this needs your passkey from a remote device", presence: { action: "settings" } }, 428);
+  const before = settings();
+  const r = patchSettings(patch);
+  // The log says what changed, by name; never a value that could be a secret (daemon-log.ts).
+  if (r.ok) { const changes = settingsChanges(before, r.settings); if (changes.length) say(settingsLine(changes)); }
+  return r.ok ? json({ settings: r.settings }) : json({ error: r.error }, r.status ?? 400);
+}
 
 export const adminRoutes: RouteModule = (deps) => {
   const { store, errors, bus, providers } = deps;
@@ -185,13 +208,7 @@ export const adminRoutes: RouteModule = (deps) => {
 
     "/api/settings": {
       GET: () => json({ settings: settings(), ...(settingsUnreadable() !== undefined ? { unreadable: settingsUnreadable() } : {}) }),
-      PATCH: async (req: Request) => {
-        const before = settings();
-        const r = patchSettings(await body(req));
-        // The log says what changed, by name; never a value that could be a secret (daemon-log.ts).
-        if (r.ok) { const changes = settingsChanges(before, r.settings); if (changes.length) say(settingsLine(changes)); }
-        return r.ok ? json({ settings: r.settings }) : json({ error: r.error }, r.status ?? 400);
-      },
+      PATCH: changeSettings,
     },
     "/api/settings/reset": {
       POST: () => json({ ...resetSettings(), settings: settings() }),

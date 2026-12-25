@@ -832,7 +832,12 @@ under `~/.cache/keel-work/bun/research/`.
   is not held, and a link of `.keel/` or the file out of the repository is refused). The head of a pull request
   from a fork runs no setup until the owner trusts the head (`create` takes `setup: false`, the route calls
   `settleSetup` after the head's trust is decided; `headHeld` and `setupHook.headTrusted` are what the head-trust
-  code fills), and a worktree made from a held one is held and freed with it (`HeadTrust.carry`). Work handed to a new worktree moves first and the setup runs after (the same `settleSetup`). One the
+  code fills). A worktree made from a held head, by any caller of `create`, is held as that one is, from when it is made, until the owner
+  trusts it (`headHeld.from` and `carry`); one started from a held tree's branch too, by name or as
+  what the folder has or had out (its reflog and its branch's), its session deleted, its folder gone or its head amended, unless a tree whose head is trusted
+  holds the commit or a branch of origin held it at the start (the one the request is built on, `origin_had`). Any session
+  working in the held folder shows the head and takes the trust, which is of the folder; a checkout made to review a request (`HeadTrust.hold`), and what is made from it, is held whoever wrote the head, is not
+  shown and takes no trust. Work handed to a new worktree moves first and the setup runs after (the same `settleSetup`). One the
   daemon stopped in the middle of is a failure told at the next start (`cutSetups`), never run again by itself. Each step runs in a job scope of its own (`sessionScope`, a `keel-setup-` unit; else a process
   group), stopped at the step's end and at the time limit, so a process that started a session of its own goes too. It
   runs under the session's own sandbox and network rules (nothing when its sandbox is read-only), its output is a

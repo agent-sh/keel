@@ -18,7 +18,10 @@ import { headHold, HeadTrust } from "../../safety/head-trust.ts";
 import { Worktrees } from "../../worktree/manager.ts";
 import { headHeld, SetupPins, setupHook } from "../../worktree/setup.ts";
 import { skillFilter } from "../../tools/skills.ts";
+import { usePresence } from "./permissions.ts";
+import { placesRoutes } from "./places.ts";
 import { trustRoutes } from "./trust.ts";
+import { turnRoutes } from "./turns.ts";
 import { worktreeRoutes } from "./worktrees.ts";
 
 setDefaultTimeout(30_000);
@@ -28,7 +31,7 @@ const root = tempTree("keel-head-");
 afterAll(() => {
   // (The routes register turn hooks, process-wide: taken off with the filters they set.)
   for (const h of [...allHooks()]) if (!hooksBefore.has(h)) allHooks().splice(allHooks().indexOf(h), 1);
-  instructionFilter.file = undefined; headHold.of = undefined; headHeld.of = headHeld.carry = headHeld.adopted = undefined; setupHook.headTrusted = undefined; setupHook.confine = undefined; for (const k of Object.keys(skillFilter)) delete (skillFilter as any)[k];
+  instructionFilter.file = undefined; headHold.of = undefined; headHeld.of = headHeld.from = headHeld.carry = undefined; setupHook.headTrusted = undefined; setupHook.confine = undefined; for (const k of Object.keys(skillFilter)) delete (skillFilter as any)[k];
 });
 
 const run = (cwd: string, ...a: string[]) => {
@@ -92,20 +95,33 @@ function scenario(baseExtra: Record<string, string> = {}, headExtra: Record<stri
   store.db.run("CREATE TABLE IF NOT EXISTS perm_settings (key TEXT PRIMARY KEY, value TEXT)");
   const bus = new Bus();
   const providers = { defaultModel: async () => "m", resolve: async () => ({ provider: { id: "p" }, info: { id: "p:m" } }) };
-  const deps = { store, bus, errors: new ErrorTracker(store, bus), providers, workspace: repo, engine: { isRunning: () => false, send() {} } } as any;
-  const trust = trustRoutes(deps) as any;
+  const deps = { store, bus, errors: new ErrorTracker(store, bus), providers, workspace: repo, engine: { isRunning: () => false, send() {}, queued: () => [] } } as any;
+  let trust = trustRoutes(deps) as any;
   const wt = worktreeRoutes(deps) as any;
   const call = (routes: any, path: string, method: string, body?: unknown, params: Record<string, string> = {}, query = "") =>
     routes[path][method](Object.assign(new Request(`http://x${path}${query}`, { method, body: body === undefined ? undefined : JSON.stringify(body), headers: { "content-type": "application/json" } }), { params }));
   return {
     repo, store,
+    // The daemon started again on the same state.
+    restart() { trust = trustRoutes(deps) as any; },
     async start() {
       const r = await call(wt, "/api/worktrees", "POST", { workspace: repo, pr: "7" });
       expect(r.status).toBe(201);
       return (await r.json()).session as { id: string; workspace: string };
     },
+    // A new session in a worktree made from `s`'s folder, by each route that makes one.
+    async copy(how: "fork" | "clone" | "start", s: { id: string; workspace: string }, base?: string) {
+      const worktree = base ? { base } : {};
+      const r = how === "start" ? await call(wt, "/api/worktrees", "POST", { workspace: s.workspace, base })
+        : how === "fork" ? await call(turnRoutes(deps), "/api/sessions/:id/fork", "POST", { event_id: store.append(s.id, "user", { text: "go" }).id, worktree }, { id: s.id })
+        : await call(placesRoutes(deps), "/api/sessions/:id/clone", "POST", { worktree }, { id: s.id });
+      expect([how, r.status]).toEqual([how, 201]);
+      return (await r.json()).session as { id: string; workspace: string };
+    },
     head: async (id: string) => (await (await call(trust, "/api/sessions/:id/head", "GET", undefined, { id })).json()).head,
+    newFiles: (new_files: string) => call(trust, "/api/trust/settings", "PUT", { new_files }),
     trust: (id: string) => call(trust, "/api/sessions/:id/head/trust", "POST", {}, { id }),
+    diff: async (cwd: string, path: string) => (await call(trust, "/api/trust/diff", "GET", undefined, {}, `?cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(path)}`)).json(),
     // The Trust panel's route, for one file.
     async trustFile(cwd: string, rel: string) {
       const view = await (await call(trust, "/api/trust", "GET", undefined, {}, `?cwd=${encodeURIComponent(cwd)}`)).json();
@@ -222,14 +238,14 @@ test("a fork's head runs no worktree setup while it is held, and runs it once wh
   setupHook.confine = () => ({}); // the permission routes are not loaded here: the session's commands run unconfined
   expect((await t.trust(s.id)).status).toBe(200);
   const until = Date.now() + 15_000;
-  while (!existsSync(marker) && Date.now() < until) await Bun.sleep(50);
+  while (!(existsSync(marker) && readFileSync(marker, "utf8")) && Date.now() < until) await Bun.sleep(50);
   expect(readFileSync(marker, "utf8")).toBe("ran\n");
   await t.trust(s.id); // trusted already: nothing again
   await Bun.sleep(500);
   expect(readFileSync(marker, "utf8")).toBe("ran\n");
 });
 
-test("a worktree made from a held head is held with it, before its setup, and freed with it", async () => {
+test("a worktree made from a held head is held with it, before its setup, and freed by the owner's trust of its own folder", async () => {
   say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
   const t = scenario({}, { ".keel/worktree.json": JSON.stringify({ setup: ["echo ran >> setup-ran.txt"] }) });
   const s = await t.start();
@@ -263,10 +279,295 @@ test("a worktree made from a held head is held with it, before its setup, and fr
 
   expect((await t.trust(s.id)).status).toBe(200);
   for (const c of [a, b]) {
+    expect((await t.head(c.id)).held).toBe(true);
+    expect((await t.trust(c.id)).status).toBe(200);
     expect((await t.head(c.id)).held).toBe(false);
     expect(loaded(c.workspace, t.store).prompt).toContain("HEAD-RULE");
   }
   // A worktree of a head that is trusted is any other.
   const later = await wts.create("agent-dddddd", s.workspace, "later", undefined, s.id);
   expect(headHold.of?.(later.cwd)).toBeUndefined();
+});
+
+test("loading a new repository's files unasked needs the passkey from a remote device; asking first does not", async () => {
+  const t = scenario();
+  usePresence({ allows: () => false } as any);
+  try {
+    expect((await t.newFiles("auto")).status).toBe(428);
+    expect((await t.newFiles("ask")).status).toBe(200);
+  } finally {
+    usePresence(undefined);
+  }
+  expect((await t.newFiles("auto")).status).toBe(200);
+});
+
+test("a worktree made from a held head is held as it is, and one from the base is not", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  const t = scenario({}, { ".keel/worktree.json": JSON.stringify({ setup: ["echo ran >> setup-ran.txt"] }) });
+  const s = await t.start();
+  // The owner pinned the setup as it stands.
+  t.store.db.query("INSERT INTO worktree_setup_pins (root, sha256, created) VALUES (?, ?, 1)").run(pinKey(projectRoot(s.workspace)), new SetupPins(t.store).show(s.workspace).sha256!);
+  setupHook.confine = () => ({});
+  // The session's own commit on top of the head changes nothing.
+  writeFileSync(join(s.workspace, "more.txt"), "more\n");
+  run(s.workspace, "add", "more.txt");
+  run(s.workspace, "commit", "-qm", "more");
+  const branch = run(s.workspace, "symbolic-ref", "--short", "HEAD");
+  const copies = [await t.copy("fork", s), await t.copy("clone", s), await t.copy("start", s), await t.copy("start", { id: s.id, workspace: t.repo }, branch)];
+  // A copy of a copy is held too.
+  copies.push(await t.copy("fork", copies[0]!));
+  for (const c of copies) {
+    expect(existsSync(join(c.workspace, ".keel/hooks.json"))).toBe(true);
+    expect(await t.head(c.id)).toMatchObject({ held: true, author: "stranger", number: 7 });
+    const l = loaded(c.workspace, t.store);
+    expect(l.prompt).toContain("BASE-RULE");
+    expect(l.prompt).not.toContain("HEAD-RULE");
+    expect([l.hookEvents, l.checks]).toEqual([[], []]);
+    expect(l.skill).toContain("pull request from a fork");
+    expect(existsSync(join(c.workspace, "setup-ran.txt"))).toBe(false);
+  }
+  // The base's own commit is the repository's, from the held folder too.
+  expect(await t.head((await t.copy("fork", s, "origin/main")).id)).toBeNull();
+  expect(await t.head((await t.copy("start", { id: s.id, workspace: t.repo }, "main")).id)).toBeNull();
+  // The owner's trust of one copy is of that copy; its setup runs then.
+  expect((await t.trust(copies[1]!.id)).status).toBe(200);
+  const until = Date.now() + 15_000;
+  while (!existsSync(join(copies[1]!.workspace, "setup-ran.txt")) && Date.now() < until) await Bun.sleep(50);
+  expect(existsSync(join(copies[1]!.workspace, "setup-ran.txt"))).toBe(true);
+  expect((await t.head(copies[0]!.id)).held).toBe(true);
+  // Once the head is trusted, a fork of it is any repository's tree.
+  expect(await t.head((await t.copy("fork", copies[1]!)).id)).toBeNull();
+});
+
+const change = (cwd: string, ...how: string[]) => {
+  writeFileSync(join(cwd, "more.txt"), `${how}\n`);
+  run(cwd, "add", "more.txt");
+  run(cwd, "commit", "-qm", "more", ...how);
+};
+const branchOf = (cwd: string) => run(cwd, "symbolic-ref", "--short", "HEAD");
+
+test("a held head's branch is held under its name when its folder is gone, and when the head was amended or rebased", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  const isHeld = async (t: ReturnType<typeof scenario>, c: { id: string; workspace: string }) => {
+    expect(await t.head(c.id)).toMatchObject({ held: true, number: 7 });
+    const l = loaded(c.workspace, t.store);
+    expect(l.prompt).toContain("BASE-RULE");
+    expect(l.prompt).not.toContain("HEAD-RULE");
+    expect(l.hookEvents).toEqual([]);
+  };
+  for (const how of ["commit", "amend", "rebase"]) for (const gone of [false, true]) {
+    const t = scenario();
+    const s = await t.start(), main = { id: s.id, workspace: t.repo }, branch = branchOf(s.workspace);
+    // The owner's own work on the base, which origin does not have yet.
+    change(t.repo);
+    if (how === "rebase") run(s.workspace, "rebase", "-q", "main");
+    else change(s.workspace, ...(how === "amend" ? ["--amend"] : []));
+    if (gone) run(t.repo, "worktree", "remove", "--force", s.workspace);
+    await isHeld(t, await t.copy("start", main, branch));
+    // The base's own commits are not the head's, on a branch rebased on them too.
+    expect(await t.head((await t.copy("start", main, "main")).id)).toBeNull();
+    if (!gone) continue;
+    // An agent that takes the branch over (Worktrees.attach) holds it too, at the commit it has out.
+    const wts = new Worktrees(t.store, join(t.store.stateDir, "worktrees"));
+    const c = t.store.createSession({ workspace: t.repo, model: "m" });
+    const { wt } = await wts.attach(c.id, t.repo, branch);
+    wts.adopt(c.id, wt);
+    await isHeld(t, { id: c.id, workspace: wt.path });
+    expect((await t.head(c.id)).head_commit).toBe(run(wt.path, "rev-parse", "HEAD"));
+  }
+});
+
+test("a held head's branch stays held after its session was deleted and the daemon restarted", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  for (const gone of [false, true]) {
+    const t = scenario();
+    const s = await t.start(), main = { id: s.id, workspace: t.repo }, branch = branchOf(s.workspace);
+    change(s.workspace, "--amend");
+    // A table an earlier build made, whose rows went with their session (and, in a later one, named the tree they were made from).
+    t.store.migrate(`ALTER TABLE head_trust DROP COLUMN origin_had;
+      ALTER TABLE head_trust RENAME TO was;
+      CREATE TABLE head_trust (path TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, number INTEGER NOT NULL, host TEXT NOT NULL,
+        author TEXT, fork INTEGER, state TEXT NOT NULL, why TEXT NOT NULL, base_ref TEXT, merge_base TEXT, head_commit TEXT NOT NULL, base_files TEXT NOT NULL DEFAULT '{}', decided INTEGER NOT NULL);
+      INSERT INTO head_trust SELECT * FROM was; DROP TABLE was;
+      CREATE INDEX head_trust_session ON head_trust(session_id);${gone ? " ALTER TABLE head_trust ADD COLUMN made_from TEXT;" : ""}`);
+    t.restart();
+    expect(await t.head(s.id)).toMatchObject({ held: true, number: 7 });
+    expect(t.store.columnExists("head_trust", "made_from")).toBe(false);
+    t.store.deleteSession(s.id);
+    if (gone) run(t.repo, "worktree", "remove", "--force", s.workspace);
+    t.restart();
+    const c = await t.copy("start", main, branch);
+    expect(await t.head(c.id)).toMatchObject({ held: true, author: "stranger", number: 7 });
+    const { prompt } = loaded(c.workspace, t.store);
+    expect(prompt).toContain("BASE-RULE");
+    expect(prompt).not.toContain("HEAD-RULE");
+  }
+});
+
+test("a worktree made from the main checkout with a held head's branch out is held, and its session's trust is of that folder", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  const t = scenario();
+  const s = await t.start(), main = { id: s.id, workspace: t.repo };
+  expect(await t.head((await t.copy("start", main)).id)).toBeNull();
+  const wts = new Worktrees(t.store, join(t.store.stateDir, "worktrees"));
+  // The session moves to the main checkout, which has the branch out then, and out again.
+  const { cwd } = await wts.toMain(wts.get(s.id)!, t.store.session(s.id)!);
+  for (const detached of [false, true]) {
+    if (detached) run(t.repo, "checkout", "-q", "--detach");
+    expect(await t.head((await t.copy("start", main)).id)).toMatchObject({ held: true, number: 7 });
+  }
+  const { wt } = await wts.toWorktree(t.store.updateSession(s.id, { workspace: cwd }));
+  wts.adopt(s.id, wt);
+  expect(loaded(wt.path, t.store).prompt).not.toContain("HEAD-RULE");
+  expect((await t.trust(s.id)).status).toBe(200);
+  expect((await t.head(s.id)).held).toBe(false);
+  expect(loaded(wt.path, t.store).prompt).toContain("HEAD-RULE");
+});
+
+test("a head the owner trusted is not held again under its branch's name for a copy made before", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  const t = scenario();
+  const s = await t.start(), main = { id: s.id, workspace: t.repo };
+  const before = await t.copy("fork", s);
+  expect((await t.trust(s.id)).status).toBe(200);
+  for (const from of [main, s]) expect(await t.head((await t.copy("start", from, branchOf(s.workspace))).id)).toBeNull();
+  // The copy itself stays held, and so does what was committed there: the owner trusted neither.
+  expect((await t.head(before.id)).held).toBe(true);
+  change(before.workspace);
+  expect(await t.head((await t.copy("start", main, branchOf(before.workspace))).id)).toMatchObject({ held: true });
+});
+
+test("a session opened in a held head's folder shows the head and takes the owner's trust, the session it was made for deleted or not", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  for (const gone of [false, true]) {
+    const t = scenario({}, { ".keel/worktree.json": JSON.stringify({ setup: ["echo ran >> setup-ran.txt"] }) });
+    const s = await t.start();
+    t.store.db.query("INSERT INTO worktree_setup_pins (root, sha256, created) VALUES (?, ?, 1)").run(pinKey(projectRoot(s.workspace)), new SetupPins(t.store).show(s.workspace).sha256!);
+    setupHook.confine = () => ({});
+    const open = (workspace: string) => t.store.createSession({ workspace, model: "m" }).id;
+    const other = open(join(s.workspace, ".keel")), outside = open(t.repo);
+    if (gone) { t.store.deleteSession(s.id); t.restart(); }
+    expect(await t.head(other)).toMatchObject({ held: true, author: "stranger", number: 7 });
+    expect(await t.head(outside)).toBeNull();
+    expect((await t.trust(outside)).status).toBe(404);
+    expect((await t.trustFile(s.workspace, "AGENTS.md")).status).toBe(409);
+    expect((await t.trust(other)).status).toBe(200);
+    expect(await t.head(other)).toMatchObject({ held: false, state: "owner" });
+    expect(loaded(s.workspace, t.store).prompt).toContain("HEAD-RULE");
+    if (gone) continue;
+    expect((await t.head(s.id)).held).toBe(false);
+    // The worktree's setup, which waited for the trust, runs.
+    const until = Date.now() + 15_000;
+    while (!existsSync(join(s.workspace, "setup-ran.txt")) && Date.now() < until) await Bun.sleep(50);
+    expect(existsSync(join(s.workspace, "setup-ran.txt"))).toBe(true);
+  }
+});
+
+test("the owner's branch a stranger's request is built on is the repository's own, and a branch or ref with the head is not", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  const t = scenario(), main = { id: "", workspace: t.repo };
+  // `develop` with its own instructions, and the request against main cut from it.
+  run(t.repo, "checkout", "-q", "-b", "develop");
+  writeFileSync(join(t.repo, "AGENTS.md"), "The owner says OWNER-DEV.\n");
+  run(t.repo, "commit", "-qam", "develop");
+  run(t.repo, "push", "-q", "origin", "develop");
+  run(t.repo, "checkout", "-q", "-b", "theirs");
+  writeFileSync(join(t.repo, "AGENTS.md"), "The head says HEAD-RULE.\n");
+  run(t.repo, "commit", "-qam", "first of theirs");
+  const first = run(t.repo, "rev-parse", "HEAD");
+  change(t.repo);
+  run(t.repo, "push", "-q", "-f", "origin", "HEAD:refs/pull/7/head");
+  run(t.repo, "checkout", "-q", "develop");
+  run(t.repo, "branch", "-q", "-D", "theirs");
+  const s = await t.start();
+  expect((await t.head(s.id)).held).toBe(true);
+  for (const base of [undefined, "develop"]) {
+    const c = await t.copy("start", main, base);
+    expect(await t.head(c.id)).toBeNull();
+    expect(loaded(c.workspace, t.store).prompt).toContain("OWNER-DEV");
+  }
+  // The held head pushed to a branch of origin is still the stranger's, amended there or not.
+  change(s.workspace, "--amend");
+  run(s.workspace, "push", "-q", "origin", "HEAD:refs/heads/pushed");
+  expect(await t.head((await t.copy("start", main, "origin/pushed")).id)).toMatchObject({ held: true, number: 7 });
+  // And with more commits in the folder since, which the pushed branch does not have.
+  const stillHeld = async (base: string) => {
+    const c = await t.copy("start", main, base);
+    expect(await t.head(c.id)).toMatchObject({ held: true, number: 7 });
+    const l = loaded(c.workspace, t.store);
+    expect(l.prompt).not.toContain("HEAD-RULE");
+    expect(l.hookEvents).toEqual([]);
+  };
+  change(s.workspace, "--allow-empty");
+  await stillHeld("origin/pushed");
+  // Rebased onto a main that moved, pushed and worked on again.
+  writeFileSync(join(t.repo, "moved.txt"), "main moved\n");
+  run(t.repo, "checkout", "-q", "main");
+  run(t.repo, "add", "moved.txt");
+  run(t.repo, "commit", "-qm", "main moved");
+  run(t.repo, "push", "-q", "origin", "main");
+  run(s.workspace, "rebase", "-q", "origin/main");
+  run(s.workspace, "push", "-q", "origin", "HEAD:refs/heads/rebased");
+  change(s.workspace, "--allow-empty");
+  await stillHeld("origin/rebased");
+  // An earlier commit of the request pushed from the folder.
+  run(s.workspace, "push", "-q", "origin", `${first}:refs/heads/earlier`);
+  await stillHeld("origin/earlier");
+  // The owner's branch is still the repository's own.
+  expect(await t.head((await t.copy("start", main, "origin/develop")).id)).toBeNull();
+  // An earlier head of the request is the stranger's too, that the owner's config fetches beside origin's branches.
+  run(t.repo, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr/*");
+  run(t.repo, "update-ref", "refs/remotes/origin/pr/7", first);
+  expect(await t.head((await t.copy("start", main, "origin/pr/7")).id)).toMatchObject({ held: true, number: 7 });
+});
+
+test("a branch pushed from a held head's folder stays held when the head is amended or rebased again there, its folder gone or not", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  for (const how of ["amend", "rebase", "detached"]) {
+    const t = scenario();
+    const s = await t.start(), main = { id: s.id, workspace: t.repo };
+    if (how === "detached") run(s.workspace, "checkout", "-q", "--detach");
+    const rewrite = (text: string) => {
+      if (how !== "rebase") return change(s.workspace, "--amend", "-m", text);
+      writeFileSync(join(t.repo, "moved.txt"), `${text}\n`);
+      run(t.repo, "add", "moved.txt");
+      run(t.repo, "commit", "-qm", text);
+      run(s.workspace, "rebase", "-q", "main");
+    };
+    const pushedHeld = async () => {
+      const c = await t.copy("start", main, "origin/pushed");
+      expect([how, await t.head(c.id)]).toMatchObject([how, { held: true, number: 7 }]);
+      const l = loaded(c.workspace, t.store);
+      expect(l.prompt).toContain("BASE-RULE");
+      expect(l.prompt).not.toContain("HEAD-RULE");
+      expect(l.hookEvents).toEqual([]);
+      // (The copy holds the commit under its own name: gone, so that the next one is held for the folder's sake.)
+      t.store.db.query("DELETE FROM head_trust WHERE path = ?").run(c.workspace);
+      t.restart();
+    };
+    rewrite("one");
+    run(s.workspace, "push", "-q", "origin", "HEAD:refs/heads/pushed");
+    rewrite("two");
+    await pushedHeld();
+    expect(await t.head((await t.copy("start", main, "main")).id)).toBeNull();
+    if (how === "detached") continue; // (what a detached HEAD had out goes with its folder)
+    run(t.repo, "worktree", "remove", "--force", s.workspace);
+    await pushedHeld();
+  }
+});
+
+test("the diff before trusting shows every changed line, one that reads like a diff's own header too", async () => {
+  const t = scenario({ "AGENTS.md": "one\n-- old rule\ntwo\n" });
+  expect((await t.trustFile(t.repo, "AGENTS.md")).status).toBe(200);
+  const file = join(t.repo, "AGENTS.md");
+  writeFileSync(file, "one\ntwo\n++ new rule\n");
+  const { patch } = await t.diff(t.repo, file);
+  expect(patch).toMatchObject({ added: 1, removed: 1 });
+  expect(patch.text.split("\n")).toContain("+++ new rule");
+  expect(patch.text.split("\n")).toContain("--- old rule");
+  expect(patch.text).not.toContain("/dev/null");
+  expect(patch.text.split("\n")[1]).toStartWith("@@");
+  // Nothing changed: no line.
+  writeFileSync(file, "one\n-- old rule\ntwo\n");
+  expect((await t.diff(t.repo, file)).patch).toMatchObject({ added: 0, removed: 0 });
 });

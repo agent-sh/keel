@@ -141,6 +141,7 @@ export type PermTie = { follows: boolean; want?: string };
 const PERM_FIELDS = ["mode", "sandbox", "network"] as const;
 // How much a sandbox profile confines: the tighter of two is the one kept.
 const CONFINES: Record<SandboxProfile, number> = { off: 0, "workspace-write": 1, "read-only": 2 };
+export const confinesLess = (profile: SandboxProfile, than: SandboxProfile) => CONFINES[profile] < CONFINES[than];
 // What a change of a parent's `fields` makes of an agent's settings below it. Its sandbox and network are only
 // ever capped: the tighter sandbox of the two and no network the parent has not. A looser sandbox or the network
 // on never reaches an agent through its tree: the sandbox is the backstop for the writes the gate cannot read (an

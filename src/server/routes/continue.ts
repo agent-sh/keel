@@ -72,7 +72,7 @@ export const continueRoutes: RouteModule = (deps) => {
         if (b.again === true) {
           if (!s!.settings.moved) return bad("it has not moved: nothing to open again", 409);
           const moved = await open(s!, s!.settings.moved);
-          const next = store.updateSession(s!.id, { settings: { ...s!.settings, moved } });
+          const next = store.mergeSettings(s!.id, { moved })!;
           bus.emit({ t: "session", session: next });
           return json({ moved, session: next });
         }

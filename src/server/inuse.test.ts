@@ -23,7 +23,7 @@ async function attempt(kind: Case) {
   writeFileSync(file, "alpha\n");
   const store = new Store(join(base, "state")), bus = new Bus(), errors = new ErrorTracker(store, bus);
   const hooksBefore = allHooks().length; // the hooks are process-wide: other test files run without this store's
-  const routes = checkpointRoutes({ store, bus, errors, engine: { isRunning: () => kind === "turn" } } as any) as any;
+  const routes = checkpointRoutes({ store, bus, errors, engine: { isRunning: () => kind === "turn", whileRewinding: (_id: string, work: () => unknown) => work() } } as any) as any;
   const c = checkpoints!;
   const s = store.createSession({ workspace, model: "fixture", title: "rewind" });
   store.append(s.id, "user", { text: "write beta" });
