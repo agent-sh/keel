@@ -705,6 +705,10 @@ test("a branch of the owner's that had a held head out is held from there only, 
   expect(await t.head((await t.copy("start", main, "mine")).id)).toMatchObject({ held: true, number: 7 });
   run(t.repo, "reset", "-q", "--hard", own);
   expect(await t.head((await t.copy("start", main, "mine")).id)).toBeNull();
+  // The head was tried and taken off again: what the owner commits after that is the owner's, and a branch made of it.
+  change(t.repo, "--allow-empty");
+  run(t.repo, "branch", "mine-next");
+  for (const b of ["mine", "mine-next"]) expect([b, await t.head((await t.copy("start", main, b)).id)]).toEqual([b, null]);
 
   const u = scenario();
   const h = await u.start();

@@ -389,7 +389,15 @@ export class HeadTrust {
       for (const [name, log] of left) {
         const from = log.some((e) => names.has(/^Branch: renamed refs\/heads\/(\S+) to /.exec(e.how)?.[1] ?? "")) ? log.length - 1 : log.findLastIndex((e) => heads.has(e.commit));
         if (from < 0) continue;
-        const its = await of(log.slice(0, from + 1).map((e) => e.commit), log.slice(from + 1).map((e) => e.commit));
+        // (Back at a commit it had before, what it takes after that is its own again, until it has the head's out once more.)
+        const before = log.slice(from + 1).map((e) => e.commit), had = new Set(before), span: string[] = [];
+        for (let k = from, on = true; k >= 0; k--) {
+          const c = log[k]!.commit;
+          if (heads.has(c)) on = true;
+          else if (had.has(c)) on = false;
+          if (on) span.push(c);
+        }
+        const its = await of(span, before);
         for (const c of its) heads.add(c);
         out.push(...its);
         names.add(name);
