@@ -259,7 +259,8 @@ export class PluginProcess {
     let buf = "";
     let tooLong = false;
     await pumpText(proc.stdout, (t) => {
-      if (tooLong) return;
+      // (A process already replaced can still write: what it says is no longer the plugin's.)
+      if (tooLong || this.proc !== proc) return;
       buf += t;
       let nl: number;
       while ((nl = buf.indexOf("\n")) >= 0) {
@@ -269,8 +270,9 @@ export class PluginProcess {
       }
       if (buf.length > 32 * 1024 * 1024) tooLong = true;
     }, "plugin stdout").catch((e) => this.capture(e, { plugin: this.entry.id, at: "stdout" }));
+    if (this.proc !== proc) return;
     if (tooLong) return this.violation("a line over 32 MiB", true);
-    if (this.proc === proc && !this.stopping) this.crashed("its output ended");
+    if (!this.stopping) this.crashed("its output ended");
   }
 
   private async readStderr(proc: Subprocess<"pipe", "pipe", "pipe">) {

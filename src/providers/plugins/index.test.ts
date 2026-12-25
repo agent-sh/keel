@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PluginProcess } from "./host.ts";
 import { Plugins } from "./index.ts";
 
 // Each test points the config folder at one of its own and puts back the one the run started with.
@@ -129,3 +130,62 @@ test("a plugin's Responses route keeps instructions unless its entry puts the sy
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// A plugin of this test's own: `body` answers a request ("m" is the message, `out` writes one), its lines so far are in seen().
+async function plugged(body: string, max = 0, settle = true) {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? "/var/tmp", "keel-plugins-"));
+  const log = join(dir, "seen");
+  const file = join(dir, "plugin.ts");
+  writeFileSync(log, "");
+  writeFileSync(file, `#!/usr/bin/env bun
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const out = (m: object) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+
+for await (const line of createInterface({ input: process.stdin })) {
+  const m = JSON.parse(line), p = m.params;
+  appendFileSync(${JSON.stringify(log)}, m.method + "\\n");
+  if (m.method === "initialize") out({ id: m.id, result: { protocol_version: 1, plugin: { id: p.plugin_id }, providers: [{ id: "p", label: "P", wire: "chat_completions" }], capabilities: { max_concurrent: ${max}, ping: true } } });
+  else if (m.method === "models/list") out({ id: m.id, result: { providers: [] } });
+  else if (m.method === "shutdown") { out({ id: m.id, result: {} }); process.exit(0); }
+  else { ${body} }
+}
+`, { mode: 0o755 });
+  const errors: string[] = [];
+  const proc = new PluginProcess({ id: "own", command: file, args: [], enabled: true, env: [], providers: {}, settings: {}, fingerprint: "" } as any, dir, "0", (e) => errors.push((e as Error).message));
+  proc.start();
+  if (settle) await proc.whenSettled();
+  const ask = (signal = new AbortController().signal) => (async () => {
+    let text = "";
+    for await (const e of proc.request({ provider: proc.providers[0]!, model: "m", sessionId: "s", operation: "turn", headers: {}, body: {}, signal })) text += e.data;
+    return text;
+  })().catch((e) => `${e.kind}: ${e.message}`);
+  const seen = (method: string) => readFileSync(log, "utf8").split("\n").filter((l) => l === method).length;
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 200 && !ok(); i++) await Bun.sleep(25); expect(ok()).toBe(true); };
+  return { proc, ask, seen, until, errors, end: () => { proc.killNow(); rmSync(dir, { recursive: true, force: true }); } };
+}
+// Answers a request with one event, its end when `ms` have passed.
+const answer = (ms: number) => `
+  if (m.method === "request/start") {
+    const request_id = p.request_id;
+    out({ id: m.id, result: {} });
+    out({ method: "response/head", params: { request_id, status: 200 } });
+    out({ method: "response/chunk", params: { request_id, data: btoa("data: hi\\n\\n") } });
+    setTimeout(() => out({ method: "response/end", params: { request_id } }), ${ms});
+  }`;
+
+// A process given up as hung is alive for some seconds more, and can write what it owed after its replacement started.
+test("the late answer of a plugin process that was replaced does not end the new one", async () => {
+  const t = await plugged(`${answer(2000)}
+    if (m.method === "ping") setTimeout(() => out({ id: m.id, result: {} }), 2500);`);
+  try {
+    const first = t.proc.pid;
+    expect(await t.proc.call("ping", {}, 200).catch((e) => e.kind)).toBe("network");
+    await t.until(() => t.proc.state === "ready");
+    const second = t.proc.pid;
+    expect(second).not.toBe(first);
+    // Under way when the first process answers.
+    expect(await t.ask()).toBe("hi");
+    expect([t.proc.pid, t.proc.state, t.proc.violations.count]).toEqual([second, "ready", 0]);
+  } finally { t.end(); }
+}, 30_000);
