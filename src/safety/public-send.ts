@@ -358,6 +358,19 @@ function docsAt(parts: Simple[], cmd: string): (string | undefined)[] {
 async function produced(parts: Simple[], k: number, dir: string | null, docAt: (string | undefined)[], written: Written): Promise<Maybe> {
   const p = parts[k];
   if (!p || p.heredoc) return null;
+  // (`{ echo ...; cat FILE; } > f`: what its commands print, one after the other, where each is known as it stands.)
+  if (!p.words.length && p.text.startsWith("}")) {
+    let text = "";
+    for (let j = k - 1; j >= 0; j--) {
+      const q = parts[j]!;
+      if (q.heredoc) continue;
+      const t = q.nested || (q.sep ?? "&&") !== "&&" || />/.test(q.redirects ? q.text : "") || !/^(\{\s+)?(echo|printf|cat)(\s[^$`]*)?$/.test(q.text) ? null : await produced(parts, j, dir, docAt, written);
+      if (t === null) return null;
+      text = t + text;
+      if (q.text.startsWith("{")) return text;
+    }
+    return null;
+  }
   const prog = basename(p.words[0] ?? "");
   const rest = p.words.slice(1);
   const doc = docAt[k] ?? (parts[k + 1]?.heredoc ? parts[k + 1]!.doc ?? null : undefined);
@@ -522,7 +535,8 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
   const wroteBy = (i: number) => [...written].flatMap(([path, text]) => {
     const w = when.get(path)!, moved = w.moved !== undefined && w.moved < i;
     const left = moved && !!w.gone && (w.gone === "sure" || parts.slice(w.moved, i).every((p) => p.heredoc || p.sep === "&&"));
-    return w.at < i && !left ? [{ path, text, had: w.had }] : [];
+    // (A file written through a temporary one by a program is not said to be unread.)
+    return w.at < i && !left && !(moved && text === null) ? [{ path, text, had: w.had }] : [];
   });
   const out: Act[] = [];
   // The folders the line's own git makes as it goes: one of them is not on the disk yet.

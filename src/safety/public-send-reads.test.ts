@@ -652,6 +652,25 @@ test("every file a line writes and moves is read, into a folder it makes and by 
   for (const c of [`cat n.md > t && test -s t && mv t n.md && ${push}`, `cat n.md > t && mv t n.md; ${push}`, `echo hi | cat - n.md > t && test -s t && mv t n.md && ${push}`]) expect([c, await at(c)]).toEqual([c, null]);
 });
 
+test("a file rewritten by a program through a temporary one is not held as unread, and what a group prints is read", async () => {
+  const dir = await repo("Fix", "n.md", "old buildbox\n");
+  await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  const at = async (c: string) => { const h = await held(c, dir, deps(), "s"); return h && (h.found.map((f) => `${f.where}:${f.line}`)[0] ?? h.unread[0] ?? ""); };
+  const push = "git commit -m x && git push";
+  for (const c of [`jq . n.md > t && mv t n.md && git add n.md && ${push}`, `jq . n.md > t; test -s t && mv t n.md; git add -A && ${push}`, `{ echo '# new'; echo; cat n.md; } > t && mv t n.md && git add n.md && ${push}`,
+    `{ cat <<'EOF'\n# new\nEOF\ncat n.md; } > t && mv t n.md && git add n.md && ${push}`, `{ echo "# $(date)"; cat n.md; } > t && mv t n.md && git add n.md && ${push}`, `(echo hi; cat n.md) > t && mv t n.md && git add n.md && ${push}`]) expect([c, await at(c)]).toEqual([c, null]);
+  const lost = (f: string) => `the commit made on this line: ${f} is written by an earlier command of the line, and its text could not be read`;
+  for (const [c, where] of [
+    [`{ echo '# on buildbox'; cat n.md; } > t && mv t n.md && git add n.md && ${push}`, "working tree:n.md:1"],
+    [`{ echo hi; cat <<'EOF'\non buildbox\nEOF\n} > n.txt && git add n.txt && ${push}`, "working tree:n.txt:2"],
+    // Added before it is moved, or never moved: still said to be unread.
+    [`jq . n.md > t && git add t && mv t n.md && ${push}`, lost("t")],
+    [`{ echo hi; jq . n.md; } > t && git add t && ${push}`, lost("t")],
+    // Its text is a message: what is not known there still is.
+    [`make-notes > t && mv t m.txt && git commit --allow-empty -F m.txt && git push`, "m.txt: m.txt could not be read"],
+  ] as const) expect([c, await at(c)]).toEqual([c, where]);
+});
+
 test("a push of a branch or a tag the same line makes is read by what it starts from", async () => {
   const dir = await repo();
   const why = async (c: string, d = deps()) => { const h = await held(c, dir, d, "s"); return h && (h.found[0]?.word ?? h.unread[0] ?? ""); };
