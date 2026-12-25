@@ -11,13 +11,14 @@ import { sayAt, waitEndLine, waitSetLine } from "../admin/daemon-log.ts";
 import { timed } from "../admin/stall.ts";
 import { localTime, zonedClock } from "../core/clock.ts";
 import { waitsFor } from "../core/state-words.ts";
-import { addressBytes, carried as mappedV4 } from "../core/hosts.ts";
+import { addressBytes, carried as mappedV4, privateHost } from "../core/hosts.ts";
 import { conceal } from "../core/conceal.ts";
 import { endNoticeOwed, findJob, jobHasProcesses, jobLive, jobPidsOf, jobsOf, running, sessionScope, sessionVars, takeCallEnv, toolEnv, type Job } from "../tools/jobs.ts";
 import { CARRY_MAX, carryText, HELD_ON_FILE, jobLine, opensForWrite, othersText, spentAtTurnEnd, stalled, waitingProc, WRITER_GRACE_MS, writerGone, writesPath, type ProcLook, type ThreadLook } from "./wait-carry.ts";
 import type { Session } from "../core/types.ts";
 import { shownTo } from "../safety/sandbox-view.ts";
 import { socketRows } from "../safety/egress.ts";
+import { vettedFetch } from "../tools/pinned.ts";
 import { homeDir } from "../core/paths";
 
 // Zero-token waits: the daemon probes, the model is not called until the
@@ -990,14 +991,7 @@ function probe(w: WaitRecord, signal: AbortSignal): Promise<string | undefined> 
       }
     }
     case "http":
-      // Five seconds whatever becomes of the wait: one whose session was deleted
-      // has no row for the scheduler to stop it by.
-      return fetch(s.url, { signal: AbortSignal.any([signal, AbortSignal.timeout(limitOf("http"))]), redirect: "manual" }).then((r) => {
-        void r.body?.cancel().catch(() => {}); // only the status is read: the connection is not kept for a body
-        const ok = s.status != null ? r.status === s.status : r.status >= 200 && r.status < 400;
-        setError(w.id, ok ? null : `HTTP ${r.status}`);
-        return ok ? `${s.url} answered ${r.status}.` : undefined;
-      });
+      return httpProbe(w, s, signal);
     case "process":
       if (!procAlive(s.pid)) return `Process ${s.pid} has ended.`;
       // The pid names another process now: the one waited on has ended. An
@@ -1009,6 +1003,22 @@ function probe(w: WaitRecord, signal: AbortSignal): Promise<string | undefined> 
     default:
       return undefined;
   }
+}
+
+// Five seconds whatever becomes of the wait: one whose session was deleted has no row for the scheduler to stop it
+// by. A public name the model gave may point inside, now or later, so each probe goes to an address that was looked
+// at (src/tools/pinned.ts), as web fetch does. The owner's own wait goes where they said, and a local address was let
+// through when the wait was set (a port of the session's own server: src/automation/tools.ts).
+async function httpProbe(w: WaitRecord, s: Extract<WaitSpec, { kind: "http" }>, signal: AbortSignal): Promise<string | undefined> {
+  const init: RequestInit = { signal: AbortSignal.any([signal, AbortSignal.timeout(limitOf("http"))]), redirect: "manual" };
+  const u = new URL(s.url);
+  const got = w.by === "owner" || privateHost(u.hostname) ? { res: await fetch(s.url, init) } : await vettedFetch(u, init, "http wait");
+  if ("refused" in got) { settle(w.id, "ended", `The wait ended: ${got.refused}`); return undefined; }
+  const r = got.res;
+  void r.body?.cancel().catch(() => {}); // only the status is read: the connection is not kept for a body
+  const ok = s.status != null ? r.status === s.status : r.status >= 200 && r.status < 400;
+  setError(w.id, ok ? null : `HTTP ${r.status}`);
+  return ok ? `${s.url} answered ${r.status}.` : undefined;
 }
 
 // gh in a process group of its own, so stopping it also stops what it started

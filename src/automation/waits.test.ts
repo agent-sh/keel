@@ -3,7 +3,8 @@
 // it did. A wake a wait owes survives a daemon that stops at any point between
 // reading the match and storing the wake. What a restart does cannot be
 // reached from the page.
-import { expect, setSystemTime, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
+import dns from "node:dns/promises";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -388,6 +389,24 @@ test("an http wait's status is a real status or left out", async () => {
     expect(waits.get(only.ok.id)!.last_error).toBe("HTTP 200");
     for (const w of [any.missing, only.ok]) waits.cancel(w.id);
   } finally {
+    server.stop(true);
+  }
+});
+
+// The name is judged by its text when the wait is set, and it can point inside then or later.
+test("an http wait on a public name that resolves to a local address sends nothing there and ends", async () => {
+  let requests = 0;
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (requests++, new Response("ok")) });
+  const lookup = spyOn(dns, "lookup").mockImplementation((async () => [{ address: "127.0.0.1", family: 4 }]) as any);
+  try {
+    const w = waits.create(s.id, waits.normalize({ kind: "http", url: `http://status.example.com:${server.port}/` }, dir), { timeout_seconds: 60 });
+    await waits.tick();
+    await until(() => status(w.id) !== "active");
+    expect(requests).toBe(0);
+    expect(status(w.id)).toBe("ended");
+    expect(waits.get(w.id)!.outcome).toContain("resolves to a local or private address");
+  } finally {
+    lookup.mockRestore();
     server.stop(true);
   }
 });
