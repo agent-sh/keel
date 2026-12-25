@@ -7,7 +7,7 @@ import { git, gitNames } from "../core/git.ts";
 import { groupOf } from "./addresses.ts";
 import { importOf } from "./imported.ts";
 import {
-  FOLLOWED_MAX, ProvenanceBook, extractTargets, hostOfRemote, hostTarget, held, inputTargets, linksFollowed, wholeTargets, withOwn,
+  FOLLOWED_MAX, ProvenanceBook, agentsIn, extractTargets, hostOfRemote, hostTarget, held, inputTargets, linksFollowed, wholeTargets, withOwn,
   type Hit, type Origin, type Reach, type Sightings, type SourceOf, type Target,
 } from "./provenance.ts";
 
@@ -59,15 +59,17 @@ export class Provenance {
     const events = this.store.events(id, b.seq);
     let from = 0;
     for (const [i, e] of events.entries()) {
-      const agent = e.kind === "user" && e.data?.kind === "subagent" ? e.data.agent_id : undefined;
-      if (typeof agent !== "string") continue;
-      await b.take(events.slice(from, i));
-      from = i;
-      let sid: string | undefined;
-      try { sid = this.store.db.query<{ session_id: string }, [string]>("SELECT session_id FROM agents WHERE id = ?").get(agent)?.session_id; } catch {} // no agents table
-      if (!sid || !(this.books.has(sid) || this.store.session(sid))) continue; // the agent, or its session, is gone
-      this.kids.set(agent, sid);
-      if (!seen.has(sid)) await this.bookOf(sid, seen);
+      const agents: unknown[] = e.kind === "user" && e.data?.kind === "subagent" ? [e.data.agent_id] : e.kind === "tool_result" ? (e.data?.results ?? []).flatMap((r: any) => agentsIn(r?.content)) : [];
+      for (const agent of agents) {
+        if (typeof agent !== "string") continue;
+        await b.take(events.slice(from, i));
+        from = i;
+        let sid: string | undefined;
+        try { sid = this.store.db.query<{ session_id: string }, [string]>("SELECT session_id FROM agents WHERE id = ?").get(agent)?.session_id; } catch {} // no agents table
+        if (!sid || !(this.books.has(sid) || this.store.session(sid))) continue; // the agent, or its session, is gone
+        this.kids.set(agent, sid);
+        if (!seen.has(sid)) await this.bookOf(sid, seen);
+      }
     }
     await b.take(events.slice(from));
     return b;

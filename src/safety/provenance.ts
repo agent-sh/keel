@@ -961,6 +961,16 @@ export type BookEvent = { seq: number; kind: string; data: any; ts: number };
 const textOf = (content: unknown): string =>
   typeof content === "string" ? content : Array.isArray(content) ? content.map((b: any) => (b?.type === "text" ? String(b.text ?? "") : "")).join("\n") : "";
 
+// The agents whose words a result of Keel's agent tools holds (src/automation/tools.ts): the report a call waited for, each
+// one wait_agent returns (a quote in a report's words is escaped there), and what a waiting or stopped one had so far.
+const AGENT_TOOLS = /^(?:Agent|wait_agent|TaskStop|Skill|skill|activate_skill)$/;
+export function agentsIn(content: unknown): string[] {
+  const text = textOf(content);
+  if (text.startsWith('{"status":{')) return [...text.matchAll(/"([\w-]+)":\{"(?:completed|errored|interrupted|incomplete)":/g)].map((m) => m[1]!);
+  const id = /^<subagent_result agent_id="([\w-]+)"/.exec(text)?.[1] ?? (text.includes("\n\nSo far:\n") ? /^(?:Stopping|Agent|The skill .+?'s agent) ([\w-]+)(?:;| is waiting)/.exec(text)?.[1] : undefined);
+  return id ? [id] : [];
+}
+
 const MODEL_WORDS = "the model's words";
 const MODEL_CALL = "the model's own call";
 
@@ -1118,6 +1128,22 @@ export class ProvenanceBook {
     if (cutText(text) && cls !== "inside" && cls !== "owner") this.markUnbounded(`${where}, which is longer than what is read`, e);
   }
 
+  // What agents reported, in a message or as a call's result. What each saw of outside content comes up with its report,
+  // each target as first seen outside here (a search's or a page's own, as the agent saw it; the report's words that name
+  // it come after). An agent that is gone, or whose book is not there, may have read anything.
+  private async noteReport(agents: string[], text: string, e: BookEvent, call?: string) {
+    const kids = agents.map((a) => this.child(a));
+    for (const kid of kids) if (kid?.hasOutside()) {
+      for (const [key, o] of kid.outsideKeys()) {
+        this.note(key, { cls: o.cls, where: `an agent's report (it first saw this in ${o.where})`, seq: e.seq, ts: e.ts, ...(o.page ? { page: true as const } : {}) }, e);
+        if (o.cls === "listed" && this.first.get(key)?.cls === "listed") for (const at of kid.listedAddresses(key)) this.listedAt(key, at);
+      }
+      if (kid.unbounded) this.markUnbounded(`an agent's report (it read ${kid.unbounded.where})`, e);
+    }
+    const read = kids.some((k) => k?.hasOutside()), outside = read || kids.includes(null);
+    await this.noteAll(text, outside ? "outside" : "inside", outside ? `an agent's report (${read ? "the agent read outside content" : "what the agent read is not known"})` : "an agent's report", e, call);
+  }
+
   // Takes the events after the last one read, one at a time (a turn of the loop between them when it is long). Two
   // callers never read at once: the second waits for the first.
   take(events: readonly BookEvent[]): Promise<void> {
@@ -1192,19 +1218,7 @@ export class ProvenanceBook {
           await this.noteAll(text, "inside", "the approved plan", e);
         }
         else if (d.kind === "subagent") {
-          const kid = typeof d.agent_id === "string" ? this.child(d.agent_id) : null;
-          // (An agent that is gone, or whose book is not there, may have read anything.)
-          const outside = !kid || kid.hasOutside();
-          // What the agent saw of outside content comes up with its report, each target as first seen outside here (a
-          // search's or a page's own, as the agent saw it; the report's words that name it come after).
-          if (kid && outside) {
-            for (const [key, o] of kid.outsideKeys()) {
-              this.note(key, { cls: o.cls, where: `an agent's report (it first saw this in ${o.where})`, seq: e.seq, ts: e.ts, ...(o.page ? { page: true as const } : {}) }, e);
-              if (o.cls === "listed" && this.first.get(key)?.cls === "listed") for (const at of kid.listedAddresses(key)) this.listedAt(key, at);
-            }
-            if (kid.unbounded) this.markUnbounded(`an agent's report (it read ${kid.unbounded.where})`, e);
-          }
-          await this.noteAll(text, outside ? "outside" : "inside", outside ? `an agent's report (${kid ? "the agent read outside content" : "what the agent read is not known"})` : "an agent's report", e);
+          await this.noteReport([typeof d.agent_id === "string" ? d.agent_id : ""], text, e);
         }
         else await this.noteAll(text, "inside", "a message", e);
       } else if (e.kind === "assistant") {
@@ -1230,6 +1244,7 @@ export class ProvenanceBook {
           if (!text) continue;
           const s = this.sourceOf(call.name, call.input);
           if (s) { const listed = s.listed || (s.linked && !readerAnswered(text)); await this.noteAll(text, listed ? "listed" : "outside", s.where, e, r.tool_use_id, listed && !s.listed); }
+          else if (AGENT_TOOLS.test(call.name) && agentsIn(text).length) await this.noteReport(agentsIn(text), text, e, r.tool_use_id);
           else await this.noteAll(text, "inside", `a ${call.name} result`, e, r.tool_use_id);
         }
       }
