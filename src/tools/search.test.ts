@@ -74,4 +74,6 @@ test.skipIf(!rgHere)("grep_search's no_ignore reads ignored files but no credent
   for (const o of [{}, { no_ignore: "false" }]) expect(await run(o)).toBe("g/a:1:hit\ng/a:2:hit");
   const all = await run({ no_ignore: true, max_matches_per_file: 1 });
   expect(all).toStartWith("g/a:1:hit\ng/out:1:hit\n[Left out 1 file");
+  // A number sent as text reads as the number: 0 is no limit.
+  expect(await run({ max_matches_per_file: "0" })).toBe("g/a:1:hit\ng/a:2:hit");
 });

@@ -226,7 +226,7 @@ const grep_search: Tool = {
       pattern: String(input.pattern ?? ""), path: input.dir_path, glob: input.include_pattern, fixed: input.fixed_strings,
       mode: input.names_only ? "files_with_matches" : "content", ignoreCase: input.case_sensitive !== true,
       context: input.context, after: input.after, before: input.before,
-      noIgnore: String(input.no_ignore) === "true", perFile: input.max_matches_per_file, exclude, headLimit: Number(input.total_max_matches) || 100,
+      noIgnore: String(input.no_ignore) === "true", perFile: Number(input.max_matches_per_file) || undefined, exclude, headLimit: Number(input.total_max_matches) || 100,
     }, ctx);
     return { content: r.text, is_error: r.error };
   },
