@@ -177,6 +177,7 @@ export class PluginProcess {
     if (!this.providers.some((p) => !p.unusable)) return this.stop("no provider declaration keel-bun can use");
     await this.listModels();
     await this.readStatus();
+    if (this.stopping) return;
     this.state = "ready";
     this.readyAt = Date.now();
     this.onChange?.();
@@ -233,6 +234,7 @@ export class PluginProcess {
   }
 
   call(method: string, params: object, timeoutMs: number): Promise<any> {
+    if (this.stopping && method !== "shutdown") return Promise.reject(new ProviderError("network", `plugin ${this.entry.id} is stopped`));
     const id = this.nextId++;
     return new Promise((res, rej) => {
       const t = setTimeout(() => {
@@ -445,10 +447,7 @@ export class PluginProcess {
     // Already on its way to a restart: a second cause of the same end starts no second one.
     if (this.stopping || this.state === "restarting") return;
     const at = this.state === "starting" ? "start" : undefined;
-    for (const [, p] of this.pending) { clearTimeout(p.t); p.rej(new ProviderError("network", `plugin ${this.entry.id} ${why}`)); }
-    this.pending.clear();
-    for (const [, ch] of this.requests) ch.fail(new ProviderError("network", `plugin ${this.entry.id} ${why}`));
-    this.requests.clear();
+    this.failAll(why);
     this.kill();
     if (this.readyAt && Date.now() - this.readyAt > 60_000) this.delay = 1000;
     this.readyAt = 0;
@@ -459,6 +458,15 @@ export class PluginProcess {
     this.restartTimer = setTimeout(() => { this.restartTimer = null; this.start(); }, this.delay);
     this.delay = Math.min(this.delay * 2, 60_000);
     this.onChange?.();
+  }
+
+  // Every call and request in flight fails: its process is gone, or going.
+  private failAll(why: string) {
+    const error = () => new ProviderError("network", `plugin ${this.entry.id} ${why}`);
+    for (const [, p] of this.pending) { clearTimeout(p.t); p.rej(error()); }
+    this.pending.clear();
+    for (const [, ch] of this.requests) ch.fail(error());
+    this.requests.clear();
   }
 
   private kill() {
@@ -475,6 +483,7 @@ export class PluginProcess {
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.state = "stopped";
     this.reason = reason;
+    this.failAll(`stopped${reason ? `: ${reason}` : ""}`);
     if (this.proc) this.call("shutdown", {}, 5000).catch(() => {}).finally(() => this.kill());
     this.onChange?.();
   }

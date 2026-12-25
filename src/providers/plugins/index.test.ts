@@ -206,3 +206,28 @@ test("a plugin request stopped while it waits for a slot ends at once and is nev
     expect(t.seen("request/start")).toBe(2);
   } finally { t.end(); }
 }, 30_000);
+
+test("a stopped plugin fails its requests in flight, sent and queued, at once", async () => {
+  const t = await plugged(answer(600_000), 1);
+  try {
+    const sent = t.ask(), queued = t.ask();
+    await t.until(() => t.seen("request/start") === 1);
+    t.proc.stop("its entry changed");
+    const late = Bun.sleep(3000).then(() => "still waiting");
+    expect(await Promise.race([sent, late])).toBe("network: plugin own stopped: its entry changed");
+    expect(await Promise.race([queued, late])).toBe("network: plugin own is stopped");
+    expect(t.seen("request/start")).toBe(1);
+  } finally { t.end(); }
+}, 30_000);
+
+// The wait for a plugin that is starting ends with its stop too, and its start does not go on.
+test("a plugin stopped while it starts stays stopped", async () => {
+  const t = await plugged("", 0, false);
+  try {
+    const asked = t.ask();
+    t.proc.stop("its entry changed");
+    await t.proc.whenSettled();
+    expect(await asked).toBe("network: plugin own is stopped: its entry changed");
+    expect(t.proc.state).toBe("stopped");
+  } finally { t.end(); }
+}, 30_000);
