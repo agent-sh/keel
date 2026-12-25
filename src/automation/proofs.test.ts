@@ -199,6 +199,11 @@ test("a check that hung is not started again on the same files, and is on change
   expect(await prove(1_500)).toMatchObject({ result: "not_run", why: expect.stringContaining("more than the time left") });
   g.write("unit.sh", "exit 0\n");
   expect(await prove(30_000)).toMatchObject({ result: "pass", by: "Keel" });
+  // However long a stop on other files took, it does not hold these.
+  const now = Date.now();
+  g.write("unit.sh", "exit 0 # again\n");
+  await g.row("fail", { result: "stopped", exit: null, tree: "1".repeat(40), started: now - 600_000, ended: now });
+  expect(await prove(30_000)).toMatchObject({ result: "pass", by: "Keel" });
 });
 
 test("a stopped install of the packages is not kept as one that failed", async () => {
