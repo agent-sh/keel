@@ -484,3 +484,37 @@ test("a push of many refs is read for their names and for what its tags say", as
   await sh(m, "tag", "-a", "v9", "-m", "from buildbox");
   expect(await where("git push --tags", m)).toEqual(["tag v9 message:from buildbox"]);
 });
+
+test("a file the line writes and then commits is read from what writes it, or said to be unread", async () => {
+  const dir = await repo("Fix", ".gitignore", "*.log\n");
+  mkdirSync(join(dir, "sub"));
+  writeFileSync(join(dir, "t.txt"), "plain\n");
+  await sh(dir, "add", "-A");
+  await sh(dir, "commit", "-q", "-m", "More");
+  const why = async (c: string) => { const h = await held(c, dir, deps(), "s"); return h && (h.found[0]?.where ?? h.unread[0] ?? ""); };
+  const push = "git commit -m x && git push";
+  for (const [c, where] of [
+    [`echo "on buildbox" > n.txt && git add n.txt && ${push}`, "working tree:n.txt"],
+    [`cat > sub/n.txt <<'EOF'\nIt isn't done: buildbox\nEOF\ngit add sub && ${push}`, "working tree:sub/n.txt"],
+    [`cd sub && echo "on buildbox" > ../n.txt && git add -A && ${push}`, "working tree:../n.txt"],
+    [`echo "on buildbox" | tee n.txt; git add '*.txt'; ${push}`, "working tree:n.txt"],
+    [`echo "on buildbox" > n.log && git add -f n.log && ${push}`, "working tree:n.log"],
+    [`echo "on buildbox" >> t.txt && git commit -am x && git push`, "working tree:t.txt"],
+    [`echo "on buildbox" >> t.txt && git commit -m x t.txt && git push`, "working tree:t.txt"],
+    [`echo "on buildbox" >> t.txt && git add -u && ${push}`, "working tree:t.txt"],
+    [`sh -c 'echo "on buildbox" > n.txt && git add . && ${push}'`, "working tree:n.txt"],
+    [`echo hi > buildbox.txt && git add . && ${push}`, "working tree new file names"],
+    [`make-notes > n.txt && git add . && ${push}`, "the commit made on this line: n.txt is written by an earlier command of the line, and its text could not be read"],
+  ] as const) expect([c, await why(c)]).toEqual([c, where]);
+  // Not in the commit: another path, one git ignores, one it does not follow, one outside, one written after.
+  for (const c of [
+    `make-notes > n.txt && git add sub && ${push}`,
+    `run-tests > out.log && git add -A && ${push}`,
+    `make-notes > n.txt && git commit -am x && git push`,
+    `make-notes > t.txt && git add sub && git commit -m "$(cat <<'EOF'\nFix [x]\nEOF\n)" && git push`,
+    `make-notes > ../n.txt && git add -A && ${push}`,
+    `git add -A && ${push} > n.txt`,
+    `git add -A && ${push} 2>&1 | tee n.txt`,
+    `echo fine > n.txt && git add -A && ${push}`,
+  ]) expect([c, await why(c)]).toEqual([c, null]);
+});
