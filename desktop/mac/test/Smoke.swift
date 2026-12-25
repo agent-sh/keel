@@ -246,17 +246,26 @@ import WebKit
     try await wait("Reconnect in the detached Files panel") {
         try await files.evaluateJavaScript("!!document.querySelector('[data-testid=daemon-reconnect]')") as? Bool == true
     }
-    // A window opened while the daemon is away says so, and shows its place once the daemon is back.
+    // A window opened while the daemon is away says so, and shows its place once the daemon is back. The words are the
+    // page's own where its service worker still has the page, and the app's line over the view where nothing loads.
     try await openPlaces([path + "?panel=changes"])
     var late: WKWebView?
-    try await wait("the line in a window opened while the daemon is away") {
-        late = detached().first { $0 !== session && $0 !== files }
-        return late?.subviews.contains { $0.accessibilityIdentifier() == "keel-window-status" } == true
+    do {
+        try await wait("the words in a window opened while the daemon is away") {
+            late = detached().first { $0 !== session && $0 !== files }
+            guard let page = late else { return false }
+            if page.subviews.contains(where: { $0.accessibilityIdentifier() == "keel-window-status" }) { return true }
+            return (try? await page.evaluateJavaScript("!!document.querySelector('[data-testid=daemon-away]')")) as? Bool == true
+        }
+    } catch {
+        let text = try? await late?.evaluateJavaScript("document.body?.innerText.slice(0, 400) ?? ''")
+        print("Window opened while the daemon is away: count=\(detached().count) url=\(late?.url?.absoluteString ?? "none") loading=\(late?.isLoading ?? false) text=\(String(describing: text))")
+        throw error
     }
     guard let opened = late else { throw failure("Missing the window opened while the daemon is away") }
     _ = try await files.evaluateJavaScript("document.querySelector('[data-testid=daemon-reconnect]').click()")
     try await wait("that window's panel after the daemon came back") {
-        (try? await opened.evaluateJavaScript("!!document.querySelector('[data-testid=panel-window][data-panel=changes]')")) as? Bool == true
+        (try? await opened.evaluateJavaScript("!!document.querySelector('[data-testid=panel-window][data-panel=changes]') && !document.querySelector('[data-testid=daemon-away]')")) as? Bool == true
             && !opened.subviews.contains { $0.accessibilityIdentifier() == "keel-window-status" }
     }
     opened.window?.close()
