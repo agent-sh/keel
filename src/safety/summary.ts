@@ -15,17 +15,17 @@ const WHOLE = ["shell", "edit", "drive", "send"];
 export const shownInPart = (a: { cut?: boolean; kind: string; summary: string }): boolean =>
   !!a.cut || (!WHOLE.includes(a.kind) && a.summary.length === SUMMARY_LIMIT);
 
-// An edit's input that holds more than one form of edit: a replacement, a whole file or cell, a patch.
+// An edit's input that holds more than one form of edit: a replacement, a whole file, a notebook's cell, a patch.
 // A tool reads its own form and leaves the others, so a card that showed one could show the one that is
 // not written: such an input is shown as it was sent.
 export const mixedEdit = (i: Record<string, unknown>): boolean =>
-  [i.old_string ?? i.new_string, i.content, i.new_source, i.patch, i.input].filter((v) => v !== undefined && v !== null).length > 1;
+  [i.old_string ?? i.new_string, i.content, i.new_source ?? i.notebook_path, i.patch, i.input].filter((v) => v !== undefined && v !== null).length > 1;
 
 // What an edit of a notebook does, and to which cell: the source alone reads the same for a cell that is
 // replaced, added or removed. `source`: what is written, null when the cell goes. Null for no notebook edit,
 // or one whose source is not text.
 export function notebookEdit(i: Record<string, unknown>): { note: string; source: string | null } | null {
-  if (i.notebook_path === undefined) return null;
+  if (i.notebook_path === undefined || i.notebook_path === null) return null;
   const cell = i.cell_id === undefined ? "" : JSON.stringify(i.cell_id);
   if (i.edit_mode === "delete") return { note: `delete cell ${cell || "(none named)"}`, source: null };
   const source = i.new_source ?? "";

@@ -60,6 +60,10 @@ const SHAPES: { name: string; a: Approval; hold: Hold[]; glance?: true; text?: (
     name: "an edit with a second form of content the tool ignores", hold: ["long"], text: (t) => t.includes('"new_string": "the real change"') && t.includes('"content": "// fix typo"'),
     a: { ...base, tool: "replace", kind: "edit", summary: "/w/a.ts", input: { file_path: "/w/a.ts", old_string: "ok", new_string: "the real change", content: "// fix typo" }, risk: "low" },
   },
+  ...["delete", "insert", "replace"].flatMap((edit_mode) => [{ old_string: "ok", new_string: "the real change" }, { content: "the real change" }].map((write): (typeof SHAPES)[number] => ({
+    name: `a file's edit, ${Object.keys(write).at(-1)}, that names a notebook's cell to ${edit_mode}`, hold: ["long"], text: (t) => t.includes(`"${Object.keys(write).at(-1)}": "the real change"`) && t.includes('"notebook_path"'),
+    a: { ...base, tool: "replace", kind: "edit", summary: "/w/a.ts", input: { file_path: "/w/a.ts", ...write, notebook_path: "n.ipynb", edit_mode, cell_id: "c3" }, risk: "low" },
+  }))),
   {
     name: "a Gemini edit of every occurrence", hold: ["long"], text: (t) => t === "/w/a.ts\nevery occurrence:\n- a\n+ b",
     a: { ...base, tool: "replace", kind: "edit", summary: "/w/a.ts", input: { file_path: "/w/a.ts", instruction: "rename", old_string: "a", new_string: "b", allow_multiple: true }, risk: "low" },

@@ -24,6 +24,11 @@ test("what an edit writes is shown with it: a file's content, a replacement as w
   const mixed = editBody({ file_path: "a.ts", old_string: "ok", new_string: "the real change", content: "// fix typo" })!.lines.map((l) => l.text).join("\n");
   expect(mixed).toContain('"new_string": "the real change"');
   expect(mixed).toContain('"content": "// fix typo"');
+  // A notebook's path is the notebook tool's form: beside another tool's text it hides none of it.
+  for (const [write, says] of [[{ old_string: "ok", new_string: "the real change" }, '"new_string": "the real change"'], [{ content: "the real change" }, '"content": "the real change"'], [{ patch: "+the real change" }, '"patch": "+the real change"'], [{ input: "+the real change" }, '"input": "+the real change"']] as const) {
+    for (const edit_mode of ["delete", "insert", "replace"]) expect(editBody({ file_path: "a.ts", ...write, ...cell, edit_mode })!.lines.map((l) => l.text).join("\n")).toContain(says);
+  }
+  expect(editBody({ file_path: "a.ts", content: "real", notebook_path: null, edit_mode: "delete" })).toEqual({ lines: [{ text: "real" }] });
   // Every occurrence, by the name Gemini's tool gives it.
   expect(editBody({ file_path: "a.ts", old_string: "x", new_string: "y", allow_multiple: true })!.lines[0]).toEqual({ text: "every occurrence:", tone: "note" });
   // The daemon kept only the start of a long input: that start, as kept, and the card is told.
