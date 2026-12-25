@@ -254,11 +254,13 @@ import WebKit
         try await wait("the words in a window opened while the daemon is away") {
             late = detached().first { $0 !== session && $0 !== files }
             guard let page = late else { return false }
+            // (In front, as the owner's click opens it: a page behind another window counts as hidden, and rests.)
+            page.window?.orderFrontRegardless()
             if page.subviews.contains(where: { $0.accessibilityIdentifier() == "keel-window-status" }) { return true }
             return (try? await page.evaluateJavaScript("!!document.querySelector('[data-testid=daemon-away]')")) as? Bool == true
         }
     } catch {
-        let text = try? await late?.evaluateJavaScript("document.body?.innerText.slice(0, 400) ?? ''")
+        let text = try? await late?.evaluateJavaScript("document.visibilityState + ': ' + (document.body?.innerText.slice(0, 400) ?? '')")
         print("Window opened while the daemon is away: count=\(detached().count) url=\(late?.url?.absoluteString ?? "none") loading=\(late?.isLoading ?? false) text=\(String(describing: text))")
         throw error
     }
