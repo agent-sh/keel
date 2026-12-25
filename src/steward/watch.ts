@@ -182,15 +182,7 @@ export class Steward {
       const got = await gh.look(w.repo, w.number);
       facts = readFacts(got.view, got.inline);
     } catch (e) {
-      const said = (e as Error).message;
-      w.errors++;
-      w.down_since ??= now;
-      w.limited = rateLimited(said);
-      w.looked = now;
-      // The looks back off (src/steward/rules.ts), so this is time, not a count: an hour of silence from GitHub.
-      if (now - w.down_since >= UNREADABLE_MS) return void this.finish(w, "unreadable", `GitHub could not be read for ${Math.round((now - w.down_since) / 60_000)} minutes (${said.slice(0, 160)}).`, true);
-      this.save(w);
-      return;
+      return this.unread(sessionId, e);
     }
     await this.believe(w, facts);
     w = this.get(sessionId);
@@ -208,6 +200,21 @@ export class Steward {
     const step = decide(w, facts, now);
     this.apply(w, step);
     if (step.do === "fix") await this.fix(w, facts, step);
+  }
+
+  // GitHub did not answer a look. The watch is read again: the owner may have turned it off meanwhile.
+  private unread(sessionId: string, e: unknown): void {
+    const w = this.get(sessionId);
+    if (!w || w.state === "ended") return;
+    const said = (e as Error).message;
+    const now = Date.now();
+    w.errors++;
+    w.down_since ??= now;
+    w.limited = rateLimited(said);
+    w.looked = now;
+    // The looks back off (src/steward/rules.ts), so this is time, not a count: an hour of silence from GitHub.
+    if (now - w.down_since >= UNREADABLE_MS) return void this.finish(w, "unreadable", `GitHub could not be read for ${Math.round((now - w.down_since) / 60_000)} minutes (${said.slice(0, 160)}).`, true);
+    this.save(w);
   }
 
   // Who may be believed among the comments not seen yet.

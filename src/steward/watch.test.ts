@@ -14,7 +14,7 @@ const bin = join(root, "gh");
 writeFileSync(bin, `#!/bin/sh\nm=$(cat "${root}/mode")\ncase "$m" in\n  write) echo write ;;\n  none) echo none ;;\n  limited) echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1 ;;\n  missing) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;\nesac\n`);
 // A pull request, for the cases that look at one: $root/pr answers `gh pr view` (after $root/slow, while it is there), and
 // `gh api user` waits while $root/who-slow is there.
-writeFileSync(bin, readFileSync(bin, "utf8").replace("\n", `\nhold() { while [ -e "$1" ]; do sleep 0.02; done; }\ncase "$1 $2" in\n  "pr view") if [ "$3" = feat ]; then hold "${root}/slow"; fi; cat "${root}/pr"; exit ;;\n  "api user") touch "${root}/who-asked"; hold "${root}/who-slow"; echo boss; exit ;;\n  "api repos/"*comments*) echo "[]"; exit ;;\nesac\n`));
+writeFileSync(bin, readFileSync(bin, "utf8").replace("\n", `\nhold() { while [ -e "$1" ]; do sleep 0.02; done; }\ncase "$1 $2" in\n  "pr view") if [ "$3" = feat ]; then hold "${root}/slow"; fi; if [ -e "${root}/down" ]; then echo x >> "${root}/looks"; hold "${root}/down-slow"; echo "gh: no network" >&2; exit 1; fi; cat "${root}/pr"; exit ;;\n  "api user") touch "${root}/who-asked"; hold "${root}/who-slow"; echo boss; exit ;;\n  "api repos/"*comments*) echo "[]"; exit ;;\nesac\n`));
 chmodSync(bin, 0o755);
 const pr = (o: Record<string, unknown> = {}) => writeFileSync(join(root, "pr"), JSON.stringify({ number: 3, url: "https://github.com/o/r/pull/3", state: "OPEN", headRefName: "feat", headRefOid: "h", baseRefName: "main", mergeable: "MERGEABLE", statusCheckRollup: [], comments: [], reviews: [], ...o }));
 const FAILED = [{ name: "build", status: "COMPLETED", conclusion: "FAILURE" }];
@@ -177,4 +177,20 @@ test("what changes on a watch while gh answers is kept: a fix a look started, an
     expect(st.get(s.id)!.state).toBe("ended");
   }
   expect(sent).toHaveLength(1);
+});
+
+test("a watch the owner turns off during a look that fails stays off", async () => {
+  const { s, make, watch } = world();
+  const st = make();
+  flag("looks", false);
+  flag("down", true);
+  flag("down-slow", true);
+  (st as any).save(watch({ state: "watching", fixing: undefined }));
+  const looked = st.look(s.id);
+  for (let i = 0; i < 300 && !existsSync(join(root, "looks")); i++) await Bun.sleep(10);
+  st.stop(s.id);
+  flag("down-slow", false);
+  await looked;
+  flag("down", false);
+  expect(st.get(s.id)).toMatchObject({ state: "ended", end: "stopped" });
 });
