@@ -270,6 +270,24 @@ test("gh pr create, gh pr comment and gh issue create are read: flags, a body fi
   expect(await held("gh pr comment 3 -R acme/open --body 'buildbox'", dir, deps({ "github.com/acme/closed": "private" }), "s")).not.toBeNull();
 });
 
+test("a gh write goes where gh sends it: the address of the pull request, then GH_REPO, then the folder's remotes", async () => {
+  const dir = await repo("Fine", "a.txt", "plain\n", "git@github.com:acme/closed.git");
+  const vis = { "github.com/acme/closed": "private", "ghe.example/acme/open": "private" } as const;
+  const to = async (line: string) => (await held(line, dir, deps(vis), "s"))?.to?.[0];
+  for (const line of [
+    "gh pr comment https://github.com/acme/open/pull/5 -b buildbox", "gh issue comment -b buildbox https://github.com/acme/open/issues/5 -R acme/closed",
+    "GH_REPO=acme/open gh pr comment 5 -b buildbox", "env GH_REPO=github.com/acme/open gh issue create -t T -b buildbox", "export GH_REPO=acme/open; gh pr comment 5 -b buildbox",
+    "GH_REPO=acme/open; export GH_REPO; gh pr comment 5 -b buildbox", "GH_REPO=acme/open bash -c 'gh pr comment 5 -b buildbox'", "GH_REPO=acme/open gh api repos/{owner}/{repo}/issues/5/comments -f body=buildbox",
+  ]) expect([line, await to(line)]).toEqual([line, "github.com/acme/open"]);
+  // The folder's own (private) for a name the line does not export, or takes back; -R before GH_REPO; the host GH_HOST names.
+  for (const line of [
+    "gh pr comment 5 -b buildbox", "GH_REPO=acme/open; gh pr comment 5 -b buildbox", "export GH_REPO=acme/open; unset GH_REPO; gh pr comment 5 -b buildbox",
+    "GH_REPO=acme/open gh pr comment 5 -R acme/closed -b buildbox", "GH_HOST=ghe.example gh pr comment 5 -R acme/open -b buildbox",
+  ]) expect([line, await held(line, dir, deps(vis), "s")]).toEqual([line, null]);
+  // One the line spells with a value that is not known is taken as public, never asked about by another name.
+  expect(await held('GH_REPO="acme/$(cat name)" gh pr comment 5 -b buildbox', dir, deps("private"), "s")).not.toBeNull();
+});
+
 test("a command that is not a push or a gh write is not read", async () => {
   const dir = await repo("Deploy from buildbox");
   const d = deps();

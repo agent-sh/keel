@@ -95,7 +95,8 @@ type Given = { url: string; how: "add" | "url" | "push"; sure?: true; again?: tr
 // `conf`: the settings the push is given on its own line (`git -c push.default=matching push`) that say what it sends.
 type Act =
   | { is: "push"; dir: string | null; args: string[]; conf?: string[]; moves: Move[]; fills?: { repo: Repo | null }; loose?: true; over?: Over; added?: ReadonlyMap<string, Given>; rewired?: true }
-  | { is: "gh"; dir: string | null; send: GhSend; part: Simple; made: Msg[]; doc?: string; feed: () => Promise<Maybe>; written: Written };
+  // `repo`: GH_REPO as gh finds it; `host`: the host of a repository named without one (GH_HOST).
+  | { is: "gh"; dir: string | null; repo?: string; host: string; send: GhSend; part: Simple; made: Msg[]; doc?: string; feed: () => Promise<Maybe>; written: Written };
 
 type Spec = { valued: string[]; title: string[]; body: string[]; file: string[]; tag?: true; files?: true; repo?: true; open?: string[] };
 const BASE = ["-R", "--repo", "--hostname"];
@@ -450,8 +451,9 @@ const homeKnown = (command: string) => (HOME_SET.test(command) ? command.replace
 // The git commands between a `git remote add` and a push that leave the remote as it was added and the repository in place.
 const CALM_GIT = new Set(["add", "commit", "status", "branch", "checkout", "switch", "tag", "log", "diff", "show"]);
 // `from`: what the line a script is part of did before it: `rewired`, and `makes`, whether it makes a repository a
-// folder would be in.
-async function actsOf(command: string, cwd: string, home: string, depth = 0, from?: { rewired: boolean; makes: (dir: string) => boolean }): Promise<{ acts: Act[]; same: Same; rewired: boolean }> {
+// folder would be in. `env`: the names of GH_NAMES it exported, or set for the script.
+const GH_NAMES = /^(GH_REPO|GH_HOST)(?:=([^]*))?$/;
+async function actsOf(command: string, cwd: string, home: string, depth = 0, from?: { rewired: boolean; makes: (dir: string) => boolean; env: ReadonlyMap<string, string> }): Promise<{ acts: Act[]; same: Same; rewired: boolean }> {
   const same: Same = { messages: [], trees: [], moves: [] };
   const line = homeKnown(command);
   const written0 = resolvedLine(line, home) ?? line;
@@ -474,6 +476,8 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
   // remote's name leads is not known. (Anywhere on the line: a setting given for the push itself is one.)
   const added = new Map<string, Map<string, Given & { at: number }>>();
   let rewired = !!from?.rewired || !!reboundBy(parts);
+  // What the line gives gh's own variables: `vars` as the shell has them, `env` those a program gets.
+  const vars = new Map<string, string>(), env = new Map<string, string>(from?.env ?? [...["GH_REPO", "GH_HOST"].flatMap((n) => (process.env[n] ? [[n, process.env[n]!] as const] : []))]);
   // `cut`: the last part that is not one of git's own plain commands joined to the next by `&&`.
   let last = -1, cut = -1;
   for (let i = 0; i < parts.length; i++) {
@@ -484,6 +488,13 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
     const words = pre.runs[i]!.words;
     const dir = pre.dirs[i] ?? null;
     const prog = basename(words[0] ?? "");
+    const mine = new Map(env);
+    for (const w of pre.runs[i]!.set) { const m = GH_NAMES.exec(w); if (m) { mine.set(m[1]!, m[2] ?? ""); if (!prog) (env.has(m[1]!) ? env : vars).set(m[1]!, m[2] ?? ""); } }
+    if (prog === "export" || prog === "declare" || prog === "typeset") for (const w of words.slice(1)) {
+      const m = GH_NAMES.exec(w);
+      if (m) (prog === "export" || words.some((x) => /^-\w*x/.test(x)) ? env : vars).set(m[1]!, m[2] ?? vars.get(m[1]!) ?? env.get(m[1]!) ?? "");
+    }
+    if (prog === "unset") for (const w of words.slice(1)) { env.delete(w); vars.delete(w); }
     const madeAt = (d: string | null) => ({ ...(d && makes.mayHold(d) ? { loose: true as const, over: makes.over(d) } : {}) });
     // (Until the part shows as one of git's own plain commands, run where the line is, that the next runs only after.)
     const was = cut;
@@ -491,7 +502,7 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
     const joined = !part.nested && !part.flow && !part.unknown && !part.redirects && part.led === undefined && part.sep === "&&" && !pre.runs[i]!.set.length && part.words[0] === "git";
     if (/^(sh|bash|zsh|dash|ksh)$/.test(prog) && depth < 2) {
       for (const { script } of scriptsOf(shellGiven(words.slice(1)))) {
-        const inner = await actsOf(script, dir ?? cwd, home, depth + 1, { rewired: rewired || added.size > 0, makes: makes.mayHold });
+        const inner = await actsOf(script, dir ?? cwd, home, depth + 1, { rewired: rewired || added.size > 0, makes: makes.mayHold, env: mine });
         // (What a script does to the remotes is not carried out of it: after one that changes them, they are not read.)
         if (inner.rewired) rewired = true;
         out.push(...inner.acts.map((a) => (a.is === "push" ? { ...a, moves: [...same.moves, ...a.moves] } : a)));
@@ -558,14 +569,14 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
     } else if (prog === "gh") {
       const send = ghParse(words);
       if (!send) continue;
-      const next = parts[i + 1];
+      const next = parts[i + 1], repo = mine.get("GH_REPO"), host = mine.get("GH_HOST")?.toLowerCase() || "github.com";
       const made: Msg[] = [];
       for (const v of valuesOf(send.opts, send.spec ? [...send.spec.title, ...send.spec.body] : ["-f", "--raw-field", "-F", "--field"])) made.push(...await madeInto(v, `gh ${send.group}${send.verb ? ` ${send.verb}` : ""}`, parts, i, dir, written));
       if (send.group === "repo" && send.verb === "create" && send.opts.some((o) => o.flag === "--public") && send.opts.some((o) => o.flag === "--push")) {
         const from = place(dir, valuesOf(send.opts, ["-s", "--source"])[0] ?? ".") || null;
-        out.push({ is: "push", dir: from, args: [], moves: [...same.moves], fills: { repo: slug(send.pos[0] ?? "") }, ...madeAt(from) });
+        out.push({ is: "push", dir: from, args: [], moves: [...same.moves], fills: { repo: slug(send.pos[0] ?? "", host) }, ...madeAt(from) });
       }
-      out.push({ is: "gh", dir, send, part, made, doc: docAt[i] ?? (next?.heredoc ? next.doc : undefined), feed: () => fedBy(parts, i, dir ?? cwd, docAt), written });
+      out.push({ is: "gh", dir, ...(repo ? { repo } : {}), host, send, part, made, doc: docAt[i] ?? (next?.heredoc ? next.doc : undefined), feed: () => fedBy(parts, i, dir ?? cwd, docAt), written });
     }
   }
   return { acts: out, same, rewired: rewired || added.size > 0 };
@@ -574,11 +585,13 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
 // ---- where it goes ----
 
 // `[HOST/]OWNER/REPO` or an address, as gh's -R says it.
-function slug(s: string): Repo | null {
+// (One an expansion is in is not known: another name must not be asked in its place.)
+function slug(s: string, host = "github.com"): Repo | null {
+  if (/[$`]/.test(s)) return null;
   const r = repoOf(s);
   if (r && r.path.length >= 2 && /^[a-z][a-z0-9+.-]*:\/\/|@/.test(s)) return { host: r.host, path: r.path };
   const p = s.replace(/^https?:\/\//i, "").replace(/\.git$/, "").split("/").filter(Boolean).map((x) => x.toLowerCase());
-  if (p.length === 2) return { host: "github.com", path: p };
+  if (p.length === 2) return { host, path: p };
   if (p.length >= 3 && p[0]!.includes(".")) return { host: p[0]!, path: p.slice(1) };
   return null;
 }
@@ -1035,6 +1048,25 @@ async function textOf(path: string): Promise<Maybe> {
   try { const t = await readFile(path, "utf8"); return t.length <= FILE_MAX ? t : null; } catch { return null; }
 }
 
+// The repository a gh write goes to, as gh picks it: the address of a pull request or an issue, -R, GH_REPO, then the
+// remotes of the folder. Null where it is not known, and for a gist.
+async function ghRepo(a: Extract<Act, { is: "gh" }>): Promise<Repo | null> {
+  const { send } = a;
+  const base = async () => { if (a.repo) return slug(a.repo, a.host); const r = await remotesAt(a.dir); return r ? ghBase(r, a.host) : null; };
+  if (send.group === "gist") return null;
+  if (send.group === "repo" && send.verb === "create") return slug(send.pos[0] ?? "", a.host);
+  const at = send.group === "pr" || send.group === "issue" ? send.pos.map((p) => /^(https?:\/\/[^/]+\/[^/]+\/[^/]+)\/(?:pull|issues)\/\d+/i.exec(p)?.[1]).find(Boolean) : undefined;
+  const named = at ?? valuesOf(send.opts, ["-R", "--repo"])[0];
+  if (named) return slug(named, a.host);
+  if (send.spec?.repo && send.pos[0] && slug(send.pos[0])) return slug(send.pos[0], a.host);
+  if (send.group === "api") {
+    const m = /^\/?repos\/([^/{]+)\/([^/{]+)/.exec(send.pos[0] ?? "");
+    if (m) return slug(`${m[1]}/${m[2]}`, valuesOf(send.opts, ["--hostname"])[0]?.toLowerCase() ?? a.host);
+    return /^\/?repos\/\{owner\}/.test(send.pos[0] ?? "") ? base() : null;
+  }
+  return base();
+}
+
 // What a gh write publishes, as text with its place.
 async function ghUnits(a: Extract<Act, { is: "gh" }>): Promise<Read> {
   const { send } = a;
@@ -1405,20 +1437,10 @@ export async function held(command: string, cwd: string, deps: Deps, session: st
     }
     // A gh write that publishes: pr, issue, release, gist (when public), repo edit, api.
     const { send } = a;
-    let repo: Repo | null = null;
-    const named = valuesOf(send.opts, ["-R", "--repo"])[0];
     // (A gist is secret unless it is made public, and so is a new repository, which is not there to be asked.)
     if (send.spec?.open && !send.opts.some((o) => send.spec!.open!.includes(o.flag))) continue;
     const makes = send.group === "repo" && send.verb === "create";
-    if (send.group === "gist") repo = null;
-    else if (makes) repo = slug(send.pos[0] ?? "");
-    else if (named) repo = slug(named);
-    else if (send.spec?.repo && send.pos[0] && slug(send.pos[0])) repo = slug(send.pos[0]);
-    else if (send.group === "api") {
-      const m = /^\/?repos\/([^/{]+)\/([^/{]+)/.exec(send.pos[0] ?? "");
-      if (m) repo = { host: "github.com", path: [m[1]!.toLowerCase(), m[2]!.toLowerCase()] };
-      else if (/^\/?repos\/\{owner\}/.test(send.pos[0] ?? "")) { const r = await remotesAt(a.dir); repo = r ? ghBase(r) : null; }
-    } else { const r = await remotesAt(a.dir); repo = r ? ghBase(r) : null; }
+    const repo = await ghRepo(a);
     if (!makes && !(await publicly(repo))) continue;
     const r = await ghUnits(a);
     if (send.group === "api" && !r.units.length && !r.unread.length) continue; // (a read)
@@ -1464,7 +1486,7 @@ export async function held(command: string, cwd: string, deps: Deps, session: st
       for (const ws of live) {
         const r = await remotesAt(ws);
         const urls = r ? [...new Set(Object.values(r.fetch))] : [];
-        const repos = urls.map(slug).filter((x): x is Repo => !!x);
+        const repos = urls.map((u) => slug(u)).filter((x): x is Repo => !!x);
         if (repos.length && (await Promise.all(repos.map((x) => deps.visibility(x)))).every((v) => v === "public")) open = true;
       }
       settled.set(name, open);

@@ -516,7 +516,8 @@ under `~/.cache/keel-work/bun/research/`.
   repo edit, api, with a body file the line writes itself). A message or body a substitution or a variable makes is read
   from what makes it (a here-document, `cat FILE`, a value the line sets), else it counts as not read (`madeInto`). Public is asked of the remote (`gh repo
   view`, else an anonymous `git ls-remote`, kept ten minutes, each probe cut at its end with its process group); a
-  private repository is not read. A remote with several push addresses is read when any of them is public, and commits
+  private repository is not read. A `gh` write goes where gh sends it: the address of the pull request or issue, `-R`,
+  `GH_REPO`, then the folder's remotes (`ghRepo`). A remote with several push addresses is read when any of them is public, and commits
   the clone knows only from the remote's fetch address count as new when it pushes to another repository, unless the
   fetched one is public. A push after the same line changes where a remote leads in a way that is not
   followed (a second address, a rename, a setting or a config of the line's own) is read as going to a public place,
