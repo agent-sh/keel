@@ -26,7 +26,7 @@
 // move stopped and what it kept.
 import { isOutside } from "../core/outside.ts";
 import { outsideRefusal } from "../core/watch.ts";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { GIT_SHELL_ENV, GIT_SHELL_FETCH, gitEnv, gitReach, type GitFetch } from "../core/git.ts";
 import { basename, join } from "node:path";
 import type { Bus } from "../core/bus.ts";
@@ -495,8 +495,9 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
   }
 
   // The folder here a session comes back to: with its git state the repository it first left, else the folder it last left.
+  // (A move out by an older build has that folder on its receipt only.)
   private homeOf(m: Moves, carry: Handoff["carry"]) {
-    return carry === "git" ? m.home ?? m.folder : m.folder ?? m.home;
+    return (carry === "git" ? m.home ?? m.folder : m.folder ?? m.home) ?? (m.last?.from.machine_id === "local" ? m.last.from.cwd : undefined);
   }
 
   private refusal(s: Session, b: { machine_id?: string; carry?: string; workspace?: string }) {
@@ -516,13 +517,14 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
     if (fromId !== "local" && to !== "local") throw new MoveError(409, "a session on another machine comes back here before it goes to a third");
     const src = fromId === "local" ? null : this.fleet.row(fromId) ?? null;
     if (fromId !== "local" && !src) throw new MoveError(409, "the machine the session is on was removed");
-    // Its folder now is one over there: never taken for a folder here.
-    if (!dest && !b.workspace && !this.homeOf(this.moves(s.id), carry)) throw new MoveError(409, "Keel does not know which folder here the session belongs in: name one with workspace");
+    // One started over there never left a folder here: it comes to the same path, where that is a folder this daemon can read.
+    if (!dest && !b.workspace && !this.homeOf(this.moves(s.id), carry) && !existsSync(`${s.workspace}/`)) throw new MoveError(409, "Keel does not know which folder here the session belongs in: name one with workspace");
     return { to, carry, fromId, dest, src };
   }
 
   private record(h: Handoff) {
     const m = this.moves(h.session_id);
+    m.folder ??= this.homeOf(m, h.carry); // the older receipt that alone has it goes now
     m.last = h;
     this.saveMoves(h.session_id, m);
     this.bus.emit({ t: "feature", name: "handoff_progress", session_id: h.session_id, data: h });
@@ -546,7 +548,8 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
     };
     const moves = this.moves(s.id);
     if (!src) moves.folder = s.workspace;
-    const back = workspace ?? this.homeOf(moves, h.carry);
+    const known = workspace ?? this.homeOf(moves, h.carry);
+    const back = known ?? s.workspace;
     const sid = s.id;
     const ref = `refs/keel/handoff/${sid}`;
     let switched = false;
@@ -558,12 +561,19 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
         const pre = await this.preflight(src, s.workspace);
         if (pre.refuse) throw new Error(pre.refuse);
         from = pre.dir;
+        // The same path here is the session's folder only as a copy of its repository.
+        if (src && !known) {
+          const roots = async (m: MachineRow | null, dir: string, of: string): Promise<string[]> => (await this.sh(m, dir, `git rev-list --max-parents=0 ${of} -- 2>/dev/null; true`)).out.match(/^[0-9a-f]{40,64}$/gm) ?? [];
+          const here = await roots(null, back, "--all");
+          if (!(await roots(src, from, "HEAD")).some((r) => here.includes(r))) throw new Error(`${back} here is not a copy of the repository the session is in on ${src.name}: name one with workspace, or move the session as place only.`);
+          moves.folder = back;
+        }
       }
       await step("interrupt", async () => (this.engine.isRunning(sid) ? void (await this.engine.interrupt(sid, "handoff")) : "skip"));
       let target = "";
       if (h.carry === "none") {
         for (const n of ["snapshot", "transfer"] as StepName[]) await step(n, async () => "skip");
-        target = await step("worktree", async () => (dest ? workspace ?? dest.workspace_root! : back!)) ?? "";
+        target = await step("worktree", async () => (dest ? workspace ?? dest.workspace_root! : back)) ?? "";
       } else {
         const snap = await step("snapshot", () => this.snapshot(src, from, ref, { leaving: true }));
         if (!snap) throw new Error("no snapshot");
@@ -633,7 +643,7 @@ ${GIT} update-index -q --refresh >/dev/null || true`, "the folder could not take
           })) ?? "";
         } else {
           // Back here, into the directory the session first left (or the one named).
-          const home = back!;
+          const home = back;
           await step("transfer", async () => {
             const has = await this.sh(null, home, `git cat-file -e ${snap.snap}^{commit} && ${GIT} update-ref ${q(ref)} ${snap.snap}`);
             if (has.code === 0) return "skip";

@@ -1403,9 +1403,6 @@ test("a move says what does not travel, carries what is only marked to be added,
   }
 });
 
-// The session's folder inside the repository was removed over there by its own
-// work: the session comes back all the same, read from the folder above it
-// that still stands, and goes on at the top of the repository here.
 test("a session moved as place only comes back to the folder it left, and one with no known folder here is refused", async () => {
   const rig = await moveRig();
   try {
@@ -1421,14 +1418,52 @@ test("a session moved as place only comes back to the folder it left, and one wi
     await rig.moved("m1", { carry: "none" });
     const back = await rig.moved("local");
     expect([back.error, back.state, rig.session().workspace]).toEqual([undefined, "done", sub]);
-    // A session that never was here.
+    // Moved out by an older build: the folder is on the receipt only.
+    await rig.moved("m1", { carry: "none" });
+    rig.store.db.query("UPDATE fleet_moves SET data = json_remove(data, '$.folder', '$.home')").run();
+    expect((await rig.moved("local", { carry: "none" })).to.cwd).toBe(sub);
+    // A session that never was here, in a folder that is not here either.
     await rig.moved("m1", { carry: "none" });
     rig.store.db.query("DELETE FROM fleet_moves").run();
+    rig.store.updateSession(rig.session().id, { workspace: join(rig.root, "only-there") });
     for (const carry of ["none", "git"]) expect(() => rig.moves.start(rig.session(), { machine_id: "local", carry })).toThrow("name one with workspace");
     expect((await rig.moved("local", { carry: "none", workspace: rig.home })).state).toBe("done");
     expect(rig.session().workspace).toBe(rig.home);
   } finally {
     rig.close();
+  }
+});
+
+// The machine of the rig is a folder on this disk: a path there is the same path here.
+test("a session started on a machine comes to the same path here, with its git state only into a copy of its repository", async () => {
+  for (const carry of ["none", "git"]) {
+    const rig = await moveRig();
+    try {
+      const id = rig.session().id;
+      const startedAt = (workspace: string) => {
+        rig.store.db.query("DELETE FROM fleet_moves").run();
+        rig.store.db.query("UPDATE sessions SET machine = 'm1' WHERE id = ?").run(id);
+        rig.store.updateSession(id, { workspace });
+      };
+      const repo = join(rig.root, "repo");
+      rig.sh(rig.root, `git clone -q '${rig.home}' repo; echo far >> repo/a.txt`);
+      startedAt(repo);
+      const back = await rig.moved("local", { carry });
+      expect([back.error, back.state, rig.session().workspace, rig.session().machine ?? null]).toEqual([undefined, "done", repo, null]);
+      expect(rig.sh(repo, "cat a.txt")).toBe("one\nfar\n");
+      if (carry === "none") continue;
+      await rig.moves.cleanup(id);
+      expect(rig.refs(repo, "refs/keel")).toEqual([]);
+      // The path here holds another repository: refused before the turn there is stopped.
+      startedAt(repo);
+      rig.running = true;
+      rig.answer = (out) => out.replace(/^[0-9a-f]{40}$/gm, "0".repeat(40));
+      const other = await rig.moved("local");
+      expect(other).toMatchObject({ state: "failed", error: `${repo} here is not a copy of the repository the session is in on ${other.from.machine}: name one with workspace, or move the session as place only.` });
+      expect([rig.running, rig.session().machine, rig.refs(repo, "refs/keel")]).toEqual([true, "m1", []]);
+    } finally {
+      rig.close();
+    }
   }
 });
 
@@ -1451,6 +1486,9 @@ test("a repository over there whose path holds a space is found by its whole pat
   }
 });
 
+// The session's folder inside the repository was removed over there by its own
+// work: the session comes back all the same, read from the folder above it
+// that still stands, and goes on at the top of the repository here.
 test("a session whose folder was removed over there comes back", async () => {
   const rig = await moveRig((h) => (rig0(h, "mkdir sub; echo s > sub/s.txt; git add -A; git commit -qm more"), join(h, "sub")));
   try {
