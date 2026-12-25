@@ -49,7 +49,7 @@ const read: Tool = {
     if (input.format != null && input.format !== "image" && input.format !== "text") return fail("format takes image or text.");
     const whole = ["SKILL.md", "AGENTS.md", "CLAUDE.md"].includes(basename(at.p));
     const first = whole ? 1 : Math.max(1, input.offset ?? 1);
-    const r = await readFile(at.p, ctx, { offset: first, limit: whole ? undefined : (input.limit ?? 1000), raw: true, pages: input.pages, pdfFormat: input.format ?? "image", notebookJson: true });
+    const r = await readFile(at.p, ctx, { offset: first, limit: whole ? undefined : (input.limit ?? 1000), unasked: input.limit == null, raw: true, pages: input.pages, pdfFormat: input.format ?? "image", notebookJson: true });
     // The page reader keeps numbered lines internally. Grok marks the first
     // line of its page and every tenth line in the result it gives the model.
     const content = typeof r.content === "string" && !r.error && !at.p.toLowerCase().endsWith(".pdf")

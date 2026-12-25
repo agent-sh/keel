@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ripgrep, type RgOpts } from "./files.ts";
@@ -12,7 +12,7 @@ const put = (p: string, text: string) => { mkdirSync(dirname(join(root, p)), { r
 const ctx = (o: object = {}) => ({ cwd: root, sessionId: "s", signal: new AbortController().signal, seen: new Map(), spillDir: root, credential: () => null, ...o }) as any;
 const search = (o: Partial<RgOpts>, c = ctx()) => ripgrep({ pattern: "hit", path: root, ...o }, c);
 // A stand-in for rg's output and exit code, through the wrapper a sandbox uses.
-const said = (out: string, err: string, code: number, o: object = {}) => ctx({ ...o, wrapSpawn: () => [process.execPath, "-e", `process.stdout.write(${JSON.stringify(out)}); process.stderr.write(${JSON.stringify(err)}); process.exitCode = ${code}`] });
+const said = (out: string, err: string, code: number, o: object = {}) => ctx({ ...o, wrapSpawn: (argv: string[]) => argv.includes("-v") ? argv : [process.execPath, "-e", `process.stdout.write(${JSON.stringify(out)}); process.stderr.write(${JSON.stringify(err)}); process.exitCode = ${code}`] });
 
 test.skipIf(!rgHere)("the pages of a search are the whole list, in path order", async () => {
   for (let i = 0; i < 400; i++) put(`many/d${i % 13}/f${i}.txt`, "hit\na\nb\nc\nhit\n");
@@ -59,7 +59,7 @@ test("grep_search's exclude_pattern leaves out matches, before they are counted,
   const note = "\n[1 path could not be read, so matches there are missing: x/locked]";
   expect(await run({ exclude_pattern: "locked", total_max_matches: 1 })).toBe(`x/c:2:hit${note}`);
   expect(await run({ exclude_pattern: "hit|locked" })).toBe(`No matches found.${note}`);
-  expect(await run({ exclude_pattern: "(" })).toBe(`x/a:1:hit locked\nx/c:2:hit${note}`);
+  expect(await run({ exclude_pattern: "(" })).toContain("refused the pattern of lines to exclude");
 });
 
 test("a search of one file without line numbers keeps blank lines, and says so when it found nothing else", async () => {
@@ -87,4 +87,103 @@ test.skipIf(!rgHere)("grep_search's no_ignore reads ignored files but no credent
   expect(all).toStartWith("g/a:1:hit\ng/out:1:hit\n[Left out 1 file");
   // A number sent as text reads as the number: 0 is no limit.
   expect(await run({ max_matches_per_file: "0" })).toBe("g/a:1:hit\ng/a:2:hit");
+});
+
+test.skipIf(!rgHere)("a search that matches most lines of a big file asks about the file once, gives its page and lets the loop go on", async () => {
+  put("big/app.log", "hit\n".repeat(2_000_000));
+  put("big/z.txt", "hit\n"); put("big/k.env", "hit\n".repeat(1000)); put("big/b.env", "hit\n");
+  const asked: string[] = [];
+  let gap = 0, at = performance.now();
+  const beat = setInterval(() => { const now = performance.now(); gap = Math.max(gap, now - at); at = now; }, 5);
+  try {
+    const credential = (p: string) => { asked.push(p); return p.endsWith(".env") ? { what: "x" } : null; };
+    const o = { path: join(root, "big"), mode: "content" as const };
+    const lines = (await search(o, ctx({ credential }))).text.split("\n");
+    expect(lines.slice(0, 250)).toEqual(Array.from({ length: 250 }, (_, i) => `big/app.log:${i + 1}:hit`));
+    expect(lines.slice(250)).toEqual(["[1999751 more; continue with offset 250]", expect.stringContaining("Left out 2 files that hold credentials: big/b.env, big/k.env.")]);
+    expect(asked.sort()).toEqual(["app.log", "b.env", "k.env", "z.txt"].map((f) => join(root, "big", f)));
+    expect((await search({ ...o, offset: 1_999_999 })).text).toBe("big/app.log:2000000:hit\nbig/b.env:1:hit\n" + Array.from({ length: 248 }, (_, i) => `big/k.env:${i + 1}:hit`).join("\n") + "\n[753 more; continue with offset 2000249]");
+    expect((await search({ ...o, mode: "count" }, ctx({ credential }))).text).toStartWith("big/app.log:2000000\nbig/z.txt:1\nTotal: 2000001 matches in 2 files");
+    expect((await search({ ...o, path: join(root, "big/app.log"), headLimit: 1 })).text).toBe("1:hit\n[1999999 more; continue with offset 1]");
+  } finally { clearInterval(beat); }
+  // (About 20 ms alone, and a second when the whole output was gone through at the end.)
+  expect(gap).toBeLessThan(400);
+}, 30_000);
+
+test.skipIf(!rgHere)("a glob with folders in it is read from the searched folder, as Glob reads it", async () => {
+  put("mono/pkg/app/src/x.ts", "hit\n"); put("mono/pkg/app/lib/y.ts", "hit\n");
+  const at = join(root, "mono/pkg/app");
+  expect((await search({ path: at, glob: "src/**/*.ts" })).text).toBe("mono/pkg/app/src/x.ts");
+  const said = await geminiTools.find((t) => t.name === "grep_search")!.run({ pattern: "hit", dir_path: "mono/pkg/app", include_pattern: "src/**" }, ctx());
+  expect(said.content).toBe("mono/pkg/app/src/x.ts:1:hit");
+  // The session's own folder, reached through a link.
+  symlinkSync(at, join(root, "linked"));
+  expect((await search({ path: undefined, glob: "src/**/*.ts" }, ctx({ cwd: join(root, "linked") }))).text).toBe("src/x.ts");
+});
+
+test.skipIf(!rgHere)("a glob narrows a search and brings in no ignored file and nothing of .git", async () => {
+  const repo = join(root, "ignoring");
+  for (const p of [".git/z", "x.ts", "gen.ts", "node_modules/dep/y.ts", "pkg/a.ts", "pkg/node_modules/dep/y.ts", ".env.sample"]) put(`ignoring/${p}`, "hit\n");
+  put("ignoring/.gitignore", "node_modules\ngen.ts\n");
+  const of = async (o: Partial<RgOpts>) => { const r = await search({ path: repo, ...o }, ctx({ cwd: repo })); return r.text.split("\n"); };
+  const one = (p: string) => `[1 file that matches is not shown, because an ignore file leaves it out: ${p}. Name one as the path to search it.]`;
+  expect(await of({ glob: "**/*.ts" })).toEqual(["pkg/a.ts", "x.ts", one("gen.ts")]);
+  expect(await of({ glob: "*.ts" })).toEqual(["pkg/a.ts", "x.ts", one("gen.ts")]);
+  expect(await of({ glob: "pkg/**" })).toEqual(["pkg/a.ts", one("pkg/node_modules/dep/y.ts")]);
+  expect(await of({ glob: "**/*" })).toEqual([".env.sample", "pkg/a.ts", "x.ts", "[3 files that match are not shown, because ignore files leave them out: gen.ts, node_modules/dep/y.ts, pkg/node_modules/dep/y.ts. Name one as the path to search it.]"]);
+  expect(await of({ glob: "*.ts,!pkg/**" })).toEqual(["x.ts", one("gen.ts")]);
+  expect(await of({ glob: "**/*.ts", mode: "count" })).toEqual(["pkg/a.ts:1", "x.ts:1", "Total: 2 matches in 2 files", one("gen.ts")]);
+  // What the call asks for by itself is searched: ignored files with noIgnore, a folder named as the path.
+  expect(await of({ glob: "**/*", noIgnore: true })).toEqual([".env.sample", "gen.ts", "node_modules/dep/y.ts", "pkg/a.ts", "pkg/node_modules/dep/y.ts", "x.ts"]);
+  expect(await of({ path: join(repo, "node_modules/dep"), glob: "*.ts" })).toEqual(["node_modules/dep/y.ts"]);
+});
+
+test.skipIf(!rgHere)("a log with a NUL byte some way in is counted whole, and a search says it was read only up to the byte", async () => {
+  const lines = Array.from({ length: 30_000 }, (_, i) => (i % 10_000 === 5 ? "hit" : `line ${i} filler filler`));
+  lines[12_000] = "cut\0short";
+  put("nul/big.log", lines.join("\n") + "\n"); put("nul/k.env", lines.join("\n") + "\n"); put("nul/a", "hit\n");
+  const c = () => ctx({ credential: (p: string) => (p.endsWith(".env") ? { what: "x" } : null) });
+  const path = join(root, "nul");
+  const text = (await search({ path, mode: "content" }, c())).text;
+  expect(text).toStartWith("nul/a:1:hit\nnul/big.log:6:hit\nnul/big.log:10006:hit\n[1 file has a NUL byte and was searched only up to it, so matches after it are missing: nul/big.log. ");
+  expect((await search({ path, mode: "count" }, c())).text).toStartWith("nul/a:1\nnul/big.log:3\nTotal: 4 matches in 2 files");
+});
+
+test.skipIf(!rgHere)("grep_search's exclude_pattern takes any pattern without holding the loop, and says when it is not one", async () => {
+  put("ex/a", `${"a".repeat(28)}!\n`.repeat(3) + "aa end\nkeep aa\n-v aa\n");
+  const grep = geminiTools.find((t) => t.name === "grep_search")!;
+  const run = (exclude_pattern: string) => grep.run({ pattern: "aa", dir_path: join(root, "ex"), exclude_pattern }, ctx());
+  let gap = 0, at = performance.now();
+  const beat = setInterval(() => { const now = performance.now(); gap = Math.max(gap, now - at); at = now; }, 5);
+  try { expect(String((await run("(a+)+$")).content).split("\n")).toHaveLength(3 + 1); await Bun.sleep(10); } finally { clearInterval(beat); }
+  expect(gap).toBeLessThan(400);
+  expect((await run("!$|end")).content).toBe("ex/a:5:keep aa\nex/a:6:-v aa");
+  expect((await run("-v")).content).not.toContain("-v");
+  expect((await run("a")).content).toBe("No matches found.");
+  const bad = await run("(");
+  expect(bad.is_error).toBe(true);
+  expect(bad.content).toContain("refused the pattern of lines to exclude");
+});
+
+test.skipIf(!rgHere)("a search whose glob names ignored files says that they match and are not shown", async () => {
+  const repo = join(root, "logs");
+  for (const p of ["app.log", "kept.txt"]) put(`logs/${p}`, "hit\n");
+  for (let i = 0; i < 7; i++) put(`logs/many/${i}.out`, "hit\n");
+  put("logs/quiet.log", "nothing\n");
+  put("logs/.gitignore", "*.log\n*.out\n");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  const of = async (o: Partial<RgOpts>) => (await search({ path: repo, ...o }, ctx({ cwd: repo }))).text;
+  const note = "[1 file that matches is not shown, because an ignore file leaves it out: app.log. Name one as the path to search it.]";
+  for (const glob of ["app.log", "*.log"]) {
+    expect(await of({ glob })).toBe(`No matches found.\n${note}`);
+    expect(await of({ glob, mode: "content" })).toBe(`No matches found.\n${note}`);
+    expect(await of({ glob, mode: "count" })).toBe(`No matches. Total: 0\n${note}`);
+  }
+  expect(await of({ glob: "*.log,*.txt" })).toBe(`kept.txt\n${note}`);
+  expect(await of({ glob: "*.out" })).toBe("No matches found.\n[7 files that match are not shown, because ignore files leave them out: many/0.out, many/1.out, many/2.out, many/3.out, many/4.out and 2 more. Name one as the path to search it.]");
+  // Nothing to say: the ignored file holds no match, the call names it as the path, or it asks for ignored files.
+  expect(await of({ glob: "quiet.log" })).toBe("No matches found.");
+  expect(await of({ path: join(repo, "app.log"), mode: "content" })).toBe("1:hit");
+  expect(await of({ glob: "*.log", noIgnore: true })).toBe("app.log");
+  expect(await of({})).toBe("kept.txt");
 });

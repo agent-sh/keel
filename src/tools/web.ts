@@ -12,7 +12,7 @@ import type { ToolContext } from "./types.ts";
 import type { ImageBlock } from "../core/types.ts";
 import { bodyKind, plain, saveBlob, sizeWords, type BodyKind, type SavedFile } from "./blob.ts";
 import { READ_WHOLE_CHARS } from "../engine/reader.ts";
-import { chunks, readText, outputOf } from "../core/proc.ts";
+import { chunks, outputOf } from "../core/proc.ts";
 import { privateHost } from "../core/hosts.ts";
 import { keptFolder, savePlain } from "../core/plain-file.ts";
 import { noteOutward } from "../safety/egress.ts";
@@ -121,15 +121,15 @@ export type FetchOpts = { method?: string; body?: string; headers?: Record<strin
 // `files`: the file the page was saved as, for the transcript's list of files.
 export type Fetched = { text: string; error?: boolean; cut?: boolean; took?: number; images?: ImageBlock[]; files?: SavedFile[] };
 
-// The most markup read for one page when a budget is given: the fetch CLI's
+// The most markup read for one page, with a budget or without: the fetch CLI's
 // own hard cap for a response (10 MB), which the built-in path stands in for.
 export const MARKUP_MAX = 10 * 1024 * 1024;
 
-// A body as text. With a budget each chunk takes from it as it comes and the
-// reading stops when it is spent, so a long body is never held whole.
-async function bodyText(body: ReadableStream<Uint8Array> | null | undefined, pool?: { left: number }): Promise<{ text: string; taken: number; cut: boolean }> {
+// A body as text. Each chunk takes from the budget as it comes (MARKUP_MAX
+// when none is given) and the reading stops when it is spent, so a long body
+// is never held whole.
+async function bodyText(body: ReadableStream<Uint8Array> | null | undefined, pool: { left: number } = { left: MARKUP_MAX }): Promise<{ text: string; taken: number; cut: boolean }> {
   if (!body) return { text: "", taken: 0, cut: false };
-  if (!pool) return { text: await readText(body), taken: 0, cut: false };
   const dec = new TextDecoder();
   let text = "", taken = 0;
   for await (const c of chunks(body)) {
@@ -147,7 +147,11 @@ async function bodyText(body: ReadableStream<Uint8Array> | null | undefined, poo
 // wait and the daemon's own git fetches share it.)
 export { privateHost };
 
-export async function webFetch(url: string, o: FetchOpts, signal?: AbortSignal): Promise<Fetched> {
+// The redirects followed for one page, on the same host.
+const HOPS_MAX = 10;
+
+// `hops`: the redirects that led here.
+export async function webFetch(url: string, o: FetchOpts, signal?: AbortSignal, hops = 0): Promise<Fetched> {
   let u: URL;
   try { u = new URL(url.trim()); } catch { return { text: `Not a URL: ${url}`, error: true }; }
   if (u.protocol === "http:") u.protocol = "https:";
@@ -174,7 +178,7 @@ export async function webFetch(url: string, o: FetchOpts, signal?: AbortSignal):
     if (last && last.host !== end.host) noteOutward({ via: "fetch helper (redirected)", host: last.host, port: last.port, bytes: null });
     // The program reads pages, not files: what it refuses by type is read here, by its type and bytes.
     // Only a read: a request that sends something or changes something is not made a second time by another path.
-    if (r.kind === "error" && r.error?.code === "UNSUPPORTED_CONTENT_TYPE" && /^(GET|HEAD)$/i.test(o.method ?? "GET") && !o.body) return plainFetch(u, o, signal, true);
+    if (r.kind === "error" && r.error?.code === "UNSUPPORTED_CONTENT_TYPE" && /^(GET|HEAD)$/i.test(o.method ?? "GET") && !o.body) return plainFetch(u, o, signal, true, hops);
     if (r.kind === "error") return { text: String(r.error?.message ?? JSON.stringify(r.error)), error: true };
     // The page itself, without the request echo: the model knows the URL. A
     // page with an error status comes as the echo and the raw markup: it gets
@@ -187,22 +191,36 @@ export async function webFetch(url: string, o: FetchOpts, signal?: AbortSignal):
     const final = r.meta?.final_url && r.meta.final_url !== u.href ? `Final URL: ${r.meta.final_url}\n\n` : "";
     return { text: o.whole ? final + body : await spill(final + body, o.spillDir, "webfetch"), error: r.kind !== "ok" };
   }
-  return plainFetch(u, o, signal);
+  return plainFetch(u, o, signal, false, hops);
+}
+
+// What is asked of the address a redirect names, as a browser asks it: a 303, and a 301 or 302 that answers a
+// POST, say where to read the outcome, so what was sent is not sent again. A 307 or 308 wants the same request.
+function afterRedirect(status: number, o: FetchOpts): FetchOpts {
+  const method = (o.method ?? "GET").toUpperCase();
+  if (!(status === 303 ? method !== "HEAD" : status < 303 && method === "POST")) return o;
+  const headers = o.headers && Object.fromEntries(Object.entries(o.headers).filter(([k]) => !/^content-/i.test(k)));
+  return { ...o, method: "GET", body: undefined, headers };
 }
 
 // The built-in fetch of a page webFetch has let through. The name is resolved
 // here and the request goes to an address that is on the public internet
 // (src/tools/pinned.ts), at every hop. `refused`: the fetch program refused
 // the page by its type, so this is the second request for it.
-export async function plainFetch(u: URL, o: FetchOpts, signal?: AbortSignal, refused = false): Promise<Fetched> {
+export async function plainFetch(u: URL, o: FetchOpts, signal?: AbortSignal, refused = false, hops = 0): Promise<Fetched> {
+  // A request ends by time also when the caller can stop it.
+  const late = AbortSignal.timeout(60_000);
+  signal = signal ? AbortSignal.any([signal, late]) : late;
   const got = await vettedFetch(u, {
-    method: o.method ?? "GET", body: o.body, redirect: "manual", signal: signal ?? AbortSignal.timeout(60_000),
+    method: o.method ?? "GET", body: o.body, redirect: "manual", signal,
     headers: { "user-agent": "Keel (coding agent)", accept: "text/markdown, text/html;q=0.9, */*;q=0.5", ...o.headers },
   });
   if ("refused" in got) return { text: got.refused, error: true };
   const res = got.res;
-  if (res.status >= 300 && res.status < 400) {
-    const to = new URL(res.headers.get("location") ?? "", u).href;
+  // (A 300 or a 304, or no location: nowhere to go on to, so the answer is what came.)
+  const location = [301, 302, 303, 307, 308].includes(res.status) ? res.headers.get("location") : null;
+  if (location) {
+    const to = new URL(location, u).href;
     if (new URL(to).host !== u.host) {
       void res.body?.cancel().catch(() => {});
       return { text: refused
@@ -210,8 +228,9 @@ export async function plainFetch(u: URL, o: FetchOpts, signal?: AbortSignal, ref
         : `${u.href} redirects to another host: ${to}\nFetch that URL in a call of its own if it is needed.` };
     }
     void res.body?.cancel().catch(() => {});
+    if (hops >= HOPS_MAX) return { text: `Too many redirects: ${HOPS_MAX} were followed, and the last page redirects again to ${to}`, error: true };
     // Where it ended is said, as the fetch CLI says it: the page there is the page fetched.
-    const r = await webFetch(to, o, signal);
+    const r = await webFetch(to, afterRedirect(res.status, o), signal, hops + 1);
     return /^Final URL: /.test(r.text) ? r : { ...r, text: `Final URL: ${to}\n\n${r.text}` };
   }
   const type = res.headers.get("content-type") ?? "";
@@ -220,8 +239,8 @@ export async function plainFetch(u: URL, o: FetchOpts, signal?: AbortSignal, ref
   if (kind !== "text") return fileFetch(u, rest, kind, mime, o, res.ok, signal);
   const markup = /html/.test(type) && o.extract !== "raw";
   const pool = o.whole ? o.budget : undefined;
-  const raw = await bodyText(rest, pool && markup ? { left: MARKUP_MAX } : pool);
-  const page = `HTTP ${res.status}\n\n${markup ? htmlToText(raw.text, raw.cut) : raw.text}`;
+  const raw = await bodyText(rest, markup ? { left: MARKUP_MAX } : pool);
+  const page = `HTTP ${res.status}\n\n${markup ? htmlToText(raw.text, raw.cut) : raw.text}${raw.cut && !pool ? `\n\n[The page has more than ${sizeWords(MARKUP_MAX)} of ${markup ? "markup" : "text"}; the rest was not read.]` : ""}`;
   if (!o.whole) return { text: await spill(page, o.spillDir, "webfetch"), error: !res.ok };
   return { text: page, error: !res.ok, ...(raw.cut ? { cut: true } : {}), ...(pool && !markup ? { took: raw.taken } : {}) };
 }
@@ -288,7 +307,7 @@ async function pdfText(path: string, size: number, o: FetchOpts): Promise<Fetche
   const pool = o.whole ? o.budget : undefined;
   const text = await bodyText(p.stdout, pool);
   if (text.cut) p.kill();
-  const page = `PDF saved to ${path}\n\n${text.text}`;
+  const page = `PDF saved to ${path}\n\n${text.text}${text.cut && !pool ? `\n\n[The PDF has more than ${sizeWords(MARKUP_MAX)} of text; the rest was not read.]` : ""}`;
   if (!o.whole) return { text: await spill(page, o.spillDir, "webfetch-pdf") };
   return { text: page, ...(text.cut ? { cut: true } : {}), ...(pool ? { took: text.taken } : {}) };
 }
@@ -322,16 +341,56 @@ export async function fetchFor(url: string, prompt: string, ctx: Pick<ToolContex
 
 // A plain reading of an HTML page for when the extractor is not installed.
 // `cut`: the body stopped before its end, so an open script or tag at the tail is not text.
+// It runs on the daemon's loop over a page anyone wrote, so it goes over the markup once: a search that could start
+// again at every `<` and find nothing (a `>`, a closing tag) is remembered, and no pattern tries a run of the page
+// from each place in it.
+const BLOCK = /<(script|style|noscript|svg|head)\b/iy;
+const LINK = /<a [^>]*href="([^"]+)"[^>]*>/iy;
+const BREAK = /^<(?:br|\/p|\/div|\/tr|\/h[1-6]|\/li|\/pre)/i;
 export function htmlToText(html: string, cut = false): string {
-  const whole = html.replace(/<(script|style|noscript|svg|head)[\s\S]*?<\/\1>/gi, "");
-  return (cut ? whole.replace(/<(script|style|noscript|svg)\b[\s\S]*$/i, "").replace(/<[^>]*$/, "") : whole)
-    .replace(/<h([1-6])[^>]*>/gi, (_m, n) => "\n\n" + "#".repeat(Number(n)) + " ")
-    .replace(/<li[^>]*>/gi, "\n- ")
-    .replace(/<a [^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, "[$2]($1)")
-    .replace(/<(br|\/p|\/div|\/tr|\/h[1-6]|\/li|\/pre)[^>]*>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
+  const out: string[] = [];
+  const ends = new Map<string, number>(); // where each block next ends, -1 for nowhere
+  const endOf = (name: string, from: number) => {
+    let end = ends.get(name);
+    if (end === undefined || (end >= 0 && end <= from)) {
+      const close = new RegExp(`</${name}>`, "gi");
+      close.lastIndex = from;
+      ends.set(name, (end = close.test(html) ? close.lastIndex : -1));
+    }
+    return end;
+  };
+  const sticky = (re: RegExp, at: number) => { re.lastIndex = at; return re.exec(html); };
+  let link: { at: number; href: string } | undefined;
+  let from = 0, gt = -1; // the start of the text not yet kept, the next `>`
+  for (let lt = html.indexOf("<"); lt >= 0; ) {
+    const block = sticky(BLOCK, lt)?.[1]!.toLowerCase();
+    const over = block ? endOf(block, lt) : -1;
+    if (gt < lt) gt = html.indexOf(">", lt);
+    if (over < 0 && ((cut && block && block !== "head") || gt < 0)) {
+      if (cut) html = html.slice(0, lt);
+      break;
+    }
+    let end = over, as = "";
+    if (over < 0) {
+      // (A `<` that opens no tag is text.)
+      if (!/[a-z/!?]/i.test(html[lt + 1]!)) { lt = html.indexOf("<", lt + 1); continue; }
+      const href = link ? null : sticky(LINK, lt);
+      end = href ? LINK.lastIndex : gt + 1;
+      const tag = html.slice(lt, Math.min(end, lt + 5)), h = /^<h([1-6])/i.exec(tag);
+      if (href) { out.push(html.slice(from, lt)); from = lt; link = { at: out.length, href: href[1]! }; as = "["; }
+      else if (link && end - lt === 4 && /^<\/a>$/i.test(tag)) { as = `](${link.href})`; link = undefined; }
+      else as = h ? `\n\n${"#".repeat(Number(h[1]))} ` : /^<li/i.test(tag) ? "\n- " : BREAK.test(tag) ? "\n" : "";
+    }
+    if (from < lt) out.push(html.slice(from, lt));
+    out.push(as);
+    from = end;
+    lt = html.indexOf("<", end);
+  }
+  out.push(html.slice(from));
+  if (link) out[link.at] = ""; // never closed: its text alone
+  return out.join("")
     .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&")
-    .replace(/[ \t]+\n/g, "\n")
+    .replace(/[ \t]+(\n?)/g, (run, end) => end || run)
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

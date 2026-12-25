@@ -610,10 +610,12 @@ A path is judged where it is, and what is judged is what is opened:
   reads and writes through the handle's own path. Refused, with "not the
   file this call was checked for": a name that became a link, a folder that
   became one, a file that is not the one the gate saw under that name
-  (another file's hard link moved there). A folder a write has to make is
-  made one step at a time under the deepest folder that exists, each step
-  inside a held descriptor. Glob and the readers list a folder from its
-  handle the same way.
+  (another file's hard link moved there). One such file is accepted: the
+  one Keel's own `apply_patch` put in the place of the file the gate saw,
+  in the last 30 seconds. A folder a write has to make is made one step at
+  a time under the deepest folder that exists, each step inside a held
+  descriptor. Glob and the readers list a folder from its handle the same
+  way.
 - A named pipe, a socket or a device at the name is not a file: nothing is
   read from it or written to it, and the tool says what it is. Opening one
   can hang a call, so none is opened.

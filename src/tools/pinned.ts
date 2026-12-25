@@ -6,6 +6,7 @@
 // the request, under the name asked for.
 import dns from "node:dns/promises";
 import { addressBytes, internalAddress } from "../core/hosts.ts";
+import { neverSent } from "../providers/unreachable.ts";
 import { noteOutward, outward } from "../safety/egress.ts";
 import { requestBytes } from "../safety/egress-count.ts";
 
@@ -56,6 +57,9 @@ export async function vettedFetch(u: URL, init: RequestInit, via = "web fetch"):
     return { refused: `${u.hostname} resolves to a local or private address (${bad}); reach local servers with curl in the shell.` };
   }
   const bytes = requestBytes({ method: init.method, url: u.href, headers: init.headers, body: init.body });
+  // A request that may do something goes to the next address only when this one was never connected to: a
+  // connection that ended without an answer may have delivered it.
+  const again = /^(GET|HEAD)$/i.test(init.method ?? "GET");
   let last: unknown;
   for (const address of addresses) {
     try {
@@ -65,7 +69,7 @@ export async function vettedFetch(u: URL, init: RequestInit, via = "web fetch"):
       return { res };
     } catch (e) {
       last = e;
-      if (init.signal?.aborted) break;
+      if (init.signal?.aborted || !(again || neverSent(e))) break;
     }
   }
   row({ bytes, outcome: "failed", why: String((last as Error)?.message ?? last) });

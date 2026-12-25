@@ -1,7 +1,7 @@
 // run_code's program as a process: what a program that went on in the background writes to its job's log
 // while it runs, and when its end is known. (Its calls, the gate and the wake are the command line e2e's.)
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { getConcealer, setConcealer } from "../core/conceal.ts";
 import { running, stopJob } from "./jobs.ts";
@@ -376,6 +376,16 @@ test("a program that has exited is ended even when a child it left holds its out
   expect(o.finished).toBe(true);
   expect(o.printed).toContain("left a child");
   expect(Date.now() - started).toBeLessThan(5000);
+}, 20_000);
+
+test("a stopped program takes the commands it started with it", async () => {
+  const c = ctx(), stop = new AbortController(), dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "stopped-"));
+  const o = runProgram(`await Bun.spawn(["sh", "-c", "touch started; sleep 2; touch after-stop"], { cwd: ${JSON.stringify(dir)} }).exited;`, { ...c, signal: stop.signal }, rec);
+  await until("the command runs", () => existsSync(join(dir, "started")));
+  stop.abort();
+  expect((await o).finished).toBe(false);
+  await Bun.sleep(2500);
+  expect(existsSync(join(dir, "after-stop"))).toBe(false);
 }, 20_000);
 
 // What the daemon does on its loop for a program's call (storing it, sending its result back) is a timed

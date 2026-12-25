@@ -24,7 +24,7 @@ import { OUTPUT_CAP, saveSpill, spill, spillEdges, spillPreview } from "./spill.
 import { OUTPUT_EDGE, outputExcerpt } from "../core/shell-preview.ts";
 import { conceal } from "../core/conceal.ts";
 import { fail, ok, type RecordedToolResult, type Tool, type ToolContext, type ToolOutput } from "./types.ts";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { pump } from "../core/proc.ts";
 import { begin } from "../admin/activity.ts";
 import { timed } from "../admin/stall.ts";
@@ -373,7 +373,15 @@ export async function runProgram(code: string, ctx: ToolContext, rec: CodeRecord
   const endCounted = begin("run_code");
   void proc.exited.then(endCounted, endCounted);
   void proc.exited.then(release, release);
-  const onAbort = () => proc.kill("SIGKILL");
+  // A stop ends the program with the commands it started: its scope's, else its group's. (Only while it runs: its pid
+  // names nobody else then.)
+  const onAbort = () => {
+    if (proc.exitCode === null && proc.signalCode === null) {
+      if (scope.cgroup) try { writeFileSync(`${scope.cgroup}/cgroup.kill`, "1"); } catch { /* no scope yet, or gone */ }
+      else try { process.kill(-proc.pid, "SIGKILL"); } catch { /* gone */ }
+    }
+    proc.kill("SIGKILL");
+  };
   ctx.signal.addEventListener("abort", onAbort, { once: true });
   const out = collect(proc.stdout), err = collect(proc.stderr);
   const streams = Promise.all([out.done, err.done]);

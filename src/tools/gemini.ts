@@ -1,13 +1,13 @@
 // The tool profile Gemini models are trained on: Gemini CLI's names and
 // shapes (packages/core/src/tools/definitions/model-family-sets/gemini-3.ts).
 import { readdirSync, statSync } from "node:fs";
-import { realOf } from "../core/paths.ts";
 import { heldFile } from "../core/store-files.ts";
 import { decodeText } from "../core/text.ts";
 import { join } from "node:path";
 import { notFound } from "./missing.ts";
-import { abs, editFile, editShown, fileOf, globFiles, guardOverwrite, hold, lineRange, mtime, mtimeOf, numbered, readFile, ripgrep, textPage, WHOLE_FILE_BYTES, writeFile, type ReadResult } from "./files.ts";
+import { abs, changing, editFile, editShown, fileOf, globCall, guardOverwrite, hold, lineRange, mtime, mtimeOf, numbered, readFile, ripgrep, textPage, WHOLE_FILE_BYTES, writeFile, type ReadResult } from "./files.ts";
 import { GEMINI_RAW } from "./reading.ts";
+import { sizeWords } from "./blob.ts";
 import { answerText, ask, ruledText, shownOf, type Question } from "./interact.ts";
 import { jobsOf, running, waitJob } from "./jobs.ts";
 import { memoryWords } from "./job-slice.ts";
@@ -95,6 +95,10 @@ const read_file: Tool = {
     const e = Number(input.end_line) || undefined;
     const asked = { raw: typeof input.raw === "boolean" ? input.raw : undefined, aim: input.for, form: GEMINI_RAW };
     const page = (r: ReadResult) => ({ content: r.content, is_error: r.error, ...(r.shown ? { shown: r.shown } : {}) });
+    const limit = e ? e - (s ?? 1) + 1 : undefined;
+    if (limit !== undefined && limit < 1) return fail(`end_line ${e} is before start_line ${s}: no line is in that range. Leave end_line out to read on from start_line.`);
+    // (A PDF's lines are its text's, not the file's.)
+    if (p.toLowerCase().endsWith(".pdf")) return page(await readFile(p, ctx, { ...asked, offset: s, limit }));
     if (s || e) {
       if (mtime(p) === -1) return fail(notFound(p, ctx.cwd));
       { const held = heldFile(p); if (held) return fail(held); }
@@ -103,8 +107,6 @@ const read_file: Tool = {
       if ("refused" in h) return fail(h.refused);
       if (!h.existed) { h.close(); return fail(notFound(p, ctx.cwd)); }
       try {
-      const limit = e ? e - (s ?? 1) + 1 : undefined;
-      if (limit !== undefined && limit < 1) return fail(`end_line ${e} is before start_line ${s}: no line is in that range. Leave end_line out to read on from start_line.`);
       if (Bun.file(h.io).size > WHOLE_FILE_BYTES) {
         // Too large to read whole: only the lines up to the range's end are read.
         const r = await lineRange(p, { offset: s ?? 1, limit, form: GEMINI_RAW, signal: ctx.signal });
@@ -139,11 +141,13 @@ const write_file: Tool = {
     const at = fileOf(input, "file_path", ctx);
     if ("error" in at) return fail(at.error);
     const p = at.p;
-    const existed = (await mtimeOf(p)) !== -1;
-    const g = await guardOverwrite(p, ctx);
-    if (g) return fail(g);
-    { const no = await writeFile(p, String(input.content ?? ""), ctx); if (no) return fail(no); }
-    return ok(existed ? `Successfully overwrote file: ${p}.` : `Successfully created and wrote to new file: ${p}.`);
+    return changing([p], ctx.signal, async () => {
+      const existed = (await mtimeOf(p)) !== -1;
+      const g = await guardOverwrite(p, ctx);
+      if (g) return fail(g);
+      { const no = await writeFile(p, String(input.content ?? ""), ctx); if (no) return fail(no); }
+      return ok(existed ? `Successfully overwrote file: ${p}.` : `Successfully created and wrote to new file: ${p}.`);
+    });
   },
 };
 
@@ -192,7 +196,7 @@ const glob: Tool = {
   }, ["pattern"]),
   async run(input, ctx) {
     const root = input.dir_path ? abs(input.dir_path, ctx) : ctx.cwd;
-    const r = await globFiles(String(input.pattern ?? ""), root, ctx.cwd, 200, input.dir_path ? ctx : { judged: [realOf(root)] });
+    const r = await globCall(String(input.pattern ?? ""), input.dir_path, ctx, 200);
     if ("error" in r) return fail(r.error);
     const stopped = r.stopped ? `\n(${r.stopped})` : "";
     if (!r.files.length) return ok(`No files found matching pattern "${input.pattern}" within ${root}${stopped}`);
@@ -220,13 +224,11 @@ const grep_search: Tool = {
     total_max_matches: { type: "integer", description: "Maximum total matches to return (default 100)." },
   }, ["pattern"]),
   async run(input, ctx) {
-    let exclude: RegExp | undefined;
-    if (input.exclude_pattern) try { exclude = new RegExp(input.exclude_pattern); } catch {}
     const r = await ripgrep({
       pattern: String(input.pattern ?? ""), path: input.dir_path, glob: input.include_pattern, fixed: input.fixed_strings,
       mode: input.names_only ? "files_with_matches" : "content", ignoreCase: input.case_sensitive !== true,
       context: input.context, after: input.after, before: input.before,
-      noIgnore: String(input.no_ignore) === "true", perFile: Number(input.max_matches_per_file) || undefined, exclude, headLimit: Number(input.total_max_matches) || 100,
+      noIgnore: String(input.no_ignore) === "true", perFile: Number(input.max_matches_per_file) || undefined, exclude: input.exclude_pattern ? String(input.exclude_pattern) : undefined, headLimit: Number(input.total_max_matches) || 100,
     }, ctx);
     return { content: r.text, is_error: r.error };
   },
@@ -356,6 +358,8 @@ const list_background_processes: Tool = {
   },
 };
 
+// How much of a log's end is read for its last lines: a log can grow to gigabytes.
+const LOG_TAIL = 1 << 20;
 const read_background_output: Tool = {
   name: "read_background_output",
   readOnly: true,
@@ -369,11 +373,20 @@ const read_background_output: Tool = {
     const j = jobsOf(ctx.sessionId).find((x) => x.pid === Number(input.pid));
     if (!j) return fail(`Access denied. Background process ID ${input.pid} not found in this session's history.`);
     if (Number(input.delay_ms) > 0) await waitJob(j, Number(input.delay_ms), ctx.signal);
-    let text: string;
-    try { text = await Bun.file(j.log).text(); } catch { return ok(`No output log found for process ID ${j.pid}. It might not have produced output or was cleaned up.`); }
+    let text: string, size: number;
+    try {
+      const f = Bun.file(j.log);
+      size = (await f.stat()).size;
+      text = await f.slice(Math.max(0, size - LOG_TAIL), size).text();
+    } catch { return ok(`No output log found for process ID ${j.pid}. It might not have produced output or was cleaned up.`); }
     if (!text) return ok("Log is empty.");
     const all = text.replace(/\n$/, "").split("\n");
     const n = Math.max(1, Number(input.lines) || 100);
+    if (size > LOG_TAIL) {
+      // (The first line is the rest of one the cut went through, unless it is all there is.)
+      const last = (all.length > 1 ? all.slice(1) : [all[0]!.replace(/^\uFFFD+/, "")]).slice(-n);
+      return ok(`Showing last ${last.length} lines of a log of ${sizeWords(size)}, all of it in ${j.log}:\n${last.join("\n")}`);
+    }
     return ok(`${n < all.length ? `Showing last ${n} of ${all.length} lines:` : "Full Log Output:"}\n${all.slice(-n).join("\n")}`);
   },
 };

@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeTools } from "./claude.ts";
-import { applyEdit, editFile, fileId, GLOB_SCAN_MAX, globFiles, hold, lineRange, readFile, writeFile, writeHeld } from "./files.ts";
+import { applyEdit, changing, editFile, fileId, GLOB_SCAN_MAX, globFiles, hold, lineRange, readFile, writeFile, writeHeld } from "./files.ts";
 import { geminiTools } from "./gemini.ts";
+import { gptTools } from "./gpt.ts";
+import { grokTools } from "./grok.ts";
 import { notFound, similar } from "./missing.ts";
+import { gather } from "./readers.ts";
 
 test("an edit whose lines differ only in trailing whitespace applies once", () => {
   const file = "a\n  b  \nc\n";
@@ -209,6 +212,21 @@ test("a glob that reaches the scan ceiling says the scan was cut, unlike one tha
   }
 }, 60_000);
 
+test("a glob from a folder named through a link lists its files under that name, and none past a link inside it", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "linked-")));
+  mkdirSync(join(root, "data/src"), { recursive: true });
+  mkdirSync(join(root, "other"));
+  writeFileSync(join(root, "data/src/a.ts"), "");
+  writeFileSync(join(root, "other/b.ts"), "");
+  symlinkSync(join(root, "data"), join(root, "proj"));
+  symlinkSync(join(root, "other"), join(root, "data/out"));
+  const cwd = join(root, "proj"), ctx = { cwd, seen: new Map(), signal: new AbortController().signal } as any;
+  const run = async (tools: any[], name: string, pattern: string) => (await tools.find((t) => t.name === name)!.run({ pattern }, ctx)).content;
+  expect(await run(claudeTools, "Glob", "**/*.ts")).toBe(join(cwd, "src/a.ts"));
+  expect(await run(geminiTools, "glob", "**/*.ts")).toContain(join(cwd, "src/a.ts"));
+  expect(await run(claudeTools, "Glob", "out/*.ts")).toBe("No files found");
+});
+
 test("a notebook cell with two images gives no empty text block between them", async () => {
   const root = mkdtempSync(join(process.env.TMPDIR ?? ".", "nb-"));
   try {
@@ -300,4 +318,223 @@ test("a write is held to the names its file had at the check: a hard link made b
     expect(await writeFile(fresh, "x\n", { seen: new Map(), cwd: root, judged: [fresh], looked: { [fresh]: null }, links: { [fresh]: 0 } } as any)).toBeUndefined();
     expect(readFileSync(fresh, "utf8")).toBe("x\n");
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a notebook's cells without ids are edited by place only as the notebook was read", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "cells-")));
+  const p = join(root, "old.ipynb"), ctx = { seen: new Map(), cwd: root, signal: new AbortController().signal } as any;
+  writeFileSync(p, JSON.stringify({ cells: ["c0", "c1", "c2", "c3"].map((s) => ({ cell_type: "markdown", metadata: {}, source: [s] })), nbformat: 4, nbformat_minor: 4 }));
+  const cells = () => JSON.parse(readFileSync(p, "utf8")).cells.map((c: any) => c.source.join(""));
+  const edit = (o: object, c = ctx) => claudeTools.find((t) => t.name === "NotebookEdit")!.run({ notebook_path: p, ...o }, c) as Promise<any>;
+  const other = { ...ctx, seen: new Map() };
+  await readFile(p, ctx); await readFile(p, other);
+  expect((await edit({ cell_id: "cell-0", edit_mode: "delete" })).content).toContain("numbered anew");
+  // The place it was shown at is another cell's now: for the session that moved it and for one that read it before.
+  expect(await edit({ cell_id: "cell-2", new_source: "NEW" })).toMatchObject({ is_error: true, content: expect.stringContaining("Read ") });
+  await Bun.sleep(5);
+  expect(await edit({ cell_id: "cell-2", new_source: "NEW" }, other)).toMatchObject({ is_error: true, content: expect.stringContaining("changed since it was read") });
+  expect(cells()).toEqual(["c1", "c2", "c3"]);
+  await readFile(p, ctx);
+  expect((await edit({ cell_id: "cell-1", new_source: "NEW" })).is_error).toBeUndefined();
+  expect((await edit({ cell_id: "cell-0", new_source: "FIRST" })).is_error).toBeUndefined(); // a replace moves nothing
+  expect((await edit({ cell_id: "cell-2", edit_mode: "delete" })).content).not.toContain("numbered anew"); // nothing after it
+  expect(cells()).toEqual(["FIRST", "NEW"]);
+});
+
+test("changes of one file asked for together all land, whichever tool makes them", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "together-")));
+  const signal = new AbortController().signal;
+  // (Judged as the gate judges the calls of a reply: all of them before any has written.)
+  const ctxFor = (p: string) => ({ seen: new Map([[p, statSync(p).mtimeMs]]), cwd: root, signal, judged: [p], looked: { [p]: fileId(p) } }) as any;
+  const p = join(root, "list.txt"), names = ["one", "two", "three", "four"];
+  const all = async (run: (name: string, ctx: any) => Promise<any>) => {
+    writeFileSync(p, names.join("\n") + "\n");
+    const ctx = ctxFor(p);
+    for (const r of await Promise.all(names.map((n) => run(n, ctx)))) expect([r.is_error, r.content]).toEqual([undefined, expect.any(String)]);
+    expect(readFileSync(p, "utf8")).toBe(names.join("\n").toUpperCase() + "\n");
+  };
+  const tool = (tools: any[], name: string) => tools.find((t) => t.name === name)!;
+  await all((n, ctx) => tool(claudeTools, "Edit").run({ file_path: p, old_string: n, new_string: n.toUpperCase() }, ctx));
+  await all((n, ctx) => tool(gptTools, "apply_patch").run({ input: `*** Begin Patch\n*** Update File: list.txt\n@@\n-${n}\n+${n.toUpperCase()}\n*** End Patch` }, ctx));
+
+  const nb = join(root, "book.ipynb");
+  writeFileSync(nb, JSON.stringify({ cells: names.map((n) => ({ id: n, cell_type: "markdown", metadata: {}, source: [n] })), nbformat: 4, nbformat_minor: 5 }));
+  const ctx = ctxFor(nb);
+  for (const r of await Promise.all(names.map((n) => tool(claudeTools, "NotebookEdit").run({ notebook_path: nb, cell_id: n, new_source: n.toUpperCase() }, ctx)))) expect(r.is_error).toBeUndefined();
+  expect(JSON.parse(readFileSync(nb, "utf8")).cells.map((c: any) => c.source.join(""))).toEqual(names.map((n) => n.toUpperCase()));
+});
+
+test("a change that waits for another of its file is not made once its call is stopped", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "stopped-")));
+  const p = join(root, "a.txt");
+  writeFileSync(p, "one\ntwo\n");
+  let release = () => {};
+  const first = changing([p], undefined, () => new Promise<void>((r) => { release = r; }));
+  const stop = new AbortController();
+  const second = editFile(p, "two", "TWO", false, { seen: new Map(), cwd: root, signal: stop.signal } as any).then(() => "made", () => "not made");
+  stop.abort();
+  release();
+  await first;
+  expect(await second).toBe("not made");
+  expect(readFileSync(p, "utf8")).toBe("one\ntwo\n");
+});
+
+test("a read that ends at the tool's own limit says that the file goes on; one that ends at a named limit does not", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "page-")));
+  const ctx = { seen: new Map(), cwd: root, signal: new AbortController().signal } as any;
+  const read = async (tools: typeof claudeTools, name: string, input: object) => String((await tools.find((t) => t.name === name)!.run(input, ctx)).content);
+  const small = join(root, "small.md"), big = join(root, "big.md"), even = join(root, "even.md"), bigEven = join(root, "big-even.md");
+  writeFileSync(small, Array.from({ length: 5000 }, (_, i) => `l${i}\n`).join(""));
+  writeFileSync(big, Array.from({ length: 200_000 }, (_, i) => `l${i}\n`).join("")); // read as a range, in chunks
+  writeFileSync(even, "x\n".repeat(2000));
+  writeFileSync(bigEven, `${"x".repeat(150)}\n`.repeat(2000));
+  expect(await read(claudeTools, "Read", { file_path: small })).toEndWith("2000\tl1999\n\nPARTIAL view: lines 1-2000 of 5000. Continue with offset 2001.");
+  expect(await read(claudeTools, "Read", { file_path: big })).toMatch(/\n2000\tl1999\n\nPARTIAL view: lines 1-2000, .* Continue with offset 2001\.$/);
+  for (const p of [small, big]) expect(await read(claudeTools, "Read", { file_path: p, limit: 2000 })).toEndWith("2000\tl1999");
+  expect(await read(claudeTools, "Read", { file_path: even })).toEndWith("2000\tx");
+  expect((await lineRange(bigEven, { limit: 2000, unasked: true, maxChars: 1e6 })).partial).toBe(false);
+  expect(await read(grokTools, "read_file", { target_file: small })).toEndWith("PARTIAL view: lines 1-1000 of 5000. Continue with offset 1001.");
+  expect(await read(grokTools, "read_file", { target_file: small, limit: 1000 })).not.toContain("PARTIAL");
+  rmSync(root, { recursive: true });
+});
+
+test.skipIf(!Bun.which("pdftotext"))("the text of a long PDF is read on from the line its first page names", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "pdf-")));
+  const ctx = { seen: new Map(), cwd: root, signal: new AbortController().signal } as any;
+  const p = join(root, "dense.pdf"), PAGES = 10, LINES = 130;
+  const objs = ["<< /Type /Catalog /Pages 2 0 R >>", `<< /Type /Pages /Count ${PAGES} /Kids [${Array.from({ length: PAGES }, (_, i) => `${4 + 2 * i} 0 R`).join(" ")}] >>`, "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>"];
+  for (let i = 0; i < PAGES; i++) {
+    const text = `BT /F1 4 Tf 5 TL 20 780 Td ${Array.from({ length: LINES }, (_, k) => `(row ${i * LINES + k + 1} ${"abcd ".repeat(24)}) Tj T*`).join("\n")} ET`;
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R >>`, `<< /Length ${text.length} >>\nstream\n${text}\nendstream`);
+  }
+  let out = "%PDF-1.4\n";
+  const at = objs.map((o, i) => { const a = out.length; out += `${i + 1} 0 obj\n${o}\nendobj\n`; return a; });
+  writeFileSync(p, `${out}xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((a) => `${String(a).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${out.length}\n%%EOF\n`);
+  for (const [tools, name, path, key, more] of [[claudeTools, "Read", "file_path", "offset", {}], [grokTools, "read_file", "target_file", "offset", { format: "text" }], [geminiTools, "read_file", "file_path", "start_line", {}]] as const) {
+    const read = async (o: object) => String((await tools.find((t) => t.name === name)!.run({ [path]: p, ...more, ...o }, ctx)).content);
+    const rows = (s: string) => [...s.matchAll(/\brow (\d+) /g)].map((m) => Number(m[1]));
+    const first = await read({});
+    const next = Number(new RegExp(`Continue with ${key} (\\d+)\\.$`).exec(first)?.[1]);
+    expect(next).toBeGreaterThan(1);
+    const second = await read({ [key]: next });
+    expect(rows(second)[0]).toBe(rows(first).at(-1)! + 1);
+    expect(rows(second).at(-1)).toBe(PAGES * LINES);
+    expect(await read({ [key]: 99_999 })).toContain("past the end");
+  }
+  rmSync(root, { recursive: true });
+});
+
+test("an edit of a file the session does not know whole leaves a write of the whole held", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "unseen-")));
+  const ctx = { seen: new Map(), cwd: root, signal: new AbortController().signal } as any;
+  const run = (name: string, input: object) => claudeTools.find((t) => t.name === name)!.run(input, ctx);
+  const later = (p: string) => utimesSync(p, new Date(), new Date(Date.now() + 5000));
+  // Changed by something else after the read.
+  const p = join(root, "a.txt");
+  writeFileSync(p, "one\ntwo\n");
+  await run("Read", { file_path: p });
+  writeFileSync(p, "one\ntwo\nadded outside\n"); later(p);
+  expect((await run("Write", { file_path: p, content: "z" })).content).toContain("changed on disk since it was read");
+  expect((await run("Edit", { file_path: p, old_string: "one", new_string: "1" })).is_error).toBeFalsy();
+  expect((await run("Write", { file_path: p, content: "z" })).content).toContain("changed on disk since it was read");
+  expect(readFileSync(p, "utf8")).toBe("1\ntwo\nadded outside\n");
+  await run("Read", { file_path: p });
+  await run("Edit", { file_path: p, old_string: "two", new_string: "2" });
+  expect((await run("Write", { file_path: p, content: "z" })).is_error).toBeFalsy(); // known whole: an edit keeps it so
+  // Never read.
+  const u = join(root, "u.txt");
+  writeFileSync(u, "start\nkeep\n");
+  await run("Edit", { file_path: u, old_string: "start", new_string: "begin" });
+  const held = await run("Write", { file_path: u, content: "z" });
+  expect(held.content).toContain("was not read in this session");
+  expect(held.content).toContain("begin\nkeep");
+  // A notebook changed outside, edited by a cell's own id.
+  const nb = join(root, "n.ipynb"), cell = (id: string) => ({ cell_type: "code", id, metadata: {}, source: ["1"], outputs: [], execution_count: null });
+  writeFileSync(nb, JSON.stringify({ cells: [cell("a")] }));
+  await run("Read", { file_path: nb });
+  writeFileSync(nb, JSON.stringify({ cells: [cell("a"), cell("b")] })); later(nb);
+  expect((await run("NotebookEdit", { notebook_path: nb, cell_id: "a", new_source: "2" })).is_error).toBeFalsy();
+  expect((await run("Write", { file_path: nb, content: "{}" })).content).toContain("changed on disk since it was read");
+  rmSync(root, { recursive: true });
+});
+
+test("a write that fails part-way leaves the file as it was", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "full-")));
+  const old = "old line\n".repeat(700); // 6,300 bytes
+  const code = `const { writeFile } = await import(${JSON.stringify(join(import.meta.dir, "files.ts"))});
+    const ctx = { seen: new Map(), cwd: ${JSON.stringify(root)} };
+    for (const p of ["a.txt", "new.txt"]) await writeFile(${JSON.stringify(root + "/")} + p, "new".repeat(20_000), ctx).then(() => console.log("written"), (e) => console.log(e.code));
+    await writeFile(${JSON.stringify(join(root, "b.txt"))}, "short", ctx);`;
+  writeFileSync(join(root, "a.txt"), old);
+  writeFileSync(join(root, "b.txt"), old);
+  // A limit on a file's size (8 KB) stands in for a full disk: the write puts down what fits and then fails.
+  const r = Bun.spawnSync(["bash", "-c", `trap '' XFSZ; ulimit -f 8; exec "$0" -e "$1"`, process.execPath, code]);
+  expect([r.stdout.toString(), r.stderr.toString()]).toEqual(["EFBIG\nEFBIG\n", ""]);
+  expect(readFileSync(join(root, "a.txt"), "utf8")).toBe(old);
+  expect(statSync(join(root, "new.txt")).size).toBe(0);
+  expect(readFileSync(join(root, "b.txt"), "utf8")).toBe("short");
+  rmSync(root, { recursive: true });
+});
+
+test("a missed edit of many repeated lines is answered at once", () => {
+  const file = "  0,\n".repeat(100_000), old = "  0,\n".repeat(3000);
+  const t = performance.now();
+  expect("error" in applyEdit(file, `${old}  1,\n`, "x")).toBe(true);
+  expect("error" in applyEdit(file, `${old}  1,\n${old}`, "x")).toBe(true);
+  expect(performance.now() - t).toBeLessThan(500); // it was seconds for each
+});
+
+test("a missed edit's hint counts repeated lines, and trailing whitespace is ignored where the text's start repeats", () => {
+  const block = (n: number) => `if (a${n}) {\n  b();\n}\n`;
+  const file = Array.from({ length: 5000 }, (_, i) => block(i)).join("");
+  const want = Array.from({ length: 300 }, (_, i) => block(1000 + i)).join("").replace("a1200)", "zz)");
+  expect((applyEdit(file, want, "x") as { error: string }).error).toContain("lines 3001-3901 of the file, where 2 of 901 lines differ");
+  // `a a b` is found though an `a` more stands before it, and two that share lines are two.
+  expect(applyEdit("a \na \na \nb \nc\n", "a\na\nb\n", "x\n")).toEqual({ text: "a \nx\nc\n", count: 1, note: "matched ignoring trailing whitespace" });
+  expect("error" in applyEdit("a \nb \na \nb \na \n", "a\nb\na\n", "x\n")).toBe(true);
+});
+
+test("a glob whose pattern starts at a folder of its own lists that folder's files by their real paths", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "outward-")));
+  mkdirSync(join(root, "proj/pkg/[id]"), { recursive: true });
+  mkdirSync(join(root, "other/src"), { recursive: true });
+  const page = join(root, "proj/pkg/[id]/page.tsx"), b = join(root, "other/src/b.ts"), top = join(root, "top.ts");
+  for (const p of [page, b, top]) writeFileSync(p, "");
+  const cwd = join(root, "proj"), ctx = { cwd, seen: new Map(), signal: new AbortController().signal } as any;
+  for (const [tools, name, key] of [[claudeTools, "Glob", "path"], [geminiTools, "glob", "dir_path"]] as const) {
+    const run = async (pattern: string, path?: string, judged?: string[]) => String((await tools.find((t) => t.name === name)!.run({ pattern, ...(path ? { [key]: path } : {}) }, { ...ctx, judged })).content);
+    const only = async (p: string, ...a: Parameters<typeof run>) => expect((await run(...a)).split("\n").filter((l) => l.startsWith("/"))).toEqual([p]);
+    await only(page, `${cwd}/pkg/**/*.tsx`);
+    await only(page, `${cwd}/pkg/**/*.tsx`, join(root, "other"));
+    await only(b, `${root}/oth*/src/*.ts`);
+    await only(top, top);
+    await only(top, "../*.ts");
+    await only(b, "../../other/src/*.ts", join(cwd, "pkg"));
+    // The folder the pattern starts at is one the call was judged for, or nothing is listed.
+    await only(b, `${root}/other/**/*.ts`, undefined, [cwd, join(root, "other")]);
+    expect(await run(`${root}/other/**/*.ts`, undefined, [cwd])).toContain("is not the file this call was checked for");
+  }
+  expect(((await globFiles("et*/hostname", "/", "/", 100, {})) as { files: string[] }).files).toEqual(existsSync("/etc/hostname") ? ["/etc/hostname"] : []);
+  rmSync(root, { recursive: true });
+});
+
+test("a search by names leaves node_modules and .git out unless the call names them", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "deps-")));
+  const put = (p: string) => { mkdirSync(join(root, p, ".."), { recursive: true }); writeFileSync(join(root, p), "text\n"); return join(root, p); };
+  const src = put("src/a.d.ts"), dep = put("node_modules/p/i.d.ts"), deep = put("node_modules/p/node_modules/q/j.d.ts"), hook = put(".git/hooks/h.d.ts");
+  const ctx = { cwd: root, spillDir: root, seen: new Map(), signal: new AbortController().signal, credential: () => null } as any;
+  for (const [tools, name, key] of [[claudeTools, "Glob", "path"], [geminiTools, "glob", "dir_path"]] as const) {
+    const run = async (pattern: string, path?: string) => String((await tools.find((t) => t.name === name)!.run({ pattern, ...(path ? { [key]: path } : {}) }, ctx)).content).split("\n").filter((l) => l.startsWith("/")).sort();
+    expect(await run("**/*.ts")).toEqual([src]);
+    expect(await run("**/*.d.ts", join(root, "node_modules/p"))).toEqual([dep]);
+    expect(await run("node_modules/p/*.d.ts")).toEqual([dep]);
+    expect(await run("node_modules/**/*.d.ts")).toEqual([dep, deep].sort());
+    expect(await run(`${root}/node_modules/p/*.d.ts`)).toEqual([dep]);
+    expect(await run("*.ts", join(root, ".git/hooks"))).toEqual([hook]);
+  }
+  const gathered = async (...paths: string[]) => (await gather({ paths }, ctx, { budget: 1e6 })).items.map((i) => i.source);
+  expect(await gathered("node_modules/p/*.d.ts")).toEqual(["node_modules/p/i.d.ts"]);
+  expect(await gathered("**/*.d.ts")).toEqual(["src/a.d.ts"]);
+  expect(await gathered(join(root, "node_modules/p"))).toEqual(["node_modules/p/i.d.ts"]);
+  rmSync(root, { recursive: true });
 });
