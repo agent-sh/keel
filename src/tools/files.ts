@@ -2,7 +2,7 @@
 // PDFs and notebooks; exact-string edits with the quote and line-ending
 // tolerance models need; the read-before-overwrite guard; glob and ripgrep.
 import { closeSync, constants, existsSync, fstat as fstatCb, lstatSync, open as openCb, readlinkSync, statSync, type Stats } from "node:fs";
-import { lstat, mkdir, open, readdir, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, stat, type FileHandle } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { atCwd, canonical, canonicalOf, contains, realOf } from "../core/paths.ts";
 import { heldFile, heldFileOf, heldWrite, heldWriteOf } from "../core/store-files.ts";
@@ -671,17 +671,28 @@ export async function writeFile(p: string, content: string, ctx: ToolContext, cr
 
 // Writes a held file through one descriptor, after its number of names is read on that descriptor: a file that has
 // gained or lost a name since it was held (a hard link made meanwhile) is not written, since the write would land
-// under a name nobody judged. Words when it was refused. The file stays the same file, its mode with it.
+// under a name nobody judged. Words when it was refused. The file stays the same file, its mode with it. The new
+// bytes go over the old ones and the end is cut last, so a write that fails part-way (a full disk) puts back what it
+// wrote over, in room the file still has.
 export async function writeHeld(h: Held, content: string | Uint8Array): Promise<string | undefined> {
   const made = h.io === h.path && !h.existed;
   const fh = await open(h.io, made ? constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW : constants.O_WRONLY);
   try {
     const st = await fh.stat();
     if (st.nlink !== (made ? 1 : h.links)) return moved(h.path, "the number of names it has changed (a hard link was made or removed)").refused;
-    await fh.truncate(0);
-    await fh.writeFile(content);
+    const bytes = typeof content === "string" ? Buffer.from(content) : content;
+    // (A file that can be written and not read is written with nothing to put back.)
+    const old = st.size ? await Bun.file(h.io).slice(0, Math.min(st.size, bytes.length)).bytes().catch(() => undefined) : new Uint8Array();
+    try { await writeOver(fh, bytes); await fh.truncate(bytes.length); } catch (e) {
+      if (old) try { await writeOver(fh, old); await fh.truncate(st.size); } catch {}
+      throw e;
+    }
   } finally { await fh.close(); }
   return undefined;
+}
+
+async function writeOver(fh: FileHandle, bytes: Uint8Array) {
+  for (let at = 0; at < bytes.length; ) at += (await fh.write(bytes, at, bytes.length - at, at)).bytesWritten;
 }
 
 // ---- exact-string edits ----------------------------------------------------

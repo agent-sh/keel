@@ -456,3 +456,21 @@ test("an edit of a file the session does not know whole leaves a write of the wh
   expect((await run("Write", { file_path: nb, content: "{}" })).content).toContain("changed on disk since it was read");
   rmSync(root, { recursive: true });
 });
+
+test("a write that fails part-way leaves the file as it was", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "full-")));
+  const old = "old line\n".repeat(700); // 6,300 bytes
+  const code = `const { writeFile } = await import(${JSON.stringify(join(import.meta.dir, "files.ts"))});
+    const ctx = { seen: new Map(), cwd: ${JSON.stringify(root)} };
+    for (const p of ["a.txt", "new.txt"]) await writeFile(${JSON.stringify(root + "/")} + p, "new".repeat(20_000), ctx).then(() => console.log("written"), (e) => console.log(e.code));
+    await writeFile(${JSON.stringify(join(root, "b.txt"))}, "short", ctx);`;
+  writeFileSync(join(root, "a.txt"), old);
+  writeFileSync(join(root, "b.txt"), old);
+  // A limit on a file's size (8 KB) stands in for a full disk: the write puts down what fits and then fails.
+  const r = Bun.spawnSync(["bash", "-c", `trap '' XFSZ; ulimit -f 8; exec "$0" -e "$1"`, process.execPath, code]);
+  expect([r.stdout.toString(), r.stderr.toString()]).toEqual(["EFBIG\nEFBIG\n", ""]);
+  expect(readFileSync(join(root, "a.txt"), "utf8")).toBe(old);
+  expect(statSync(join(root, "new.txt")).size).toBe(0);
+  expect(readFileSync(join(root, "b.txt"), "utf8")).toBe("short");
+  rmSync(root, { recursive: true });
+});
