@@ -699,9 +699,17 @@ export class Store {
   }
   // Resolves when the store takes writes and what was owed is made: at once, or after `refuse(false)`.
   async taken(): Promise<void> {
-    while (this.refusing) await new Promise<void>((r) => this.waiting.push(r));
+    while (this.refusing) await new Promise<void>((r) => {
+      this.waiting.push(r);
+      for (const go of this.untaken.splice(0)) go();
+    });
+  }
+  // Resolves when something waits in `taken`: at once while it does. What waits for that work goes on by this.
+  async awaited(): Promise<void> {
+    if (!this.waiting.length) await new Promise<void>((r) => this.untaken.push(r));
   }
   private waiting: (() => void)[] = [];
+  private untaken: (() => void)[] = [];
   get owes(): number { return this.later.length; }
   // `f` with no wait for a lock at all: what it cannot have at once it does not get.
   // The last thing the daemon does with its store, as its process exits: the log is read to its end

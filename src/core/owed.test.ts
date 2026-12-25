@@ -400,7 +400,7 @@ async function fullDaemon(body: string) {
     before.db.close();
     const { makeOwed, nextOwedFile } = Store.prototype;
     Store.prototype.makeOwed = Store.prototype.nextOwedFile = () => { throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }); };
-    const { engine, stop } = await startDaemon({ stateDir: state, bind: "127.0.0.1:0", workspace: state });
+    const { engine, stop, url } = await startDaemon({ stateDir: state, bind: "127.0.0.1:0", workspace: state });
     const store = engine.store;
     const room = () => Object.assign(Store.prototype, { makeOwed, nextOwedFile });
     const ends = (s) => [store.session(s).phase, ...store.events(s).filter((e) => e.kind === "turn_end").map((e) => e.data.reason)];
@@ -426,6 +426,29 @@ test("a daemon that starts with no room for what the one before it owed still li
   expect(said).toEqual([[true, 2, false, ["working"], ["working"]], [false, 0, true, ["idle", "interrupted"], ["idle", "restart"]]]);
 }, 60_000);
 
+test("a daemon whose recovery waits for room answers its routes, and holds them again while it recovers", async () => {
+  const { said } = await fullDaemon(`
+    const ask = (path, body) => fetch(url + path, { signal: AbortSignal.timeout(6_000), ...(body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}) })
+      .then(async (r) => [r.status, await r.json()], (e) => [e.name, {}]);
+    const [listed, list] = await ask("/api/sessions");
+    const [read, one] = await ask("/api/sessions/" + cut);
+    say(store.refusing, listed, list.length ?? list.sessions?.length, read, one.session?.id === cut);
+    say((await ask("/api/sessions/" + cut + "/messages", { text: "more" }))[0], ends(cut));
+    room();
+    await until(() => !store.refusing);
+    // (Asked as the store takes writes again: answered once the turns are closed.)
+    say((await ask("/api/sessions/" + cut))[0], ends(cut));
+    say((await ask("/api/drain", { timeout_seconds: 0 }))[0]);`);
+  expect(said).toEqual([[true, 200, 2, 200, true], [503, ["working"]], [200, ["idle", "restart"]], [200]]);
+}, 60_000);
+
+test("a daemon whose recovery waits for room takes a drain", async () => {
+  const { said } = await fullDaemon(`
+    const r = await fetch(url + "/api/drain", { method: "POST", body: JSON.stringify({ timeout_seconds: 0 }), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(6_000) }).then((r) => r.status, (e) => e.name);
+    say(store.refusing, r);`);
+  expect(said).toEqual([[true, 200]]);
+}, 60_000);
+
 test("a daemon whose recovery waits for room stops all the same, and the next start recovers", async () => {
   const { said, state } = await fullDaemon(`
     await Bun.sleep(500);
@@ -447,8 +470,12 @@ test("a session whose cut turn the store refuses to close is closed when it take
   // The disk is found full by the write that closes the first turn.
   const append = store.append;
   store.append = () => { store.append = append; store.db.exec("PRAGMA query_only = ON"); store.refuse(true); throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }); };
+  let awaited = false;
+  void store.awaited().then(() => { awaited = true; });
   const closed = engine.closeCut([w.a, w.b]);
+  expect(awaited).toBe(false);
   expect(await Promise.race([closed.then(() => "closed"), Bun.sleep(200).then(() => "waits")])).toBe("waits");
+  expect(awaited).toBe(true);
   store.db.exec("PRAGMA query_only = OFF");
   store.refuse(false);
   await closed;
