@@ -19,11 +19,11 @@ import { COVER_OVER, coveredFiles, linksOut, pinDigest, pinKey, projectRoot } fr
 import { contains, realOf } from "../core/paths.ts";
 import { registerVars, sessionScope, toolEnv } from "../tools/jobs.ts";
 
-export type SetupState = "ok" | "failed" | "held" | "skipped";
+export type SetupState = "ok" | "failed" | "held" | "running" | "skipped";
 // What a setup came to, kept with the worktree: shown on its chip and on the agent's card.
 // `ms`: wall time (0 when nothing ran); `note`: why it failed, was held or skipped, or what it left out;
 // `log`: the file its output is in; `env`: the file the accepted variables were written to once the setup ended (read for the
-// session's later commands); `pending`: held until the head of a pull request is trusted, and run then.
+// session's later commands); `pending`: not run yet (the head of a pull request waits for trust, or a move brings the work first), or running.
 export type SetupOutcome = { state: SetupState; ms: number; steps: number; note?: string; log?: string; env?: string; pending?: boolean };
 
 export const SETUP_FILE = join(".keel", "worktree.json");

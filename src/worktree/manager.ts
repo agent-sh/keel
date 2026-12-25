@@ -387,7 +387,11 @@ export class Worktrees {
     if (held) {
       setup = { ...w.setup, note: `${HEAD_HELD}: its setup runs then` };
       if (setup.note === w.setup.note) return w;
-    } else setup = await runSetup({ path: w.path, dir: setupDir(this.root, w.path), madeFor: w.session_id, pins: this.pins }).catch((e): SetupOutcome => ({ state: "failed", ms: 0, steps: 0, note: `the setup could not start: ${(e as Error).message}` })) ?? { state: "ok", ms: 0, steps: 0, note: "the file names no command" };
+    } else {
+      // Kept while it runs: a start of the daemon that finds it knows the setup was cut short (cutSetups).
+      this.put({ ...w, setup: { ...w.setup, state: "running", note: "the repository's setup runs in the new worktree" } });
+      setup = await runSetup({ path: w.path, dir: setupDir(this.root, w.path), madeFor: w.session_id, pins: this.pins }).catch((e): SetupOutcome => ({ state: "failed", ms: 0, steps: 0, note: `the setup could not start: ${(e as Error).message}` })) ?? { state: "ok", ms: 0, steps: 0, note: "the file names no command" };
+    }
     // (Parked or removed while the setup ran: that stands.)
     const now = this.get(sessionId);
     if (now?.state !== "active" || now.path !== w.path) return now;
@@ -395,6 +399,18 @@ export class Worktrees {
     this.put(next);
     if (setup.state !== "ok") try { setupHook.told?.(sessionId, setup, w.branch); } catch {}
     return next;
+  }
+
+  // At the daemon's start: the setups the last one stopped in the middle of. They are told, not run again: a step of
+  // one may still run, and its commands were written to run once in a new folder. Returns their sessions.
+  cutSetups(): string[] {
+    const cut = this.all().filter((w) => w.state === "active" && w.setup?.state === "running");
+    for (const w of cut) {
+      const setup: SetupOutcome = { state: "failed", ms: 0, steps: 0, note: "the daemon stopped while it ran, so it may be half done. Park and restore the worktree to run it again in a new folder" };
+      this.put({ ...w, setup });
+      if (this.store.session(w.session_id)) try { setupHook.told?.(w.session_id, setup, w.branch); } catch {}
+    }
+    return cut.map((w) => w.session_id);
   }
 
   async status(w: Worktree): Promise<WorktreeStatus> {
@@ -580,12 +596,14 @@ export class Worktrees {
     return next;
   }
 
-  async restore(w: Worktree): Promise<Worktree> {
+  // `off`: the commit the folder came back at when that is not its branch's: its HEAD is detached there.
+  async restore(w: Worktree): Promise<Worktree & { off?: string }> {
     if (w.state === "active") throw new GitError("the worktree is active");
     if (!w.snapshot_ref && w.state === "removed") throw new GitError("the worktree was removed without a snapshot", 400);
     await git(w.repo_root, ["worktree", "prune"], { ok: true });
-    // The commit the work was saved on, when the branch does not hold it (HEAD was detached, or on another branch):
-    // the folder comes back there, and its HEAD keeps the commits once the snapshot's ref is gone.
+    // The commit the work was saved on, when the branch does not hold it (HEAD was detached or on another
+    // branch, or the branch was rewritten since): the folder comes back there, and its HEAD keeps the commits
+    // once the snapshot's ref is gone.
     const on = w.snapshot_ref ? (await git(w.repo_root, ["rev-parse", "--verify", "--quiet", `${w.snapshot_ref}^`], { ok: true })).trim() : "";
     const off = !!on && (await gitCall(w.repo_root, ["merge-base", "--is-ancestor", on, `refs/heads/${w.branch}`])).code === 1;
     await git(w.repo_root, ["worktree", "add", "-q", ...(off ? ["--detach", w.path, on] : [w.path, w.branch])], { fetch: gitReach(w.session_id) });
@@ -598,7 +616,7 @@ export class Worktrees {
     const next = { ...w, state: "active" as const, snapshot_ref: null, setup: setup ?? null };
     this.put(next);
     if (setup && setup.state !== "ok") try { setupHook.told?.(w.session_id, setup, w.branch); } catch {}
-    return next;
+    return off ? { ...next, off: on } : next;
   }
 
   // Remove the directory. Work in it (changes or commits) keeps it unless
