@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { PluginProcess } from "./host.ts";
 import { Plugins } from "./index.ts";
+import { Providers } from "../registry.ts";
 
 // Each test points the config folder at one of its own and puts back the one the run started with.
 const CONFIG_BEFORE = process.env.KEEL_CONFIG_DIR!;
@@ -230,4 +231,78 @@ test("a plugin stopped while it starts stays stopped", async () => {
     expect(await asked).toBe("network: plugin own is stopped: its entry changed");
     expect(t.proc.state).toBe("stopped");
   } finally { t.end(); }
+}, 30_000);
+
+// A turn keeps the provider it resolved for every attempt and every later request.
+test("a retry on the provider a turn resolved goes to its plugin's restarted process", async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? "/var/tmp", "keel-plugins-"));
+  const conf = join(dir, "config"), file = join(dir, "plugin.ts");
+  mkdirSync(conf);
+  // Its first argument: "hang" never ends an answer, "bare" offers another provider, any other is the reply.
+  writeFileSync(file, `#!/usr/bin/env bun
+import { createInterface } from "node:readline";
+const mode = process.argv[2], id = mode === "bare" ? "q" : "p";
+const out = (m: object) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+for await (const line of createInterface({ input: process.stdin })) {
+  const m = JSON.parse(line), p = m.params;
+  if (m.method === "initialize") { await Bun.sleep(300); out({ id: m.id, result: { protocol_version: 1, plugin: { id: p.plugin_id }, providers: [{ id, label: "P", wire: "chat_completions" }], capabilities: {} } }); }
+  else if (m.method === "models/list") out({ id: m.id, result: { providers: [{ provider: id, models: [{ id: "m1", capabilities: { tools: true } }] }] } });
+  else if (m.method === "shutdown") { out({ id: m.id, result: {} }); process.exit(0); }
+  else if (m.method === "request/start") {
+    const request_id = p.request_id;
+    out({ id: m.id, result: {} });
+    out({ method: "response/head", params: { request_id, status: 200 } });
+    out({ method: "response/chunk", params: { request_id, data: btoa("data: " + JSON.stringify({ choices: [{ delta: { content: mode }, finish_reason: mode === "hang" ? null : "stop" }] }) + "\\n\\n") } });
+    if (mode !== "hang") out({ method: "response/end", params: { request_id } });
+  }
+}
+`, { mode: 0o755 });
+  const write = (mode: string, more = "") => writeFileSync(join(conf, "plugins.toml"), `[plugins.own]\ncommand = "${file}"\nargs = ["${mode}"]\n${more}`);
+  process.env.KEEL_CONFIG_DIR = conf;
+  const fetched = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({})) as unknown as typeof fetch; // the catalog is not what is tested
+  write("hang");
+  const providers = new Providers(dir);
+  try {
+    providers.plugins.load();
+    await providers.plugins.settled();
+    await (providers as any).refreshProvider(providers.get("own/p"), false);
+    const info = providers.current().find((m) => m.id === "own/p:m1")!;
+    const provider = (providers as any).wrap(providers.get("own/p"), info);
+    const ask = (signal = new AbortController().signal, onDelta = () => {}): Promise<string> =>
+      provider.stream({ model: "m1", system: "s", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools: [], signal }, onDelta)
+        .then((r: any) => r.blocks.map((b: any) => b.text).join(""), (e: any) => `${e.kind} ${e.retryable}: ${e.message}`);
+    const begun = Promise.withResolvers<void>();
+    const inFlight = ask(undefined, () => begun.resolve());
+    await begun.promise;
+    write("one");
+    providers.plugins.load();
+    expect(await inFlight).toBe("network true: plugin own stopped: its entry changed");
+    // The new process is still starting: the retry waits for it, and a stopped turn does not.
+    const stop = new AbortController();
+    const [retry, stopped] = [ask(), ask(stop.signal)];
+    stop.abort();
+    expect(await stopped).toStartWith("cancelled");
+    expect(providers.plugins.procs.get("own")!.state).toBe("starting");
+    expect(await retry).toBe("one");
+    // Replaced again while it waits: the last one answers.
+    write("two");
+    providers.plugins.load();
+    const twice = ask();
+    write("three");
+    providers.plugins.load();
+    expect(await twice).toBe("three");
+    write("four", "[plugins.own.providers.p]\nenabled = false\n");
+    providers.plugins.load();
+    expect(await ask()).toBe("invalid false: provider own/p: turned off in plugins.toml");
+    write("bare");
+    providers.plugins.load();
+    expect(await ask()).toBe("invalid false: provider own/p: no longer offered by its plugin");
+  } finally {
+    providers.plugins.killAll();
+    providers.shutdown();
+    globalThis.fetch = fetched;
+    process.env.KEEL_CONFIG_DIR = CONFIG_BEFORE;
+    rmSync(dir, { recursive: true, force: true });
+  }
 }, 30_000);

@@ -495,7 +495,7 @@ export class PluginProcess {
 }
 
 // A wait before the request is sent, given up when the turn is stopped.
-async function unlessAborted<T>(wait: Promise<T>, signal: AbortSignal): Promise<T> {
+export async function unlessAborted<T>(wait: Promise<T>, signal: AbortSignal): Promise<T> {
   const stopped = Promise.withResolvers<never>();
   const stop = () => stopped.reject(new ProviderError("cancelled", "cancelled"));
   if (signal.aborted) stop();
