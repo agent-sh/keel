@@ -34,7 +34,9 @@ function setup(o: { confine?: (argv: string[], who: string | null, folder: strin
     mkdirSync(dir, { recursive: true });
     const head = g(o.from, "rev-parse", "HEAD");
     g(dir, "clone", "-q", "--no-hardlinks", "--no-checkout", o.from, "repo");
-    g(repo, "checkout", "-q", "-B", "main", head);
+    // One commit of its files: how often this repository's own recent commits touch a file (a hub, pairs.ts) decides nothing here.
+    g(repo, "checkout", "-q", "-B", "main", g(repo, "commit-tree", `${head}^{tree}`, "-m", "its files"));
+    g(repo, "remote", "remove", "origin");
   } else {
     mkdirSync(join(repo, ".keel"), { recursive: true });
     g(repo, "init", "-q", "-b", "main");
