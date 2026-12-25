@@ -2148,6 +2148,11 @@ test("a spawn's write scope: its writes, a reviewer's default, a scoped agent's 
     expect(writeAsks.given(review.session_id)!.places.map((x) => x.path).sort()).toEqual(["/elsewhere", "/elsewhere/x"]);
     // The question under the folder given is answered, and nothing is owed to the parent any more.
     expect(store.db.query("SELECT state FROM agent_write_asks WHERE agent_session = ? AND path = '/elsewhere/x'").get(review.session_id)).toEqual({ state: "allowed" });
+    // Only what is under it: a path is no pattern, and its case counts.
+    for (const path of ["/w/my-app/secret.ts", "/w/MY_APP/x"]) writeAsks.ask(given.session_id, [path], "Bash");
+    await writeAsks.allow(parent.id, given.session_id, ["/w/my_app"]);
+    expect(writeAsks.given(given.session_id)!.places.slice(2)).toEqual([{ path: "/w/my_app" }]);
+    expect(store.db.query("SELECT DISTINCT state FROM agent_write_asks WHERE agent_session = ? AND path != '/w/my_app'").all(given.session_id)).toEqual([{ state: "pending" }]);
     for (const x of [plain, titled, review, given, kid, ...agents.list(parent.id).filter((x) => x.title === "Look again")]) agents.stop(x.id);
     await settled();
   } finally {

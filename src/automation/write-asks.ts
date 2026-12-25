@@ -178,7 +178,7 @@ export async function allow(fromSessionId: string, agentSessionId: string, write
     store.db.query("INSERT INTO agent_write_asks (id, agent_session, parent_id, path, glob, state, told, created, answered) VALUES (?, ?, ?, ?, ?, 'allowed', 1, ?, ?) ON CONFLICT(agent_session, path) DO UPDATE SET state = 'allowed', told = 1, answered = excluded.answered")
       .run(Bun.randomUUIDv7(), agentSessionId, fromSessionId, path, p.glob ? 1 : 0, now, now);
     // A question about a path under a folder given now is answered by it.
-    if (!p.glob) store.db.query("UPDATE agent_write_asks SET state = 'allowed', told = 1, answered = ? WHERE agent_session = ? AND state = 'pending' AND (path = ? OR path LIKE ? || '/%')").run(now, agentSessionId, path, path);
+    if (!p.glob) store.db.query("UPDATE agent_write_asks SET state = 'allowed', told = 1, answered = ?1 WHERE agent_session = ?2 AND state = 'pending' AND (path = ?3 OR substr(path, 1, length(?3) + 1) = ?3 || '/')").run(now, agentSessionId, path);
   }
   perm.gate?.forgetPlaces(agentSessionId);
   return `Your parent lets you write ${parsed.places.map((p) => p.path).join(", ")} from now on.`;
