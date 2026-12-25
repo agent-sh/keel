@@ -15,7 +15,7 @@ import type { Session } from "../core/types.ts";
 import { realOf, homeDir } from "../core/paths.ts";
 import * as perm from "../server/routes/permissions.ts";
 import { isReviewer, parseWrites, scopes, type Given } from "../safety/write-scope.ts";
-import { capture, D, deliver, isPending } from "./core.ts";
+import { capture, D, deliver, isPending, withdraw } from "./core.ts";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS agent_write_asks (
   id TEXT PRIMARY KEY,
@@ -182,6 +182,18 @@ export async function allow(fromSessionId: string, agentSessionId: string, write
   }
   perm.gate?.forgetPlaces(agentSessionId);
   return `Your parent lets you write ${parsed.places.map((p) => p.path).join(", ")} from now on.`;
+}
+
+// An agent's lost context hands its task on: what it was given and asked goes to the successor, and so do the
+// questions of its own agents, told to the successor when they are still owed.
+export function moveTo(from: string, to: string) {
+  const { db } = D().store;
+  db.query("UPDATE agent_write_asks SET agent_session = ? WHERE agent_session = ?").run(to, from);
+  db.query("UPDATE agent_write_asks SET parent_id = ? WHERE parent_id = ?").run(to, from);
+}
+export function tellMoved(from: string, to: string) {
+  withdraw(from, (m) => m.kind === "write_asks");
+  tell(to);
 }
 
 // After a restart: the questions not yet told are told.

@@ -423,6 +423,28 @@ test("a context that declines while its own agent works hands the task and the a
   expect([agents.get(c.id)!.status, agents.get(c.id)!.stopped_by, agents.get(c.id)!.session_id, agents.get(c.id)!.lost, agents.get(third.id)!.status]).toEqual(["stopped", "owner", c.session_id, undefined, "stopped"]);
 });
 
+test("the paths a parent let an agent write, and its own agents' questions, go to the successor of a lost context", async () => {
+  const a = await spawn({ writes: ["/given/one"] });
+  store.append(a.session_id, "assistant", { blocks: [] });
+  const kid = await agents.spawn(a.session_id, { prompt: "look it up", isolation: "none", background: true });
+  writeAsks.ask(a.session_id, ["/given/two", "/given/three"], "Write");
+  await writeAsks.allow(parent.id, a.session_id, ["/given/two"]);
+  store.append(a.session_id, "assistant", { blocks: [{ type: "text", text: "I will not" }], stop: "refusal" });
+  store.append(a.session_id, "turn_end", { reason: "refusal" });
+  agents.onTurnEnd(a.session_id, "refusal");
+  writeAsks.ask(kid.session_id, ["/given/kid"], "Write"); // asked while the task is handed on
+  await settled();
+  const now = agents.get(a.id)!.session_id;
+  expect(now).not.toBe(a.session_id);
+  expect(writeAsks.given(now)!.places.map((x) => x.path)).toEqual(["/given/one", "/given/two"]);
+  // A question asked already is not asked again.
+  expect(writeAsks.ask(now, ["/given/three"], "Write")).toContain("asked about it already");
+  await Bun.sleep(400);
+  expect(sends.filter((x) => x.text.includes("- /given/kid")).map((x) => x.id)).toEqual([now]);
+  agents.stop(a.id);
+  await settled();
+});
+
 test("new work of an agent that ended before its parent's context was lost is reported to the successor", async () => {
   const a = await spawn();
   store.append(a.session_id, "assistant", { blocks: [] });

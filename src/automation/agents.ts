@@ -2665,6 +2665,8 @@ async function succeed(a: AgentRecord, loss: LossKind, got: { error: string; eve
     // So do the failures of its agents it was owed: told to the successor, never to the lost context at a start.
     failures.moveTo(a.session_id, c.id);
     lanePlans.moveTo?.(a.session_id, c.id);
+    // And the paths its parent let it write: its brief says they are allowed.
+    writeAsks.moveTo(a.session_id, c.id);
     return c;
   })();
   if (!child) return "gone";
@@ -2688,6 +2690,7 @@ async function succeed(a: AgentRecord, loss: LossKind, got: { error: string; eve
   withdraw(a.session_id, (m) => m.kind === "subagent");
   movePending(a.session_id, child.id);
   sendAllOwed(owedOf(child.id));
+  writeAsks.tellMoved(a.session_id, child.id);
   return "started";
 }
 
