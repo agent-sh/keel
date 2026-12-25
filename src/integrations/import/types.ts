@@ -57,7 +57,13 @@ export type Read = {
   events: ImportedEvent[];
   counts: Counts;
   notes: string[];
+  older?: Older;
 };
+
+// The events as an earlier version of the reader gave them, where this one gives more of the same source: a copy made
+// then is still told from one whose source rewound. `to[i]`: what of the read's own events stands where the older
+// ones stood with event i (how many, and what the last held: see lastHeld); without it they stand place by place.
+export type Older = { events: ImportedEvent[]; to?: { items: number; last: string | null }[] };
 
 export const emptyCounts = (): Counts => ({ prompts: 0, assistant_messages: 0, tool_calls: 0, thoughts_dropped: 0, skipped: 0, media: 0 });
 

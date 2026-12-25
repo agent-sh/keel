@@ -160,6 +160,31 @@ test("a compaction gives the model the owner's messages Kimi kept beside its sum
   expect(kept(await read([...talk, compact(9, 2, { keptHeadUserMessageCount: 1 })]))).toEqual([["OLD ONE", "KEPT B"]]);
 });
 
+test("a copy made before a compaction's kept messages were read is updated with what its source gained", async () => {
+  const { Store } = await import("../../core/store.ts");
+  const { Imports } = await import("./service.ts");
+  const store = new Store(tempTree("keel-kimi-state-"));
+  store.migrate("ALTER TABLE sessions ADD COLUMN machine TEXT"); // the fleet adds it in the daemon
+  const imports = new Imports(store);
+  const dir = join(home, "sessions", "wd_kept_2", "session_older"), log = join(dir, "agents", "main", "wire.jsonl");
+  const records = [msg(1, "KEPT"), ...step(1, 2, [{ type: "text", text: "a" }]), rec("context.apply_compaction", 4, { summary: "sum", compactedCount: 2, keptUserMessageCount: 1 })];
+  const o = { model: "m", workspace: home };
+  const found = () => kimiFound({ sid: "session_older", agent: "main", dir, log, mtime: at(0), size: 1 })!;
+  put(log, jsonl(records), 0);
+  try {
+    // The copy as it was made then: the summary, and nothing of what was kept beside it.
+    const r = await kimiStore.read(found());
+    const events = r.events.map((e) => (e.kind === "compaction" ? { ...e, data: { mode: "summary", summary: "sum", imported: true } } : e));
+    imports.read = async () => ({ ...r, events });
+    const { session } = await imports.import(found(), o);
+    imports.read = (f) => kimiStore.read(f);
+    put(log, jsonl([...records, msg(5, "AFTER")]), 0);
+    const up = await imports.import(found(), { ...o, mode: "update" });
+    expect([up.action, up.imported_events]).toEqual(["updated", 1]);
+    expect(store.lineage(session.id).at(-1)!.data.text).toBe("AFTER");
+  } finally { rmSync(join(home, "sessions", "wd_kept_2"), { recursive: true, force: true }); }
+});
+
 test("reads a sub-agent's own wire, whose task was a system trigger", async () => {
   const r = await kimiStore.read(kimiStore.list().find((x) => x.id === `${S1}:agent-0`)!);
   expect(r.events.map((e) => e.kind)).toEqual(["user", "assistant"]);

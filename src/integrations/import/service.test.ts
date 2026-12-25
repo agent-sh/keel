@@ -415,6 +415,57 @@ test("a source copied in the middle of a reply is updated with the rest of that 
   await expect(imports.import(found(), { ...o, mode: "update" })).rejects.toThrow("the original changed");
 });
 
+// A copy an earlier version made: its events and its link are the older reading's.
+const olderCopy = async (imports: Imports, f: Found, o: any) => {
+  const { read } = imports;
+  imports.read = async (x) => { const r = await read.call(imports, x); return { ...r, events: r.older!.events }; };
+  try { return (await imports.import(f, o)).session.id; } finally { imports.read = read; }
+};
+
+test("a copy made before a reply's other results were read is updated with what its source gained", async () => {
+  const { store, imports, id, path, found, o } = fixture();
+  let i = 0;
+  const rec = (uuid: string, parentUuid: string | null, type: string, message: any) => JSON.stringify({ ...JSON.parse(line(id, i, "user", "x")), type, uuid, parentUuid, timestamp: new Date(T0 + i++ * 1000).toISOString(), message: { role: type, ...message } }) + "\n";
+  const said = (uuid: string, parent: string, mid: string, block: any) => rec(uuid, parent, "assistant", { id: mid, model: "claude-test", content: [block], stop_reason: null });
+  const use = (tool: string) => ({ type: "tool_use", id: tool, name: "Bash", input: { command: "ls" } });
+  const done = (uuid: string, parent: string, tool: string) => rec(uuid, parent, "user", { content: [{ type: "tool_result", tool_use_id: tool, content: `OUT-${tool}` }] });
+  const text = (t: string) => ({ type: "text", text: t });
+  const start = rec("u", null, "user", { content: "Look at both" });
+  const more = rec("u2", "a3", "user", { content: "And then?" }) + said("a4", "u2", "m3", text("Nothing."));
+  const calls: [string, string[]][] = [
+    // Both calls, then both results; and each result right after its call.
+    [said("a1", "u", "m1", use("t1")) + said("a2", "a1", "m1", use("t2")) + done("r1", "a1", "t1") + done("r2", "a2", "t2"), ["assistant t1+t2", "result t2=OUT-t2"]],
+    [said("a1", "u", "m1", use("t1")) + done("r1", "a1", "t1") + said("a2", "a1", "m1", use("t2")) + done("r2", "a2", "t2"), ["assistant t1+t2", "result t2=OUT-t2"]],
+  ];
+  for (const [round, held] of calls) {
+    writeFileSync(path, start + round + said("a3", "r2", "m2", text("Done.")));
+    const copy = await olderCopy(imports, found(), { ...o, mode: "new" });
+    const update = async () => { const r = await imports.import(found(), { ...o, mode: "update", session_id: copy }); return [r.action, r.imported_events]; };
+    const was = ["user Look at both", ...held, "assistant Done."];
+    expect(talk(store, copy)).toEqual(was);
+    expect(await update()).toEqual(["opened", 0]);
+    appendFileSync(path, more);
+    expect(await update()).toEqual(["updated", 2]);
+    expect(talk(store, copy)).toEqual([...was, "user And then?", "assistant Nothing."]);
+    // From there it is a copy of what is read now.
+    expect(await update()).toEqual(["opened", 0]);
+    appendFileSync(path, rec("u3", "a4", "user", { content: "Thanks" }));
+    expect(await update()).toEqual(["updated", 1]);
+    // One whose source rewound is still refused.
+    const second = await olderCopy(imports, found(), { ...o, mode: "new" });
+    appendFileSync(path, rec("b1", "u", "user", { content: "Another way" }));
+    await expect(imports.import(found(), { ...o, mode: "update", session_id: second })).rejects.toThrow("the original changed");
+  }
+  // Copied when the reply had made its first call: the second one comes with the update, and its result after it.
+  const first = said("a1", "u", "m1", use("t1"));
+  writeFileSync(path, start + first);
+  const { session } = await imports.import(found(), { ...o, mode: "new" });
+  store.db.query("UPDATE import_links SET last = NULL WHERE session_id = ?").run(session.id); // a link of then
+  appendFileSync(path, said("a2", "a1", "m1", use("t2")) + done("r2", "a2", "t2") + done("r1", "a1", "t1"));
+  await imports.import(found(), { ...o, mode: "update", session_id: session.id });
+  expect(talk(store, session.id)).toEqual(["user Look at both", "assistant t1", "assistant t2", "result t2=OUT-t2+t1=OUT-t1"]);
+});
+
 test("a source copied while a call ran is updated with the call's result, and a compaction after it keeps its place", async () => {
   const { store, imports, o, say, found, done } = await gooseFixture();
   const { toMessages } = await import("../../engine/turn.ts");

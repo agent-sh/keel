@@ -8,7 +8,7 @@
 // the chain holds one of them, and Replies puts the others back beside it.
 import { readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { Builder, clip, resultText, typedWords, type Found, type Read } from "./types.ts";
+import { Builder, clip, itemsOf, lastHeld, resultText, typedWords, type Found, type Older, type Read } from "./types.ts";
 import { damageNotes, headTail, readLines, scanBack, scanFor } from "./files.ts";
 import { ownerEnv, ownerHome } from "../../core/paths";
 
@@ -348,10 +348,20 @@ export async function readClaude(path: string): Promise<Read> {
   const conv = new ClaudeConvert();
   const b = conv.b;
   const notes: string[] = [];
-  for (const r of new Replies().join(chain, records)) conv.push(r, st.mtimeMs);
+  // The chain alone, as it was read before Replies (Read.older).
+  const alone = new ClaudeConvert(), to: NonNullable<Older["to"]> = [];
+  const size = () => { const e = alone.b.events.at(-1); return `${alone.b.events.length} ${e && itemsOf(e)}`; };
+  const joined = new Replies().join(chain, records);
+  for (const r of joined) {
+    conv.push(r, st.mtimeMs);
+    if (joined.length === chain.length || !seen.has(r.uuid)) continue;
+    const was = size();
+    alone.push(r, st.mtimeMs);
+    if (size() !== was) to[alone.b.events.length - 1] = { items: b.events.length, last: lastHeld(b.events.at(-1)) };
+  }
   const compactions = conv.compactions;
   if (compactions) notes.push(`Claude Code compacted this conversation ${compactions === 1 ? "once" : `${compactions} times`}: all of it is here, and the model reads from the last summary on, as it did there.`);
   notes.push(...damageNotes(lines));
   if (b.counts.thoughts_dropped) notes.push(`${b.counts.thoughts_dropped} thinking block${b.counts.thoughts_dropped === 1 ? " is" : "s are"} not carried: signatures belong to the model that wrote them.`);
-  return { found, events: b.events, counts: b.counts, notes };
+  return { found, events: b.events, counts: b.counts, notes, ...(joined.length > chain.length ? { older: { events: alone.b.events, to } } : {}) };
 }

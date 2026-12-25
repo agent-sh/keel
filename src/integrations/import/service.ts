@@ -775,16 +775,18 @@ export class Imports {
       if (!s || !link) throw refuse("the copy was removed while its original was read");
       // A turn that started while the original was read: its later turns would land after the copy's own.
       if (this.wentOn(s.id)) throw Object.assign(refuse(WENT_ON), { session_id: s.id, reason: "went_on" });
-      const [held, since] = events[link.items - 1] ? splitHeld(events[link.items - 1]!, link.last) : [];
-      const before = held ? [...events.slice(0, link.items - 1), held] : events.slice(0, link.items);
+      const older = r.older && link.digest === digestOf(r.older.events.slice(0, link.items)) ? r.older : undefined;
+      const { items, last } = older?.to?.[link.items - 1] ?? link;
+      const [held, since] = events[items - 1] ? splitHeld(events[items - 1]!, last) : [];
+      const before = held ? [...events.slice(0, items - 1), held] : events.slice(0, items);
       // Only a source that kept what was copied and went on is updated; one
       // that rewound or switched branch would splice two conversations.
       if (!link.digest) throw Object.assign(refuse("this copy was made before Keel kept a record of what it copied, so an update cannot be checked: open the copy, or make a new one"), { session_id: s.id });
       // (A copy made before open calls were left without a result holds the source's events as they are read.)
-      if (link.digest !== digestOf(before) && link.digest !== digestOf(r.events.slice(0, link.items)))
+      if (!older && link.digest !== digestOf(before) && link.digest !== digestOf(r.events.slice(0, link.items)))
         throw Object.assign(refuse("the original changed what was copied before (it rewound or went on another branch), so its later turns are not appended: open the copy, or make a new one"), { session_id: s.id });
       // Nothing new, also when another update took the same events while this one read.
-      const more = [...(since ? [since] : []), ...events.slice(link.items)];
+      const more = [...(since ? [since] : []), ...events.slice(items)];
       if (!more.length) return { action: "opened", session: s, imported_events: 0, read: r };
       this.store.atomic(s.id, () => {
         this.copy(s.id, more, before, owner, !!since);

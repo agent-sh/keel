@@ -341,7 +341,9 @@ export async function readKimi(f: Found): Promise<Read> {
   if (keptUsers) notes.push(`A compaction kept the ${keptUsers} latest user messages beside its summary; the model reads them with it here too.`);
   if (failedTurns || stepErrors) notes.push(`${failedTurns} turn${s(failedTurns, "", "s")} ended with an error${stepErrors ? ` (${stepErrors} step${s(stepErrors, "", "s")} stopped on one)` : ""}; the errors are not part of the conversation.`);
   notes.push("The system prompt Kimi Code wrote is not carried; Keel writes its own.");
-  return { found: f, events: b.events, counts: b.counts, notes };
+  // (Compactions were read without the messages they kept: Read.older.)
+  const older = keptUsers ? { events: b.events.map((e) => { const { owner_messages, owner_media, ...data } = e.data; return e.kind === "compaction" ? { ...e, data } : e; }) } : undefined;
+  return { found: f, events: b.events, counts: b.counts, notes, ...(older ? { older } : {}) };
 }
 
 export const kimiStore: SideStore = {
