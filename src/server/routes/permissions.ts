@@ -40,6 +40,7 @@ const PROFILES = ["off", "workspace-write", "read-only"];
 const MANY = 100;
 
 export let gate: Gate | undefined;
+export const useGate = (g: Gate | undefined) => void (gate = g);
 export let presence: Presence | undefined;
 export const usePresence = (p: Presence | undefined) => void (presence = p);
 

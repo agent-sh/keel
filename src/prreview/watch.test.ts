@@ -13,7 +13,7 @@ import { allHooks } from "../engine/hooks.ts";
 import { instructionFiles, instructionFilter } from "../engine/turn.ts";
 import { headHold } from "../safety/head-trust.ts";
 import { sandboxStatus } from "../safety/sandbox.ts";
-import { gate, permissionRoutes } from "../server/routes/permissions.ts";
+import { gate, permissionRoutes, useGate } from "../server/routes/permissions.ts";
 import { headsRef, trustRoutes } from "../server/routes/trust.ts";
 import { skillFilter } from "../tools/skills.ts";
 import { Worktrees } from "../worktree/manager.ts";
@@ -22,12 +22,13 @@ import { forgetToken } from "./github.ts";
 import { PrWatcher, type Auto } from "./watch.ts";
 
 setDefaultTimeout(30_000);
-const hooksBefore = new Set(allHooks());
+const hooksBefore = new Set(allHooks()), gateBefore = gate;
 // The alerts module sets this hook when an earlier test file imported it, and no automation runs here.
 const raiseBefore = alertHook.raise;
 alertHook.raise = undefined;
 afterAll(() => {
   alertHook.raise = raiseBefore;
+  useGate(gateBefore);
   for (const h of [...allHooks()]) if (!hooksBefore.has(h)) allHooks().splice(allHooks().indexOf(h), 1);
   instructionFilter.file = undefined; headHold.of = undefined; headHeld.of = headHeld.from = headHeld.carry = undefined; setupHook.headTrusted = undefined; for (const k of Object.keys(skillFilter)) delete (skillFilter as any)[k];
 });
