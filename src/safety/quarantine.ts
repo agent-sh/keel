@@ -6,7 +6,8 @@
 // batch (a changed one gets its previous content back), the model is told,
 // and the owner restores or discards the batch.
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readRegular } from "../core/regular.ts";
 import { dirname, join, relative } from "node:path";
 import type { Store } from "../core/store.ts";
 
@@ -31,7 +32,7 @@ export function snapshot(root: string): Snap {
       const st = lstatSync(p);
       if (st.isSymbolicLink()) { const link = readlinkSync(p); out.set(rel, { sha: `link ${link}`, mode: 0, content: null, link }); return; }
       if (!st.isFile()) return;
-      const b = readFileSync(p);
+      const b = readRegular(p, Infinity, constants.O_NOFOLLOW)!;
       out.set(rel, { sha: createHash("sha256").update(b).digest("hex"), mode: st.mode & 0o7777, content: st.size <= MAX ? b : null });
     } catch {}
   };

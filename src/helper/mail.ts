@@ -51,7 +51,7 @@ function htmlWords(html: string): string {
     const at = last + end.length;
     return s.slice(0, at).replace(re, by) + s.slice(at);
   };
-  let s = html.replace(/<\/(script|style)>/gi, (t) => t.toLowerCase());
+  let s = html.replace(/<\/(script|style)\s{0,16}>/gi, (_, t: string) => `</${t.toLowerCase()}>`);
   s = upTo(s, "</script>", /<script[\s\S]*?<\/script>/gi, "");
   s = upTo(s, "</style>", /<style[\s\S]*?<\/style>/gi, "");
   return upTo(s, ">", /<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/[ \t]+/g, " ");

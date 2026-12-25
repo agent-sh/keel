@@ -5,7 +5,8 @@ import { timed } from "../admin/stall.ts";
 import { pace, yieldLoop } from "./pace.ts";
 import { heldFile } from "../core/store-files.ts";
 import { keptFolder, savePlain } from "../core/plain-file.ts";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { readRegular } from "../core/regular.ts";
 import { dirname, join, relative, resolve } from "node:path";
 import { rootOf, unloadable } from "../safety/trust.ts";
 import { crossing, crossingIn, routeOf, RouteRefused, sayCrossing } from "../safety/content-routes.ts";
@@ -397,7 +398,7 @@ export function expandMapped(text: string, from: string, depth = 0, seen = new S
       noteMark(marks, p);
       let t: string | undefined;
       // (A pipe or a device could be read without end, and the loop with it.)
-      try { const st = statSync(p); if (st.isFile() && st.size <= IMPORT_MAX) t = readFileSync(p, "utf8"); } catch {}
+      try { t = readRegular(p, IMPORT_MAX)?.toString(); } catch {}
       if (t !== undefined) {
         seen.add(real(p));
         const r = expandMapped(t, p, depth + 1, seen, marks);

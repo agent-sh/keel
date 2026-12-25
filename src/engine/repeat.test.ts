@@ -79,7 +79,7 @@ test("a saved file is read once for a result, however often the result names it"
   const dir = join(root, "often"), log = join(dir, "jobs", "b1.log");
   mkdirSync(join(dir, "jobs"), { recursive: true });
   writeFileSync(log, "held");
-  const read = spyOn(fs, "readFileSync");
+  const read = spyOn(fs, "openSync");
   try {
     seen([`Full output saved to: ${log}\n`.repeat(50)], false, dir);
     expect(read.mock.calls.filter(([p]) => p === log)).toHaveLength(1);

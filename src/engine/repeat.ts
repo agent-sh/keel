@@ -10,7 +10,7 @@
 // change in the part that was cut resets the count too. Factory's Droid nudges at
 // three identical calls and stops at six; OpenCode asks the owner on a repeated call.
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { readRegular } from "../core/regular.ts";
 import { join } from "node:path";
 import { gptShellStatus, withoutRunLines } from "../core/tool-line.ts";
 import type { ToolResultBlock } from "../core/types.ts";
@@ -39,10 +39,8 @@ type Clean = (text: string) => string;
 // What a file of the session's spill folder holds, as a digest of `read` of its text. (A result can print any name: only a plain file is read.)
 function savedDigest(dir: string, name: string, read?: (text: string) => string): string | undefined {
   try {
-    const path = join(dir, name), st = statSync(path);
-    if (!dir || !st.isFile() || st.size > COMPARE_MAX) return undefined;
-    const held = readFileSync(path);
-    return digest(read ? read(held.toString()) : held);
+    const held = dir ? readRegular(join(dir, name), COMPARE_MAX) : undefined;
+    return held && digest(read ? read(held.toString()) : held);
   } catch { return undefined; }   // removed, or on another machine
 }
 

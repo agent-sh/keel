@@ -7,13 +7,13 @@
 // whichever comes first; Read, Write and Edit are in its tools. Turning
 // Claude Code's auto memory off (the `autoMemoryEnabled` setting, or
 // CLAUDE_CODE_DISABLE_AUTO_MEMORY) turns this off too, as there.
-import { closeSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { importHome } from "../mcp/sources.ts";
 import { contains, realOf } from "../core/paths.ts";
 import { rootOf } from "../safety/trust.ts";
 import { withoutHidden } from "../core/hidden-chars.ts";
-import { openRegular } from "../core/regular.ts";
+import { openRegular, readRegular } from "../core/regular.ts";
 
 export type MemoryScope = "user" | "project" | "local";
 export const SCOPES: readonly MemoryScope[] = ["user", "project", "local"];
@@ -115,7 +115,8 @@ function linkedOut(scope: MemoryScope, dir: string, cwd: string): string | undef
 // Its whole text after a write of the agent's (memoryOver), when it is a file Keel reads.
 export function memoryText(scope: MemoryScope, dir: string, cwd: string): string | undefined {
   const file = join(dir, "MEMORY.md");
-  return !linkedOut(scope, dir, cwd) && statSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, "utf8") : undefined;
+  if (linkedOut(scope, dir, cwd)) return undefined;
+  try { return readRegular(file)?.toString(); } catch { return undefined; } // absent, or no file
 }
 
 // The block for an agent, with its MEMORY.md read now.
