@@ -887,6 +887,30 @@ function isUtf8(b: Uint8Array): boolean {
 // having more matches than are shown (`truncated`): matches were never looked at, so
 // some may be missing and the newest of all may not be among them. `ceiling` says so.
 export const GLOB_SCAN_MAX = 20_000;
+// A search of names by pattern, for each family's tool: in the folder `path` names, else the session's own.
+// A pattern that starts at a folder of its own (an absolute one, one with `..`) is searched for from that folder,
+// which the gate judged with the call (src/safety/policy.ts readPaths).
+export async function globCall(pattern: string, path: string | undefined, ctx: ToolContext, cap: number) {
+  const root = path ? abs(path, ctx) : ctx.cwd;
+  const from = globStart(pattern, root);
+  if (isAbsolute(pattern) || from.lead.split("/").includes("..")) {
+    if (from.rest) return globFiles(from.rest, from.base, ctx.cwd, cap, ctx);
+    // No wildcard: the one file it names, if it is there.
+    const h = await hold(from.base, ctx, "read");
+    if ("refused" in h) return { error: h.refused };
+    try { return { files: h.existed && (await stat(h.io)).isFile() ? [from.base] : [], truncated: false }; } finally { h.close(); }
+  }
+  // (The session's own folder when no path is given: held as itself.)
+  return globFiles(pattern, root, ctx.cwd, cap, path ? ctx : { judged: [realOf(root)] });
+}
+// The fixed folders before a pattern's first wildcard, where they are, and the pattern from there on.
+export const WILD = /[*?[{]/;
+export function globStart(pattern: string, cwd: string): { lead: string; base: string; rest: string } {
+  const segs = pattern.split("/"), wild = segs.findIndex((s) => WILD.test(s)), at = wild < 0 ? segs.length : wild;
+  const lead = segs.slice(0, at).join("/") || (at ? "/" : ".");
+  return { lead, base: realOf(atCwd(cwd, lead)), rest: segs.slice(at).join("/") };
+}
+
 // `ctx`: the call's context. The folder is held and scanned from its handle (hold): a folder that became a link
 // between the gate's look and the scan is not listed.
 export async function globFiles(pattern: string, root: string, cwd: string, cap = 100, ctx?: HoldContext): Promise<{ files: string[]; truncated: boolean; stopped?: string; ceiling?: string } | { error: string }> {
@@ -904,7 +928,9 @@ async function globHeld(pattern: string, root: string, at: string, cwd: string, 
   try {
     for await (const found of new Bun.Glob(pattern).scan({ cwd: at, absolute: true, onlyFiles: true, dot: true })) {
       // (Scanned from the folder's handle: named as the folder's own path.)
-      const f = at === root ? found : root + found.slice(at.length);
+      // A `..` or a second root further into the pattern can leave the folder: what is found there has no name here.
+      if (at !== "/" && !found.startsWith(at + "/")) { stopped = `Matches outside ${root} were left out: give the folder to search as the path.`; continue; }
+      const f = at === root ? found : (root === "/" ? "" : root) + found.slice(at.length);
       if (f.includes("/node_modules/") || f.includes("/.git/")) continue;
       // One match past the ceiling proves the scan was cut, not that it ended exactly there.
       if (files.length >= GLOB_SCAN_MAX) {
@@ -914,7 +940,7 @@ async function globHeld(pattern: string, root: string, at: string, cwd: string, 
       files.push({ p: f, m: 0, at: found });
     }
   } catch (e) {
-    stopped = `The search stopped before it covered every folder, so this list is incomplete: ${(e as Error).message}`;
+    stopped = `${stopped ? stopped + " " : ""}The search stopped before it covered every folder, so this list is incomplete: ${(e as Error).message}`;
   }
   // Their times come from the pool, not the loop, and within a limit: a file on a mount that stopped answering
   // after it was listed holds a stat, and it must hold neither the loop nor the call.

@@ -1,9 +1,8 @@
 // The tool profile Claude models are trained on: Claude Code's current names,
 // argument shapes and result wording (code.claude.com/docs/en/tools-reference).
-import { realOf } from "../core/paths.ts";
 import { shellPreview } from "../core/shell-preview.ts";
 import { heldWrite } from "../core/store-files.ts";
-import { abs, changing, editFile, editShown, fileOf, globFiles, guardOverwrite, hold, mtime, mtimeOf, readFile, ripgrep, stillUnseen, writeFile } from "./files.ts";
+import { abs, changing, editFile, editShown, fileOf, globCall, guardOverwrite, hold, mtime, mtimeOf, readFile, ripgrep, stillUnseen, writeFile } from "./files.ts";
 import { CLAUDE_RAW } from "./reading.ts";
 import { answerText, ask, ruledText, shownOf, type Question } from "./interact.ts";
 import { findJob, jobsOf, running, stopJob } from "./jobs.ts";
@@ -275,9 +274,7 @@ const Glob: Tool = {
     path: { type: "string", description: "The directory to search in (default: the working directory)" },
   }, ["pattern"]),
   async run(input, ctx) {
-    const root = input.path ? abs(input.path, ctx) : ctx.cwd;
-    // (The session's own folder when no path is given: held as itself.)
-    const r = await globFiles(String(input.pattern ?? ""), root, ctx.cwd, 100, input.path ? ctx : { judged: [realOf(root)] });
+    const r = await globCall(String(input.pattern ?? ""), input.path, ctx, 100);
     if ("error" in r) return fail(r.error);
     const stopped = r.stopped ? `\n(${r.stopped})` : "";
     if (!r.files.length) return ok(`No files found${stopped}`);

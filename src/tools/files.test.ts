@@ -492,3 +492,27 @@ test("a missed edit's hint counts repeated lines, and trailing whitespace is ign
   expect(applyEdit("a \na \na \nb \nc\n", "a\na\nb\n", "x\n")).toEqual({ text: "a \nx\nc\n", count: 1, note: "matched ignoring trailing whitespace" });
   expect("error" in applyEdit("a \nb \na \nb \na \n", "a\nb\na\n", "x\n")).toBe(true);
 });
+
+test("a glob whose pattern starts at a folder of its own lists that folder's files by their real paths", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "outward-")));
+  mkdirSync(join(root, "proj/pkg/[id]"), { recursive: true });
+  mkdirSync(join(root, "other/src"), { recursive: true });
+  const page = join(root, "proj/pkg/[id]/page.tsx"), b = join(root, "other/src/b.ts"), top = join(root, "top.ts");
+  for (const p of [page, b, top]) writeFileSync(p, "");
+  const cwd = join(root, "proj"), ctx = { cwd, seen: new Map(), signal: new AbortController().signal } as any;
+  for (const [tools, name, key] of [[claudeTools, "Glob", "path"], [geminiTools, "glob", "dir_path"]] as const) {
+    const run = async (pattern: string, path?: string, judged?: string[]) => String((await tools.find((t) => t.name === name)!.run({ pattern, ...(path ? { [key]: path } : {}) }, { ...ctx, judged })).content);
+    const only = async (p: string, ...a: Parameters<typeof run>) => expect((await run(...a)).split("\n").filter((l) => l.startsWith("/"))).toEqual([p]);
+    await only(page, `${cwd}/pkg/**/*.tsx`);
+    await only(page, `${cwd}/pkg/**/*.tsx`, join(root, "other"));
+    await only(b, `${root}/oth*/src/*.ts`);
+    await only(top, top);
+    await only(top, "../*.ts");
+    await only(b, "../../other/src/*.ts", join(cwd, "pkg"));
+    // The folder the pattern starts at is one the call was judged for, or nothing is listed.
+    await only(b, `${root}/other/**/*.ts`, undefined, [cwd, join(root, "other")]);
+    expect(await run(`${root}/other/**/*.ts`, undefined, [cwd])).toContain("is not the file this call was checked for");
+  }
+  expect(((await globFiles("et*/hostname", "/", "/", 100, {})) as { files: string[] }).files).toEqual(existsSync("/etc/hostname") ? ["/etc/hostname"] : []);
+  rmSync(root, { recursive: true });
+});

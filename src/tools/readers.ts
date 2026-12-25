@@ -8,7 +8,7 @@ import { lstatSync, mkdirSync, statSync } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { atCwd, canonical, realOf } from "../core/paths.ts";
-import { credentialFor, hold, type HoldContext } from "./files.ts";
+import { credentialFor, globStart, hold, WILD, type HoldContext } from "./files.ts";
 import { READ_WHOLE_CHARS, readersAtOnce, wholeText, type Material } from "../engine/reader.ts";
 import { coverageNote } from "../engine/readers.ts";
 import { isClaimFile } from "../core/claim.ts";
@@ -25,7 +25,6 @@ import { MARKUP_MAX, webFetch, type Fetched, type FetchOpts } from "./web.ts";
 // applied here before a file or a page is read, never after.
 const GATHER_MAX_CHARS = 64_000_000;
 
-const GLOB = /[*?[{]/;
 const skipDir = (f: string) => f.includes("/node_modules/") || f.includes("/.git/");
 
 // Every file git does not ignore under `dir`, else every file under it.
@@ -53,15 +52,12 @@ async function filesIn(dir: string, signal: AbortSignal, ctx: HoldContext): Prom
 async function globbed(pattern: string, cwd: string, ctx: HoldContext): Promise<string[]> {
   // The fixed folders before the first wildcard are where the scan starts: that folder, where it is, held while
   // it is scanned (files.ts hold).
-  const segs = pattern.split("/");
-  const at = segs.findIndex((s) => GLOB.test(s));
-  const base = realOf(atCwd(cwd, segs.slice(0, at).join("/") || "."));
-  const rest = segs.slice(at).join("/");
+  const { base, rest } = globStart(pattern, cwd);
   const h = await hold(base, ctx, "read");
   if ("refused" in h || !h.existed) { if (!("refused" in h)) h.close(); return []; }
   try {
     const out: string[] = [];
-    for await (const f of new Bun.Glob(rest).scan({ cwd: h.io, absolute: true, onlyFiles: true })) { const name = base + f.slice(h.io.length); if (!skipDir(name)) out.push(name); }
+    for await (const f of new Bun.Glob(rest).scan({ cwd: h.io, absolute: true, onlyFiles: true })) { const name = (base === "/" ? "" : base) + f.slice(h.io.length); if (!skipDir(name)) out.push(name); }
     return out.sort();
   } finally { h.close(); }
 }
@@ -125,7 +121,7 @@ export async function gather(input: { paths?: unknown; urls?: unknown }, ctx: To
   const found = (got: string[]) => got.filter((f) => { if (!credential(f)) return true; skipped.push(`${show(f, ctx.cwd)} (holds credentials: name it by itself to ask the owner)`); return false; });
   for (const p of list(input.paths)) {
     stop();
-    if (GLOB.test(p)) {
+    if (WILD.test(p)) {
       const got = await globbed(p, ctx.cwd, ctx);
       if (!got.length) skipped.push(`${p} (no file matches)`);
       files.push(...found(got));

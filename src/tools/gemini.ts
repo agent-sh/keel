@@ -1,12 +1,11 @@
 // The tool profile Gemini models are trained on: Gemini CLI's names and
 // shapes (packages/core/src/tools/definitions/model-family-sets/gemini-3.ts).
 import { readdirSync, statSync } from "node:fs";
-import { realOf } from "../core/paths.ts";
 import { heldFile } from "../core/store-files.ts";
 import { decodeText } from "../core/text.ts";
 import { join } from "node:path";
 import { notFound } from "./missing.ts";
-import { abs, changing, editFile, editShown, fileOf, globFiles, guardOverwrite, hold, lineRange, mtime, mtimeOf, numbered, readFile, ripgrep, textPage, WHOLE_FILE_BYTES, writeFile, type ReadResult } from "./files.ts";
+import { abs, changing, editFile, editShown, fileOf, globCall, guardOverwrite, hold, lineRange, mtime, mtimeOf, numbered, readFile, ripgrep, textPage, WHOLE_FILE_BYTES, writeFile, type ReadResult } from "./files.ts";
 import { GEMINI_RAW } from "./reading.ts";
 import { answerText, ask, ruledText, shownOf, type Question } from "./interact.ts";
 import { jobsOf, running, waitJob } from "./jobs.ts";
@@ -196,7 +195,7 @@ const glob: Tool = {
   }, ["pattern"]),
   async run(input, ctx) {
     const root = input.dir_path ? abs(input.dir_path, ctx) : ctx.cwd;
-    const r = await globFiles(String(input.pattern ?? ""), root, ctx.cwd, 200, input.dir_path ? ctx : { judged: [realOf(root)] });
+    const r = await globCall(String(input.pattern ?? ""), input.dir_path, ctx, 200);
     if ("error" in r) return fail(r.error);
     const stopped = r.stopped ? `\n(${r.stopped})` : "";
     if (!r.files.length) return ok(`No files found matching pattern "${input.pattern}" within ${root}${stopped}`);
