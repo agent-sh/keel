@@ -87,8 +87,9 @@ type Written = Map<string, Maybe>;
 // when that command worked, with nothing but git's own plain commands between (a remote it added is then new, and one
 // it gave another address has it). `again`: the line gave the name an address before this one too.
 type Given = { url: string; how: "add" | "url" | "push"; sure?: true; again?: true };
+// `conf`: the settings the push is given on its own line (`git -c push.default=matching push`) that say what it sends.
 type Act =
-  | { is: "push"; dir: string | null; args: string[]; moves: Move[]; fills?: { repo: Repo | null }; loose?: true; over?: Over; added?: ReadonlyMap<string, Given>; rewired?: true }
+  | { is: "push"; dir: string | null; args: string[]; conf?: string[]; moves: Move[]; fills?: { repo: Repo | null }; loose?: true; over?: Over; added?: ReadonlyMap<string, Given>; rewired?: true }
   | { is: "gh"; dir: string | null; send: GhSend; part: Simple; made: Msg[]; doc?: string; feed: () => Promise<Maybe>; written: Written };
 
 type Spec = { valued: string[]; title: string[]; body: string[]; file: string[]; tag?: true; files?: true; repo?: true; open?: string[] };
@@ -476,7 +477,8 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
       if (at === "push") {
         // (A remote given an address in another folder may be this repository's too: not followed.)
         const given = here ? new Map([...here].map(([n, v]) => [n, { url: v.url, how: v.how, ...(v.at > was ? { sure: true as const } : {}), ...(v.again ? { again: true as const } : {}) }] as [string, Given])) : undefined;
-        out.push({ is: "push", dir: where, args, moves: [...same.moves], ...madeAt(where), ...(given ? { added: given } : {}), ...(rewired || added.size > (here ? 1 : 0) ? { rewired: true as const } : {}) });
+        const conf = words.slice(0, words.indexOf(at)).filter((w, n, l) => l[n - 1] === "-c" && SENDS.test(w)).flatMap((w) => ["-c", w]);
+        out.push({ is: "push", dir: where, args, ...(conf.length ? { conf } : {}), moves: [...same.moves], ...madeAt(where), ...(given ? { added: given } : {}), ...(rewired || added.size > (here ? 1 : 0) ? { rewired: true as const } : {}) });
       }
       else if (at === "remote" || (!g && words.includes("remote"))) {
         const rest = g?.sub === "remote" ? args : words.slice(words.indexOf("remote") + 1);
@@ -594,8 +596,23 @@ const PICKED_FOLDER = /^(\.{1,2}|\/.*|\.{1,2}\/.*)$/;
 type Sent = Target & { also: (Repo | null)[]; refs: string[]; wide: string[]; local?: true; del?: true; fresh?: true; apart?: true };
 const ADDRESS = /^[a-z][a-z0-9+.-]*:\/\/|@/i;
 const sameRepo = (a: Repo | null, b: Repo | null) => !!a && !!b && a.host === b.host && a.path.join("/") === b.path.join("/");
-async function pushTarget(dir: string, args: string[], added?: ReadonlyMap<string, Given>, rewired = false): Promise<Sent> {
-  const { pos, wide, del } = pushWords(args);
+// The settings that say what a push sends.
+const SENDS = /^(push\.default|remote\..+\.(push|mirror))(=|$)/i;
+// What a push to `remote` that names no refspec sends by the settings: every ref to a mirror, else the remote's own
+// refspecs, else each branch the other side has too (`:`, for push.default `matching`), else nothing said here: HEAD.
+// (Settings git could not say are taken as sending every branch.)
+async function bySettings(dir: string, remote: string | undefined, conf: string[]): Promise<{ refs: string[]; wide: string[] }> {
+  const r = await git(dir, [...conf, "config", "-z", "--get-regexp", "^(push\\.default|remote\\..+\\.(push|mirror))$"], { mode: "plain", read: true, timeout: 10_000 });
+  if (r.code !== 0 && r.code !== 1) return { refs: [], wide: ["--branches"] };
+  const all = r.out.split("\0").map((e) => { const nl = e.indexOf("\n"); return nl < 0 ? [e, "true"] : [e.slice(0, nl), e.slice(nl + 1)]; });
+  const of = (key: string) => all.filter(([k]) => k === key).map(([, v]) => v!);
+  if (/^(true|yes|on|1)$/i.test(of(`remote.${remote}.mirror`).at(-1) ?? "")) return { refs: [], wide: ["--all"] };
+  const refs = of(`remote.${remote}.push`);
+  return { refs: refs.length ? refs : of("push.default").at(-1) === "matching" ? [":"] : [], wide: [] };
+}
+async function pushTarget(dir: string, args: string[], added?: ReadonlyMap<string, Given>, rewired = false, conf: string[] = []): Promise<Sent> {
+  const said = pushWords(args), { pos, del } = said;
+  let { wide } = said;
   const listed = await remotesIn(dir);
   const remotes = listed === "late" || listed?.includes ? null : listed;
   const rewrites = listed === "late" || !!listed?.includes || !!listed?.rewrites;
@@ -614,6 +631,7 @@ async function pushTarget(dir: string, args: string[], added?: ReadonlyMap<strin
   }
   else if (named !== undefined) { refs = pos; remote = remotes ? pushRemote(remotes) : undefined; }
   else remote = remotes ? pushRemote(remotes) : undefined;
+  if (!refs.length && !wide.length) ({ refs, wide } = await bySettings(dir, url === undefined ? remote : undefined, conf));
   // A remote the line gave an address. Where its name leads by then depends on what the repository holds for it:
   // `git remote add` fails for a name that is there (the push goes where the disk says), `set-url` leaves a push address
   // of its own in place, `set-url --push` leaves the others of several. Where the disk does not settle it (no
@@ -822,12 +840,15 @@ async function pushUnits(dir: string, t: Sent, budget: Budget, base: Base, moves
   for (const r of t.refs) {
     const [from, to] = r.replace(/^\+/, "").split(":") as [string, string | undefined];
     if (!from && to) { deletes++; continue; }
+    if (!from) { revs.push("--branches"); continue; } // (`:`, each branch the other side has too: which, is not known here)
+    if (from.startsWith("^")) continue; // (what a wildcard leaves out: read all the same)
+    if (/^refs\/[^$`{}\s(]*\*/.test(from)) { revs.push(`--glob=${from}`); continue; }
     // A name the line cannot know (a variable or a substitution as the source) is every branch.
     const unknown = (n: string | undefined) => !!n && /[$`{}*\s(]/.test(n);
     // (A name goes out as the destination's: `HEAD:x` sends x, not the branch HEAD is.)
     for (const n of [to || from]) if (n && !n.startsWith("-") && !unknown(n)) names.push(n.replace(/^refs\/(heads|tags)\//, ""));
     if (unknown(from)) { if (!revs.includes("--branches")) revs.push("--branches"); }
-    else if (from && !from.startsWith("-")) revs.push(from);
+    else if (!from.startsWith("-")) revs.push(from);
   }
   if (!revs.length && deletes && deletes === t.refs.length) return { units: [], unread: [] };
   if (!revs.length) revs.push("HEAD");
@@ -1293,14 +1314,14 @@ export async function held(command: string, cwd: string, deps: Deps, session: st
         if (!(await aside(a))) unread.push(`git push: the same line makes a repository where it runs (${a.dir}), which is not on the disk yet: what it would send could not be read`);
         continue;
       }
-      const sent: Sent = a.fills ? { repo: a.fills.repo, also: [], remotes: null, refs: [], wide: [], fresh: true } : await pushTarget(a.dir, a.args, a.added, !!a.rewired);
+      const sent: Sent = a.fills ? { repo: a.fills.repo, also: [], remotes: null, refs: [], wide: [], fresh: true } : await pushTarget(a.dir, a.args, a.added, !!a.rewired, a.conf);
       // (Not to a folder of this machine, nor to a private repository.)
       const places: (Repo | null)[] = [];
       for (const p of [...(sent.local ? [] : [sent.repo]), ...sent.also]) if (a.fills || (await publicly(p))) places.push(p);
       if (!places.length) continue;
       const t = await trackedFor(sent, places);
       sends = true;
-      if (!t.del && !(t.refs.length && !t.wide.length && t.refs.every((x) => x.startsWith(":")))) pushes = true;
+      if (!t.del && !(t.refs.length && !t.wide.length && t.refs.every((x) => /^\+?:./.test(x)))) pushes = true;
       for (const to of places) {
         if (to) targets.push(to); else placed = false;
         said.push(`git push${to ? ` to ${to.host}/${to.path.join("/")}` : ""}`);

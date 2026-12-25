@@ -426,3 +426,25 @@ test("what a merge commit holds that none of its parents do is read: a conflict'
   await sh(dir, "checkout", "-q", "-b", "other", base);
   expect((await held("git cherry-pick -m 1 m && git push origin other", dir, deps(), "s"))?.found.map((f) => f.where.replace(/^commit \w+/, "commit"))).toContain("commit:a.txt");
 });
+
+test("a push that names no refspec is read for what the settings make it send, not for the current branch alone", async () => {
+  const dir = await repo();
+  await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  await sh(dir, "checkout", "-q", "-b", "side");
+  await sh(dir, "commit", "-q", "--allow-empty", "-m", "on buildbox");
+  await sh(dir, "checkout", "-q", "main");
+  const word = async (c: string) => (await held(c, dir, deps(), "s"))?.found[0]?.word ?? null;
+  const set = async (...kv: [string, string][]) => { for (const [k, v] of kv) await sh(dir, "config", "--add", k, v); };
+  const unset = async (k: string) => sh(dir, "config", "--unset-all", k);
+  for (const c of ["git push", "git push origin", "git push origin main"]) expect([c, await word(c)]).toEqual([c, null]);
+  for (const c of ["git push origin :", "git push origin 'refs/heads/*'", "git -c push.default=matching push", "git -c remote.origin.push=side push origin"]) expect([c, await word(c)]).toEqual([c, "buildbox"]);
+  for (const [k, v] of [["push.default", "matching"], ["remote.origin.push", "refs/heads/*:refs/heads/*"], ["remote.origin.push", "+refs/heads/side:refs/heads/x"], ["remote.origin.mirror", "true"]] as const) {
+    await set([k, v]);
+    for (const c of ["git push", "git push origin"]) expect([k, v, c, await word(c)]).toEqual([k, v, c, "buildbox"]);
+    // (A push that says what it sends goes by its words, and one to another place by none of the remote's.)
+    if (k !== "remote.origin.mirror") expect([k, v, await word("git push origin main")]).toEqual([k, v, null]);
+    await unset(k);
+  }
+  await set(["remote.origin.push", "refs/heads/main"], ["remote.other.push", "refs/heads/side"], ["push.default", "matching"]);
+  expect(await word("git push")).toBeNull();
+});
