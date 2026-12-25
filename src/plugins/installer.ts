@@ -76,31 +76,35 @@ const fail = (status: number, message: string) => Object.assign(new Error(messag
 export class Installer {
   private staged = new Map<string, Staged | { market: true; token: string; at: number; dir: string; input: string; source: Source; commit?: string }>();
   private chain: Promise<unknown> = Promise.resolve();
+  private cleared: Promise<unknown>;
 
   constructor(private host: Host) {
     // A daemon before this one may have left a prepared copy, and a copy or a
     // version folder no record names (it stopped between the move and the write).
-    void rm(join(pluginsHome(), ".staging"), { recursive: true, force: true }).catch(() => {});
-    this.orphans();
+    // Nothing is prepared, so nothing installed, until they are gone: a copy
+    // made under one of those names would go with them.
+    this.cleared = Promise.all([join(pluginsHome(), ".staging"), ...this.orphans()].map((p) => rm(p, { recursive: true, force: true }).catch(() => {})));
   }
 
-  private orphans() {
+  private orphans(): string[] {
     const home = pluginsHome();
+    const gone: string[] = [];
     let names: string[];
-    try { names = readdirSync(home); } catch { return; }
+    try { names = readdirSync(home); } catch { return gone; }
     const reg = readRegistry();
-    if (!reg.whole) return;
+    if (!reg.whole) return gone;
     const units = new Map(reg.plugins.map((u) => [u.id, u]));
     for (const n of names) {
       if (n === ".staging") continue;
       const u = units.get(n);
       // (One that still keeps data is of a plugin whose record was lost, not of an install that stopped: its data has no other copy.)
       if (!u && keepsData(join(home, n))) continue;
-      if (!u) { void rm(join(home, n), { recursive: true, force: true }).catch(() => {}); continue; }
+      if (!u) { gone.push(join(home, n)); continue; }
       let versions: string[] = [];
       try { versions = readdirSync(join(home, n, "versions")); } catch {}
-      for (const v of versions) if (join(home, n, "versions", v) !== u.dir) void rm(join(home, n, "versions", v), { recursive: true, force: true }).catch(() => {});
+      for (const v of versions) if (join(home, n, "versions", v) !== u.dir) gone.push(join(home, n, "versions", v));
     }
+    return gone;
   }
 
   // One change of the record at a time: two installs never write it over each
@@ -195,6 +199,7 @@ export class Installer {
   // `signal`: the request's; when it goes away, a clone under way is ended.
   prepare(o: { input: string; entry?: string; cwd: string; update?: string; from?: UnitSource; offeredBy?: string; signal?: AbortSignal }): Promise<Plan | Market> {
     return (async () => {
+      await this.cleared;
       this.sweep();
       const src: ReturnType<typeof parseSource> = o.from?.git ? { git: o.from.git, ...(o.from.ref ? { ref: o.from.ref } : {}) } : parseSource(o.from?.path ?? o.input, o.cwd);
       if ("error" in src) throw fail(400, src.error);

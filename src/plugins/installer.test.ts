@@ -218,6 +218,23 @@ test("a plugin's data outlives the loss of plugins.json and an install after it"
   expect(existsSync(join(other, "notes.db"))).toBe(true);
 });
 
+test("a plugin asked for right after a start is prepared once what an earlier daemon left is gone", async () => {
+  const w = world({});
+  await Bun.sleep(100); // (its own installer has cleared)
+  writeRegistry({ plugins: [] });
+  // Two copies no record names: one prepared, one whose install stopped.
+  const left = [join(pluginsHome(), ".staging", "old"), join(pluginsHome(), "kit", "versions", "1.0.0")];
+  for (const d of left) for (let i = 0; i < 60; i++) {
+    mkdirSync(join(d, `d${i}`), { recursive: true });
+    for (let k = 0; k < 40; k++) writeFileSync(join(d, `d${i}`, `f${k}`), "x");
+  }
+  const inst = w.make();
+  const p = (await inst.prepare({ input: join(w.dir, "kit"), cwd: w.dir })) as Plan;
+  expect(left.filter((d) => existsSync(d))).toEqual([]);
+  const u = await inst.install(p.token, null);
+  expect(existsSync(join(u.dir, ".claude-plugin", "plugin.json"))).toBe(true);
+});
+
 test("a plugin whose removal is refused keeps its servers", async () => {
   const set: [string, number][] = [];
   const w = world({ ".mcp.json": JSON.stringify({ mcpServers: { api: { command: "node", args: ["x"] } } }) }, (id, s) => { set.push([id, s.length]); });
