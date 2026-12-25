@@ -2,7 +2,9 @@
 // tools read without the owner: one rule for both (shownTo).
 //
 // A sandboxed command runs without a card in three modes, so what it can read
-// it can also send away. The view is an allow list:
+// it can also send away. Auto's judge reads the sends a line shows (sends.ts),
+// not one inside a script it runs, so the view is what holds. It is an allow
+// list:
 //
 // - The system is readable as it is (/usr, /etc, /opt, ...): unix permissions
 //   guard what is secret there.

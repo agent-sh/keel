@@ -24,6 +24,7 @@ import { ghOwnLogin } from "./account-learn.ts";
 import { askVisibility, held as publicHeld, heldRefusal, heldWhy, learner, type Deps as PublicDeps, type Held } from "./public-send.ts";
 import { PublicAllowed, remembered } from "./public-allowed.ts";
 import { looking, type Looked } from "./looked.ts";
+import { loopbackHost } from "./egress-count.ts";
 import { confine } from "./sandbox.ts";
 import { detect, placeholdersIn, vault } from "./secrets.ts";
 import { realPrograms } from "./shims.ts";
@@ -47,7 +48,7 @@ import { UNSPLIT } from "./risk.ts";
 import { onlyScript } from "./nested-shell.ts";
 import { AddressBook, addressOf, dataIn, decoded, groupOf, sendShown, textCarries, withScheme, wholeOf, type WebUse } from "./addresses.ts";
 import { ownerPrompt, PEER_PREFIX } from "../core/owner.ts";
-import { accountContext, childMode, classify, decide, isMode, shellCredentialReads, unspeltCredentials, ownPath, pathsNamed, readPaths, programEntries, programRules, shellText, wordsNaming, type Ask, type CallClass, type Decision, type Mode, type Rule, type RuleKind, type Suggest } from "./policy.ts";
+import { accountContext, childMode, classify, decide, isMode, runsShell, shellCredentialReads, unspeltCredentials, ownPath, pathsNamed, readPaths, programEntries, programRules, shellText, wordsNaming, type Ask, type CallClass, type Decision, type Mode, type Rule, type RuleKind, type Suggest } from "./policy.ts";
 import { cardOrder } from "./card-order.ts";
 import { timed } from "../admin/stall.ts";
 import { buildId } from "../core/build.ts";
@@ -122,6 +123,8 @@ const cwdOf = (call: ToolCall) => call.tool.cwdOf?.(call.ctx, call.input);
 // The tools that reach the web by themselves, outside any sandbox: a web
 // fetch takes a method and a body, so it can send as well as read. A session
 // whose network is off gets none of them (the readers only for local files).
+// A wait on an address and a monitor of a socket are the daemon's own requests too: only this machine's loopback is left
+// them (a server the session started, which the wait itself checks).
 // A dispatcher is judged by the tool and arguments it forwards.
 const WEB_TOOLS = new Set(["webfetch", "websearch", "web_fetch", "web_search", "google_web_search"]);
 export function webRefusal(name: string, input: any): string | null {
@@ -129,7 +132,12 @@ export function webRefusal(name: string, input: any): string | null {
   const inner = call?.name ?? name;
   const bare = inner.replace(/^mcp__/, "").split("__").pop()!.toLowerCase();
   if (WEB_TOOLS.has(bare)) return `Refused: this session has no network, and ${inner} reaches the web. Work from the files you have.`;
-  const urls = (call?.args ?? input)?.urls;
+  const args = call?.args ?? input;
+  const wait = args?.spec && typeof args.spec === "object" ? args.spec : args;
+  const probed = bare === "waitfor" || bare === "wait_for" ? ((wait?.kind ?? "http") === "http" ? wait?.url : undefined) : bare === "monitor" ? args?.ws?.url : undefined;
+  if (typeof probed === "string" && URL.canParse(probed) && !loopbackHost(new URL(probed).hostname))
+    return `Refused: this session has no network, and ${inner} would reach ${new URL(probed).host}. It can watch only a server of this session on this machine.`;
+  const urls = args?.urls;
   if (inner === "AskReaders" && Array.isArray(urls) && urls.length) return "Refused: this session has no network, and AskReaders fetches the urls it is given. Ask about local files (paths) only.";
   return null;
 }
@@ -323,7 +331,7 @@ function callClass(call: ToolCall, target: Target): CallClass {
   const cls = target ? target.cls ?? (target.readOnly ? reads(target.input) : { kind: "other" }) : classifyCall(call);
   // A tool the gate knows only by name is given the paths its input names (an MCP file server's write).
   if (cls.kind === "other" && !cls.paths) {
-    const paths = pathsNamed(target ? target.input : call.input);
+    const paths = pathsNamed(target ? target.input : call.input, cwdOf(call) ?? call.ctx.cwd);
     if (paths.length) return { ...cls, paths };
   }
   const landed = entriesChanged(landing(cls.kind === "shell" && !cls.cwd ? { ...cls, cwd: cwdOf(call) } : cls), target ? undefined : call.input);
@@ -594,7 +602,7 @@ export class Gate {
     store.migrate(SCHEMA);
     store.migrate("CREATE TABLE IF NOT EXISTS session_roots (session_id TEXT NOT NULL, workspace TEXT NOT NULL, real TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (session_id, workspace))");
     // (Pinned when the session is made; one made before this was here, at its first sight.)
-    store.onCreated((s) => void this.rootMoved(s));
+    store.onCreated((s) => { this.keepDefaults(s.id); this.rootMoved(s); });
     // A session's grants and settings go with it, however it is deleted (a grant for this session covers its
     // tree only while the session is there to make it one; rules() reads every row). Those a delete before this
     // left go once, when the trigger is made. (perm_rules_gone was its first form, for the grants only.)
@@ -657,8 +665,14 @@ export class Gate {
     const env = process.env.KEEL_PERMISSION_MODE;
     return isMode(v) ? v : isMode(env) ? env : "ask";
   }
+  // A session keeps the defaults it was made under: they are written when it is made, and before a default changes for
+  // the sessions made before that was so (all without a row, when no id is given).
+  private keepDefaults(id: string | null = null) {
+    this.store.db.query("INSERT OR IGNORE INTO perm_sessions (session_id, mode, sandbox) SELECT id, ?1, ?2 FROM sessions WHERE ?3 IS NULL OR id = ?3").run(this.defaultMode(), this.defaultSandbox(), id);
+  }
   setDefaultMode(m: Mode) {
     if (m !== this.defaultMode()) {
+      this.keepDefaults();
       this.invalidateReview();
       this.streak.clear();
     }
@@ -669,7 +683,10 @@ export class Gate {
     return v === "workspace-write" || v === "read-only" ? v : "off";
   }
   setDefaultSandbox(p: SandboxProfile) {
-    if (p !== this.defaultSandbox()) this.invalidateReview();
+    if (p !== this.defaultSandbox()) {
+      this.keepDefaults();
+      this.invalidateReview();
+    }
     this.store.db.query("INSERT INTO perm_settings (key, value) VALUES ('default_sandbox', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(p);
   }
 
@@ -1295,18 +1312,18 @@ export class Gate {
   }
 
   // A command an external agent asked about and the gate allowed (src/acp/external.ts), which the agent then
-  // runs in a terminal of Keel's: the same text is let through once in this turn, without a second card. It
+  // runs in a terminal of Keel's: the same text in the folder it was judged in is let through once in this turn, without a second card. It
   // still goes through every check that refuses (the mode, the rules, the never-allowed commands) and runs
   // confined. Not in Auto, whose answer is bound to the call it judged.
   private answeredShell = new Map<string, string[]>();
-  answeredOnce(sessionId: string, command: string) {
+  answeredOnce(sessionId: string, command: string, cwd: string) {
     const list = this.answeredShell.get(sessionId) ?? [];
     if (list.length >= 64) list.shift();
-    this.answeredShell.set(sessionId, [...list, command]);
+    this.answeredShell.set(sessionId, [...list, `${realOf(cwd)}\0${command}`]);
   }
-  private takeAnswered(sessionId: string, command: string): boolean {
+  private takeAnswered(sessionId: string, command: string, cwd: string): boolean {
     const list = this.answeredShell.get(sessionId);
-    const i = list?.indexOf(command) ?? -1;
+    const i = list?.indexOf(`${realOf(cwd)}\0${command}`) ?? -1;
     if (i < 0) return false;
     list!.splice(i, 1);
     return true;
@@ -1474,7 +1491,7 @@ export class Gate {
     const edit = cls.kind === "edit";
     let own: { home: string; config: string[]; bins: string[]; land: (p: string) => string[] } | undefined;
     return decide(cls, {
-      mode: p.mode, workspace: edit || !session.machine ? workspace : session.workspace, sandboxed: !free && !(cls.kind === "shell" && cls.unconfined) && this.sandboxed(session, p), rules: before === undefined ? this.rules(session) : this.rules(session).filter((r) => r.created <= before), tool: name, bind, scratch: named.length ? [...scratch, ...named] : scratch, real: facts?.real, looked: facts?.looked,
+      mode: p.mode, workspace: edit || !session.machine ? workspace : session.workspace, sandboxed: !free && !(cls.kind === "shell" && cls.unconfined) && this.sandboxed(session, p), network: p.network, rules: before === undefined ? this.rules(session) : this.rules(session).filter((r) => r.created <= before), tool: name, bind, scratch: named.length ? [...scratch, ...named] : scratch, real: facts?.real, looked: facts?.looked,
       // The owner's namespaces: a write with his accounts beyond them is his alone (accounts.ts).
       accounts: { names: accountNames(), ...(session.parent_id ? { agent: true as const } : {}) },
       // An agent in a worktree Keel made: what it shares with the other checkouts (shared-branches.ts).
@@ -1573,7 +1590,7 @@ export class Gate {
   private async credentialValuesOf(session: Session, cls: CallClass): Promise<void> {
     let paths: string[] = [];
     if (cls.kind === "read" || cls.kind === "edit") paths = (cls.paths ?? []).map((p) => this.credentialOf(p)?.path).filter((p): p is string => !!p);
-    else if (cls.kind === "shell" && cls.interpreter === undefined) {
+    else if (cls.kind === "shell" && runsShell(cls.interpreter)) {
       const parts = splitCommand(cls.command);
       // (The folders it searches are looked through off the loop, as for the decision: the look is kept, so this is a stat of each.)
       let reads: ReturnType<typeof shellCredentialReads> = null;
@@ -1724,10 +1741,6 @@ export class Gate {
       const refused = limit(session)?.(call.tool);
       if (refused) return (this.ruled(session, call, "the session's tool limits"), { deny: refused });
     }
-    if (!this.perm(session.id).network) {
-      const web = webRefusal(call.tool.name, call.input);
-      if (web) return (this.ruled(session, call, "network off"), { deny: web });
-    }
     const r = await this.check(session, call);
     if (!("cls" in r)) return r;
     if (!session.machine && (r.cls.kind === "read" || r.cls.kind === "shell" || r.cls.kind === "edit")) await this.credentialValuesOf(session, r.cls);
@@ -1847,9 +1860,17 @@ export class Gate {
   }
 
   async check(session: Session, call: ToolCall): Promise<CheckResult> {
+    this.allowedCalls.delete(callKey(session.id, call.id)); // (an earlier call of the same id: its card was not for this one)
     try { return await this.checked(session, call); } finally { this.checking.delete(callKey(session.id, call.id)); }
   }
   private async checked(session: Session, call: ToolCall): Promise<CheckResult> {
+    const perm = this.perm(session.id);
+    // (Settings the owner changed while the call waited for a look or a reviewer: it is judged again by the ones in force.)
+    const changed = () => { const now = this.perm(session.id); return PERM_FIELDS.some((k) => now[k] !== perm[k]); };
+    if (!perm.network) {
+      const web = webRefusal(call.tool.name, call.input);
+      if (web) return (this.ruled(session, call, "network off"), { deny: web });
+    }
     { const moved = this.rootMoved(session); if (moved) return (this.ruled(session, call, "folder moved"), { deny: moved }); }
     if (call.tool.confirm) this.ruled(session, call, "the tool confirms each call");
     if (call.tool.confirm) return (await this.askOnce(session, call, call.tool.name, call.tool.confirm.why, "confirm", call.tool.confirm.shown(call.input))) ?? { cls: { kind: "other" } };
@@ -1875,7 +1896,7 @@ export class Gate {
       const r = cls.kind === "shell" ? stewardCommand(cls.command, stewarded) : stewardTool(mcpInvocation(name, call.input)?.name ?? name, stewarded);
       if (r) return (this.ruled(session, call, "pr steward"), { deny: r });
     }
-    const mode = this.perm(session.id).mode;
+    const mode = perm.mode;
     const dir = mode === "auto" ? localShellDir(session, call, target, cls) : undefined;
     // Nothing is waited for unless the line names such a program.
     const names = this.shimmed(session, cls);
@@ -1982,7 +2003,7 @@ export class Gate {
         const back = await this.landBack(session, cls.command, cls.cwd ?? cwdOf(call) ?? call.ctx.cwd);
         if (back) return { deny: back };
       }
-      words = await this.privateWords(session, cls.command, cwdOf(call) ?? call.ctx.cwd);
+      words = await this.privateWords(session, cls.command, cls.cwd ?? cwdOf(call) ?? call.ctx.cwd);
       // (The words the owner allowed to go there earlier in this session are not asked about again: public-allowed.ts.)
       if (words) words = (this.wordsAllowed ??= new PublicAllowed(this.store)).left(session.id, words);
       // A line the owner would be asked about because it spells where it goes or what it sends with a variable goes back
@@ -1995,6 +2016,7 @@ export class Gate {
       }
       if (words && session.parent_id) return { deny: heldRefusal(words) };
     }
+    if (changed()) return this.checked(session, call);
     // One call opens one card: what the owner must answer for it (private words bound for a public place, a target outside
     // content named, and what the rules ask of it besides, an account beyond his among them) is said together, each
     // reason whole, and his answer is for the call the card shows.
@@ -2003,7 +2025,7 @@ export class Gate {
     if (provHeld.hits.length || words) {
       const now = Date.now();
       if (provHeld.hits.length && session.parent_id) return { deny: provRefusal(provHeld.hits, now) };
-      const rest = [provHeld.hits.length ? provReason(provHeld.hits, now) : undefined, "ask" in d && (provHeld.hits.length || d.ask.ownerOnly) ? d.ask.why : undefined].filter(Boolean).join("; and ");
+      const rest = [provHeld.hits.length ? provReason(provHeld.hits, now) : undefined, "ask" in d && (provHeld.hits.length || d.ask.risk === "high") ? d.ask.why : undefined].filter(Boolean).join("; and ");
       // (The card says what of his answer is kept: public-allowed.ts.)
       const kept = words ? remembered(words) : "";
       const why = words ? `${heldWhy(words)}${kept ? `\n${kept}` : ""}${rest ? `\nAlso: ${rest}` : ""}` : rest;
@@ -2019,7 +2041,7 @@ export class Gate {
     }
     if ("allow" in d) return { cls, ...(mode === "auto" ? { authorization: this.autoAuthorization(session, call, target, cls, false, invocation, asJudged).authorization } : {}) };
     if (cls.kind === "control") return { cls };
-    if (mode !== "auto" && cls.kind === "shell" && call.tool.answeredBefore && this.takeAnswered(session.id, cls.command)) return { cls };
+    if (mode !== "auto" && cls.kind === "shell" && call.tool.answeredBefore && this.takeAnswered(session.id, cls.command, cls.cwd ?? session.workspace)) return { cls };
     // A hook's allow (the owner's own hooks file, or a repository's they read
     // and pinned) answers the card this call would open, and nothing more
     // (hookMayAnswer): what is refused above stays refused (Read only, Plan,
@@ -2045,10 +2067,11 @@ export class Gate {
     let notice: string | undefined;
     // Reviewer mode: what would ask goes to the reviewer first; a high-risk
     // action, and anything it cannot judge, still goes to the owner.
-    if (mode === "reviewer" && d.ask.risk === "low" && !readWhole(cls, target ? target.input : call.input)) notice = "Too long for the reviewer to read whole. The owner answers this one.";
+    if (mode === "reviewer" && d.ask.risk === "low" && !readWhole(cls, call.input)) notice = "Too long for the reviewer to read whole. The owner answers this one.";
     else if (mode === "reviewer" && d.ask.risk === "low") {
       if (this.retries.delete(`${session.id}\u0000${key}`)) return { cls };
       const v = await this.judge({ session, tool: name, kind: cls.kind, summary, input: clip(call.input), provenance: await this.provenanceFact(session, cls, call.input, summary) });
+      if (changed()) return this.checked(session, call);
       const record = (decision: "allow" | "deny", blocked_id?: string) => "unavailable" in v ? undefined
         : this.verdict({ session_id: session.id, tool: name, by: "reviewer", decision, class: "ordinary", place: "unknown", risk: v.risk, model: v.model, shape: shapeOf(name, summary), blocked_id });
       if ("unavailable" in v) notice = `Reviewer unavailable: ${v.unavailable}. The owner answers this one.`;
@@ -2373,9 +2396,10 @@ export class Gate {
   // Set by the hooks module: what the owner's PermissionRequest hooks answer for a card about to open.
   requestHook?: (session: Session, call: ToolCall, name: string, ask: { risk: "high" | "low"; why?: string; rule?: string }) => Promise<{ allow: true } | { deny: string } | void>;
 
-  // Calls the owner allowed on a card (the protected-path sweep leaves their work alone).
-  ownerAllowed(callId: string | undefined): boolean {
-    return !!callId && this.allowedCalls.has(callId);
+  // Calls the owner allowed on a card (the protected-path sweep leaves their work alone). One run of the call: some
+  // servers repeat call ids, so it is kept by session too and taken back when a call of that id is checked again.
+  ownerAllowed(sessionId: string, callId: string): boolean {
+    return this.allowedCalls.has(callKey(sessionId, callId));
   }
 
   private async card(session: Session, call: ToolCall, name: string, cls: CallClass, summary: string,
@@ -2406,9 +2430,7 @@ export class Gate {
       // Cards of one reply are made in the same millisecond: each gets a later time than the one before, so they list in call order.
       input: clip(call.input), input_sha: this.shaOf(session.id, call.input), ...inputLen(call.input), risk: ask.risk, why: ask.why, suggest: ask.suggest, state: "pending", created: (this.lastCard = Math.max(Date.now(), this.lastCard + 1)), reply: call.ctx.reply,
       opened_mode: this.perm(session.id).mode, opened_build: restarts()?.last().build_id,
-      once: once || undefined, bind: ask.bind, autoOwner: ask.autoOwner, ...placeOf(session, cls), ...(ask.rule ? { rule: ask.rule } : {}),
-      ...(ask.mine ? { mine: ask.mine, ...(ghOwnLogin(ask.mine) ? { mine_account: true as const } : {}) } : {}), ...(ask.readTool ? { read_tool: ask.readTool } : {}), ...(ask.part && cls.kind === "shell" ? { part: ask.part } : {}),
-      ...factsOf(ask),
+      once: once || undefined, bind: ask.bind, autoOwner: ask.autoOwner, ...placeOf(session, cls), ...askedFor(ask, cls),
     };
     return this.wait(a, session, call, name, cls);
   }
@@ -2463,7 +2485,7 @@ export class Gate {
   private async wait(a: Approval, session: Session, call: ToolCall, name: string, cls: CallClass): Promise<{ deny: string } | void> {
     if (a.state === "denied") return { deny: a.choice === "deny" ? ownerDenial(a.reason) : a.reason ?? ownerDenial() };
     if (a.state === "cancelled") return { deny: "The turn was stopped before the owner answered." };
-    if (a.state === "allowed") return void this.allowedCalls.add(call.id);
+    if (a.state === "allowed") return void this.allowedCalls.add(callKey(session.id, call.id));
     this.save(a);
     const signal = call.ctx.signal;
     // The turn's signal is shared by all its calls: the listener goes when
@@ -2478,14 +2500,17 @@ export class Gate {
         // program is gone with the daemon), so its card closes: left open, it
         // would take an answer and run nothing.
         if (this.parking.has(session.id) && !call.ctx.nestedIn) this.parked.set(callKey(session.id, call.id), a.id);
-        else this.save({ ...a, state: "cancelled", reason: this.parking.has(session.id) ? "the daemon restarted before it was answered, and the program that asked no longer runs" : "the turn was stopped", resolved: Date.now() });
+        // (Owed to a store that takes no writes now: a stop always works.)
+        else this.finish(a, { state: "cancelled", reason: this.parking.has(session.id) ? "the daemon restarted before it was answered, and the program that asked no longer runs" : "the turn was stopped" });
         resolve({ deny: "The turn was stopped before the owner answered." });
       };
-      if (signal.aborted) onAbort();
-      else signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) return onAbort();
+      signal.addEventListener("abort", onAbort, { once: true });
+      // The mode or a grant may have changed since the call was judged (a PermissionRequest hook ran meanwhile).
+      this.recheck((w) => w.call === call);
     }).finally(() => signal.removeEventListener("abort", onAbort));
     if ("deny" in out) return out;
-    this.allowedCalls.add(call.id);
+    this.allowedCalls.add(callKey(session.id, call.id));
     if (this.allowedCalls.size > 2000) this.allowedCalls.delete(this.allowedCalls.values().next().value!);
   }
 
@@ -2650,6 +2675,13 @@ export class Gate {
         this.finish(a, { state: "cancelled", reason: "settled without the owner in full auto" });
         const key = keyOf(w.name, w.bind ? { source: w.bind } : null, w.cls, w.call, a.summary);
         void this.alone(w.session, w.call, w.name, w.cls, a.summary, key, a.why).then((r) => w.resolve("deny" in r ? r : { allow: true }));
+      } else if (d.ask.risk === "high") {
+        // Still the owner's, and high risk by the settings now (the sandbox a command asks to leave was turned on):
+        // the card says what one opened now would, and is held to it. One that would ask for less stays as it is.
+        const now = this.redact({ ...a, risk: "high", why: d.ask.why, suggest: d.ask.suggest, ...askedFor(d.ask, w.cls) });
+        if (a.risk === "high" && a.why === now.why) continue;
+        this.forms.delete(id);
+        this.save(now);
       }
     }
   }
@@ -2667,9 +2699,10 @@ function sentAs(c: CallClass, fresh: Map<string, string> | undefined): CallClass
   return to.length ? { kind: "send", to, shown: sendShown(to), because } : c;
 }
 
-// A refused call as judged: its tool on that source in that shape, and its input.
+// A refused call as judged: its tool on that source in that shape, and all it does. For a command that is its line,
+// where it starts and what reads it (its other words, a description, may change); for any other call its input.
 const keyOf = (name: string, target: { source?: string; shape?: string } | null, cls: CallClass, call: ToolCall, summary: string) =>
-  new Bun.CryptoHasher("sha256").update(JSON.stringify([name, target?.source ?? null, target?.shape ?? null, cls.kind === "other" ? JSON.stringify(call.input ?? {}) : summary])).digest("hex").slice(0, 32);
+  new Bun.CryptoHasher("sha256").update(JSON.stringify([name, target?.source ?? null, target?.shape ?? null, ...(cls.kind === "shell" ? [summary, cls.cwd ?? null, cls.interpreter ?? null] : [JSON.stringify(call.input ?? {})])])).digest("hex").slice(0, 32);
 
 const reasonOf = (r: string) => r.replace(/[.\s]+$/, "");
 
@@ -2716,6 +2749,12 @@ function placeOf(session: Session, cls: CallClass): { at?: Approval["at"] } {
   return { at: { ...(moved ? { cwd: cls.cwd } : {}), ...(moved && own ? { sub: relative(root, cwd) } : {}), ...(cls.interpreter ? { shell: cls.interpreter } : {}), ...(own ? {} : { away: true as const }) } };
 }
 
+// What a card keeps of the ask it was opened for, besides its risk, its reason and the rules it offers.
+const askedFor = (ask: Pick<Ask, "rule" | "mine" | "readTool" | "part"> & Parameters<typeof factsOf>[0], cls: CallClass): Partial<Approval> => ({
+  ...(ask.rule ? { rule: ask.rule } : {}),
+  ...(ask.mine ? { mine: ask.mine, ...(ghOwnLogin(ask.mine) ? { mine_account: true as const } : {}) } : {}), ...(ask.readTool ? { read_tool: ask.readTool } : {}), ...(ask.part && cls.kind === "shell" ? { part: ask.part } : {}),
+  ...factsOf(ask),
+});
 // How long an input was, kept only when the card holds its start alone.
 // What the gate knew of why it asked, kept with a card for whoever answers it (src/safety/delegate.ts).
 function factsOf(ask: { ownerOnly?: true; account?: string; unparsed?: true; provenance?: true; risks?: { rule: RiskRule }[]; held?: HeldBy }): { facts?: CardFacts } {

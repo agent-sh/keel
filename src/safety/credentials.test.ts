@@ -56,6 +56,20 @@ test("the values a credential file holds, and not its plain settings", () => {
   expect(credentialValues("hf_madeUpTokenOnItsOwnLine42\n")).toContain("hf_madeUpTokenOnItsOwnLine42");
 });
 
+// The gate reads these files on the loop, and a repository's `.env` is anyone's text: no run of one character makes it slow.
+test("the values of a file are read in time in proportion to its size", () => {
+  const long = (text: string) => text.repeat(Math.ceil(1_000_000 / text.length));
+  for (const [name, text] of Object.entries({
+    "a line of spaces": long(" "), "spaces in a name": `a${long(" ")}b`, "spaces in a value": `K=a${long(" ")}b`, "commas in a value": `K=x${long(",")}y`,
+    "keys that never end": long("-----BEGIN PRIVATE KEY-----\n"), "versions that are none": long(`K=1${".1".repeat(8000)}.abcdef-!\n`),
+  })) {
+    const at = performance.now();
+    const found = credentialValues(`A_TOKEN=tulip8harbor\n${text}\nB_TOKEN = "maple7garden"\n`);
+    expect([name, performance.now() - at < 2000]).toEqual([name, true]);
+    expect([name, found.includes("tulip8harbor"), found.includes("maple7garden")]).toEqual([name, true, true]);
+  }
+});
+
 const facts = (mode: Facts["mode"], more: Partial<Facts> = {}): Facts => ({ mode, workspace: `${home}/projects/app`, sandboxed: false, rules: [], tool: "Read", home, ...more });
 const verdict = (d: ReturnType<typeof decide>) => ("allow" in d ? "runs" : "deny" in d ? "refused" : d.ask.ownerOnly ? "owner" : `asks ${d.ask.risk}`);
 

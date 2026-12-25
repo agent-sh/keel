@@ -328,3 +328,15 @@ test("an edit of a file that holds credentials puts its values in the vault firs
   await gate.beforeTool(agent, { id: "call-vault", tool: tool("Edit"), input, ctx: { sessionId: agent.id, cwd: ws, seen: new Map(), signal: new AbortController().signal, spillDir: join(root, "spill") } } as any);
   expect(vault.redact(`the key is ${secret}`, agent.id, "output")).not.toContain(secret);
 });
+
+test("the values of a store a command reads reach the vault whichever shell runs its line", async () => {
+  for (const [i, shell] of ["/bin/zsh", "sh", "/usr/bin/dash", "/bin/bash"].entries()) {
+    const word = `tulip${i}harbor`;
+    put(join(home, ".pgpass"), `db.local:5432:app:me:${word}\n`);
+    gate.setPerm(owner.id, { mode: "full-auto", sandbox: "off" });
+    const r = await gate.beforeTool(owner, { id: `shell-${i}`, tool: tool("exec_command"), input: { cmd: "cat ~/.pgpass", shell }, ctx: { sessionId: owner.id, cwd: ws, signal: new AbortController().signal, spillDir: ws, seen: new Map() } });
+    expect([shell, r && "deny" in r]).toEqual([shell, undefined]);
+    expect([shell, vault.redact(`db.local:5432:app:me:${word}`, owner.id, "output").includes(word)]).toEqual([shell, false]);
+  }
+  gate.setPerm(owner.id, { mode: "ask", sandbox: "off" });
+});

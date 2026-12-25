@@ -11,11 +11,13 @@ export type Part = { s: Simple; run: Run; p: string; args: string[]; plain: stri
 
 export const REMOTE_SPEC = /^[A-Za-z0-9_.@-]+:(?!\/\/)/;
 export const LOCAL_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[?::1\]?|0\.0\.0\.0)(:\d+)?$/i;
+// socat's address types that open a connection.
+export const SOCAT_NET = /^(?:TCP[46]?(?:-CONNECT)?|UDP[46]?(?:-(?:CONNECT|SENDTO|DATAGRAM))?|UDPLITE[46]?(?:-(?:CONNECT|SENDTO|DATAGRAM))?|SCTP[46]?(?:-CONNECT)?|IP[46]?(?:-(?:SENDTO|DATAGRAM))?|SSL|OPENSSL(?:-CONNECT|-DTLS-CLIENT)?|SOCKS4A?|SOCKS5-CONNECT|PROXY|VSOCK-CONNECT):/i;
 const dry = (args: string[]) => args.some((a) => /^--dry-?run($|=(?!none|false))/.test(a) || a === "--dryrun");
 
 // ---- another machine's shell ----
 
-const SSH_VALUED = /^-[bcDEeFIiJLlMmOoPpQRSWw]$/; // ssh's, and autossh's -M
+export const SSH_VALUED = /^-[bcDEeFIiJLlMmOoPpQRSWw]$/; // ssh's, and autossh's -M
 // docker's and podman's arguments from the subcommand on, one spelling for each: without the options of the program itself
 // (-H HOST) and the group's name (docker container run), and for a container that is started, its short options written
 // apart from each other and from their values (-itv/:/h as -it -v /:/h).
@@ -296,7 +298,8 @@ export function secretFile(word: string): boolean {
     || /^(~|\$HOME|\$\{HOME\})$/.test(p) || CRED_PATH.test(word);
 }
 const SENDS = /^(curl|wget|nc|ncat|netcat|socat|scp|sftp|ftp|tftp|rsync|http|https|xh|rclone|mail|mailx|mutt|sendmail|telnet|ssh|autossh|websocat|croc|wormhole|gsutil|aws|az|gh|openssl|pastebinit|dig|nslookup|host|drill|ping)$/;
-// Whether rsync is told to leave environment files out.
+// The options of rsync whose value is not a file it sends, and whether it is told to leave environment files out.
+export const RSYNC_VALUED = /^(-i|-F|-o|-J|-S|-P|-c|-l|-e|--rsh|--exclude|--include|--filter|-f|--exclude-from|--include-from|--files-from|--rsync-path|--log-file|--password-file|--temp-dir|-T|--partial-dir|--backup-dir|--chown|--chmod|--bwlimit|--port|--timeout|--compare-dest|--copy-dest|--link-dest)$/;
 const leavesOutEnv = (args: string[]) => args.some((a, k) => {
   const v = /^--(exclude|filter)=/.test(a) ? a.slice(a.indexOf("=") + 1) : /^(--exclude|--filter|-f)$/.test(args[k - 1] ?? "") ? a : null;
   return v !== null && (/^(- )?\/?\.env\*?$/.test(v) || /^:- ?\.gitignore$/.test(v) || /^(- )?\.\*$/.test(v));

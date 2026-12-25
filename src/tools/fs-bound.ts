@@ -233,6 +233,6 @@ export function callPaths(call: Pick<ToolCall, "tool" | "input" | "ctx">, input:
   const cls = classify(call.tool, input, cwd);
   if (cls.kind === "shell") return [...out];
   if ((cls.kind === "read" || cls.kind === "edit" || cls.kind === "other") && cls.paths) for (const p of cls.paths) out.add(p);
-  for (const p of pathsNamed(input)) out.add(atCwd(call.ctx.cwd, p.replace(/^~(?=\/|$)/, homeDir())));
+  for (const p of pathsNamed(input, cwd)) out.add(atCwd(call.ctx.cwd, p.replace(/^~(?=\/|$)/, homeDir())));
   return [...out];
 }

@@ -318,7 +318,13 @@ or cached prefix changes for it.
 
 **Auto** keeps Keel's existing read permissions. In-scope edits, read-only
 or confined commands, and standing grants run without review. The configured
-judge reviews other ordinary calls and flagged high-risk calls.
+judge reviews other ordinary calls and flagged high-risk calls, and a confined
+command that visibly sends data out: a request with a body, an upload or a
+writing method, a substitution in an address, a copy to a remote, `ssh` fed on
+its input, `git push`, a `gh` call that writes, inline code that posts. Plain
+fetches, clones, installs, sends to this machine, and a session whose network
+is off are not reviewed for it. This reads the words of the command only: a
+send inside a script, a `make` target or a test is not seen.
 A refusal or unavailable judge does not open an approval
 card. Auto also refuses actions it cannot review in full, including
 login shells and actions that require secret substitution. Explicit sandbox
@@ -433,7 +439,8 @@ and it has a network of its own (below).
 
 A sandboxed command runs without a card in Auto edits, Auto and Full auto,
 so what it can read it can pass on to any public host when the session's
-network is on. It reads, by design:
+network is on. (In Auto a judge reviews the sends the command line shows, not
+one inside a script it runs.) It reads, by design:
 
 - the session's folder, `.env` files in it included (the task may need
   them: keep a secret out of a folder you let a sandboxed session work in);
@@ -1196,8 +1203,9 @@ nothing there. The sandbox still confines whatever a hook allowed. A
 Some changes are yours alone, one card each, whatever a hook, a grant, the
 sandbox, the reviewer or the judge says:
 
-- a file a repository runs later: git hooks, `.envrc`, the project's hook and
-  MCP files, the hook scripts under `.keel/hooks/` and `.claude/hooks/`;
+- a file a repository runs later: git's hooks and config (a submodule's and a
+  worktree's too, and a `.git` file), `.envrc`, the project's hook and MCP
+  files, the hook scripts under `.keel/hooks/` and `.claude/hooks/`;
 - any file in Keel's own config folder: your hooks file there runs with no
   pin, as do its MCP servers, skills and agents;
 - a script your hooks, or a pinned repository's hooks, run by its path;

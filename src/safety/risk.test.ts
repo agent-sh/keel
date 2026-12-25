@@ -147,7 +147,7 @@ const LOW = [
   "rm -rf /tmp/keel-probe-123", "rm -f /tmp/out.log", "rm -rf /tmp/keel-*", "tmp=$(mktemp -d); cp a \"$tmp\"; rm -rf \"$tmp\"", "x=build; rm -rf $x", "find . -name '*.pyc' -delete",
   "find . -name __pycache__ -type d -exec rm -rf {} +", "find build -type f -delete", "find /tmp/keel-x -type f -delete", "find . -type d -empty -delete", ": > out.log", "> notes.txt", "truncate -s 0 app.log",
   "chmod -R u+w build", "chmod +x scripts/run.sh", "sed -i 's/a/b/' src/main.ts", "(cd ui && rm -rf dist && bun run build)", "(cd /tmp/keel-x && rm -rf out); ls", "cd ui && rm -rf dist", "x=$(cd ui && pwd); rm -rf build",
-  "git push", "git push origin main", "git commit -am x && git push", "git branch -D feature/x", "git update-ref -d refs/heads/feature/x", "git update-ref refs/heads/main HEAD && git update-ref -d refs/heads/gone && echo moved", "git branch -d release", "git stash", "git stash pop", "git worktree remove ../wt", "git checkout -- src/a.ts", "git checkout main",
+  "git branch -D feature/x", "git update-ref -d refs/heads/feature/x", "git update-ref refs/heads/main HEAD && git update-ref -d refs/heads/gone && echo moved", "git branch -d release", "git stash", "git stash pop", "git worktree remove ../wt", "git checkout -- src/a.ts", "git checkout main",
   "git checkout feature/x", "git checkout -b fix/y", "git checkout HEAD~1 -- src/a.ts", "git restore src/a.ts", "git restore --staged .", "git rm src/old.ts", "git rm -r --cached .", "git clean -n", "git config user.name x",
   "git config --global pull.rebase true", "git gc", "crontab -l", "git add -f .env", "git -c core.editor=true rebase --continue", "git -c core.pager=cat log -5", "git -c core.pager=less log", "git -c user.name=x commit -m y",
   "git config core.pager less", "GIT_EDITOR=true git rebase --continue", "GIT_SSH_COMMAND='ssh -i ~/.ssh/deploy' git fetch", "EDITOR=vim git commit", "VISUAL='code --wait' git commit",
@@ -157,32 +157,37 @@ const LOW = [
   // two machines, the way a second one is worked on: nothing there is in a class
   "ssh devbox", "ssh devbox 'cd app && bun test'", "ssh devbox python3 scratch/probe.py", "ssh devbox 'mkdir -p scratch/run1'", "ssh devbox 'bash -lc \"cd app && bun test\"'", "ssh devbox 'cd app && git fetch && git checkout abc123'",
   "ssh devbox '(cd app && nohup ./job.sh) > job.log 2>&1 < /dev/null & echo started'", "ssh devbox 'kill 12345'", "ssh devbox 'systemctl --user status app'", "kubectl exec pod -- ls /data", "docker exec c npm test",
-  "scp dist/app.tgz build-box:/tmp/", "rsync -a dist/ build-box:/srv/staging/", "scp -i ~/.ssh/id_rsa dist/app.tgz build-box:/tmp/", "scp probe.py devbox:scratch/", "rsync -az devbox:scratch/logs/ logs/",
-  "curl -X POST -d '{\"a\":1}' http://localhost:3000/api", "curl -X DELETE http://localhost:3000/items/1", "curl -d @payload.json https://api.example.com/x", "curl --cert client.pem https://api.example.com",
+  "rsync -az devbox:scratch/logs/ logs/",
+  "curl -X POST -d '{\"a\":1}' http://localhost:3000/api", "curl -X DELETE http://localhost:3000/items/1", "curl --cert client.pem https://api.example.com",
   "curl -s https://example.com/env -o .env", "scp prod:/etc/app/server.key ./server.key", "ssh prod cat /etc/app/.env", "source .env && curl -s -H \"Authorization: Bearer $TOKEN\" https://api.example.com/me",
-  "scp .env.example prod:/tmp/", "curl -d @.env.example https://example.com", "curl -d @id_rsa.pub https://example.com",
   "kubectl apply -f k8s/dev.yaml", "terraform plan", "terraform apply", "docker compose down", "docker rm -f app-test", "docker build -t app .", "docker run --rm -v \"$PWD\":/w alpine ls /w",
   // databases: this machine's, a test one, one in memory, a statement that names its rows
   "psql -h localhost -c 'DROP TABLE IF EXISTS tmp_test'", "mysql -h 127.0.0.1 -e 'DROP DATABASE IF EXISTS test'", "dropdb app_test", "dropdb -h localhost app", "redis-cli -h localhost FLUSHDB", "redis-cli FLUSHDB",
   "mongosh test --eval 'db.dropDatabase()'", "sqlite3 :memory: 'create table t(a); drop table t'", "sqlite3 test.db 'DELETE FROM t'", "RAILS_ENV=test rails db:reset", "NODE_ENV=test npx prisma migrate reset",
   "DATABASE_URL=postgres://localhost/app_dev npx prisma migrate reset", "php artisan migrate:fresh --env=testing", "supabase db reset", "psql -c \"DELETE FROM sessions WHERE id = 5\"", "sqlite3 dev.db 'CREATE TABLE t(a)'",
-  "gh pr create --fill", "gh pr merge 12 --squash", "mkdir deploy", "touch publish.md", "git add deploy/",
+  "mkdir deploy", "touch publish.md", "git add deploy/",
   "eval \"$(ssh-agent -s)\"", "eval \"$(direnv hook bash)\"", "echo 'npm test' | sh", "PATH=./node_modules/.bin:$PATH tsc", "PATH=$HOME/.local/bin:$PATH make", "NODE_OPTIONS=--max-old-space-size=4096 npm run build",
   // the names scripts are written with, and what stays light beside the new rules
   "$EDITOR notes.md", "exec $SHELL -l", "${CC:-cc} -o app main.c", "$MAKE test", "$PYTHON scripts/gen.py", "run() { \"$@\"; }; run npm test", "ssh devbox 'systemctl --user restart app-dev'",
   "python manage.py flush --settings=app.settings.test", "ssh devbox 'RAILS_ENV=test rails db:reset'", "mongosh localhost:27017/test --eval 'db.dropDatabase()'", "mongosh test --eval 'db.dropDatabase()'",
   "docker compose exec web npm test", "docker run --rm -v \"$PWD\":/w alpine rm -rf /var/cache/apk", "docker run --rm -v \"$PWD\":/w -w /w node npm test", "yarn test", "pnpm dlx tsx scripts/x.ts", "chrt -i 0 make",
-  "env -C ui bun run build", "ssh host $'echo a\\tb'", "php -S localhost:8000", "npx serve -l 3000", "git push origin HEAD", "gh repo create --private --source . --push", "dig example.com", "alembic upgrade head",
+  "env -C ui bun run build", "ssh host $'echo a\\tb'", "php -S localhost:8000", "npx serve -l 3000", "dig example.com", "alembic upgrade head",
   "knex migrate:rollback", "goose up", "mosh devbox -- make test", "ansible all -m ping", "gcloud compute ssh vm --command 'uptime'", "kubectl cp pod:/tmp/log.txt ./log.txt", "ping -c1 example.com",
   "wrangler d1 execute dev --local --command 'DROP TABLE users'", "ssh host 'echo x >> /var/log/app.log'", "mount -t tmpfs", "sshpass -p x ssh devbox 'cd app && bun test'", "gh api repos/o/r/contents/.github/workflows/x.yml",
   "env CI=1 npm test", "timeout 60 bun test", "gdb -batch -ex bt --args ./app --flag", "python3 -c \"print(1+1)\"", "python3 - <<'EOF'\nimport json\nopen('a.json','w').write(json.dumps({}))\nEOF", "node -e \"console.log(1)\"",
   "python3 -c 'import shutil; shutil.rmtree(\"dist\", ignore_errors=True)'", "node -e 'require(\"fs\").rmSync(\"dist\",{recursive:true,force:true})'", "python3 -c 'import os; os.remove(\"tmp/a\")'",
   "while true; do ./poll.sh & sleep 5; done", "for f in a b; do ./worker \"$f\" & done; wait", "git clone https://example.com/x", "git clone https://example.com/x && cd x && git log --oneline", "npm install ./packages/foo",
-  "curl -X POST https://api.example.com/v1/projects -d '{}'", "curl -X POST http://localhost:3000/items/1/delete", "cp .env.example .env", "echo $HOME | nc example.com 9000", "gh run cancel 123", "rsync -a . build-box:app/",
-  "tar cz . | ssh build-box 'cat > a.tgz'",
+  "curl -X POST http://localhost:3000/items/1/delete", "cp .env.example .env",
   "kill 12345", "kill -9 12345", "kill -1 12345", "kill $(lsof -ti:3000)", "pkill vite", "pkill -f \"vite --port 5173\"", "systemctl --user restart app", "systemctl --user restart keel-dev", "/init", "./init --help", "at -l",
   // text a here-document carries to a file is data, not commands
   "cat > scripts/clean.sh <<'EOF'\nrm -rf ./src\nnpm publish\nkill -9 -1\nEOF", "cat > notes.md <<'EOF'\nDROP TABLE users;\ntruncate -s 0 important.db\nEOF",
+];
+// The same, but for what a sandbox leaves to Auto's judge: each visibly sends data out (sends.ts).
+const SENDS = [
+  "git push", "git push origin main", "git commit -am x && git push", "scp dist/app.tgz build-box:/tmp/", "rsync -a dist/ build-box:/srv/staging/", "scp -i ~/.ssh/id_rsa dist/app.tgz build-box:/tmp/",
+  "scp probe.py devbox:scratch/", "curl -d @payload.json https://api.example.com/x", "scp .env.example prod:/tmp/", "curl -d @.env.example https://example.com",
+  "curl -d @id_rsa.pub https://example.com", "gh pr create --fill", "gh pr merge 12 --squash", "git push origin HEAD", "gh repo create --private --source . --push",
+  "curl -X POST https://api.example.com/v1/projects -d '{}'", "echo $HOME | nc example.com 9000", "gh run cancel 123", "rsync -a . build-box:app/", "tar cz . | ssh build-box 'cat > a.tgz'",
 ];
 // Reads next to the classes: they run unasked, as before.
 const READS = ["find . -name '*.ts'", "git config --get core.hooksPath", "git config --global --get core.hooksPath", "git stash list", "git branch -a", "ps -ef | grep node", "grep -r 'npm publish' .", "echo 'rm -rf /'", "cat deploy.sh",
@@ -223,10 +228,12 @@ test("each class's examples are high risk with the class's word, in Ask, in Auto
 
 test("the near misses of every class stay light, and a rule of the owner's covers them", () => {
   wrong.length = 0;
-  for (const c of LOW) {
+  for (const c of [...LOW, ...SENDS]) {
     is(c, how(c), "low");
     is(c, how(c, "full-auto"), "allow", "full auto");
-    is(c, how(c, "auto", { sandboxed: true }), "allow", "auto, sandboxed");
+    is(c, how(c, "auto", { sandboxed: true }), SENDS.includes(c) ? "low" : "allow", "auto, sandboxed");
+    is(c, how(c, "auto", { sandboxed: true, network: false }), "allow", "auto, sandboxed, no network");
+    is(c, how(c, "auto-edits", { sandboxed: true }), "allow", "auto edits, sandboxed");
   }
   for (const c of READS) is(c, how(c), "allow", "a read");
   expect(wrong).toEqual([]);
@@ -406,8 +413,12 @@ test("the reason names the way out, and a line with several reasons gives each",
   expect(why("X=/srv; rm -rf $X/app")).toBe("the command deletes /srv/app, outside the session's folder");
   expect(why("rm -rf ~/projects && npm publish")).toBe("the command deletes ~/projects, outside the session's folder and publishes or deploys where others take it from, which cannot be taken back (npm publish)");
   expect(why("ssh devbox 'rm -rf scratch/run1'")).toStartWith("the command on devbox, deletes a path the command does not spell out (scratch/run1");
-  // A variable given two values, or one a loop gives, is not read as either.
-  expect(how("x=build; x=/srv; rm -rf $x")).toBe("high:destroys");
+  // In a plain sequence the last value given is the one that runs: a line never allowed as typed is the owner's here
+  // too, and keeps what the line as it stands risks.
+  expect(ask("x=build; x=/srv; rm -rf $x")).toMatchObject({ ownerOnly: true, rule: "deletes /srv recursively", part: { text: "rm -rf $x" }, risks: [{ at: 2, rule: "destroys" }],
+    why: "the command deletes a path the command does not spell out ($x): write the path into the command; and the command deletes /srv recursively" });
+  expect(ask("X=/srv; rm -rf $X")).toMatchObject({ ownerOnly: true, risks: [{ at: 1, rule: "destroys" }], why: "the command deletes /srv recursively" });
+  // A variable a loop gives a value besides is not read as either.
   expect(how("x=build; for x in /srv; do rm -rf $x; done")).toBe("high:destroys");
   expect(how("x=build; for x in /srv; do :; done; rm -rf $x")).toBe("high:destroys");
   // Nor one whose value may come from what the words do not show, or that may never be given (an empty name is the root).

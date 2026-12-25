@@ -312,26 +312,46 @@ function gh(words: string[], env: Env, set: string[]): Write[] {
   return base ? [{ does, account: shown(base), own: true }] : [];
 }
 
-// gh api: a request that is not a read, to a repository, an organization or a mutation.
-function ghApi(args: string[], env: Env, set: string[]): Write[] {
-  const does = "gh api";
-  let method = "", fields = false, path: string | undefined, host = lower(setOf(set, "GH_HOST") ?? "github.com");
+// The groups with no repository to name, whose writes are to the signed-in account itself.
+const GH_OWN = /^(gist|project|ssh-key|gpg-key)$/;
+const GH_OWN_WRITES = /^((item|field)-)?(create|edit|delete|add|rename|close|copy|link|unlink|archive|mark-template)$/;
+// Whether a gh call (its words after `gh`) writes, wherever it does.
+export function ghWrites(args: string[]): boolean {
+  const said: string[] = [];
+  for (let i = 0; i < args.length && said.length < 2; i++) {
+    if (/^(-R|--repo|--hostname)$/.test(args[i]!)) i++;
+    else if (!args[i]!.startsWith("-")) said.push(args[i]!);
+  }
+  const [group = "", verb = ""] = said;
+  if (group === "api") return apiCall(args.slice(args.indexOf("api") + 1)).writes;
+  return !!GH_WRITES[group]?.includes(verb) || (group === "repo" && verb === "fork") || (GH_OWN.test(group) && GH_OWN_WRITES.test(verb));
+}
+
+// What `gh api` is asked for: its address, its host when it names one, and whether the request is not a read.
+function apiCall(args: string[]): { path?: string; host?: string; writes: boolean } {
+  let method = "", fields = false, path: string | undefined, host: string | undefined;
   const text: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "-X" || a === "--method") { method = (args[++i] ?? "").toUpperCase(); continue; }
     if (a.startsWith("--method=")) { method = a.slice(9).toUpperCase(); continue; }
     if (/^-X./.test(a)) { method = a.slice(2).toUpperCase(); continue; }
-    if (a === "--hostname") { host = lower(args[++i] ?? host); continue; }
+    if (a === "--hostname") { host = args[++i]; continue; }
     if (a === "-f" || a === "-F" || a === "--field" || a === "--raw-field" || a === "--input") { fields = true; text.push(args[++i] ?? ""); continue; }
     if (/^(-f|-F).+/.test(a) || /^--(field|raw-field|input)=/.test(a)) { fields = true; text.push(a); continue; }
     if (a.startsWith("-")) { if (!a.includes("=") && /^(-H|--header|-q|--jq|-t|--template|--cache|-p|--preview)$/.test(a)) i++; continue; }
     if (path === undefined) path = a;
   }
-  const writes = method ? !/^(GET|HEAD)$/.test(method) : fields;
-  if (!writes && !(path === "graphql" && text.some((t) => /mutation/i.test(t)))) return [];
-  if (path === undefined) return [];
-  if (path === "graphql") return text.some((t) => /mutation/i.test(t)) ? [{ does, account: null, why: "a GraphQL mutation names no repository the rules read" }] : [];
+  return { path, host, writes: path === "graphql" ? text.some((t) => /mutation/i.test(t)) : method ? !/^(GET|HEAD)$/.test(method) : fields };
+}
+
+// gh api: a request that is not a read, to a repository, an organization or a mutation.
+function ghApi(args: string[], env: Env, set: string[]): Write[] {
+  const does = "gh api";
+  const { path, host: named, writes } = apiCall(args);
+  const host = lower(named ?? setOf(set, "GH_HOST") ?? "github.com");
+  if (!writes || path === undefined) return [];
+  if (path === "graphql") return [{ does, account: null, why: "a GraphQL mutation names no repository the rules read" }];
   if (dynamic(path)) return [{ does, account: null, why: "the request address is spelled with an expansion" }];
   const p = path.replace(/^\/+/, "").split("?")[0]!.split("/").filter(Boolean).map(lower);
   if (p[0] === "repos" && p.length >= 3) return [{ does, account: { kind: "forge", host, path: [p[1]!, p[2]!] } }];
@@ -500,7 +520,7 @@ function resolveHost(w: Write, env: Env): Write {
 // --git-dir names the repository itself, whatever folder a -C before or after it leaves git in: a relative one is read
 // from that folder, one written from the root stands as it is.
 const GIT_TAKES = new Set(["-c", "--config-env", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--attr-source"]);
-function gitAt(words: string[], env: Env): { at: number; dir: string | null; moved?: true } {
+export function gitAt(words: string[], env: Env): { at: number; dir: string | null; moved?: true } {
   let i = 1, cwd = env.dir, moved = env.moved;
   let gitDir: string | null | undefined; // as given; null: not one the rules read
   const given = (p: string | undefined) => { gitDir = p === undefined || dynamic(p) || !/(^|\/)\.git\/?$/.test(p) ? null : p; };

@@ -225,6 +225,9 @@ export type DaemonApi = {
   unwatch?(ids: string[]): void;
 };
 
+// What a card says it asks for, besides its call: it changes when the session's settings change under an open card.
+const saidOf = (a: Json) => `${a.risk}\0${a.why ?? ""}`;
+
 // One session/prompt call. It is settled once, by the end of the turn that took
 // its prompt in: `after` is the seq of the stored prompt (null until the daemon
 // says where it went), `queueId` its queue row while it waits behind a running turn.
@@ -261,7 +264,7 @@ export class AcpBridge {
   private caps: Json = {};
   private planned = new Set<string>(); // sessions whose plan the editor was given as an identified one
   private tools = new Map<string, string>(); // tool_use id -> tool name
-  private asked = new Set<string>();         // approvals sent to the editor
+  private asked = new Map<string, string>(); // approvals sent to the editor, by what each said it asks for
   private stopFrames?: () => void;
   private models: Json[] | null = null;
   private defaultModel = "";
@@ -446,7 +449,7 @@ export class AcpBridge {
     }
     for (const a of approvals) {
       if (!this.streams(a.session_id) || this.asked.has(a.id)) continue;
-      this.asked.add(a.id);
+      this.asked.set(a.id, saidOf(a));
       void this.ask(a);
     }
     if (this.caps?.elicitation?.form) for (const q of questions) {
@@ -1060,8 +1063,10 @@ export class AcpBridge {
       // (A row can come twice: by the session's own topic and by the list's.)
       this.titles.set(f.session.id, f.session.title);
       this.notify(f.session.id, { sessionUpdate: "session_info_update", title: f.session.title });
-    } else if (f.t === "feature" && f.name === "approval" && f.data?.state === "pending" && this.streams(f.data.session_id) && !this.asked.has(f.data.id)) {
-      this.asked.add(f.data.id);
+    } else if (f.t === "feature" && f.name === "approval" && f.data?.state === "pending" && this.streams(f.data.session_id) && this.asked.get(f.data.id) !== saidOf(f.data)) {
+      // (A card that says more than the editor was shown, after a change of the settings: asked again as it is now.)
+      this.withdraw(f.data.id);
+      this.asked.set(f.data.id, saidOf(f.data));
       // A child's call waits on the owner: it shows as needing action until the card is answered.
       const c = this.children.get(f.data.session_id);
       if (c) { c.asks.add(f.data.id); this.announce(c); }
@@ -1072,11 +1077,7 @@ export class AcpBridge {
       if (c?.asks.delete(f.data.id)) this.announce(c);
       if (!this.asking.has(f.data.id)) return;
       // Answered in the workbench: the editor's request is withdrawn.
-      const requestId = this.asking.get(f.data.id)!;
-      this.asking.delete(f.data.id);
-      this.out({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId } });
-      this.pending.get(requestId)?.({ result: { outcome: { outcome: "cancelled" } }, answered: true });
-      this.pending.delete(requestId);
+      this.withdraw(f.data.id);
       this.notify(f.data.session_id, { sessionUpdate: "tool_call_update", toolCallId: f.data.call_id, status: f.data.state === "allowed" ? "in_progress" : "failed" });
     }
   }
@@ -1126,6 +1127,16 @@ export class AcpBridge {
     await this.daemon.send("POST", `/api/sessions/${sessionId}/questions/${b.id}`, { answers }).catch((e) => this.log(`answers of ${b.id}: ${(e as Error).message}`));
   }
 
+  // Takes back the editor's open request for a card.
+  private withdraw(id: string) {
+    const requestId = this.asking.get(id);
+    if (requestId === undefined) return;
+    this.asking.delete(id);
+    this.out({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId } });
+    this.pending.get(requestId)?.({ result: { outcome: { outcome: "cancelled" } }, answered: true });
+    this.pending.delete(requestId);
+  }
+
   // An approval card of the gate as the editor's permission request. The card
   // stays answerable in the workbench too; whichever answers first wins.
   private async ask(a: Json) {
@@ -1135,8 +1146,9 @@ export class AcpBridge {
     // here from the card the stream carried: the same function, without the
     // machine's name. The request then still carries the whole text.
     const form: CardForm = await this.daemon.get(`/api/sessions/${a.session_id}/approvals/${a.id}`).then((r) => r?.card as CardForm | undefined, () => undefined) ?? cardForm(a as Approval);
+    if (this.asked.get(a.id) !== saidOf(a)) return; // it changed meanwhile, and is asked again
     const msg = await this.request("session/request_permission", permissionRequest(a, name, form), a.id);
-    if (msg.answered) return; // the workbench answered first
+    if (msg.answered) return; // the workbench answered first, or the card changed
     this.asking.delete(a.id);
     const outcome = msg.result?.outcome;
     const picked = outcome?.outcome === "selected" ? outcome.optionId : "deny";

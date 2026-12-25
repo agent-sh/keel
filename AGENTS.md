@@ -574,7 +574,7 @@ under `~/.cache/keel-work/bun/research/`.
   last three only on a line with no code its words do not show (a sourced file, an eval, a trap, a command an
   expansion names). What
   the owner alone can allow for one call (private words, a target outside content named, an account beyond his) is
-  said on one card.
+  said on one card, with why the rules rate the line high risk.
 - A repository with a land block lands through its queue, not by hand (`src/safety/land-push.ts`, the gate's
   `landBack`). A model's `git push` that moves the base of the session's own repository (a commit, a branch or HEAD to
   `main`, `--all`; the base is the local branch the queue lands, and the push goes to the land block's push remote,

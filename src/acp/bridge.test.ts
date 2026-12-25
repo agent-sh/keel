@@ -182,6 +182,27 @@ test("a card's request carries the whole text when the form cannot be read, and 
   expect(after.find((u: any) => u.sessionUpdate === "agent_message_chunk").content.text).toBe("Keel did not take that answer: Open the request to read it first: it is 12 lines long. The request still waits: answer it in the workbench.\n\n");
 });
 
+test("a card that says more after a change of the settings takes its request back and is asked again", async () => {
+  const f = fixture([{ id: "s", workspace: "/w", model: "p:alpha", head: null, updated: 1 }], {});
+  void call(f.bridge, f.out, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] });
+  await Bun.sleep(0);
+  const card = { id: "a1", session_id: "s", call_id: "c1", tool: "Bash", kind: "shell", state: "pending", summary: "npm test", input: { command: "npm test" }, risk: "low", suggest: [] };
+  const show = async (more: object) => { f.frame({ t: "feature", name: "approval", data: { ...card, ...more } }); await Bun.sleep(5); };
+  const requests = () => f.out.filter((m) => m.method === "session/request_permission");
+  await show({});
+  await show({}); // the same card again asks nothing new
+  expect(requests().length).toBe(1);
+  await show({ risk: "high", why: "the command asks to run outside the sandbox" });
+  expect(f.out.filter((m) => m.method === "$/cancel_request").map((m) => m.params.requestId)).toEqual([requests()[0]!.id]);
+  expect(requests().length).toBe(2);
+  expect(JSON.stringify(requests()[1]!.params)).toContain("outside the sandbox");
+  // An answer to the request taken back answers nothing.
+  const sent = f.d.sent.length;
+  await f.bridge.handle({ jsonrpc: "2.0", id: requests()[0]!.id, result: { outcome: { outcome: "selected", optionId: "once" } } });
+  await Bun.sleep(5);
+  expect(f.d.sent.length).toBe(sent);
+});
+
 test("overlapping prompts each end once, at the end of the turn that took them", async () => {
   const f = fixture([{ id: "s", workspace: "/w", model: "p:alpha", head: null, updated: 1 }], {});
   const stored: ((r: any) => void)[] = [];

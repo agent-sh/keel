@@ -220,7 +220,7 @@ export function classOf(u: { id: string; name: string; input: any }, a: Pick<Mar
     const args = viaCall?.args ?? input;
     const known = a.mcp.find((x) => x.qualified === name || `mcp__${x.qualified}` === name) ?? (viaCall ? a.mcp.find((x) => x.name === name) : undefined);
     if (known?.readOnly) return { name, cls: { kind: "read" } };
-    const paths = pathsNamed(args);
+    const paths = pathsNamed(args, cwd);
     return { name, cls: paths.length ? { kind: "other", paths } : { kind: "other" } };
   }
   const tool = {
@@ -233,7 +233,7 @@ export function classOf(u: { id: string; name: string; input: any }, a: Pick<Mar
   if (cls.kind === "refused" && t.kind === "shell") { const command = commandOf(input); if (command) cls = { kind: "shell", command, cwd }; }
   if (cls.kind === "shell") cls = { ...cls, cwd };
   // A tool the policy knows only by name is given the paths its input names.
-  if (cls.kind === "other" && !cls.paths) { const paths = pathsNamed(input); if (paths.length) cls = { ...cls, paths }; }
+  if (cls.kind === "other" && !cls.paths) { const paths = pathsNamed(input, cwd); if (paths.length) cls = { ...cls, paths }; }
   return { name: u.name, cls: landing(cls) };
 }
 

@@ -543,7 +543,7 @@ const waitDesc =
 // unseen-address rule. A timer or a process wait reads nothing, so it is the session's own act.
 const waitTarget = (name: string) => async (input: any) => {
   const spec = input?.spec && typeof input.spec === "object" ? input.spec : input;
-  const kind = spec?.kind ?? input?.kind;
+  const kind = spec?.kind; // (as the wait itself reads it: waits.ts normalize)
   if (kind === "pr_checks") return { name: "wait_pr_checks", readOnly: false, input, cls: { kind: "other" as const } };
   if (kind === "http" || (!kind && typeof spec?.url === "string")) return { name, readOnly: true, input, cls: { kind: "read" as const, fetches: [String(spec?.url ?? "")] } };
   if (kind === "file" || kind === "log" || (!kind && typeof spec?.path === "string")) return { name, readOnly: true, input };

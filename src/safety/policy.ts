@@ -15,6 +15,7 @@ import { outputsOf } from "./outputs.ts";
 import { resolvedLine } from "./resolved-line.ts";
 import { gitStoreOf, sharedMessage, sharedRefusal, type Shared } from "./shared-branches.ts";
 import { LEAVES, PARTS_MAX, WORDS_MAX, asksReal, copyPaths, dirsOf, elseOf, evalGiven, name as baseName, namesCdpath, scriptsOf, shellGiven, startsReal, untrailed, unwrap, valuesOf, PRINTS, type Run, type Values } from "./risk-words.ts";
+import { sendsAt } from "./sends.ts";
 import { TOO_DEEP, UNPARSED, unstartedAct, unstartedWhy } from "./unstarted.ts";
 import { follow } from "./line-makes.ts";
 import { isReadOnly, matchRule, packageRule, readForm, redirectTargets, resolveVariables, runsAnyPackage, shimmedRead, splitCommand, suggestRule, type Simple } from "./shell.ts";
@@ -38,7 +39,7 @@ export const MODE_GROUPS = [
 export const MODES = [
   { id: "ask", name: "Ask", group: "you", summary: "Reads run; changes ask unless granted", description: "Reads run. Edits, commands and other tools ask first unless a grant covers them." },
   { id: "auto-edits", name: "Auto edits", group: "you", summary: "Folder edits run; commands ask unless read-only or sandboxed", description: "Edits inside the folder run. Commands ask, except read-only ones and sandboxed ones." },
-  { id: "auto", name: "Auto", group: "model", summary: "A judge reviews what no rule covers", description: "Reads, edits inside the folder, read-only or sandboxed commands, and standing grants run as usual. The judge reviews other calls and refuses them if it cannot approve. Actions requiring your consent still ask." },
+  { id: "auto", name: "Auto", group: "model", summary: "A judge reviews what no rule covers", description: "Reads, edits inside the folder, read-only or sandboxed commands, and standing grants run as usual. A sandboxed command that visibly sends data out (an upload, a push) goes to the judge too, unless the session's network is off; a send inside a script is not seen. The judge reviews other calls and refuses them if it cannot approve. Actions requiring your consent still ask." },
   { id: "full-auto", name: "Full auto", group: "model", summary: "Runs everything; nothing is checked", description: "Every call runs without review, high-risk ones too; the activity list names what was flagged. Use Auto for a judge model. Tools that explicitly require your confirmation still ask." },
   { id: "read-only", name: "Read only", group: "none", summary: "Reads and read-only commands; the rest is refused", description: "Reads and read-only commands run, and so do the session's own records: its agents (they hold this mode), waits, todos and notes to you. A web fetch to an address the session has not seen that carries data asks you. Everything else is refused, a schedule that would run later included." },
   { id: "plan", name: "Plan", group: "none", summary: "Plans first; you approve the plan", description: "Reads and read-only commands run, and so do the session's own records: its agents (they hold this mode), waits, todos and notes to you; a web fetch to an address the session has not seen that carries data asks you. The model plans, and you approve the plan before anything changes." },
@@ -231,6 +232,8 @@ export function classify(tool: { name: string; readOnly: boolean; kind?: ToolKin
 }
 
 const BASH = /^(\/usr)?(\/bin\/)?bash$/;
+// Whether a command's line is a shell's, whose words the rules read (undefined: bash).
+export const runsShell = (interpreter?: string) => interpreter === undefined || /(^|\/)(sh|bash|zsh|dash|ksh)$/.test(interpreter);
 
 // The command of a shell call as one bash line. An argument list is quoted
 // word by word, so a word is never read as shell syntax; `bash -c SCRIPT` is
@@ -247,13 +250,14 @@ export function shellText(input: any): string | null {
 }
 
 // A repository's files that run, or configure what runs, later and outside
-// any sandbox: git's hooks and config, direnv, the MCP and hook files of the
+// any sandbox: git's hooks and config (a submodule's and a linked worktree's under .git too, the filters
+// info/attributes names, the folder commondir sends git to), direnv, the MCP and hook files of the
 // harnesses, an editor's tasks, the folders commands and language servers are
 // found in, and the workflow files a CI host runs with the repository's
 // secrets at the next push (GitHub, GitLab, CircleCI, Azure, Bitbucket,
 // Buildkite, Jenkins, Forgejo, Gitea, Woodpecker, Drone, Travis, Cirrus, Tekton, Cloud Build, CodeBuild and others),
 // and the hook runners' own files (pre-commit, lefthook).
-export const RUNS_LATER = /^(?:.*\/)?(?:\.git\/(?:hooks\/|config$)|\.envrc$|\.mcp\.json$|\.npmrc$|\.pypirc$|\.gitattributes$|\.gitmodules$|\.keel\/hooks\.json$|\.keel\/hooks\/|\.claude\/hooks\/|\.claude\/settings(?:\.local)?\.json$|\.codex\/config\.toml$|\.gemini\/settings\.json$|\.vscode\/(?:tasks|settings|launch)\.json$|\.husky\/|\.githooks\/|\.github\/(?:workflows|actions)\/|\.gitlab-ci\.ya?ml$|\.gitlab\/ci\/|\.circleci\/|\.buildkite\/|\.forgejo\/workflows\/|\.gitea\/workflows\/|\.woodpecker(?:\.ya?ml$|\/)|\.drone\.ya?ml$|\.travis\.yml$|azure-pipelines\.ya?ml$|\.azure-pipelines\/|bitbucket-pipelines\.yml$|Jenkinsfile(?:\.[\w.-]+)?$|\.pre-commit-config\.ya?ml$|lefthook(?:-local)?\.ya?ml$|\.lefthook\.ya?ml$|cloudbuild\.ya?ml$|buildspec\.ya?ml$|\.cirrus\.ya?ml$|\.tekton\/|appveyor\.yml$|\.semaphore\/|\.teamcity\/|node_modules\/(?:\.bin|@typescript|typescript|typescript-language-server|pyright|basedpyright)\/|\.venv\/bin\/)/;
+export const RUNS_LATER = /^(?:.*\/)?(?:\.git\/(?:(?:modules|worktrees)\/(?:.*\/)?)?(?:hooks\/|config(?:\.worktree)?$|info\/attributes$|commondir$)|\.envrc$|\.mcp\.json$|\.npmrc$|\.pypirc$|\.gitattributes$|\.gitmodules$|\.keel\/hooks\.json$|\.keel\/hooks\/|\.claude\/hooks\/|\.claude\/settings(?:\.local)?\.json$|\.codex\/config\.toml$|\.gemini\/settings\.json$|\.vscode\/(?:tasks|settings|launch)\.json$|\.husky\/|\.githooks\/|\.github\/(?:workflows|actions)\/|\.gitlab-ci\.ya?ml$|\.gitlab\/ci\/|\.circleci\/|\.buildkite\/|\.forgejo\/workflows\/|\.gitea\/workflows\/|\.woodpecker(?:\.ya?ml$|\/)|\.drone\.ya?ml$|\.travis\.yml$|azure-pipelines\.ya?ml$|\.azure-pipelines\/|bitbucket-pipelines\.yml$|Jenkinsfile(?:\.[\w.-]+)?$|\.pre-commit-config\.ya?ml$|lefthook(?:-local)?\.ya?ml$|\.lefthook\.ya?ml$|cloudbuild\.ya?ml$|buildspec\.ya?ml$|\.cirrus\.ya?ml$|\.tekton\/|appveyor\.yml$|\.semaphore\/|\.teamcity\/|node_modules\/(?:\.bin|@typescript|typescript|typescript-language-server|pyright|basedpyright)\/|\.venv\/bin\/)/;
 
 // Files whose words can name a program a language server loads or runs
 // (src/lsp/servers.ts): a plugin in a TypeScript project file, the
@@ -327,6 +331,9 @@ function ownerOnlyEdit(p: string, f: Facts, does = "changes"): OwnerOnly | null 
   const rel = relative(f.workspace, p);
   // (Also in other letter case: on a disk that does not tell cases apart it is the same file.)
   if (RUNS_LATER.test(rel) || RUNS_LATER.test(rel.toLowerCase())) return { rule: RUNS_LATER_RULE, why: `it ${does} ${rel}, which runs or configures things outside the sandbox later` };
+  // (A `.git` that is a file sends git to another repository, its hooks and config. A command that names one mostly
+  // deletes a repository, which the risk classes read.)
+  if (does !== "writes" && /(^|\/)\.git$/i.test(rel)) return { rule: RUNS_LATER_RULE, why: `it ${does} ${rel}, which says what repository, hooks and config git uses there` };
   const o = f.own?.();
   const own = (f.config ?? o?.config)?.find((c) => contains(c, p));
   if (own) return { rule: "Keel's own configuration", why: `it ${does} ${p}, which Keel runs or reads its configuration from (its hooks and their scripts, MCP servers, skills and agents), outside any sandbox` };
@@ -347,7 +354,7 @@ function ownerOnlyEdit(p: string, f: Facts, does = "changes"): OwnerOnly | null 
 // `shell`: the path is written by a command of the session's shell, which a sandbox confines (see `sandboxHolds`),
 // and the word surely names it (`sureWord` in decideShell).
 function ownerOnlyNamed(w: string, cwd: string, f: Facts, does: string, shell = false): OwnerOnly | null {
-  const p = spelled(w, cwd, f.home ?? homeDir());
+  const p = spelled(w, cwd, f.home ?? homeDir(), does === "names");
   if (!p) return null;
   for (const q of f.own?.().land(p) ?? [p]) { const why = ownerOnlyEdit(q, f, does); if (why && !(shell && why.rule === RUNS_LATER_RULE && sandboxHolds(q, f))) return why; }
   return null;
@@ -369,10 +376,11 @@ function sandboxHolds(p: string, f: Facts): boolean {
 }
 
 // A path as a command or a tool's input spells it: ~ and $HOME are the home
-// folder, a relative one starts at `cwd`. Nothing for a word an expansion makes.
-function spelled(w: string, cwd: string, home: string): string | null {
+// folder, a relative one starts at `cwd`. Nothing for a word an expansion makes (`given`: a tool's input, which no
+// shell expands: those characters are its own).
+function spelled(w: string, cwd: string, home: string, given = false): string | null {
   w = w.replace(/^(["'])(.*)\1$/s, "$2").replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, home);
-  if (!w || /[$`*?\n]/.test(w)) return null;
+  if (!w || (!given && /[$`*?\n]/.test(w))) return null;
   return atCwd(cwd, w);
 }
 
@@ -524,21 +532,24 @@ export function fileUrl(v: string): string | undefined {
 
 // The strings of a tool's input that are a path by themselves (an MCP file
 // server's `path`, at any depth) or a file: URL, for a tool whose input the
-// gate cannot read otherwise.
-export function pathsNamed(input: unknown): string[] {
+// gate cannot read otherwise. `cwd`: for a tool that can write, where a relative path starts (a guess: the server
+// has a folder of its own). Its path keys are then paths however they are spelled, and so is any line of text that
+// starts at the root or the home folder, spaces in it included.
+export function pathsNamed(input: unknown, cwd?: string): string[] {
   const out: string[] = [];
   let seen = 0;
-  const walk = (v: unknown, depth: number) => {
+  const walk = (v: unknown, depth: number, key = "") => {
     if (++seen > 200 || depth > 4 || out.length >= 32) return;
     if (typeof v === "string") {
-      if (v.length >= 4096) return;
+      if (!v || v.length >= 4096) return;
       // A path by itself, or a file: URL (an MCP server's `uri`).
       const file = fileUrl(v);
       if (file) out.push(file);
-      else if (/^(?:~|\/)[^\s]*$/.test(v)) out.push(v);
+      else if (/^(?:~|\/)[^\s]*$/.test(v) || (cwd !== undefined && /^~?\/[^\r\n]*$/.test(v))) out.push(v);
+      else if (cwd !== undefined && (PATH_KEY.test(key) || /path$/i.test(key)) && !/[\r\n]/.test(v)) out.push(atCwd(cwd, v));
     }
-    else if (Array.isArray(v)) for (const x of v) walk(x, depth + 1);
-    else if (v && typeof v === "object") for (const x of Object.values(v)) walk(x, depth + 1);
+    else if (Array.isArray(v)) for (const x of v) walk(x, depth + 1, key);
+    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, depth + 1, k);
   };
   walk(input, 0);
   return out;
@@ -557,6 +568,8 @@ export const ownPath = (p: string, f: Pick<Facts, "workspace" | "scratch">) => (
 export type Facts = {
   mode: Mode; workspace: string; sandboxed: boolean; rules: Rule[]; tool: string; bind?: string; scratch?: string[]; home?: string; config?: string[]; bins?: string[];
   own?: () => { home: string; config: string[]; bins?: string[]; land: (p: string) => string[] };
+  // Whether the sandbox gives its commands a network (absent: it does). With none a command sends nothing.
+  network?: boolean;
   // What this machine's disk says, asked by the gate before it decides (looked.ts): what git cannot bring back
   // under a path, whether a path is there, the files a patch or an archive writes. Without it a delete inside the
   // folder is judged by names, and a patch or an archive is not read.
@@ -666,7 +679,8 @@ export function decide(c: CallClass, f: Facts): Decision {
       const why = ["the command asks to run outside the sandbox", "ask" in inner ? inner.ask.why : undefined].filter(Boolean).join("; and ");
       // What else the command is asked for, when that is a rule of its own.
       const rule = [ESCALATES, "ask" in inner && inner.ask.risk === "high" ? inner.ask.rule : undefined].filter(Boolean).join("; ");
-      if ("ask" in inner && inner.ask.unparsed) return { ask: { ...inner.ask, why, rule } };
+      // (An answer that is the owner's in every mode stays so: a line not read, a write beyond his accounts.)
+      if ("ask" in inner && (inner.ask.unparsed || inner.ask.account !== undefined)) return { ask: { ...inner.ask, why, rule } };
       return f.mode === "auto" ? onlyOwner(why, rule) : { ask: { risk: "high", why, rule, suggest: [] } };
     }
     return decideShell(c.command, f, c.cwd, c.interpreter);
@@ -706,8 +720,8 @@ export function decide(c: CallClass, f: Facts): Decision {
     const program = c.names?.length ? namesProgram(c.paths, c.names) : null;
     if (program) return onlyOwner(`it writes ${program.what}, into ${relative(f.workspace, program.path)}`, "names code a language server runs");
     const editRules = f.rules.filter((r) => r.kind === "edit");
-    const covered = (p: string) => editRules.some((r) => contains(r.pattern, p));
-    // The repository's own metadata is not an in-scope edit.
+    // The repository's own metadata is not an in-scope edit, nor what a grant for a folder above it covers.
+    const covered = (p: string) => editRules.some((r) => contains(r.pattern, p) && !protectedPath(r.pattern, p));
     const open = c.paths.filter((p) => !covered(p) && !((f.mode === "auto-edits" || f.mode === "auto") && ownPath(p, f)));
     if (!open.length) return { allow: true };
     const dirs = [...new Set(open.map((p) => (contains(f.workspace, p) && !protectedPath(f.workspace, p) ? f.workspace : dirname(p))))];
@@ -773,7 +787,7 @@ const hardLinked = (p: string) => `it changes ${p}, a file that has another name
 // Why a path a command or a tool's input names is one of Keel's own files, where it lands.
 function keelNamed(w: string, cwd: string, f: Facts, does: string, of: Facts["keel"]): string | null {
   if (!of) return null;
-  const p = spelled(w, cwd, f.home ?? homeDir());
+  const p = spelled(w, cwd, f.home ?? homeDir(), does === "names");
   if (!p) return null;
   for (const q of f.own?.().land(p) ?? [p]) { const why = of(q); if (why) return why.replace(/^it changes/, `it ${does}`); }
   return null;
@@ -989,7 +1003,7 @@ export function accountWrites(parts: Simple[], pre: Runs, f: Pick<Facts, "looked
         const dirs = preset && runs.some((r) => /^(cd|pushd|popd)$/.test(r.words[0] ?? "")) ? new Array<string | null>(inner.length).fill(null) : dirsOf(inner, runs, dir, runs.some(readsHome) && !innerKept() ? null : home);
         out.push(...accountWrites(inner, { runs, dirs }, f, depth + 1, { vars: new Map([...scope.vars, ...run.set.map((a) => [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] as [string, string])]), exported: new Set([...scope.exported, ...run.set.map((a) => a.slice(0, a.indexOf("=")))]), rebinds: scope.rebinds, added: scope.added, moved: !!env.moved, unsure: others.length > 0,
           homeKept: innerKept, cdpath, real: real || (shell > 0 && startsReal(run.words, shell)), makes: made.mayHold, evaled: first === "eval" || !!from?.evaled }));
-      } else if (/\b(push|publish|upload)\b|\b(gh|glab) /.test(script)) out.push({ does: first, account: null, why: split ? `the script it runs holds ${split.length} commands, more than the rules read through (${PARTS_MAX})` : "the script it runs is nested deeper than the rules read, or not one they can read" });
+      } else if (MAY_WRITE.test(script)) out.push({ does: first, account: null, why: split ? `the script it runs holds ${split.length} commands, more than the rules read through (${PARTS_MAX})` : "the script it runs is nested deeper than the rules read, or not one they can read" });
     }
     // What this part gives the parts after it.
     made.step(part, run, dir);
@@ -1044,7 +1058,7 @@ function accountDecision(hit: { write: Write; account: ReturnType<typeof foreign
 // of a program hidden in a variable, which the card shows him, and gain the written line's findings besides.
 const SEVERITY = (d: Decision) => ("deny" in d ? 4 : "ask" in d ? (d.ask.unparsed ? 3 : d.ask.risk === "high" ? 2 : 1) : 0);
 function decideShell(command: string, f: Facts, cwd = f.workspace, interpreter?: string): Decision {
-  const shell = interpreter === undefined || /(^|\/)(sh|bash|zsh|dash|ksh)$/.test(interpreter);
+  const shell = runsShell(interpreter);
   const written = shell ? resolvedLine(command, f.home ?? homeOf()) : null;
   const d = written === null ? decideLine(command, f, cwd, interpreter) : decideBoth(command, written, f, cwd, interpreter);
   // (It raises a verdict and lowers none: its answer stands only where it is stricter than the one above.)
@@ -1075,10 +1089,20 @@ function decideShell(command: string, f: Facts, cwd = f.workspace, interpreter?:
   const may = `${u.reads ? "reads" : "writes"} a path it does not spell out (${u.word}), which may be ${u.path}`;
   return noticed({ ask: { risk: "high", why: `the command ${may}: write the path into the command`, rule: u.rule, suggest: [] } }, may);
 }
+// How far an ask is the owner's alone: in every mode (a write beyond his accounts), in the asking modes, not at all.
+const owned = (a: Ask) => (a.account !== undefined ? 2 : a.ownerOnly ? 1 : 0);
 function decideBoth(command: string, written: string, f: Facts, cwd: string, interpreter?: string): Decision {
   const beside = !!f.shared;
   const a = decideLine(command, f, cwd, interpreter, beside), b = decideLine(written, f, cwd, interpreter);
-  return beside ? (SEVERITY(a) >= 2 && SEVERITY(a) > SEVERITY(b) ? a : b) : SEVERITY(a) >= SEVERITY(b) ? a : b;
+  if (beside) return SEVERITY(a) >= 2 && SEVERITY(a) > SEVERITY(b) ? a : b;
+  // (Two asks alike: the one that is more the owner's stands, with the other's reason and risks, and marks the part of
+  // the line he sees. A line whose one risk is the deletion the owner's ask names already gives it once.)
+  if ("ask" in a && "ask" in b && SEVERITY(a) === SEVERITY(b) && owned(b.ask) > owned(a.ask)) {
+    const { why, risks, part } = a.ask;
+    const same = risks?.length === 1 && b.ask.why?.startsWith(`the command ${risks[0]!.why.split(", ")[0]} recursively`);
+    return { ask: { ...b.ask, why: [same ? undefined : why, b.ask.why].filter(Boolean).join("; and "), ...(risks ? { risks } : {}), part } };
+  }
+  return SEVERITY(a) >= SEVERITY(b) ? a : b;
 }
 
 // ---- a protected path spelled with a name the line sets ----
@@ -1474,9 +1498,9 @@ function decideLine(command: string, f: Facts, cwd = f.workspace, interpreter?: 
   const home = f.home ?? homeOf();
   // An agent in a worktree Keel made for it changes its own branch only, in every mode, Full auto included.
   // (A program of another language is not read as a shell line: the hook holds what git it starts, ref-guard.ts.)
-  if (f.shared && (interpreter === undefined || /(^|\/)(sh|bash|zsh|dash|ksh)$/.test(interpreter))) { const why = sharedRefusal(command, cwd, home, f.shared, 0, resolved); if (why) return { deny: sharedMessage(why, f.shared) }; }
+  if (f.shared && runsShell(interpreter)) { const why = sharedRefusal(command, cwd, home, f.shared, 0, resolved); if (why) return { deny: sharedMessage(why, f.shared) }; }
   // A turn nobody started merges, approves and force-pushes nothing, in any mode (unstarted.ts).
-  const act = interpreter === undefined || /(^|\/)(sh|bash|zsh|dash|ksh)$/.test(interpreter) ? unstartedAct(parts) : null;
+  const act = runsShell(interpreter) ? unstartedAct(parts) : null;
   if (typeof act === "string" && f.byOwner && !f.byOwner()) return { deny: unstartedWhy(act) };
   const worst = parts && f.mode !== "read-only" ? neverAllowed(parts, cwd, home) : null;
   // A standing rule is the owner's word for commands that change things: a mode that writes nothing runs none of it (a stored
@@ -1541,17 +1565,32 @@ function credentialDecided(parts: Simple[], cwd: string, home: string, f: Facts,
 // owner's call (a write of a file that is his alone to change, a command that never runs without him, a risk class)
 // is refused for the read, not asked about for the rest. His yes to that card, or Full auto's run of a flagged
 // line, would run the read with it.
+// A write with the owner's accounts is held the same way whatever else is said of the line: an agent's is refused, and
+// the owner's keeps it on his card in every mode, with both reasons.
 function decideParts(line: { command: string; parts: Simple[] }, f: Facts, cwd: string, interpreter: string | undefined, resolved: boolean, home: string, worst: string | null,
   shellRules: Rule[], uncovered: (d: Decision, why: string) => Decision, unread: Unread[]): Decision {
-  const kept: { credential?: () => Decision | null } = {};
+  const kept: Kept = {};
   const d = partsDecided(line, f, cwd, interpreter, resolved, home, worst, shellRules, uncovered, unread, kept);
-  if (!f.agent || "deny" in d) return d;
-  const refused = kept.credential?.();
-  return refused && "deny" in refused ? refused : d;
+  if ("deny" in d) return d;
+  const refused = f.agent ? kept.credential?.() : null;
+  if (refused && "deny" in refused) return refused;
+  const account = "ask" in d && d.ask.account === undefined ? kept.account?.() : null;
+  if (!account || !("ask" in account) || !("ask" in d)) return account ?? d;
+  return { ask: { ...d.ask, ...account.ask, why: [d.ask.why, account.ask.why].filter(Boolean).join("; and "), part: d.ask.part } };
 }
-// (`kept`: the line's read of credentials, worked out once, for the caller to ask after another answer.)
+// The line's read of credentials and its write beyond the owner's namespaces, each for the caller to ask after another
+// answer (`account`: left only by an answer given before the rules came to it).
+type Kept = { credential?: () => Decision | null; account?: () => Decision | null };
+// A text that may write with an account, where the rules read no more of it than its words.
+const MAY_WRITE = /\b(push|publish|upload)\b|\b(gh|glab) /;
 function partsDecided({ command, parts }: { command: string; parts: Simple[] }, f: Facts, cwd: string, interpreter: string | undefined, resolved: boolean, home: string, worst: string | null,
-  shellRules: Rule[], uncovered: (d: Decision, why: string) => Decision, unread: Unread[], kept: { credential?: () => Decision | null }): Decision {
+  shellRules: Rule[], uncovered: (d: Decision, why: string) => Decision, unread: Unread[], kept: Kept): Decision {
+  const accounts = f.mode !== "read-only" && f.accounts && runsShell(interpreter) ? f.accounts : undefined;
+  const beyond = (writes: Write[]): Decision | null => {
+    const hit = foreign(accounts!.names, writes);
+    // (An agent's line waits for the owner only when every write of it that is beyond his namespaces goes to a remote of the repository.)
+    return hit && uncovered(accountDecision(hit, f, "the command", hit.account !== null && foreignAll(accounts!.names, writes).every((w) => w.own && w.account)), whyForeign(hit, accounts!.names));
+  };
   // A line of more commands than the rules read through is not read at all: high risk, said at once.
   if (parts.length > PARTS_MAX) {
     let n = 0;
@@ -1560,8 +1599,10 @@ function partsDecided({ command, parts }: { command: string; parts: Simple[] }, 
       // (An agent's line is still read for the credentials its words name: such a read is refused, not asked about
       // for the line's length. The caller asks for it after this answer.)
       if (f.agent) kept.credential = () => credentialDecided(parts, cwd, home, f, laid(parts, cwd, home), f.mode !== "read-only");
-      if (worst) return uncovered(never(worst, f), worst);
       const why = `holds ${n} commands, more than the rules read through (${PARTS_MAX})`;
+      // (One that may write with an account is a write nobody can place, as in a script of that many commands.)
+      if (accounts && MAY_WRITE.test(command)) kept.account = () => beyond([{ does: "a push or another write with an account", account: null, why: `the line ${why}` }]);
+      if (worst) return uncovered(never(worst, f), worst);
       return f.mode === "read-only" ? { deny: `This session is read-only, and the command ${why}.` } : { ask: { risk: "high", why: `the command ${why}`, rule: RULE_WORDS.hidden, suggest: [] } };
     }
   }
@@ -1581,12 +1622,13 @@ function partsDecided({ command, parts }: { command: string; parts: Simple[] }, 
   // (In Read only a line that starts a shell is refused below as no read: its script adds no card to that.)
   let read: Decision | null | undefined;
   const credential = (kept.credential = (): Decision | null => (read !== undefined ? read : (read = credentialDecided(parts, cwd, home, f, pre, f.mode !== "read-only" && scripts))));
-  if (worst) return uncovered(never(worst, f), worst);
-  if (f.mode !== "read-only" && f.accounts && (interpreter === undefined || /(^|\/)(sh|bash|zsh|dash|ksh)$/.test(interpreter))) {
-    const writes = accountWrites(parts, pre, f);
-    const hit = foreign(f.accounts.names, writes);
-    // (An agent's line waits for the owner only when every write of it that is beyond his namespaces goes to a remote of the repository.)
-    if (hit) return uncovered(accountDecision(hit, f, "the command", hit.account !== null && foreignAll(f.accounts.names, writes).every((w) => w.own && w.account)), whyForeign(hit, f.accounts.names));
+  if (worst) {
+    if (accounts) kept.account = () => beyond(accountWrites(parts, pre, f));
+    return uncovered(never(worst, f), worst);
+  }
+  if (accounts) {
+    const hit = beyond(accountWrites(parts, pre, f));
+    if (hit) return hit;
   }
   // The scripts the line hands a shell it starts (`bash -c '...'`, a here-document into sh, eval), each read as a line
   // of its own where its shell starts (nested-shell.ts): what is never allowed, a write of a file that is the owner's
@@ -1749,7 +1791,15 @@ function partsDecided({ command, parts }: { command: string; parts: Simple[] }, 
   if (!open.length) return { allow: true };
   // The form that would be read as a read, when an expansion among the arguments is all that keeps it from being one.
   const form = interpreter === undefined ? readForm(open[0]!) : null;
-  if ((f.mode === "auto-edits" || f.mode === "auto") && f.sandboxed) return { allow: true, why: "sandboxed" };
+  // A sandboxed command runs, but for one Auto's judge reads: a part no rule covers, or a script it hands a shell, that
+  // visibly sends data out (sends.ts).
+  let send: number | undefined;
+  if (f.sandboxed && f.mode === "auto" && f.network !== false) {
+    const at = sendsAt(parts, pre, home);
+    for (const s of scripts) if (sendsAt(s.parts, s.pre, home).size) at.add(s.at);
+    send = openAt.find((i) => at.has(i));
+  }
+  if ((f.mode === "auto-edits" || f.mode === "auto") && f.sandboxed && send === undefined) return { allow: true, why: "sandboxed" };
   // A part with no command word (a redirect after a group, a loop or nothing) has no rule to suggest.
   // (The first five different ones: a line of thousands of parts is not read past them.)
   const patterns = new Set<string>();
@@ -1760,7 +1810,7 @@ function partsDecided({ command, parts }: { command: string; parts: Simple[] }, 
   const any = anyPackage[0];
   const named = any && packageRule(any.part);
   const notice = any ? `Your rule "${any.rule}" runs any package, so it does not cover this one${named ? `: allow ${named.slice(0, -2)} only with "${named}"` : ""}.` : readNotice;
-  return naming({ ask: { risk: "low", suggest, ...(notice ? { notice } : {}) } }, parts, openAt[0]);
+  return naming({ ask: { risk: "low", suggest, ...(notice ? { notice } : {}) } }, parts, send ?? openAt[0]);
 }
 
 // Driving another session. An allow rule for a tool does not cover another

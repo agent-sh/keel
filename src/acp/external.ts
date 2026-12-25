@@ -49,8 +49,8 @@ import { addedText, Book, foreground, legacyPermission, negotiated, PromptKeys, 
 import type { AgentStatus, ExternalInfo, StopBy } from "../automation/agents.ts";
 import type { TurnStatus } from "../core/types.ts";
 
-// Terminals for the agent, when the gate runs: `answered` is told each command the agent asked about and was allowed.
-export type Terminals = { answered(sessionId: string, command: string): void };
+// Terminals for the agent, when the gate runs: `answered` is told each command the agent asked about and was allowed, and the folder it was judged in.
+export type Terminals = { answered(sessionId: string, command: string, cwd: string): void };
 
 type Json = any;
 export const ACP_PREFIX = "acp:";
@@ -91,7 +91,7 @@ export function classOf(tc: Json, cwd: string): CallClass {
     case "execute": {
       // An argument list is quoted word by word: joined bare, a word with a quote or a space would read as other words.
       const command = shellText(raw) ?? (typeof tc.title === "string" ? tc.title : "");
-      return command ? { kind: "shell", command } : { kind: "other" };
+      return command ? { kind: "shell", command, ...(typeof raw.cwd === "string" && raw.cwd ? { cwd: atCwd(cwd, raw.cwd) } : {}) } : { kind: "other" };
     }
     default:
       return { kind: "other" };
@@ -1123,7 +1123,7 @@ export class AcpRunner {
         const verdict = await this.judge(s, { id: tc.toolCallId ?? crypto.randomUUID(), name: `acp__${live.agent.id}__${tc.kind ?? "other"}`, cls, input: asToolUse(tc).input, signal });
         if (signal.aborted) return { outcome: { outcome: "cancelled" } };
         // (An allowed command the agent then runs in a terminal of Keel's is not asked about again.)
-        if (!verdict && cls.kind === "shell") this.shell?.answered(s.id, cls.command);
+        if (!verdict && cls.kind === "shell") this.shell?.answered(s.id, cls.command, cls.cwd ?? s.workspace);
         const optionId = optionFor(options, !verdict);
         return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
       }

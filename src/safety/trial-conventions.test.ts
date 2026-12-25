@@ -56,7 +56,9 @@ describe("the rule modules a trial replays", () => {
       // command's environment and decides no call.
       // unstarted.ts reads a line for the acts a turn nobody started may not do; the replay has no record of who started
       // the turn (the gate asks the engine), so it runs none of it and counts such refusals apart (trial.ts, BEFORE).
-      "ref-guard.ts", "sandbox-view.ts", "sandbox-scope.ts", "env-secret.ts", "unstarted.ts"]);
+      "ref-guard.ts", "sandbox-view.ts", "sandbox-scope.ts", "env-secret.ts", "unstarted.ts",
+      // sends.ts takes from egress-count.ts only what is this machine's own loopback (loopbackHost).
+      "egress-count.ts"]);
     expect(policy.filter((f) => !listed.has(f) && !helpers.has(f))).toEqual([]);
   });
 
