@@ -900,7 +900,14 @@ export class AcpBridge {
 
   private async setMode(sessionId: string, mode: string) {
     if (!MODES.some((m) => m.id === mode)) throw Object.assign(new Error(`unknown mode ${mode}`), { code: -32602 });
-    await this.daemon.send("PUT", `/api/sessions/${sessionId}/permissions`, { mode });
+    // (Known before it is asked for: the daemon's word of the change can come before its answer.)
+    const was = this.modes.get(sessionId);
+    this.modes.set(sessionId, mode);
+    try { await this.daemon.send("PUT", `/api/sessions/${sessionId}/permissions`, { mode }); }
+    catch (e) {
+      if (this.modes.get(sessionId) === mode) { if (was === undefined) this.modes.delete(sessionId); else this.modes.set(sessionId, was); }
+      throw e;
+    }
     this.modes.set(sessionId, mode);
     this.notify(sessionId, { sessionUpdate: "current_mode_update", currentModeId: mode });
   }

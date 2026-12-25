@@ -686,3 +686,18 @@ test("a permission mode changed in the workbench is told to the editor, once, an
   expect(told()).toEqual(["full-auto", "auto"]);
   expect(options()).toEqual(["full-auto"]);
 });
+
+test("a mode the editor sets is told once when the daemon's word of it comes before its answer, and is not kept when it is refused", async () => {
+  const f = fixture([{ id: "s", workspace: "/w", model: "p:alpha", head: null, updated: 1 }], {});
+  await call(f.bridge, f.out, "session/load", { sessionId: "s" });
+  const told = () => f.updates("s").filter((u: any) => /^(current_mode|config_option)_update$/.test(u.sessionUpdate)).map((u: any) => u.currentModeId ?? "options");
+  const perm = async (mode: string) => { f.frame({ t: "feature", name: "perm", session_id: "s", data: { mode, sandbox: "off", network: true } }); await Bun.sleep(5); };
+  f.d.post = () => perm("auto");
+  await call(f.bridge, f.out, "session/set_mode", { sessionId: "s", modeId: "auto" });
+  await Bun.sleep(5);
+  expect(told()).toEqual(["auto"]);
+  f.d.post = () => { throw new Error("no"); };
+  expect((await call(f.bridge, f.out, "session/set_mode", { sessionId: "s", modeId: "full-auto" })).error).toBeDefined();
+  await perm("full-auto");
+  expect(told()).toEqual(["auto", "full-auto", "options"]);
+});
