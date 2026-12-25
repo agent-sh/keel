@@ -135,8 +135,10 @@ function applyChunks(original: string, chunks: Chunk[], path: string, secret: bo
       }
       cursor = at + 1;
     }
+    // Where lines go that no old line places.
+    const addAt = chunk.anchor !== null && !chunk.is_end_of_file ? cursor : lines.length;
     if (!chunk.old_lines.length) {
-      reps.push([chunk.anchor !== null && !chunk.is_end_of_file ? cursor : lines.length, 0, chunk.new_lines]);
+      reps.push([addAt, 0, chunk.new_lines]);
       return;
     }
     let pattern = chunk.old_lines;
@@ -147,7 +149,12 @@ function applyChunks(original: string, chunks: Chunk[], path: string, secret: bo
       // not a line of its own here. Retry without it.
       pattern = pattern.slice(0, -1);
       if (fresh[fresh.length - 1] === "") fresh = fresh.slice(0, -1);
-      found = seekSequence(lines, pattern, cursor, chunk.is_end_of_file);
+      if (pattern.length) found = seekSequence(lines, pattern, cursor, chunk.is_end_of_file);
+      else {
+        // Nothing is left to look for: an addition. At the end of the file its blank context line is the newline there, not a line to write.
+        found = addAt;
+        if (addAt === lines.length) fresh = fresh.filter((_, k) => k !== chunk.context[0]?.[1]);
+      }
     }
     if (found === null) throw miss(chunk.old_lines, `Failed to find expected lines in ${path}: ${name}.`, "the hunk");
     // Context lines stay exactly as they are in the file; only the spans

@@ -105,6 +105,19 @@ test("the end-of-file marker in updates and added files", async () => {
   expect(read(d, "d.txt")).toBe("dup\nmid\nlast\n");
 });
 
+test("lines added beside a blank context line go to the end of a file that has no blank line", async () => {
+  const d = tmp();
+  for (const hunk of [" \n+new\n*** End of File", " \n+new", "+new\n \n*** End of File", "-\n+new\n*** End of File"]) {
+    put(d, "a.txt", "a\nb\n");
+    await applyPatch(d, P(`*** Update File: a.txt\n@@\n${hunk}`));
+    expect([hunk, read(d, "a.txt")]).toEqual([hunk, "a\nb\nnew\n"]);
+  }
+  // A blank line the file has is still the place.
+  put(d, "a.txt", "a\n\nb\n");
+  await applyPatch(d, P("*** Update File: a.txt\n@@\n \n+new"));
+  expect(read(d, "a.txt")).toBe("a\n\nnew\nb\n");
+});
+
 const TWO_FNS = "fn first() {\n    let x = 1;\n    x\n}\n\nfn second() {\n    let x = 1;\n    x\n}\n";
 
 test("anchors position chunks and pure additions; a miss writes nothing", async () => {
