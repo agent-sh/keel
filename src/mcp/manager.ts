@@ -1687,9 +1687,13 @@ export class McpManager {
     // Keep the same entry and listing across connection setup and (for HTTP)
     // header preparation. Those awaits are still before the request is sent.
     // Once the server has begun the call (its task, its next round), a change of its config or listing is the next call's.
-    const authorize = ctx.authorizationError ? (begun?: boolean) => ctx.authorizationError!() ??
-      (begun ? undefined : !e || this.entries.get(name) !== e || e.client !== client || e.config !== config || e.tools !== tools
-        ? "Refused: the MCP server or tool changed before invocation. Look up the tool again." : undefined) : undefined;
+    let begun = false;
+    const authorize = (going?: boolean) => {
+      begun = !!going;
+      if (!ctx.authorizationError) return undefined;
+      return ctx.authorizationError() ?? (!begun && (!e || this.entries.get(name) !== e || e.client !== client || e.config !== config || e.tools !== tools)
+        ? "Refused: the MCP server or tool changed before invocation. Look up the tool again." : undefined);
+    };
     // A call a program made has no card of its own: its questions get no answer.
     const card = ctx.callId && !ctx.nestedIn ? `${ctx.sessionId}:${ctx.callId}` : undefined;
     // A call that asks past a bound is ended here: its own stop, beside the session's.
@@ -1762,11 +1766,12 @@ export class McpManager {
       }
       // A call the owner's stop or a daemon stop ended did not fail.
       if (!ctx.signal.aborted) this.errors.capture("tool", err, { mcp: name, tool, session: ctx.sessionId });
-      if (err instanceof SessionExpired) return { content: `${shown}__${tool} did not run: ${err.message}. Keel opens a new session; the call was not sent again. Look the tool up again and call it if it is still needed.`, is_error: true };
+      if (err instanceof SessionExpired && !begun) return { content: `${shown}__${tool} did not run: ${err.message}. Keel opens a new session; the call was not sent again. Look the tool up again and call it if it is still needed.`, is_error: true };
       // A call that went out and got no answer (a timeout, a connection that ended) may have done its work, or
       // part of it: what its server says of calling it again is the model's to weigh (src/mcp/hints.ts). A
-      // server's error answer and the owner's stop say nothing of the kind.
-      const again = err instanceof RpcError || err instanceof RenewalFailed || ctx.signal.aborted || call.readOnly ? ""
+      // server's error answer and the owner's stop say nothing of the kind, nor does a sign-in that could not be
+      // renewed before the server had begun the call.
+      const again = err instanceof RpcError || (err instanceof RenewalFailed && !begun) || ctx.signal.aborted || call.readOnly ? ""
         : hintsOf(def?.annotations)?.idempotent
           ? " It may have run before it failed. Its server says a second call with the same arguments changes nothing more (idempotentHint)."
           : " It may have run, or run in part, before it failed: check what it did before calling it again.";

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpClient } from "./client.ts";
 import { McpManager } from "./manager.ts";
-import { RETRY } from "./retry.ts";
+import { RenewalFailed, RETRY } from "./retry.ts";
 
 const FLOOR_MS = 250; // TASK_POLL_FLOOR_MS in client.ts
 
@@ -276,6 +276,49 @@ test("a task followed again after a restart waits for a server that is not reach
     Object.assign(RETRY, was);
     m.dispose();
     s.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("a call that fails after its server has begun it says that it may have run", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keel-mcp-tasks-"));
+  const s = taskServer({ looks: 99 });
+  // A legacy server that ends its session while the task works.
+  let calls = 0;
+  const ends = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    if (req.method !== "POST") return new Response(null, { status: 405 });
+    const q = (await req.json()) as any;
+    if (q.method === "tasks/get") return new Response(null, { status: 404 });
+    if (q.method === "tools/call") calls++;
+    const result = ({
+      initialize: { protocolVersion: "2025-11-25", capabilities: { tools: {}, tasks: { cancel: {}, requests: { tools: { call: {} } } } } },
+      "tools/list": { tools: [{ name: "job", inputSchema: { type: "object" }, execution: { taskSupport: "required" } }] },
+      "tools/call": { task: { taskId: "t1", status: "working", pollInterval: 250 } },
+    } as any)[q.method];
+    if (q.id === undefined) return new Response(null, { status: 202 });
+    return Response.json({ jsonrpc: "2.0", id: q.id, ...(result ? { result } : { error: { code: -32601, message: "no" } }) }, { headers: { "mcp-session-id": "one" } });
+  } });
+  const m = new McpManager({ capture() {} } as any, join(dir, "state"), "/", join(dir, "mcp.json"));
+  const may = "It may have run, or run in part, before it failed: check what it did before calling it again.";
+  const call = async (server: string, tool: string) => (await m.call(server, tool, {}, { sessionId: "s1", cwd: "/", signal: new AbortController().signal, spillDir: dir } as any)).content;
+  try {
+    m.add("x", { url: s.url, tool_max_secs: 2 });
+    m.add("y", { url: `http://127.0.0.1:${ends.port}/mcp` });
+    const client = await m.ensure("x");
+    (m as any).input = async () => ({ action: "accept", content: {} });
+    // The sign-in cannot be renewed once the server has answered the call: in a task's looks, and in a later round.
+    for (const tool of ["job", "ask"]) {
+      s.n["tools/call"] = 0;
+      (client as any).t.token = async () => { if (s.n["tools/call"]) throw new RenewalFailed("the sign-in could not be renewed"); };
+      expect(await call("x", tool)).toBe(`x__${tool} failed: the sign-in could not be renewed. ${may}`);
+      expect(s.n["tools/call"]).toBe(1);
+    }
+    expect(await call("y", "job")).toBe(`y__job failed: the server ended its session and refused the request (HTTP 404). ${may}`);
+    expect(calls).toBe(1);
+  } finally {
+    m.dispose();
+    s.stop();
+    ends.stop(true);
     rmSync(dir, { recursive: true, force: true });
   }
 }, 20_000);
