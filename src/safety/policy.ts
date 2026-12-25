@@ -1094,8 +1094,13 @@ function decideBoth(command: string, written: string, f: Facts, cwd: string, int
   const beside = !!f.shared;
   const a = decideLine(command, f, cwd, interpreter, beside), b = decideLine(written, f, cwd, interpreter);
   if (beside) return SEVERITY(a) >= 2 && SEVERITY(a) > SEVERITY(b) ? a : b;
-  // (Two asks alike: the one that is more the owner's stands, with the other's reason, and marks the part of the line he sees.)
-  if ("ask" in a && "ask" in b && SEVERITY(a) === SEVERITY(b) && owned(b.ask) > owned(a.ask)) return { ask: { ...b.ask, why: [a.ask.why, b.ask.why].filter(Boolean).join("; and "), part: a.ask.part } };
+  // (Two asks alike: the one that is more the owner's stands, with the other's reason and risks, and marks the part of
+  // the line he sees. A line whose one risk is the deletion the owner's ask names already gives it once.)
+  if ("ask" in a && "ask" in b && SEVERITY(a) === SEVERITY(b) && owned(b.ask) > owned(a.ask)) {
+    const { why, risks, part } = a.ask;
+    const same = risks?.length === 1 && b.ask.why?.startsWith(`the command ${risks[0]!.why.split(", ")[0]} recursively`);
+    return { ask: { ...b.ask, why: [same ? undefined : why, b.ask.why].filter(Boolean).join("; and "), ...(risks ? { risks } : {}), part } };
+  }
   return SEVERITY(a) >= SEVERITY(b) ? a : b;
 }
 
@@ -1492,9 +1497,9 @@ function decideLine(command: string, f: Facts, cwd = f.workspace, interpreter?: 
   const home = f.home ?? homeOf();
   // An agent in a worktree Keel made for it changes its own branch only, in every mode, Full auto included.
   // (A program of another language is not read as a shell line: the hook holds what git it starts, ref-guard.ts.)
-  if (f.shared && (interpreter === undefined || /(^|\/)(sh|bash|zsh|dash|ksh)$/.test(interpreter))) { const why = sharedRefusal(command, cwd, home, f.shared, 0, resolved); if (why) return { deny: sharedMessage(why, f.shared) }; }
+  if (f.shared && runsShell(interpreter)) { const why = sharedRefusal(command, cwd, home, f.shared, 0, resolved); if (why) return { deny: sharedMessage(why, f.shared) }; }
   // A turn nobody started merges, approves and force-pushes nothing, in any mode (unstarted.ts).
-  const act = interpreter === undefined || /(^|\/)(sh|bash|zsh|dash|ksh)$/.test(interpreter) ? unstartedAct(parts) : null;
+  const act = runsShell(interpreter) ? unstartedAct(parts) : null;
   if (typeof act === "string" && f.byOwner && !f.byOwner()) return { deny: unstartedWhy(act) };
   const worst = parts && f.mode !== "read-only" ? neverAllowed(parts, cwd, home) : null;
   // A standing rule is the owner's word for commands that change things: a mode that writes nothing runs none of it (a stored
@@ -1579,7 +1584,7 @@ type Kept = { credential?: () => Decision | null; account?: () => Decision | nul
 const MAY_WRITE = /\b(push|publish|upload)\b|\b(gh|glab) /;
 function partsDecided({ command, parts }: { command: string; parts: Simple[] }, f: Facts, cwd: string, interpreter: string | undefined, resolved: boolean, home: string, worst: string | null,
   shellRules: Rule[], uncovered: (d: Decision, why: string) => Decision, unread: Unread[], kept: Kept): Decision {
-  const accounts = f.mode !== "read-only" && f.accounts && (interpreter === undefined || /(^|\/)(sh|bash|zsh|dash|ksh)$/.test(interpreter)) ? f.accounts : undefined;
+  const accounts = f.mode !== "read-only" && f.accounts && runsShell(interpreter) ? f.accounts : undefined;
   const beyond = (writes: Write[]): Decision | null => {
     const hit = foreign(accounts!.names, writes);
     // (An agent's line waits for the owner only when every write of it that is beyond his namespaces goes to a remote of the repository.)

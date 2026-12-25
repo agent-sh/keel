@@ -412,8 +412,12 @@ test("the reason names the way out, and a line with several reasons gives each",
   expect(why("X=/srv; rm -rf $X/app")).toBe("the command deletes /srv/app, outside the session's folder");
   expect(why("rm -rf ~/projects && npm publish")).toBe("the command deletes ~/projects, outside the session's folder and publishes or deploys where others take it from, which cannot be taken back (npm publish)");
   expect(why("ssh devbox 'rm -rf scratch/run1'")).toStartWith("the command on devbox, deletes a path the command does not spell out (scratch/run1");
-  // A variable given two values, or one a loop gives, is not read as either.
-  expect(how("x=build; x=/srv; rm -rf $x")).toBe("high:destroys");
+  // In a plain sequence the last value given is the one that runs: a line never allowed as typed is the owner's here
+  // too, and keeps what the line as it stands risks.
+  expect(ask("x=build; x=/srv; rm -rf $x")).toMatchObject({ ownerOnly: true, rule: "deletes /srv recursively", part: { text: "rm -rf $x" }, risks: [{ at: 2, rule: "destroys" }],
+    why: "the command deletes a path the command does not spell out ($x): write the path into the command; and the command deletes /srv recursively" });
+  expect(ask("X=/srv; rm -rf $X")).toMatchObject({ ownerOnly: true, risks: [{ at: 1, rule: "destroys" }], why: "the command deletes /srv recursively" });
+  // A variable a loop gives a value besides is not read as either.
   expect(how("x=build; for x in /srv; do rm -rf $x; done")).toBe("high:destroys");
   expect(how("x=build; for x in /srv; do :; done; rm -rf $x")).toBe("high:destroys");
   // Nor one whose value may come from what the words do not show, or that may never be given (an empty name is the root).
