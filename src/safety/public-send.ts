@@ -489,19 +489,21 @@ async function madeInto(text: string, where: string, parts: Simple[], k: number,
 }
 
 // The revisions a word of part k is, where a variable or a substitution alone makes it and what gives it is
-// `git rev-parse REV` or `git log -1 --format=%h [REV]` in the same folder; null when that is not known.
-function revsIn(text: string, parts: Simple[], k: number, dirs: (string | null)[]): string[] | null {
+// `git rev-parse REV` or `git log -1 --format=%h [REV]` in the same folder; null when that is not known. `word`: which of
+// the part's words it stands in, else the only one that ends so.
+function revsIn(text: string, parts: Simple[], k: number, dirs: (string | null)[], word?: number): string[] | null {
   if (!/[$`]/.test(text)) return [text];
   const p = parts[k]!, name = /^\$(?:(\w+)|\{(\w+)\})$/.exec(text);
   if (name) {
     const n = name[1] ?? name[2]!, all: (string[] | null)[] = [];
     for (let j = 0; j <= k; j++) {
       if (parts[j]!.loop?.name === n) all.push(...parts[j]!.loop!.items.map((v) => (/[$`]/.test(v) ? null : [v])));
-      if (j < k) for (const w of parts[j]!.words) if (w.startsWith(`${n}=`)) all.push(dirs[j] === dirs[k] ? revsIn(w.slice(n.length + 1), parts, j, dirs) : null); else if (w.startsWith(`${n}+=`)) all.push(null);
+      if (j < k) for (const [x, w] of parts[j]!.words.entries()) if (w.startsWith(`${n}=`)) all.push(dirs[j] === dirs[k] ? revsIn(w.slice(n.length + 1), parts, j, dirs, x) : null); else if (w.startsWith(`${n}+=`)) all.push(null);
     }
     return all.length && all.every((x) => x) ? all.flat() as string[] : null;
   }
-  const at = p.dyn?.findIndex((n) => p.words[n]!.endsWith(text)) ?? -1, m = p.how?.[at];
+  const mine = (p.dyn ?? []).filter((n) => (word === undefined ? p.words[n]!.endsWith(text) : n === word));
+  const m = mine.length === 1 ? p.how?.[p.dyn!.indexOf(mine[0]!)] : undefined;
   if (text !== "$(...)" || !m || m.rest || m.vars.length || m.subs.length !== 1 || m.subs[0]!.length !== 1) return null;
   const [git, sub, ...rest] = m.subs[0]![0]!.words, opts = rest.filter((w) => w.startsWith("-")), pos = rest.filter((w) => !w.startsWith("-"));
   if (git !== "git" || pos.length > 1 || /[$`]/.test(pos[0] ?? "")) return null;
