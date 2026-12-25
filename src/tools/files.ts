@@ -1096,6 +1096,8 @@ const unreadNote = (names: string[], other: boolean) =>
 
 const haltedNote = (names: string[]) => names.length ? `\n[${names.length} file${names.length === 1 ? " has" : "s have"} a NUL byte and ${names.length === 1 ? "was" : "were"} searched only up to it, so matches after it are missing: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}. grep -a in the shell shows them.]` : "";
 
+const ignoredNote = (names: string[]) => names.length ? `\n[${names.length === 1 ? "1 file that matches is not shown, because an ignore file leaves it out" : `${names.length} files that match are not shown, because ignore files leave them out`}: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}. Name one as the path to search it.]` : "";
+
 export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: string; error?: boolean }> {
   const args = ["rg", "--color=never", "--max-columns=500", "--max-columns-preview", "--hidden"];
   const mode = o.mode ?? "files_with_matches";
@@ -1135,7 +1137,7 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
     return { p, ended: outputOf({ exited: p.exited, stderr: p.stderr, kill: (s) => p.kill(s) }) };
   };
   // A glob that names files makes ripgrep search those the ignore files leave out as well, so the files a search
-  // without it would read are asked for first, and only those are shown.
+  // without it would read are asked for first, and only those are shown. The others that match are named in a note.
   let open: Set<string> | undefined;
   if (folder && !o.noIgnore && globs.some((g) => !g.startsWith("!"))) {
     const { p, ended } = start(["rg", "--files", "--hidden", "--null", ...never, "--", target]);
@@ -1148,7 +1150,8 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   const rel = (l: string) => (l.startsWith(here + "/") ? l.slice(here.length + 1) : l);
   const skipped = new Set<string>();
   const clear = (path: string) => { if (!credential(path)) return true; skipped.add(rel(path)); return false; };
-  const kept = (path: string) => (!open || open.has(path)) && clear(path);
+  const ignored: string[] = [];
+  const kept = (path: string) => { if (!open || open.has(path)) return clear(path); ignored.push(rel(path)); return false; };
   const offset = o.offset ?? 0, limit = o.headLimit ?? 250;
   const page = pageLines(mode, folder, Math.max(0, offset + limit), kept, rel);
   const [{ err, code }] = await Promise.all([ended, pumpSteps(proc.stdout, (t) => page.add(t))]);
@@ -1157,7 +1160,7 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   const ran = code === 0 || (code === 1 && (!err.trim() || fromRg(err))) || (code === 2 && !!(page.any() || (err.trim() && !other)));
   if (!ran) return { text: `ripgrep refused the search: ${err.trim() || `exit ${code}`}`, error: true };
   const { lines, total: found, matches } = page.end();
-  const note = haltedNote(page.halted.map(rel).sort(byText)) + unreadNote(unread.filter(clear).map(rel), other) + leftOut([...skipped].sort(byText));
+  const note = haltedNote(page.halted.map(rel).sort(byText)) + unreadNote(unread.filter(clear).map(rel), other) + ignoredNote(ignored.sort(byText)) + leftOut([...skipped].sort(byText));
   if (!found) return { text: (mode === "count" ? "No matches. Total: 0" : "No matches found.") + note };
   let total = "";
   if (mode === "count") total = `\nTotal: ${matches} matches in ${found} files`;

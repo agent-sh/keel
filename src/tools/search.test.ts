@@ -104,12 +104,13 @@ test.skipIf(!rgHere)("a glob narrows a search and brings in no ignored file and 
   for (const p of [".git/z", "x.ts", "gen.ts", "node_modules/dep/y.ts", "pkg/a.ts", "pkg/node_modules/dep/y.ts", ".env.sample"]) put(`ignoring/${p}`, "hit\n");
   put("ignoring/.gitignore", "node_modules\ngen.ts\n");
   const of = async (o: Partial<RgOpts>) => { const r = await search({ path: repo, ...o }, ctx({ cwd: repo })); return r.text.split("\n"); };
-  expect(await of({ glob: "**/*.ts" })).toEqual(["pkg/a.ts", "x.ts"]);
-  expect(await of({ glob: "*.ts" })).toEqual(["pkg/a.ts", "x.ts"]);
-  expect(await of({ glob: "pkg/**" })).toEqual(["pkg/a.ts"]);
-  expect(await of({ glob: "**/*" })).toEqual([".env.sample", "pkg/a.ts", "x.ts"]);
-  expect(await of({ glob: "*.ts,!pkg/**" })).toEqual(["x.ts"]);
-  expect(await of({ glob: "**/*.ts", mode: "count" })).toEqual(["pkg/a.ts:1", "x.ts:1", "Total: 2 matches in 2 files"]);
+  const one = (p: string) => `[1 file that matches is not shown, because an ignore file leaves it out: ${p}. Name one as the path to search it.]`;
+  expect(await of({ glob: "**/*.ts" })).toEqual(["pkg/a.ts", "x.ts", one("gen.ts")]);
+  expect(await of({ glob: "*.ts" })).toEqual(["pkg/a.ts", "x.ts", one("gen.ts")]);
+  expect(await of({ glob: "pkg/**" })).toEqual(["pkg/a.ts", one("pkg/node_modules/dep/y.ts")]);
+  expect(await of({ glob: "**/*" })).toEqual([".env.sample", "pkg/a.ts", "x.ts", "[3 files that match are not shown, because ignore files leave them out: gen.ts, node_modules/dep/y.ts, pkg/node_modules/dep/y.ts. Name one as the path to search it.]"]);
+  expect(await of({ glob: "*.ts,!pkg/**" })).toEqual(["x.ts", one("gen.ts")]);
+  expect(await of({ glob: "**/*.ts", mode: "count" })).toEqual(["pkg/a.ts:1", "x.ts:1", "Total: 2 matches in 2 files", one("gen.ts")]);
   // What the call asks for by itself is searched: ignored files with noIgnore, a folder named as the path.
   expect(await of({ glob: "**/*", noIgnore: true })).toEqual([".env.sample", "gen.ts", "node_modules/dep/y.ts", "pkg/a.ts", "pkg/node_modules/dep/y.ts", "x.ts"]);
   expect(await of({ path: join(repo, "node_modules/dep"), glob: "*.ts" })).toEqual(["node_modules/dep/y.ts"]);
@@ -140,4 +141,27 @@ test.skipIf(!rgHere)("grep_search's exclude_pattern takes any pattern without ho
   const bad = await run("(");
   expect(bad.is_error).toBe(true);
   expect(bad.content).toContain("refused the pattern of lines to exclude");
+});
+
+test.skipIf(!rgHere)("a search whose glob names ignored files says that they match and are not shown", async () => {
+  const repo = join(root, "logs");
+  for (const p of ["app.log", "kept.txt"]) put(`logs/${p}`, "hit\n");
+  for (let i = 0; i < 7; i++) put(`logs/many/${i}.out`, "hit\n");
+  put("logs/quiet.log", "nothing\n");
+  put("logs/.gitignore", "*.log\n*.out\n");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  const of = async (o: Partial<RgOpts>) => (await search({ path: repo, ...o }, ctx({ cwd: repo }))).text;
+  const note = "[1 file that matches is not shown, because an ignore file leaves it out: app.log. Name one as the path to search it.]";
+  for (const glob of ["app.log", "*.log"]) {
+    expect(await of({ glob })).toBe(`No matches found.\n${note}`);
+    expect(await of({ glob, mode: "content" })).toBe(`No matches found.\n${note}`);
+    expect(await of({ glob, mode: "count" })).toBe(`No matches. Total: 0\n${note}`);
+  }
+  expect(await of({ glob: "*.log,*.txt" })).toBe(`kept.txt\n${note}`);
+  expect(await of({ glob: "*.out" })).toBe("No matches found.\n[7 files that match are not shown, because ignore files leave them out: many/0.out, many/1.out, many/2.out, many/3.out, many/4.out and 2 more. Name one as the path to search it.]");
+  // Nothing to say: the ignored file holds no match, the call names it as the path, or it asks for ignored files.
+  expect(await of({ glob: "quiet.log" })).toBe("No matches found.");
+  expect(await of({ path: join(repo, "app.log"), mode: "content" })).toBe("1:hit");
+  expect(await of({ glob: "*.log", noIgnore: true })).toBe("app.log");
+  expect(await of({})).toBe("kept.txt");
 });
