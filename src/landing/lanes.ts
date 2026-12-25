@@ -145,7 +145,7 @@ export function meetings(lanes: readonly Pick<Prediction, "files">[], hubs: Read
 // Two lanes are proposed as one when they meet in a file and the files they share are at least
 // MERGE_SHARE of the named files of the smaller: most of one's work is in the other's files, so in
 // order the second would mostly redo the first's ground, and side by side they would collide in most
-// of it. A merged unit holds at most MERGE_MAX lanes: past that it is not a lane but the plan.
+// of it. Lanes of different agent types stay apart: a unit is one agent. A merged unit holds at most MERGE_MAX lanes: past that it is not a lane but the plan.
 export const MERGE_SHARE = 0.5;
 export const MERGE_MAX = 3;
 
@@ -155,7 +155,7 @@ export const MERGE_MAX = 3;
 export type Unit = { lanes: number[]; wave: number; after: number[]; why?: string };
 export type Proposal = { units: Unit[]; waves: number };
 
-export function propose(lanes: readonly Pick<Prediction, "files">[], ms: readonly Meeting[]): Proposal {
+export function propose(lanes: readonly (Pick<Prediction, "files"> & { type?: string })[], ms: readonly Meeting[]): Proposal {
   const n = lanes.length;
   const named = lanes.map((l) => l.files.filter(strong).length);
   // Union of lanes proposed as one.
@@ -163,7 +163,7 @@ export function propose(lanes: readonly Pick<Prediction, "files">[], ms: readonl
   const find = (i: number): number => (group[i] === i ? i : (group[i] = find(group[i]!)));
   const size = (r: number) => group.filter((_, i) => find(i) === r).length;
   for (const m of ms) {
-    if (m.kind !== "file") continue;
+    if (m.kind !== "file" || lanes[m.a]!.type !== lanes[m.b]!.type) continue;
     const small = Math.min(named[m.a]!, named[m.b]!);
     if (!small || m.files.length / small < MERGE_SHARE) continue;
     const ra = find(m.a), rb = find(m.b);

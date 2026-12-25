@@ -185,7 +185,7 @@ export class LanePlans {
     const map = await repoMap(repo, tip);
     const preds = clean.map((l) => predict(l, map, { roots: [...new Set([top, repo, s.workspace])] }));
     const ms = meetings(preds, map.hubs);
-    const proposal = propose(preds, ms);
+    const proposal = propose(preds.map((x, i) => ({ files: x.files, type: clean[i]!.type })), ms);
     const id = newId();
     this.store.db.transaction(() => {
       this.store.db.query("INSERT INTO lane_plans (id, session_id, repo, top, base, base_tip, created, by, meetings, proposal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")

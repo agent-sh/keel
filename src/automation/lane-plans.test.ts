@@ -285,3 +285,13 @@ test("a lane starts from the plan's base, whatever branch the folder has out by 
   await b.lp.look();
   expect(b.inputs.map((i) => [i.title, i.base])).toEqual([["a", "main"], ["b", "main"]]);
 });
+
+test("lanes of different agent types are not one agent: they start in order, each as its own type", async () => {
+  const b = bench();
+  const v = await b.lp.make(b.session.id, [{ title: "look", brief: "Report what src/z.ts does.", type: "Explore" }, { title: "fix", brief: "Fix src/z.ts." }], "session");
+  expect(v.proposal.units.map((u) => [u.lanes, u.after])).toEqual([[[0], []], [[1], [0]]]);
+  await b.lp.start(v.id, "order");
+  b.byTitle("look")!.status = "completed";
+  await b.lp.look();
+  expect(b.inputs.map((i) => [i.title, i.type])).toEqual([["look", "Explore"], ["fix", undefined]]);
+});
