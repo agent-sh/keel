@@ -2,8 +2,9 @@
 // the turn ends as stopped, and the next daemon does not go on with it. The
 // real engine and store, with the scripted stand-in as the model.
 import { expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { OWED_FILE } from "../core/owed.ts";
 import { rig } from "./delivery.fixture.ts";
 
 const scratch = (name: string) => mkdtempSync(join(process.env.TMPDIR ?? ".", `${name}-`));
@@ -46,6 +47,22 @@ test("a stopped turn whose daemon was killed before it ended is closed as stoppe
   const a = await working(dir);
   void a.engine.interrupt(a.id, "owner");
   const b = await next(dir, a.id);
+  expect(b.end).toMatchObject({ reason: "interrupted", stopped_by: "owner", crashed: true });
+  expect(b.requests).toEqual([]);
+  expect(b.added).toEqual(["turn_end"]);
+}, 30_000);
+
+test("a stop made while the store takes no writes is kept with its turn when the daemon is killed", async () => {
+  const dir = scratch("stop-refused");
+  const a = await working(dir);
+  a.store.db.exec("PRAGMA query_only = ON");
+  a.store.refuse(true);
+  void a.engine.interrupt(a.id, "owner");
+  // (The file of owed writes is written off the loop.)
+  const file = join(dir, OWED_FILE);
+  for (const until = Date.now() + 5_000; !(existsSync(file) && readFileSync(file, "utf8").includes("hold_turn")) && Date.now() < until; ) await Bun.sleep(10);
+  const b = await next(dir, a.id);
+  expect(b.store.owedAtStart!.failed).toEqual([]);
   expect(b.end).toMatchObject({ reason: "interrupted", stopped_by: "owner", crashed: true });
   expect(b.requests).toEqual([]);
   expect(b.added).toEqual(["turn_end"]);

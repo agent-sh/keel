@@ -78,6 +78,7 @@ test("a marked line is still only what a daemon can owe, checked against the sto
     // A card that does not wait, a record of another card, a state no answer has, a session that is gone.
     answer("card-done", "allowed"), answer("card-two", "allowed", "card-done"), answer("card-two", "pending"), { op: "sql", name: "hold", params: ["no-such-session", null], what: "forged" },
     { ...w.event("no-such-session", "turn_end", { reason: "x" }), what: "forged" },
+    { op: "sql", name: "hold_turn", params: ["no-turn", w.a], what: "forged" },
   ].map((r) => w.line(r)).join("") + w.line({ op: "note", text: "No backup was made.", at: 5 }) + w.line({ ...w.event(w.b, "turn_end", { reason: "interrupted" }), what: "of another daemon" }, "life-2"));
   const store = new Store(w.dir);
   const f = w.facts(store);
@@ -87,7 +88,7 @@ test("a marked line is still only what a daemon can owe, checked against the sto
     "1 line of the file of owed writes did not carry this store's mark and was not applied: the daemon did not write it",
     "forged: an event of the kind user is never owed", "forged: it is not a write this build knows", "forged: it is not a write this build knows", "forged: its id is not an event's",
     "a card's answer: its card does not wait (it is denied)", "a card's answer: its card's record is of another card", "a card's answer: a card is never owed the state pending",
-    "forged: its session is gone", "forged: its session is gone",
+    "forged: its session is gone", "forged: its session is gone", "forged: it is not a hold's turn",
   ]);
   expect([f.kinds(w.a), f.kinds(w.b), f.holds(), f.cards(), f.mode()]).toEqual([
     ["user", "turn_start", "tool_result", "turn_end"], ["user", "turn_start"], [w.a], { "card-waits": "allowed", "card-two": "pending", "card-done": "denied" }, { mode: "full-auto", sandbox: "workspace-write" },

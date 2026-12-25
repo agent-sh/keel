@@ -1360,7 +1360,7 @@ export class Engine {
     if (holds(by)) {
       owed(() => this.hold(id, by));
       const turn = this.turns.get(id);
-      if (turn) owed(() => this.store.db.run("UPDATE queue_holds SET turn = ? WHERE session_id = ?", [turn, id]));
+      if (turn) owed(() => void this.store.sqlOrLater("hold_turn", [turn, id], "the turn a stop ended"));
     }
     // Stopped while its provider and system prompt are still set up: the turn
     // is closed as stopped here, at once and in one write, not when the setup
