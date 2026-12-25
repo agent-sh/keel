@@ -14,6 +14,10 @@ test("continuation sends only the new input items", () => {
   const call = { type: "function_call", call_id: "c1", name: "shell", arguments: "{}" };
   const out = { type: "function_call_output", call_id: "c1", output: "1" };
   expect(continuation(prev, { model: "m", tools: [], input: [user, call, out] })).toEqual({ id: "resp_1", input: [out] });
+  // A tool search is the model's own output too.
+  const search = { type: "tool_search_call", call_id: "s1", execution: "client", status: "completed", arguments: {} };
+  const found = { type: "tool_search_output", call_id: "s1", execution: "client", status: "completed", tools: [] };
+  expect(continuation(prev, { model: "m", tools: [], input: [user, { type: "reasoning" }, search, call, found, out] })).toEqual({ id: "resp_1", input: [found, out] });
   // A changed field, a shorter or rewritten input: sent whole.
   expect(continuation(prev, { model: "m", tools: [], service_tier: "priority", input: [user, call, out] })).toBeNull();
   expect(continuation(prev, { model: "m", tools: [], input: [] })).toBeNull();

@@ -36,7 +36,7 @@ export class WsTooLarge extends Error {}
 const TOO_BIG = 1009;
 const LIMIT_KEPT = 10 * 60_000; // a refused size is held this long: the server's limit may change
 
-const OUTPUT = (it: any) => it?.type === "reasoning" || it?.type === "function_call" || it?.type === "custom_tool_call" || (it?.type === "message" && it?.role === "assistant");
+const OUTPUT = (it: any) => it?.type === "reasoning" || it?.type === "function_call" || it?.type === "custom_tool_call" || it?.type === "tool_search_call" || (it?.type === "message" && it?.role === "assistant");
 
 type Chan = {
   ws: WebSocket;
