@@ -239,6 +239,8 @@ async function editNotebook(p: string, input: any, ctx: ToolContext): Promise<To
   const mode = input.edit_mode ?? "replace";
   const idx = input.cell_id === undefined ? -1 : cells.findIndex((c, i) => (c.id ?? `cell-${i}`) === input.cell_id);
   if (mode !== "insert" && idx === -1) return fail(`No cell ${input.cell_id}. Read the notebook for the ids.`);
+  // A cell without an id of its own is shown by its place, which holds only for the file as it was read.
+  if (idx >= 0 && cells[idx].id === undefined && ctx.seen.get(p) !== await mtimeOf(p)) return fail(`${p} changed since it was read, and ${input.cell_id} is a cell's place in it, not an id it keeps: another cell may be there now. Nothing was changed. Read it again for the ids.`);
   const source = String(input.new_source ?? "").split(/(?<=\n)/);
   if (mode === "delete") cells.splice(idx, 1);
   else if (mode === "insert") {
@@ -255,7 +257,10 @@ async function editNotebook(p: string, input: any, ctx: ToolContext): Promise<To
   }
   nb.cells = cells;
   { const no = await writeFile(p, JSON.stringify(nb, null, 1) + "\n", ctx); if (no) return fail(no); }
-  return ok(`Updated cell ${input.cell_id ?? "(start)"} of ${p} (${mode}).`);
+  // (Now not the notebook that was read: the next edit is asked to Read it first.)
+  const moved = mode !== "replace" && cells.slice(mode === "delete" ? idx : idx + 2).some((c) => c.id === undefined);
+  if (moved) ctx.seen.delete(p);
+  return ok(`Updated cell ${input.cell_id ?? "(start)"} of ${p} (${mode}).${moved ? " The cells after it have no ids of their own and are numbered anew: Read the notebook again before you edit another." : ""}`);
 }
 
 const Glob: Tool = {

@@ -318,6 +318,27 @@ test("a write is held to the names its file had at the check: a hard link made b
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("a notebook's cells without ids are edited by place only as the notebook was read", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "cells-")));
+  const p = join(root, "old.ipynb"), ctx = { seen: new Map(), cwd: root, signal: new AbortController().signal } as any;
+  writeFileSync(p, JSON.stringify({ cells: ["c0", "c1", "c2", "c3"].map((s) => ({ cell_type: "markdown", metadata: {}, source: [s] })), nbformat: 4, nbformat_minor: 4 }));
+  const cells = () => JSON.parse(readFileSync(p, "utf8")).cells.map((c: any) => c.source.join(""));
+  const edit = (o: object, c = ctx) => claudeTools.find((t) => t.name === "NotebookEdit")!.run({ notebook_path: p, ...o }, c) as Promise<any>;
+  const other = { ...ctx, seen: new Map() };
+  await readFile(p, ctx); await readFile(p, other);
+  expect((await edit({ cell_id: "cell-0", edit_mode: "delete" })).content).toContain("numbered anew");
+  // The place it was shown at is another cell's now: for the session that moved it and for one that read it before.
+  expect(await edit({ cell_id: "cell-2", new_source: "NEW" })).toMatchObject({ is_error: true, content: expect.stringContaining("Read ") });
+  await Bun.sleep(5);
+  expect(await edit({ cell_id: "cell-2", new_source: "NEW" }, other)).toMatchObject({ is_error: true, content: expect.stringContaining("changed since it was read") });
+  expect(cells()).toEqual(["c1", "c2", "c3"]);
+  await readFile(p, ctx);
+  expect((await edit({ cell_id: "cell-1", new_source: "NEW" })).is_error).toBeUndefined();
+  expect((await edit({ cell_id: "cell-0", new_source: "FIRST" })).is_error).toBeUndefined(); // a replace moves nothing
+  expect((await edit({ cell_id: "cell-2", edit_mode: "delete" })).content).not.toContain("numbered anew"); // nothing after it
+  expect(cells()).toEqual(["FIRST", "NEW"]);
+});
+
 test("changes of one file asked for together all land, whichever tool makes them", async () => {
   const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "together-")));
   const signal = new AbortController().signal;
