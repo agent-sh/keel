@@ -377,6 +377,32 @@ test("visibility comes from gh repo view, once for a few minutes", async () => {
   }
 });
 
+// gh as a stub that answers with `gh`, and an anonymous git whose ls-remote ends with `git`'s words.
+const probes = async (said: { gh?: string; git: string }, run: (ask: typeof import("./public-send.ts").askVisibility, say: (gh: string) => void) => Promise<void>) => {
+  const { askVisibility, forgetVisibility } = await import("./public-send.ts");
+  const dir = mkdtempSync(join(tmp(), "pub-probe-")), path = process.env.PATH, was = process.env.KEEL_GH_BIN;
+  const say = (gh: string) => writeFileSync(join(dir, "gh"), gh ? `#!/bin/sh\necho ${gh}\n` : "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  say(said.gh ?? "");
+  const real = Bun.which("git")!;
+  writeFileSync(join(dir, "git"), `#!/bin/sh\ncase " $* " in *" ls-remote "*) echo "${said.git}" >&2; exit 128;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+  process.env.KEEL_GH_BIN = join(dir, "gh");
+  process.env.PATH = `${dir}:${path}`;
+  forgetVisibility();
+  try { await run(askVisibility, say); } finally {
+    process.env.PATH = path;
+    if (was === undefined) delete process.env.KEEL_GH_BIN; else process.env.KEEL_GH_BIN = was;
+    forgetVisibility();
+  }
+};
+
+test("only a repository that is not there or asks for a sign-in is private: a rate limit, a server's or a proxy's error says nothing", async () => {
+  const url = "https://github.com/acme/x/", failed = (n: number) => `fatal: unable to access '${url}': The requested URL returned error: ${n}`;
+  for (const [git, says] of [
+    [failed(429), "unknown"], [failed(500), "unknown"], [failed(503), "unknown"], [failed(403), "unknown"], ["fatal: unable to access: Could not resolve host: github.com", "unknown"],
+    [failed(404), "private"], [failed(401), "private"], [`fatal: repository '${url}' not found`, "private"], [`fatal: Authentication failed for '${url}'`, "private"], ["fatal: could not read Username for 'https://github.com': terminal prompts disabled", "private"],
+  ] as const) await probes({ git }, async (ask) => { expect([git, await ask({ host: "github.com", path: ["acme", "x"] })]).toEqual([git, says]); });
+});
+
 test("what is private is learned: the fleet's machines, the ssh config's aliases, the owner's sentences of the root session", async () => {
   const store = new Store(mkdtempSync(join(tmp(), "pub-learn-")));
   store.migrate("CREATE TABLE IF NOT EXISTS fleet_machines (id TEXT PRIMARY KEY, name TEXT, ssh_host TEXT, daemon_url TEXT)");

@@ -1149,13 +1149,14 @@ export async function askVisibility(repo: Repo): Promise<Visibility> {
 export const forgetVisibility = () => seen.clear();
 
 const PROBE_MS = 10_000;
+const REFUSED = /repository\b.*\bnot found|Authentication failed|could not read (?:Username|Password)|returned error: 40[14]\b/i;
 async function ask(repo: Repo, name: string): Promise<Visibility> {
   const g = await bounded([process.env.KEEL_GH_BIN || "gh", "repo", "view", name, "--json", "visibility", "-q", ".visibility"], gitEnv("/"), PROBE_MS);
   if (g.code === 0) { const v = g.out.trim().toUpperCase(); if (v === "PUBLIC") return "public"; if (v === "PRIVATE" || v === "INTERNAL") return "private"; }
   // Anonymous, with no config of the owner's (a rewrite of the address to ssh would let his key in): what answers is public.
   // (git's own helper holds the connection: the wait on it ends at PROBE_MS whatever the helper does.)
   const url = `https://${repo.host}/${repo.path.join("/")}`;
-  const env = { HOME: "/nonexistent", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_ASKPASS: "true", SSH_ASKPASS: "true", GCM_INTERACTIVE: "never", GIT_HTTP_LOW_SPEED_LIMIT: "1000", GIT_HTTP_LOW_SPEED_TIME: "5" };
+  const env = { HOME: "/nonexistent", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_ASKPASS: "true", SSH_ASKPASS: "true", GCM_INTERACTIVE: "never", GIT_HTTP_LOW_SPEED_LIMIT: "1000", GIT_HTTP_LOW_SPEED_TIME: "5", LC_ALL: "C" };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const r = await Promise.race([
     git("/", ["ls-remote", "--exit-code", "-q", url, "HEAD"], { mode: "plain", env, timeout: PROBE_MS }),
@@ -1163,7 +1164,9 @@ async function ask(repo: Repo, name: string): Promise<Visibility> {
   ]);
   clearTimeout(timer);
   if (r.code === 0 || r.code === 2) return "public";
-  return r.code === -1 || r.code === -2 || /resolve host|timed out|timeout|connection (?:refused|reset)|network is unreachable|could not connect|ssl/i.test(r.err) ? "unknown" : "private";
+  // Only a repository that is not there for a stranger, or a sign-in asked for, says private. A rate limit, a server's or
+  // a proxy's error and a lost connection say nothing.
+  return r.code > 0 && REFUSED.test(r.err) ? "private" : "unknown";
 }
 
 // ---- what is private ----
