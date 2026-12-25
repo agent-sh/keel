@@ -95,6 +95,22 @@ test("an agent's running total is billed once, by what each turn added, also aft
   fresh.dispose();
 });
 
+test("a conversation from before its billed total was kept is not billed its whole total again", async () => {
+  const w = world({ costs: [5, 5.1] });
+  w.store.db.run("DROP TABLE IF EXISTS acp_links");
+  w.store.db.run("CREATE TABLE acp_links (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, agent TEXT NOT NULL, acp_session TEXT NOT NULL, ts INTEGER NOT NULL)");
+  w.store.db.run("INSERT INTO acp_links VALUES (?, 'a', 'one', 1)", [w.s.id]);
+  const r = w.make();
+  expect((await w.turn(r, "one")).usage?.cost).toBe(0);
+  expect((await w.turn(r, "two")).usage?.cost).toBeCloseTo(0.1);
+  r.dispose();
+  // What the first turn was told is kept over a restart.
+  w.agent.run.args.splice(3, 2, "5.3");
+  const again = w.make();
+  expect((await w.turn(again, "three")).usage?.cost).toBeCloseTo(0.2);
+  again.dispose();
+});
+
 test("a turn stopped while its agent starts sends the agent nothing", async () => {
   const w = world({ wait: 400 });
   const r = w.make();

@@ -197,7 +197,7 @@ export const optionFor = (options: Json[], allow: boolean): string | undefined =
 // `choices`: what the agent's session offers now (its setup result, then its updates).
 // `under`: the sandbox and network its process was started with. `cost`: the running total the agent last reported on
 // this connection; `billed`: how much of its conversation's total the session's usage holds (kept in acp_links).
-type Live = { agent: AcpAgent; under?: string; cost?: number; billed?: number; conn: AcpConnection; acpSession: string; sid: string; caps: Json; choices: AgentChoices; missed?: string; turn?: TurnState;
+type Live = { agent: AcpAgent; under?: string; cost?: number; billed?: number | null; conn: AcpConnection; acpSession: string; sid: string; caps: Json; choices: AgentChoices; missed?: string; turn?: TurnState;
   // The children the agent announced on this connection, by their ids in its conversation; and the session messages
   // it sent in chunks that are not whole yet.
   children: Map<string, Child>;
@@ -281,8 +281,9 @@ export class AcpRunner {
     // (No agent of an earlier daemon runs now: the folders it served tools in go.)
     try { clearServed(store.stateDir); } catch (e) { capture(e, { at: "acp served tools" }); }
     this.keys = new PromptKeys(store.db);
-    store.migrate("CREATE TABLE IF NOT EXISTS acp_links (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, agent TEXT NOT NULL, acp_session TEXT NOT NULL, ts INTEGER NOT NULL, cost REAL NOT NULL DEFAULT 0)");
-    if (!store.columnExists("acp_links", "cost")) store.migrate("ALTER TABLE acp_links ADD COLUMN cost REAL NOT NULL DEFAULT 0");
+    store.migrate("CREATE TABLE IF NOT EXISTS acp_links (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, agent TEXT NOT NULL, acp_session TEXT NOT NULL, ts INTEGER NOT NULL, cost REAL)");
+    // (NULL: a conversation from before the column, of which it is not known what was billed.)
+    if (!store.columnExists("acp_links", "cost")) store.migrate("ALTER TABLE acp_links ADD COLUMN cost REAL");
   }
 
   // (A child the agent announced is shown from its session: the agent runs it, not a turn of Keel's.)
@@ -352,7 +353,7 @@ export class AcpRunner {
         }
       } else init = await conn.request("initialize", this.initV1());
       live.caps = (live.v === 2 ? init?.capabilities : init?.agentCapabilities) ?? {};
-      const link = this.store.db.query<{ agent: string; acp_session: string; cost: number }, [string]>("SELECT agent, acp_session, cost FROM acp_links WHERE session_id = ?").get(s.id);
+      const link = this.store.db.query<{ agent: string; acp_session: string; cost: number | null }, [string]>("SELECT agent, acp_session, cost FROM acp_links WHERE session_id = ?").get(s.id);
       const mcp = live.served ? [live.v === 2 ? v2Server(live.served.config()) : live.served.config()] : [];
       const base = { cwd: s.workspace, mcpServers: mcp };
       if (link && link.agent === id) {
@@ -380,7 +381,7 @@ export class AcpRunner {
         live.acpSession = String(r.sessionId);
         live.cost = live.billed = undefined;
         this.setup(live, r);
-        this.store.db.run("INSERT OR REPLACE INTO acp_links (session_id, agent, acp_session, ts) VALUES (?, ?, ?, ?)", [s.id, id, live.acpSession, Date.now()]);
+        this.store.db.run("INSERT OR REPLACE INTO acp_links (session_id, agent, acp_session, ts, cost) VALUES (?, ?, ?, ?, 0)", [s.id, id, live.acpSession, Date.now()]);
       }
     } catch (e) {
       live.conn?.close();
@@ -742,7 +743,9 @@ export class AcpRunner {
     if (u.sessionUpdate === "current_mode_update" && live.choices.modes?.via === "mode" && typeof u.currentModeId === "string") live.choices.modes = { ...live.choices.modes, current: u.currentModeId };
     if (u.sessionUpdate === "usage_update" && typeof u.cost?.amount === "number" && (!u.cost.currency || u.cost.currency === "USD")) {
       // (A conversation resumed by an agent that counts from zero again reports less than what is billed of it.)
-      if (live.cost === undefined && u.cost.amount < (live.billed ?? 0)) live.billed = 0;
+      // (Where what was billed is not known, the first total told is where the count starts.)
+      if (live.billed === null) this.billedTo(live, u.cost.amount);
+      else if (live.cost === undefined && u.cost.amount < (live.billed ?? 0)) live.billed = 0;
       live.cost = u.cost.amount;
     }
     if (!t) return;
@@ -754,9 +757,11 @@ export class AcpRunner {
   private bill(live: Live, usage: Usage) {
     if (live.cost === undefined) return;
     usage.cost = Math.max(0, live.cost - (live.billed ?? 0));
-    if (!usage.cost) return;
-    live.billed = live.cost;
-    this.store.db.run("UPDATE acp_links SET cost = ? WHERE session_id = ?", [live.billed, live.sid]);
+    if (usage.cost) this.billedTo(live, live.cost);
+  }
+  private billedTo(live: Live, total: number) {
+    live.billed = total;
+    this.store.db.run("UPDATE acp_links SET cost = ? WHERE session_id = ?", [total, live.sid]);
   }
 
   // One update of a session's work as keel events (the turn's own, or a child's).
