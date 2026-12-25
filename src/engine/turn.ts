@@ -4835,7 +4835,7 @@ export class Engine {
       return await this.store.settleOff!(ask);
     } catch (e) {
       this.errors.capture("server", e, { at: "settling a summary off the loop", session: ask.session });
-      return here((e as { code?: string })?.code === "no_answer" ? [] : lineage);
+      return here((e as { code?: string })?.code === "read_silent" ? [] : lineage);
     }
   }
 

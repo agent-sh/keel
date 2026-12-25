@@ -227,7 +227,7 @@ export class Reads {
   // never answered does not work here: what waited is read on the loop, and
   // so is every read after. Called once a thread: by its error, its end or a
   // read's deadline, whichever comes first (ending it here raises the others).
-  // `late`: the read whose deadline it was. Its error alone has the code "no_answer", so a caller knows not to make it
+  // `late`: the read whose deadline it was. Its error alone has the code "read_silent", so a caller knows not to make it
   // on the loop; the ones that waited behind it may be short.
   private ended(w: Worker, why: string, late?: number) {
     if (this.worker !== w) return;
@@ -239,7 +239,7 @@ export class Reads {
     if (!this.proved) this.thread = false;
     for (const [id, p] of waited) {
       clearTimeout(p.due);
-      if (this.proved) { p.reject(Object.assign(new Error(`the read thread failed: ${why}`), id === late ? { code: "no_answer" } : {})); continue; }
+      if (this.proved) { p.reject(Object.assign(new Error(`the read thread failed: ${why}`), id === late ? { code: "read_silent" } : {})); continue; }
       try { p.resolve(this.onLoop(p.name, p.args)); } catch (e) { p.reject(e as Error); }
     }
   }

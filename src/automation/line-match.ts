@@ -19,7 +19,7 @@ const plain = (match: string) => !/[*+?{(]/.test(match.replace(/^\(\?[ims]+:/, "
 const CHILD = `
 let buf = [];
 const dec = new TextDecoder();
-for await (const c of Bun.stdin.stream()) {
+for await (const c of process.stdin) {
   const t = dec.decode(c, { stream: true });
   buf.push(t);
   if (!t.endsWith("\\n")) continue;
