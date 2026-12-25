@@ -448,3 +448,39 @@ test("a push that names no refspec is read for what the settings make it send, n
   await set(["remote.origin.push", "refs/heads/main"], ["remote.other.push", "refs/heads/side"], ["push.default", "matching"]);
   expect(await word("git push")).toBeNull();
 });
+
+test("a push of many refs is read for their names and for what its tags say", async () => {
+  const where = async (c: string, dir: string) => (await held(c, dir, deps(), "s"))?.found.map((f) => `${f.where}:${f.text}`) ?? null;
+  const b = await repo();
+  await sh(b, "branch", "buildbox-b");
+  const name = ["git push branch names:buildbox-b"];
+  for (const c of ["git push --all origin", "git push --branches", "git push --mirror", "git push origin 'refs/heads/*:refs/heads/*'", "git push origin 'refs/heads/build*:refs/heads/build*'"]) expect([c, await where(c, b)]).toEqual([c, name]);
+  for (const c of ["git push --tags", "git push origin main", "git push --follow-tags origin main", "git push origin 'refs/heads/m*:refs/heads/m*'"]) expect([c, await where(c, b)]).toEqual([c, null]);
+  // (A branch the other side has says nothing new.)
+  await sh(b, "update-ref", "refs/remotes/origin/buildbox-b", "main");
+  expect(await where("git push --all origin", b)).toBeNull();
+  const t = await repo();
+  await sh(t, "tag", "buildbox-1");
+  for (const c of ["git push --tags", "git push --mirror", "git push origin 'refs/tags/*'"]) expect([c, await where(c, t)]).toEqual([c, ["git push branch names:buildbox-1"]]);
+  // (Only an annotated tag goes with --follow-tags.)
+  for (const c of ["git push --follow-tags origin main", "git push --all"]) expect([c, await where(c, t)]).toEqual([c, null]);
+  const a = await repo();
+  await sh(a, "tag", "-a", "v1", "-m", "from buildbox");
+  const said = ["tag v1 message:from buildbox"];
+  for (const c of ["git push --mirror", "git push --tags", "git push --follow-tags origin main", "git push --follow-tags", "git push --follow-tags --all", "git push origin 'refs/tags/*:refs/tags/*'", "git -c push.followTags=true push"]) expect([c, await where(c, a)]).toEqual([c, said]);
+  await sh(a, "config", "push.followTags", "true");
+  expect(await where("git push origin main", a)).toEqual(said);
+  expect(await where("git push --no-follow-tags origin main", a)).toBeNull();
+  // (Not one on what is not sent.)
+  await sh(a, "checkout", "-q", "--orphan", "other");
+  await sh(a, "commit", "-q", "-m", "Other");
+  expect(await where("git push origin other", a)).toBeNull();
+  // One the same line makes.
+  const n = await repo();
+  for (const c of ["git tag buildbox-1 && git push --tags", "git branch buildbox-1 && git push --all"]) expect([c, await where(c, n)]).toEqual([c, ["git push branch names:buildbox-1"]]);
+  // Each of many tags is read.
+  const m = await repo();
+  for (let i = 0; i < 210; i++) await sh(m, "tag", `v${1000 + i}`);
+  await sh(m, "tag", "-a", "v9", "-m", "from buildbox");
+  expect(await where("git push --tags", m)).toEqual(["tag v9 message:from buildbox"]);
+});

@@ -559,9 +559,9 @@ async function remotesAt(dir: string | null): Promise<Remotes | null> {
 }
 
 // The words of a push past its options: the remote or address and the revisions, how wide it sends, whether it deletes.
-function pushWords(args: string[]): { pos: string[]; wide: string[]; del: boolean } {
+function pushWords(args: string[]): { pos: string[]; wide: string[]; del: boolean; follow?: boolean } {
   const pos: string[] = [], wide: string[] = [];
-  let del = false;
+  let del = false, follow: boolean | undefined;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--") { pos.push(...args.slice(i + 1)); break; }
@@ -572,9 +572,10 @@ function pushWords(args: string[]): { pos: string[]; wide: string[]; del: boolea
     else if (a === "--all" || a === "--branches") wide.push("--branches");
     else if (a === "--tags") wide.push("--tags");
     else if (a === "--mirror") wide.push("--all");
+    else if (a === "--follow-tags" || a === "--no-follow-tags") follow = a === "--follow-tags";
     else if (!a.startsWith("-") || a === "-") pos.push(a);
   }
-  return { pos, wide, del };
+  return { pos, wide, del, ...(follow === undefined ? {} : { follow }) };
 }
 // A word that names a folder of this machine, as a push reads it.
 const LOCAL_PLACE = /^(\.{1,2}|~.*|\/.*|file:.*|\.{1,2}\/.*)$/;
@@ -587,28 +588,30 @@ const PICKED_FOLDER = /^(\.{1,2}|\/.*|\.{1,2}\/.*)$/;
 // read): what it already has is not known, and every commit of the revisions counts.
 // `also`: the other places it goes, or may go (null: one that is not read): git pushes to every push address a remote
 // has, and a command of the line that gives a remote another address may not have run before the push.
+// `follow`: the annotated tags on what it sends go with it.
 // `apart`: the remote's push address on the disk is of another repository than the one it is fetched from, which the
 // tracking refs are of.
 // An address written on the line (one it gave a remote, or one the push names) is where the push goes only while no
 // url rewrite is in force there: with one (url.<base>.insteadOf or .pushInsteadOf in the repository's config or the
 // owner's, or a config that includes a file, which may hold one) git may send it elsewhere, and the place is not read.
 // (The remotes the disk holds are listed as git rewrites them.)
-type Sent = Target & { also: (Repo | null)[]; refs: string[]; wide: string[]; local?: true; del?: true; fresh?: true; apart?: true };
+type Sent = Target & { also: (Repo | null)[]; refs: string[]; wide: string[]; local?: true; del?: true; fresh?: true; apart?: true; follow?: boolean };
 const ADDRESS = /^[a-z][a-z0-9+.-]*:\/\/|@/i;
 const sameRepo = (a: Repo | null, b: Repo | null) => !!a && !!b && a.host === b.host && a.path.join("/") === b.path.join("/");
 // The settings that say what a push sends.
-const SENDS = /^(push\.default|remote\..+\.(push|mirror))(=|$)/i;
+const SENDS = /^(push\.(default|followtags)|remote\..+\.(push|mirror))(=|$)/i;
 // What a push to `remote` that names no refspec sends by the settings: every ref to a mirror, else the remote's own
 // refspecs, else each branch the other side has too (`:`, for push.default `matching`), else nothing said here: HEAD.
 // (Settings git could not say are taken as sending every branch.)
-async function bySettings(dir: string, remote: string | undefined, conf: string[]): Promise<{ refs: string[]; wide: string[] }> {
-  const r = await git(dir, [...conf, "config", "-z", "--get-regexp", "^(push\\.default|remote\\..+\\.(push|mirror))$"], { mode: "plain", read: true, timeout: 10_000 });
-  if (r.code !== 0 && r.code !== 1) return { refs: [], wide: ["--branches"] };
+async function bySettings(dir: string, remote: string | undefined, conf: string[]): Promise<{ refs: string[]; wide: string[]; follow: boolean }> {
+  const r = await git(dir, [...conf, "config", "-z", "--get-regexp", "^(push\\.(default|followtags)|remote\\..+\\.(push|mirror))$"], { mode: "plain", read: true, timeout: 10_000 });
+  if (r.code !== 0 && r.code !== 1) return { refs: [], wide: ["--branches"], follow: true };
   const all = r.out.split("\0").map((e) => { const nl = e.indexOf("\n"); return nl < 0 ? [e, "true"] : [e.slice(0, nl), e.slice(nl + 1)]; });
   const of = (key: string) => all.filter(([k]) => k === key).map(([, v]) => v!);
-  if (/^(true|yes|on|1)$/i.test(of(`remote.${remote}.mirror`).at(-1) ?? "")) return { refs: [], wide: ["--all"] };
+  const on = (key: string) => /^(true|yes|on|1)$/i.test(of(key).at(-1) ?? ""), follow = on("push.followtags");
+  if (on(`remote.${remote}.mirror`)) return { refs: [], wide: ["--all"], follow };
   const refs = of(`remote.${remote}.push`);
-  return { refs: refs.length ? refs : of("push.default").at(-1) === "matching" ? [":"] : [], wide: [] };
+  return { refs: refs.length ? refs : of("push.default").at(-1) === "matching" ? [":"] : [], wide: [], follow };
 }
 async function pushTarget(dir: string, args: string[], added?: ReadonlyMap<string, Given>, rewired = false, conf: string[] = []): Promise<Sent> {
   const said = pushWords(args), { pos, del } = said;
@@ -631,7 +634,8 @@ async function pushTarget(dir: string, args: string[], added?: ReadonlyMap<strin
   }
   else if (named !== undefined) { refs = pos; remote = remotes ? pushRemote(remotes) : undefined; }
   else remote = remotes ? pushRemote(remotes) : undefined;
-  if (!refs.length && !wide.length) ({ refs, wide } = await bySettings(dir, url === undefined ? remote : undefined, conf));
+  const set = await bySettings(dir, url === undefined ? remote : undefined, conf), follow = said.follow ?? set.follow;
+  if (!refs.length && !wide.length) ({ refs, wide } = set);
   // A remote the line gave an address. Where its name leads by then depends on what the repository holds for it:
   // `git remote add` fails for a name that is there (the push goes where the disk says), `set-url` leaves a push address
   // of its own in place, `set-url --push` leaves the others of several. Where the disk does not settle it (no
@@ -671,8 +675,8 @@ async function pushTarget(dir: string, args: string[], added?: ReadonlyMap<strin
   // not read: a name a url rewrite makes an address of, or one of a file under .git/remotes or .git/branches, which
   // holds an address. It is taken as public.)
   if (!lost && remote && remotes && url === undefined && named === undefined && PICKED_FOLDER.test(remote) && remote === (remotes.branchPushRemote || remotes.pushDefault || remotes.branchRemote)) return there;
-  if (lost) return { repo: null, also: [], remotes, refs, wide, fresh: true, ...(del ? { del: true as const } : {}) };
-  return { repo: url && !folder ? slug(url) : null, ...(folder ? { local: true as const } : {}), also: also.map((u) => (ADDRESS.test(u) ? slug(u) : null)), ...(fresh ? {} : { remote }), remotes, refs, wide, ...(del ? { del: true as const } : {}), ...(fresh ? { fresh: true as const } : {}), ...(apart ? { apart: true as const } : {}) };
+  if (lost) return { repo: null, also: [], remotes, refs, wide, follow, fresh: true, ...(del ? { del: true as const } : {}) };
+  return { repo: url && !folder ? slug(url) : null, ...(folder ? { local: true as const } : {}), also: also.map((u) => (ADDRESS.test(u) ? slug(u) : null)), ...(fresh ? {} : { remote }), remotes, refs, wide, follow, ...(del ? { del: true as const } : {}), ...(fresh ? { fresh: true as const } : {}), ...(apart ? { apart: true as const } : {}) };
 }
 // ---- what is in it ----
 
@@ -781,9 +785,9 @@ const notRepo = (r: { err: string }) => /not a git repository/i.test(r.err);
 const why = (what: string, r: { code: number; err: string }) => (r.code === -1 ? `${what} was cut off (timed out)` : `${what} failed${r.err.trim() ? `: ${r.err.trim().split("\n")[0]!.slice(0, 160)}` : ""}`);
 
 // What the line's own commands put on the branches before a push from `dir`: the revisions to read with those the push
-// names, the commits copied alone, the branch HEAD is left on, and what is not on the disk to read.
-async function movedInto(dir: string, moves: readonly Move[], t: Sent): Promise<{ revs: string[]; pick: string[]; on?: string; unread: string[] }> {
-  const revs: string[] = [], pick: string[] = [], unread: string[] = [], made = new Set<string>(), away: string[] = [];
+// names, the commits copied alone, the branch HEAD is left on, the refs it makes, and what is not on the disk to read.
+async function movedInto(dir: string, moves: readonly Move[], t: Sent): Promise<{ revs: string[]; pick: string[]; on?: string; names: string[]; unread: string[] }> {
+  const revs: string[] = [], pick: string[] = [], names: string[] = [], unread: string[] = [], made = new Set<string>(), away: string[] = [];
   let on: string | undefined;
   const common = (d: string) => { try { return locate(d)?.common; } catch { return undefined; } }; // (not there, or not ours to read)
   const here = common(dir);
@@ -824,10 +828,10 @@ async function movedInto(dir: string, moves: readonly Move[], t: Sent): Promise<
       lost();
     }
     for (const r of m.maybe ?? []) { const at = await sha(r); if (at) revs.push(at); }
-    for (const n of m.names ?? []) made.add(bare(n));
+    for (const n of m.names ?? []) { made.add(bare(n)); names.push(n.startsWith("refs/") ? n : `refs/${m.said.startsWith("git tag") ? "tags" : "heads"}/${n}`); }
     if (m.on && m.on !== "-") on = m.on;
   }
-  return { revs, pick, ...(on ? { on } : {}), unread };
+  return { revs, pick, ...(on ? { on } : {}), names, unread };
 }
 
 // The commits a push would send: those the remote's tracking refs lack, from the revisions it names.
@@ -835,6 +839,8 @@ async function pushUnits(dir: string, t: Sent, budget: Budget, base: Base, moves
   // A delete sends no commit and no text: the name goes away.
   if (t.del) return { units: [], unread: [] };
   const revs: string[] = [...t.wide];
+  // Where the refs of a wide push are, up to its first wildcard.
+  const under: string[] = t.wide.map((w) => (w === "--tags" ? "refs/tags/" : w === "--branches" ? "refs/heads/" : "refs/"));
   const names: string[] = [];
   let deletes = 0;
   for (const r of t.refs) {
@@ -842,7 +848,7 @@ async function pushUnits(dir: string, t: Sent, budget: Budget, base: Base, moves
     if (!from && to) { deletes++; continue; }
     if (!from) { revs.push("--branches"); continue; } // (`:`, each branch the other side has too: which, is not known here)
     if (from.startsWith("^")) continue; // (what a wildcard leaves out: read all the same)
-    if (/^refs\/[^$`{}\s(]*\*/.test(from)) { revs.push(`--glob=${from}`); continue; }
+    if (/^refs\/[^$`{}\s(]*\*/.test(from)) { revs.push(`--glob=${from}`); under.push(from.slice(0, from.indexOf("*"))); continue; }
     // A name the line cannot know (a variable or a substitution as the source) is every branch.
     const unknown = (n: string | undefined) => !!n && /[$`{}*\s(]/.test(n);
     // (A name goes out as the destination's: `HEAD:x` sends x, not the branch HEAD is.)
@@ -856,11 +862,31 @@ async function pushUnits(dir: string, t: Sent, budget: Budget, base: Base, moves
   revs.push(...moved.revs);
   const units: Unit[] = [], unread: string[] = [...moved.unread];
   // The branch and tag names it sends (HEAD is the branch it is on).
-  if (moved.on && (!names.length || names.includes("HEAD"))) names.push(moved.on);
-  else if (!names.length || names.includes("HEAD")) {
+  if (moved.on && ((!names.length && !under.length) || names.includes("HEAD"))) names.push(moved.on);
+  else if ((!names.length && !under.length) || names.includes("HEAD")) {
     const b = await git(dir, ["branch", "--show-current"], { mode: "plain", read: true, timeout: 10_000 });
     if (b.code === 0 && b.out.trim()) names.push(b.out.trim());
   }
+  // The refs of a wide push, and the tags that go with a push: their names, but for a branch the other side has, and what
+  // an annotated tag says of its own.
+  const tags: Unit[] = [], bare = (n: string) => n.replace(/^refs\/(heads|tags)\//, "");
+  const refs = async (pats: string[], takes: (ref: string) => boolean, named: boolean) => {
+    const g = await git(dir, ["for-each-ref", "--format=%(refname)%00%(if:equals=tag)%(objecttype)%(then)%(contents)%(end)%00", ...pats], { mode: "plain", read: true, timeout: 10_000 });
+    if (g.code !== 0) { if (!notRepo(g)) unread.push(`git push: ${why("reading the branches and tags", g)}`); return; }
+    const l = g.out.split("\0");
+    for (let i = 0; i + 1 < l.length; i += 2) {
+      const ref = l[i]!.trim(), text = l[i + 1]!;
+      if (!takes(ref) || (!named && !text)) continue;
+      if (named && !ref.startsWith("refs/remotes/") && !(ref.startsWith("refs/heads/") && (await base.branch(bare(ref))))) names.push(bare(ref));
+      if (text.trim()) { tags.push({ where: `tag ${bare(ref)} message`, first: 1, text }); budget.left -= text.length; }
+    }
+  };
+  const own = names.filter((n) => n !== "HEAD").map((n) => `refs/tags/${n}`);
+  if (own.length) await refs(own, () => true, false);
+  if (under.length) await refs([...new Set(under.map((u) => u.slice(0, u.lastIndexOf("/") + 1)))], (ref) => under.some((u) => ref.startsWith(u)), true);
+  if (t.follow) await refs([...(revs.some((r) => r.startsWith("-")) ? [] : revs.map((r) => `--merged=${r}`)), "refs/tags/"], () => true, false);
+  for (const n of moved.names) if (under.some((u) => n.startsWith(u)) || (t.follow && n.startsWith("refs/tags/"))) names.push(bare(n));
+  if (t.follow) names.push(...tags.map((u) => u.where.slice(4, -8)));
   const shown = [...new Set(names.filter((n) => n !== "HEAD"))];
   if (shown.length) units.push({ where: "git push branch names", first: 1, text: shown.join("\n"), known: base.branch });
   const unshown: Unshown[] = [];
@@ -886,13 +912,7 @@ async function pushUnits(dir: string, t: Sent, budget: Budget, base: Base, moves
   }
   if (!budget.cut) { const r = await unshownUnits(dir, unshown, budget); units.push(...r.units); unread.push(...r.unread); }
   if (budget.cut) unread.push(`git push: the commits past the first ${Math.round(READ_MAX / 1_000_000)} MB of text were not read`);
-  // An annotated tag says something of its own.
-  const tags = t.wide.includes("--tags") ? ["refs/tags"] : shown.map((n) => `refs/tags/${n}`);
-  if (tags.length) {
-    const g = await git(dir, ["for-each-ref", "--count=200", "--format=%(refname:short)%00%(contents)%00", ...tags], { mode: "plain", read: true, timeout: 10_000 });
-    if (g.code === 0) { const l = g.out.split("\0"); for (let i = 0; i + 1 < l.length; i += 2) if (l[i + 1]!.trim()) units.push({ where: `tag ${l[i]!.trim()} message`, first: 1, text: l[i + 1]! }); }
-    else if (!notRepo(g)) unread.push(`git push: ${why("reading the tags", g)}`);
-  }
+  units.push(...tags);
   return { units, unread };
 }
 
