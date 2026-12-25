@@ -1015,3 +1015,23 @@ test("a mode or a grant changed while a PermissionRequest hook runs settles the 
   expect(await during(() => g.setPerm("s1", { mode: "full-auto" }))).toEqual(["runs", 0]);
   expect(await during(() => g.addRule(session, "shell", "touch *", "session"))).toEqual(["runs", 0]);
 });
+
+test("a card open when the sandbox is turned on says the command leaves it, and is held to that", async () => {
+  const { g, session, call } = scratchGate();
+  g.setSandboxCheck((_s, p) => p.sandbox !== "off");
+  g.setPerm("s1", { mode: "ask", sandbox: "off", network: true });
+  const claudeBash: Tool = { ...bash, input_schema: { type: "object", properties: { command: {}, dangerouslyDisableSandbox: {} } } };
+  const asked = g.beforeTool(session, call(claudeBash, { command: "npm test", dangerouslyDisableSandbox: true }));
+  const card = () => g.approvals({ session: "s1", pending: true })[0]!;
+  for (let i = 0; i < 200 && !card(); i++) await Bun.sleep(5);
+  expect([card().risk, g.form(card()).hold]).toEqual(["low", []]);
+  const id = card().id;
+  g.setPerm("s1", { sandbox: "workspace-write" });
+  expect(card()).toMatchObject({ id, risk: "high", why: "the command asks to run outside the sandbox", rule: "asks to leave the sandbox", suggest: [] });
+  expect(g.resolve(id, "s1", { choice: "once" })).toMatchObject({ status: 409 });
+  // Turned off again: the card keeps what it said.
+  g.setPerm("s1", { sandbox: "off" });
+  expect(card().risk).toBe("high");
+  expect(g.resolve(id, "s1", { choice: "once", seen: "whole" })).toEqual({ ok: true });
+  expect(await asked).toBeUndefined();
+});

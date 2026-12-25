@@ -2412,9 +2412,7 @@ export class Gate {
       // Cards of one reply are made in the same millisecond: each gets a later time than the one before, so they list in call order.
       input: clip(call.input), input_sha: this.shaOf(session.id, call.input), ...inputLen(call.input), risk: ask.risk, why: ask.why, suggest: ask.suggest, state: "pending", created: (this.lastCard = Math.max(Date.now(), this.lastCard + 1)), reply: call.ctx.reply,
       opened_mode: this.perm(session.id).mode, opened_build: restarts()?.last().build_id,
-      once: once || undefined, bind: ask.bind, autoOwner: ask.autoOwner, ...placeOf(session, cls), ...(ask.rule ? { rule: ask.rule } : {}),
-      ...(ask.mine ? { mine: ask.mine, ...(ghOwnLogin(ask.mine) ? { mine_account: true as const } : {}) } : {}), ...(ask.readTool ? { read_tool: ask.readTool } : {}), ...(ask.part && cls.kind === "shell" ? { part: ask.part } : {}),
-      ...factsOf(ask),
+      once: once || undefined, bind: ask.bind, autoOwner: ask.autoOwner, ...placeOf(session, cls), ...askedFor(ask, cls),
     };
     return this.wait(a, session, call, name, cls);
   }
@@ -2659,6 +2657,13 @@ export class Gate {
         this.finish(a, { state: "cancelled", reason: "settled without the owner in full auto" });
         const key = keyOf(w.name, w.bind ? { source: w.bind } : null, w.cls, w.call, a.summary);
         void this.alone(w.session, w.call, w.name, w.cls, a.summary, key, a.why).then((r) => w.resolve("deny" in r ? r : { allow: true }));
+      } else if (d.ask.risk === "high") {
+        // Still the owner's, and high risk by the settings now (the sandbox a command asks to leave was turned on):
+        // the card says what one opened now would, and is held to it. One that would ask for less stays as it is.
+        const now = this.redact({ ...a, risk: "high", why: d.ask.why, suggest: d.ask.suggest, ...askedFor(d.ask, w.cls) });
+        if (a.risk === "high" && a.why === now.why) continue;
+        this.forms.delete(id);
+        this.save(now);
       }
     }
   }
@@ -2725,6 +2730,12 @@ function placeOf(session: Session, cls: CallClass): { at?: Approval["at"] } {
   return { at: { ...(moved ? { cwd: cls.cwd } : {}), ...(moved && own ? { sub: relative(root, cwd) } : {}), ...(cls.interpreter ? { shell: cls.interpreter } : {}), ...(own ? {} : { away: true as const }) } };
 }
 
+// What a card keeps of the ask it was opened for, besides its risk, its reason and the rules it offers.
+const askedFor = (ask: Pick<Ask, "rule" | "mine" | "readTool" | "part"> & Parameters<typeof factsOf>[0], cls: CallClass): Partial<Approval> => ({
+  ...(ask.rule ? { rule: ask.rule } : {}),
+  ...(ask.mine ? { mine: ask.mine, ...(ghOwnLogin(ask.mine) ? { mine_account: true as const } : {}) } : {}), ...(ask.readTool ? { read_tool: ask.readTool } : {}), ...(ask.part && cls.kind === "shell" ? { part: ask.part } : {}),
+  ...factsOf(ask),
+});
 // How long an input was, kept only when the card holds its start alone.
 // What the gate knew of why it asked, kept with a card for whoever answers it (src/safety/delegate.ts).
 function factsOf(ask: { ownerOnly?: true; account?: string; unparsed?: true; provenance?: true; risks?: { rule: RiskRule }[]; held?: HeldBy }): { facts?: CardFacts } {
