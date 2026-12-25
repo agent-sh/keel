@@ -134,10 +134,10 @@ const FILES_MAX = 100;
 // the head held at a path, if the path is in one.
 export const headHold: { of?: (path: string) => Held | undefined } = {};
 
+// (A row outlives its session: the branch and the folder it speaks of do too.)
 const SCHEMA = `
-CREATE TABLE IF NOT EXISTS head_trust (path TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, number INTEGER NOT NULL, host TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS head_trust (path TEXT PRIMARY KEY, session_id TEXT NOT NULL, number INTEGER NOT NULL, host TEXT NOT NULL,
   author TEXT, fork INTEGER, state TEXT NOT NULL, why TEXT NOT NULL, base_ref TEXT, merge_base TEXT, head_commit TEXT NOT NULL, base_files TEXT NOT NULL DEFAULT '{}', decided INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS head_trust_session ON head_trust(session_id);
 `;
 
 export class HeadTrust {
@@ -145,7 +145,13 @@ export class HeadTrust {
   private files = new Map<string, Record<string, string>>();
 
   constructor(private store: Store, private run: Run = runTool) {
-    store.migrate(SCHEMA);
+    store.db.transaction(() => {
+      // A table made when its rows still went with their session is made again with what it holds.
+      const old = store.db.query("PRAGMA foreign_key_list(head_trust)").all().length > 0;
+      if (old) store.migrate("ALTER TABLE head_trust RENAME TO head_trust_old");
+      store.migrate(SCHEMA);
+      if (old) store.migrate("INSERT INTO head_trust SELECT * FROM head_trust_old; DROP TABLE head_trust_old");
+    })();
     for (const r of store.db.query<HeadRow, []>("SELECT * FROM head_trust").all()) this.rows.set(r.path, r);
     headHold.of = (p) => this.held(p);
   }
@@ -165,9 +171,11 @@ export class HeadTrust {
     return files![path.slice(r.path.length + 1)] ?? null;
   }
 
+  // (The newest: a session that moved to the main checkout and out again has a row for each folder.)
   forSession(sessionId: string): HeadRow | undefined {
-    for (const r of this.rows.values()) if (r.session_id === sessionId) return r;
-    return undefined;
+    let last: HeadRow | undefined;
+    for (const r of this.rows.values()) if (r.session_id === sessionId && (!last || r.decided >= last.decided)) last = r;
+    return last;
   }
 
   // The instruction files of the base's tree: every file a model family's chain loads (src/safety/instruction-files.ts), by path from the root.
@@ -227,18 +235,23 @@ export class HeadTrust {
   }
 
   // The held tree whose head a new worktree at `commit` would carry, by its path. From inside a held tree that is any
-  // commit but one of the base's own; `named` (the owner gave the branch to start from) also looks at what the other
-  // held trees' branches hold, unless a tree whose head is trusted holds the commit too.
-  async from(workspace: string, commit: string, named: boolean): Promise<string | undefined> {
-    const within = async (ref: string) => (await git(workspace, ["merge-base", "--is-ancestor", commit, `${ref}^{commit}`], { read: true })).code === 0;
+  // commit but one of the base's own; from anywhere else, one that another held tree's branch holds, unless a tree whose
+  // head is trusted holds it too.
+  async from(workspace: string, commit: string): Promise<string | undefined> {
+    const known = new Map<string, boolean>(); // (most rows share their base: each ref is asked about once)
+    const within = async (ref: string) => {
+      let is = known.get(ref);
+      if (is === undefined) known.set(ref, (is = (await git(workspace, ["merge-base", "--is-ancestor", commit, `${ref}^{commit}`], { read: true })).code === 0));
+      return is;
+    };
     const some = async (refs: string[]) => { for (const r of refs) if (await within(r)) return true; return false; };
     const own = this.held(workspace)?.root;
     let trusted: boolean | undefined;
     for (const r of this.rows.values()) {
-      if (r.state !== "held" || !(r.path === own || named)) continue;
+      if (r.state !== "held") continue;
+      // (The base as it is now on origin and here, and as it was at the start: what the base holds is the repository's own.)
+      if (await some([...(r.base_ref ? [r.base_ref, `refs/heads/${r.base_ref.replace(/^origin\//, "")}`] : []), ...(r.merge_base ? [r.merge_base] : [])])) continue;
       if (r.path !== own && !(await some(await this.tips(r)))) continue;
-      // (The base as it was at the start, and as it is now on origin and here: what the base holds is the repository's own.)
-      if (await some([...(r.merge_base ? [r.merge_base] : []), ...(r.base_ref ? [r.base_ref, `refs/heads/${r.base_ref.replace(/^origin\//, "")}`] : [])])) continue;
       if (r.path !== own) {
         if (trusted === undefined) {
           trusted = false;

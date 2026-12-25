@@ -57,7 +57,7 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
   // A fork head the owner has not trusted runs no setup (src/worktree/setup.ts); the owner's trust runs it, once.
   headHeld.of = (p) => { const h = heads.held(p); return h ? { why: h.why } : undefined; };
   // A worktree made from such a head (a fork, a clone, an agent's own) is held as it is (src/worktree/manager.ts).
-  headHeld.from = (workspace, commit, named) => heads.from(workspace, commit, named);
+  headHeld.from = (workspace, commit) => heads.from(workspace, commit);
   headHeld.carry = (from, to) => heads.carry(from, to);
   const quarantine = new Quarantine(store, join(store.stateDir, "quarantine"));
   instructionFilter.file = (path, text, look) => trust.instructionText(path, text, look);

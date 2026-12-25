@@ -243,7 +243,7 @@ export class Worktrees {
     // The repository's own setup (.keel/worktree.json), as the session that asked for the worktree is allowed to run commands.
     // `o.setup` false: the caller runs it itself (settleSetup) once it has decided whose files these are (a pull request's head).
     // Made from a head that is held, it waits for the owner's trust as that one's does.
-    const from = await headHeld.from?.(workspace, baseCommit, !!base?.trim());
+    const from = await headHeld.from?.(workspace, baseCommit);
     const setup = o.setup === false || from
       ? (hasSetup(path) ? { state: "held", ms: 0, steps: 0, pending: true, note: "waiting for the owner to trust the head of the pull request before its setup runs" } as SetupOutcome : null)
       : await runSetup({ path, dir: setupDir(this.root, path), madeFor, pins: this.pins }).catch((e): SetupOutcome => ({ state: "failed", ms: 0, steps: 0, note: `the setup could not start: ${(e as Error).message}` }));
@@ -344,7 +344,7 @@ export class Worktrees {
       await git(repo.root, ["worktree", "add", "-q", path, branch], { fetch: gitReach(madeFor) });
     }
     // (A folder taken over that is held stays so, whatever is trusted elsewhere: it may hold more than its commits.)
-    const from = (out && await headHeld.from?.(out, tip, true)) || await headHeld.from?.(workspace, tip, true);
+    const from = (out && await headHeld.from?.(out, tip)) || await headHeld.from?.(workspace, tip);
     const now = Date.now();
     return {
       wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(from ? { head_from: { path: from, commit: tip } } : {}) },

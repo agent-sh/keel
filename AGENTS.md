@@ -796,8 +796,9 @@ under `~/.cache/keel-work/bun/research/`.
   from a fork runs no setup until the owner trusts the head (`create` takes `setup: false`, the route calls
   `settleSetup` after the head's trust is decided; `headHeld` and `setupHook.headTrusted` are what the head-trust
   code fills). A worktree made from a held head, by any caller of `create`, is held as that one is until the owner
-  trusts it (`headHeld.from`, carried by `adopt`); one started by a held tree's branch name too, its folder gone or its
-  head amended, unless a tree whose head is trusted holds the commit. Each step runs in a job scope of its own (`sessionScope`, a `keel-setup-` unit; else a process
+  trusts it (`headHeld.from`, carried by `adopt`); one started from a held tree's branch too, by name or as
+  what the folder has out, its session deleted, its folder gone or its head amended, unless a tree whose head is trusted
+  holds the commit. Each step runs in a job scope of its own (`sessionScope`, a `keel-setup-` unit; else a process
   group), stopped at the step's end and at the time limit, so a process that started a session of its own goes too. It
   runs under the session's own sandbox and network rules (nothing when its sandbox is read-only), its output is a
   file, a failure is a failure of the session and shows on its worktree chip and its agent's card. The NAME=value

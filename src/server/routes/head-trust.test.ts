@@ -96,12 +96,14 @@ function scenario(baseExtra: Record<string, string> = {}, headExtra: Record<stri
   const bus = new Bus();
   const providers = { defaultModel: async () => "m", resolve: async () => ({ provider: { id: "p" }, info: { id: "p:m" } }) };
   const deps = { store, bus, errors: new ErrorTracker(store, bus), providers, workspace: repo, engine: { isRunning: () => false, send() {}, queued: () => [] } } as any;
-  const trust = trustRoutes(deps) as any;
+  let trust = trustRoutes(deps) as any;
   const wt = worktreeRoutes(deps) as any;
   const call = (routes: any, path: string, method: string, body?: unknown, params: Record<string, string> = {}, query = "") =>
     routes[path][method](Object.assign(new Request(`http://x${path}${query}`, { method, body: body === undefined ? undefined : JSON.stringify(body), headers: { "content-type": "application/json" } }), { params }));
   return {
     repo, store,
+    // The daemon started again on the same state.
+    restart() { trust = trustRoutes(deps) as any; },
     async start() {
       const r = await call(wt, "/api/worktrees", "POST", { workspace: repo, pr: "7" });
       expect(r.status).toBe(201);
@@ -236,7 +238,7 @@ test("a fork's head runs no worktree setup while it is held, and runs it once wh
   setupHook.confine = () => ({}); // the permission routes are not loaded here: the session's commands run unconfined
   expect((await t.trust(s.id)).status).toBe(200);
   const until = Date.now() + 15_000;
-  while (!existsSync(marker) && Date.now() < until) await Bun.sleep(50);
+  while (!(existsSync(marker) && readFileSync(marker, "utf8")) && Date.now() < until) await Bun.sleep(50);
   expect(readFileSync(marker, "utf8")).toBe("ran\n");
   await t.trust(s.id); // trusted already: nothing again
   await Bun.sleep(500);
@@ -329,6 +331,51 @@ test("a held head's branch is held under its name when its folder is gone, and w
     await isHeld(t, { id: c.id, workspace: wt.path });
     expect((await t.head(c.id)).head_commit).toBe(run(wt.path, "rev-parse", "HEAD"));
   }
+});
+
+test("a held head's branch stays held after its session was deleted and the daemon restarted", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  for (const gone of [false, true]) {
+    const t = scenario();
+    const s = await t.start(), main = { id: s.id, workspace: t.repo }, branch = branchOf(s.workspace);
+    change(s.workspace, "--amend");
+    // A table an earlier build made, whose rows went with their session.
+    t.store.migrate(`ALTER TABLE head_trust RENAME TO was;
+      CREATE TABLE head_trust (path TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, number INTEGER NOT NULL, host TEXT NOT NULL,
+        author TEXT, fork INTEGER, state TEXT NOT NULL, why TEXT NOT NULL, base_ref TEXT, merge_base TEXT, head_commit TEXT NOT NULL, base_files TEXT NOT NULL DEFAULT '{}', decided INTEGER NOT NULL);
+      INSERT INTO head_trust SELECT * FROM was; DROP TABLE was;
+      CREATE INDEX head_trust_session ON head_trust(session_id);`);
+    t.restart();
+    expect(await t.head(s.id)).toMatchObject({ held: true, number: 7 });
+    t.store.deleteSession(s.id);
+    if (gone) run(t.repo, "worktree", "remove", "--force", s.workspace);
+    t.restart();
+    const c = await t.copy("start", main, branch);
+    expect(await t.head(c.id)).toMatchObject({ held: true, author: "stranger", number: 7 });
+    const { prompt } = loaded(c.workspace, t.store);
+    expect(prompt).toContain("BASE-RULE");
+    expect(prompt).not.toContain("HEAD-RULE");
+  }
+});
+
+test("a worktree made from the main checkout with a held head's branch out is held, and its session's trust is of that folder", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  const t = scenario();
+  const s = await t.start(), main = { id: s.id, workspace: t.repo };
+  expect(await t.head((await t.copy("start", main)).id)).toBeNull();
+  const wts = new Worktrees(t.store, join(t.store.stateDir, "worktrees"));
+  // The session moves to the main checkout, which has the branch out then, and out again.
+  const { cwd } = await wts.toMain(wts.get(s.id)!, t.store.session(s.id)!);
+  for (const detached of [false, true]) {
+    if (detached) run(t.repo, "checkout", "-q", "--detach");
+    expect(await t.head((await t.copy("start", main)).id)).toMatchObject({ held: true, number: 7 });
+  }
+  const { wt } = await wts.toWorktree(t.store.updateSession(s.id, { workspace: cwd }));
+  wts.adopt(s.id, wt);
+  expect(loaded(wt.path, t.store).prompt).not.toContain("HEAD-RULE");
+  expect((await t.trust(s.id)).status).toBe(200);
+  expect((await t.head(s.id)).held).toBe(false);
+  expect(loaded(wt.path, t.store).prompt).toContain("HEAD-RULE");
 });
 
 test("a head the owner trusted is not held again under its branch's name for a copy made before", async () => {
