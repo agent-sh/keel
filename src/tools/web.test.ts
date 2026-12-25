@@ -209,6 +209,13 @@ async function scene(run: (c: { dir: string; srv: ReturnType<typeof files>; answ
   }
 }
 
+// A server that is only what it answers: each request the tool makes for HOST.
+function answering(answer: (path: string, init: RequestInit) => Response | Promise<Response>) {
+  const restore = nameLocal(HOST), real = globalThis.fetch;
+  globalThis.fetch = (async (u: string, init: RequestInit) => answer(new URL(u).pathname, init)) as any;
+  return () => { globalThis.fetch = real; restore(); };
+}
+
 test("a file the fetch program refuses by its type is fetched here by its type and bytes, to the address that was vetted, and the ledger has a row for it", () => scene(async ({ dir, led }) => {
   const r = await webFetch(`https://${HOST}/img`, { spillDir: dir });
   expect(r.text).toMatch(/^\[image\/png, \d+ (bytes|KB), saved to /);
@@ -311,6 +318,24 @@ test("a page is read to the bound on markup without a budget too, and says so", 
   expect(r.cut).toBe(true);
   expect(r.text.slice(-120)).toContain("the rest was not read.]");
 }));
+
+test("a text body without an end is read to the same bound and its stream is let go", async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "webfetch-"));
+  const block = Buffer.alloc(1 << 20, "words of the page\n");
+  let sent = 0, gone = false;
+  const restore = answering(() => new Response(new ReadableStream<Uint8Array>({
+    pull(c) { if (++sent > 40) return c.close(); c.enqueue(block); },
+    cancel() { gone = true; },
+  }), { headers: { "content-type": "text/plain" } }));
+  try {
+    for (const whole of [false, true]) {
+      sent = 0; gone = false;
+      const r = await plainFetch(new URL(`https://${HOST}/endless`), { spillDir: dir, whole });
+      expect(r.text.slice(-120)).toContain("[The page has more than 10.0 MB of text; the rest was not read.]");
+      expect([sent < 15, gone]).toEqual([true, true]);
+    }
+  } finally { restore(); rmSync(dir, { recursive: true, force: true }); }
+});
 
 // The transport itself: the request goes to the address it is given, the name is the Host header and the name the
 // certificate is checked against, and the name is never looked up.

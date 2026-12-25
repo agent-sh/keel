@@ -12,7 +12,7 @@ import type { ToolContext } from "./types.ts";
 import type { ImageBlock } from "../core/types.ts";
 import { bodyKind, plain, saveBlob, sizeWords, type BodyKind, type SavedFile } from "./blob.ts";
 import { READ_WHOLE_CHARS } from "../engine/reader.ts";
-import { chunks, readText, outputOf } from "../core/proc.ts";
+import { chunks, outputOf } from "../core/proc.ts";
 import { privateHost } from "../core/hosts.ts";
 import { noteOutward } from "../safety/egress.ts";
 import { vettedFetch, viaProxy } from "./pinned.ts";
@@ -124,11 +124,11 @@ export type Fetched = { text: string; error?: boolean; cut?: boolean; took?: num
 // own hard cap for a response (10 MB), which the built-in path stands in for.
 export const MARKUP_MAX = 10 * 1024 * 1024;
 
-// A body as text. With a budget each chunk takes from it as it comes and the
-// reading stops when it is spent, so a long body is never held whole.
-async function bodyText(body: ReadableStream<Uint8Array> | null | undefined, pool?: { left: number }): Promise<{ text: string; taken: number; cut: boolean }> {
+// A body as text. Each chunk takes from the budget as it comes (MARKUP_MAX
+// when none is given) and the reading stops when it is spent, so a long body
+// is never held whole.
+async function bodyText(body: ReadableStream<Uint8Array> | null | undefined, pool: { left: number } = { left: MARKUP_MAX }): Promise<{ text: string; taken: number; cut: boolean }> {
   if (!body) return { text: "", taken: 0, cut: false };
-  if (!pool) return { text: await readText(body), taken: 0, cut: false };
   const dec = new TextDecoder();
   let text = "", taken = 0;
   for await (const c of chunks(body)) {
@@ -220,7 +220,7 @@ export async function plainFetch(u: URL, o: FetchOpts, signal?: AbortSignal, ref
   const markup = /html/.test(type) && o.extract !== "raw";
   const pool = o.whole ? o.budget : undefined;
   const raw = await bodyText(rest, markup ? { left: MARKUP_MAX } : pool);
-  const page = `HTTP ${res.status}\n\n${markup ? htmlToText(raw.text, raw.cut) : raw.text}${raw.cut && !pool ? `\n\n[The page has more than ${sizeWords(MARKUP_MAX)} of markup; the rest was not read.]` : ""}`;
+  const page = `HTTP ${res.status}\n\n${markup ? htmlToText(raw.text, raw.cut) : raw.text}${raw.cut && !pool ? `\n\n[The page has more than ${sizeWords(MARKUP_MAX)} of ${markup ? "markup" : "text"}; the rest was not read.]` : ""}`;
   if (!o.whole) return { text: await spill(page, o.spillDir, "webfetch"), error: !res.ok };
   return { text: page, error: !res.ok, ...(raw.cut ? { cut: true } : {}), ...(pool && !markup ? { took: raw.taken } : {}) };
 }
@@ -287,7 +287,7 @@ async function pdfText(path: string, size: number, o: FetchOpts): Promise<Fetche
   const pool = o.whole ? o.budget : undefined;
   const text = await bodyText(p.stdout, pool);
   if (text.cut) p.kill();
-  const page = `PDF saved to ${path}\n\n${text.text}`;
+  const page = `PDF saved to ${path}\n\n${text.text}${text.cut && !pool ? `\n\n[The PDF has more than ${sizeWords(MARKUP_MAX)} of text; the rest was not read.]` : ""}`;
   if (!o.whole) return { text: await spill(page, o.spillDir, "webfetch-pdf") };
   return { text: page, ...(text.cut ? { cut: true } : {}), ...(pool ? { took: text.taken } : {}) };
 }
