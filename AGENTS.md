@@ -733,8 +733,9 @@ under `~/.cache/keel-work/bun/research/`.
   and so does any write to a sandboxed terminal. The program in the terminal's foreground
   (`src/tools/foreground.ts`) decides the reading: a shell takes commands, an interpreter or remote login
   is code and asks, any other program is answered at its prompt. A line edited by keys whose result Keel
-  cannot follow (history, completion) asks (`src/tools/typed-lines.ts`), and so does any line with an editing key in it
-  in a shell with no line editor (dash, sh).
+  cannot follow (history, completion) asks (`src/tools/typed-lines.ts`), and so does a key that file does not name
+  after text (it may run the line without Enter), and any line with an editing key in it in a shell with no line
+  editor (dash, sh).
 - A session's agent slots are its tree's and count the agents that work. An
   agent that waits on a wait of its own holds none. Its wake, and an agent
   asked for while every slot works, wait in line as owed and take the next

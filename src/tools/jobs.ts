@@ -284,18 +284,19 @@ export function cleanTerm(s: string): string {
 // The output filter (see startJob): it outlives a stop signal to the group
 // until its input closes, so what the command printed last is written too.
 const FILTER_JS = `const sc = (${streamConcealer.toString()})(JSON.parse(process.env.KEEL_CONCEAL)); delete process.env.KEEL_CONCEAL;
-require("node:fs").writeSync(3, "\\n");
+require("node:fs").writeSync(5, "\\n");
 for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => {});
 process.stdin.on("data", (c) => process.stdout.write(sc.push(c)));
 process.stdin.on("end", () => process.stdout.write(sc.end()));`;
 
 // A command run through the filter ($p, $b, $f), its exit code in $c. It ends when the command does, as one with no
 // filter: a child it left behind holds the filter's input, and the filter goes on writing what that child prints. The
-// filter says on descriptor 3 (a pipe made by name and unlinked at once) that it has started, and at its end that it
-// wrote everything: once started, it is waited for a second at most.
-const FILTERED = 'mkfifo "$0.wrote"; exec 3<>"$0.wrote"; rm -f "$0.wrote"; ' +
-  'exec 4> >(KEEL_CONCEAL="$p" BUN_BE_BUN=1 "$b" -e "$f"; echo >&3); ' +
-  '"$@" >&4 2>&1 3>&- 4>&-; c=$?; exec 4>&-; read -r -t 10 -u 3; read -r -t 1 -u 3';
+// filter says on descriptor 5 (a pipe made by name and unlinked at once) that it has started, and at its end that it
+// wrote everything: once started, it is waited for a second at most. (Descriptor 3 is not the filter's: on a Mac it is
+// the job's mark, which the wrapper and the command keep, darwin-jobs.ts.)
+const FILTERED = 'mkfifo "$0.wrote"; exec 5<>"$0.wrote"; rm -f "$0.wrote"; ' +
+  'exec 4> >(KEEL_CONCEAL="$p" BUN_BE_BUN=1 "$b" -e "$f"; echo >&5); ' +
+  '"$@" >&4 2>&1 4>&- 5>&-; c=$?; exec 4>&-; read -r -t 10 -u 5; read -r -t 1 -u 5';
 
 export type StartOpts = {
   sessionId: string;

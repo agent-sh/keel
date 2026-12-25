@@ -1233,3 +1233,34 @@ test("with a secret known, a command ends when it ends: what it left running wri
     expect(readdirSync(o.logDir).filter((f) => f.startsWith(long.id)).sort()).toEqual([`${long.id}.json`, `${long.id}.log`, `${long.id}.log.exit`]);
   } finally { setConcealer(prior); }
 });
+
+// On a Mac descriptor 3 is the job's mark (darwin-jobs.ts), read from the wrapper and from each process of the job.
+test("with a secret known, the wrapper and the command keep the descriptor 3 they were given", async () => {
+  const root = mkdtempSync(join(RUN, "jobs-mark-"));
+  const prior = getConcealer();
+  setConcealer({ text: (s) => s, pairs: () => [["hunter2-value", "[secret:0a1b2c3d]"]] });
+  try {
+    const j = startJob({ sessionId: "s-mark", cwd: root, logDir: join(root, "spill/s-mark/jobs"), command: "sleep 30" });
+    if (process.platform === "darwin") {
+      const name = darwinMarkName(`${j.id}.${j.started}`, j.stateId);
+      expect(await until(() => procfs.darwinMark(j.pid) === name, 3000)).toBe(true);
+      await Bun.sleep(500);
+      expect(procfs.darwinMark(j.pid)).toBe(name);
+      await stopJob(j);
+      return;
+    }
+    // (The same wrapper started again with a descriptor 3, as a Mac's is.)
+    let argv: string[] = [], env: Record<string, string> = {};
+    expect(await until(() => { argv = readFileSync(`/proc/${j.pid}/cmdline`, "utf8").split("\0").slice(0, -1); return argv[0] === "bash"; }, 3000)).toBe(true);
+    for (const x of readFileSync(`/proc/${j.pid}/environ`, "utf8").split("\0")) if (x) env[x.slice(0, x.indexOf("="))] = x.slice(x.indexOf("=") + 1);
+    await stopJob(j);
+    const mark = join(root, "mark"), out = join(root, "out");
+    writeFileSync(mark, "");
+    writeFileSync(out, "");
+    const fd = openSync(mark, "r"), to = openSync(out, "a");
+    const p = Bun.spawn([...argv.slice(0, 3), join(root, "again.exit"), "bash", "-c", "readlink /proc/$PPID/fd/3 /proc/self/fd/3; echo hunter2-value; exit 3"], { env, stdio: ["ignore", to, to, fd] });
+    closeSync(fd); closeSync(to);
+    expect(await p.exited).toBe(3);
+    expect(readFileSync(out, "utf8")).toBe(`${mark}\n${mark}\n[secret:0a1b2c3d]\n`);
+  } finally { setConcealer(prior); }
+});

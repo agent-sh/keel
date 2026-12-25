@@ -5,7 +5,7 @@
 // again and waits on the same card, and an answer given before that is kept.
 import { mcpInvocation } from "../core/mcp-call.ts";
 import { heldFile } from "../core/store-files.ts";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { lstat, readdir } from "node:fs/promises";
 import type { Bus } from "../core/bus.ts";
@@ -96,6 +96,11 @@ function keelInode(path: string): "state" | "config" | null {
   return null;
 }
 
+// The folder, made when missing: whether a folder itself, no link, stands there. A sandboxed command may have written
+// around it, and what stands under the name is bound into the next one.
+const realFolder = (dir: string): boolean => {
+  try { mkdirSync(dir, { recursive: true, mode: 0o700 }); return lstatSync(dir).isDirectory(); } catch { return false; }
+};
 // Whether a file has another name somewhere: a write to it lands there too. (The store's own files, by inode, are such.)
 const hardLink = (path: string): boolean => {
   try { const st = lstatSync(path); return (st.isFile() && st.nlink > 1) || !!heldFile(path); } catch { return false; }
@@ -750,17 +755,16 @@ export class Gate {
   private recordsShut(read: ReadOpts, spillDir: string | undefined): ReadOpts {
     if (!spillDir || !existsSync(spillDir)) return read;
     const records = join(spillDir, "jobs");
-    let folder = false;
-    try { mkdirSync(records, { recursive: true }); folder = lstatSync(records).isDirectory(); } catch {} // said below
-    if (!folder) throw new Error(`${records} is not a folder, and the records of this session's commands are kept there: nothing ran. Remove it and run the command again.`);
+    if (!realFolder(records)) throw new Error(`${records} is not a folder, and the records of this session's commands are kept there: nothing ran. Remove it and run the command again.`);
     return { ...read, held: { ...read.held, records } };
   }
   // The session's own temp folder (bound at /tmp in its sandbox): under its spill folder, which goes with the session.
-  // None when it cannot be made: the command then has an empty /tmp in memory.
+  // None when it cannot be made: the command then has an empty /tmp in memory. A link in its place is taken away, never
+  // followed: what it leads to would be bound, writable. (No command can put one there: compose, sandbox.ts.)
   private tmpOf(sessionId: string): string | undefined {
     const dir = join(this.store.stateDir, "spill", sessionId, "tmp");
-    try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { return undefined; }
-    return dir;
+    try { if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(dir); } catch {} // not ours to change: none, below
+    return realFolder(dir) ? dir : undefined;
   }
   // What an agent's write scope keeps read-only in its sandbox: its folder when no place of the scope holds it, and
   // the branches another checkout has out (sandbox.ts compose).
@@ -788,7 +792,9 @@ export class Gate {
     if (p.sandbox === "off" || !this.sandboxed(session, p)) return undefined;
     const { root: _pin, ...read } = this.readOpts(session, p.sandbox);
     const writable = this.writable(session, tool, p.sandbox);
-    const layers = shown.length && overlays() ? shown.map((at, i) => ({ at, up: join(tool, "layers", `${i}`, "up"), work: join(tool, "layers", `${i}`, "work") })) : [];
+    // (Folders of names no earlier command of the run could know: a link one left there would be mounted.)
+    const over = join(tool, "layers"), run = crypto.randomUUID().slice(0, 8);
+    const layers = shown.length && overlays() && realFolder(over) ? shown.map((at, i) => ({ at, up: join(over, `${run}-${i}`, "up"), work: join(over, `${run}-${i}`, "work") })) : [];
     try { for (const l of layers) { mkdirSync(l.up, { recursive: true }); mkdirSync(l.work, { recursive: true }); } }
     catch { layers.length = 0; } // the tool folder takes none: read-only, then
     const given = shown.length ? { ...read, own: [...(read.own ?? []), ...shown], ...(layers.length ? { layers } : {}) } : read;
@@ -800,7 +806,7 @@ export class Gate {
   // How the command runs: wrapped as a Bash call of the session is (its write scope, the branches it holds read-only,
   // its folder's pin, the credential folders its sandbox hides), with the hook that keeps an agent off the branches
   // its worktree shares. Refused when the session's folder is not the one it was made in. No wrap for a session
-  // whose commands run unconfined. `spill`: a folder of the command's own, writable in every profile.
+  // whose commands run unconfined. `spill`: the session's spill folder, writable in every profile but for its records.
   async commandOf(sessionId: string, command: string, spill: string): Promise<{ deny: string } | { wrap: (argv: string[]) => string[]; env: Record<string, string> }> {
     const session = this.store.session(sessionId);
     if (!session) return { deny: "the session is gone" };
@@ -813,7 +819,7 @@ export class Gate {
     const p = this.perm(session.id);
     if (p.sandbox === "off" || !this.sandboxed(session, p)) return { wrap: (argv) => argv, env };
     try { mkdirSync(spill, { recursive: true }); } catch {} // not writable here: the command is told when it tries
-    return { wrap: (argv) => confine(argv, p, session.workspace, this.writable(session, spill, p.sandbox), this.readOpts(session, p.sandbox)), env };
+    return { wrap: (argv) => confine(argv, p, session.workspace, this.writable(session, spill, p.sandbox), this.recordsShut(this.readOpts(session, p.sandbox), spill)), env };
   }
 
   // (Read from the store at most every two seconds per session: a turn asks for it at every call.)

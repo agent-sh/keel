@@ -645,6 +645,8 @@ function compose(bwrap: string, perm: Perm, workspace: string, scratch: string[]
   b.push(...own, ...view.masks, ...(view.again ? own : []), ...view.after);
   for (const p of scratch) b.push("--bind", p, p);
   if (held?.records) b.push(...ro(held.records));
+  // The temp folder is a mount at its own place too, so no command moves it and puts a link there for the next one's /tmp.
+  if (tmp && scratch.some((p) => contains(p, tmp))) b.push("--bind", tmp, tmp);
   b.push(...view.last);
   // A folder the command writes into a layer of its own, mounted last so no bind of the view covers it: what it
   // writes there is in the layer's upper folder, not in the folder.

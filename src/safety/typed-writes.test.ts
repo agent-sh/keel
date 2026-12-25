@@ -214,8 +214,9 @@ test("the typed line is read as a command by the provenance gate: a target first
 
 needsProc("a key that runs the line without Enter, or that a shell with no line editor takes for text, asks", async () => {
   const dash = Bun.which("dash");
+  const editor = ["env", "EDITOR=true", "bash", "--norc", "--noprofile", "-i"];
   const vi = ["bash", "--norc", "--noprofile", "-o", "vi", "-i"], emacs = ["bash", "--norc", "--noprofile", "-i"];
-  for (const [i, [argv, chars]] of ([[emacs, "\x0f"], [vi, "\x04"], ...(dash ? [[[dash, "-i"], " #\x01\x0b\n"], [[dash, "-i"], "\x04\x04"]] : [])] as [string[], string][]).entries()) {
+  for (const [i, [argv, chars]] of ([[emacs, "\x0f"], [editor, "\x18\x05"], [vi, "\x04"], ...(dash ? [[[dash, "-i"], " #\x01\x0b\n"], [[dash, "-i"], "\x04\x04"]] : [])] as [string[], string][]).entries()) {
     const r = rig("ask");
     const t = await r.terminal(false, argv);
     const line = `touch ${r.ws}/ran-${i}${chars}`;

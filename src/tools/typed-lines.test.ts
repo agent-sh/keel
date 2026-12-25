@@ -54,6 +54,29 @@ test("a key that can run the line without Enter completes a line that is not kno
   expect(run("\x0f", "ls\n")).toEqual(["ls?"]);
 });
 
+test("any key not named here may run the line, and so may every key after it until the line ends", () => {
+  expect(run("id\x18\x05")).toEqual(["id?"]);          // Ctrl-X Ctrl-E, bash's edit-and-execute-command
+  expect(run("id\x18", "\x05")).toEqual(["id?", "id?"]);
+  expect(run("id\x1ba")).toEqual(["id?"]);             // Alt-A, zsh's accept-and-hold
+  expect(run("id\x1b", "v")).toEqual(["id?"]);         // vi mode: out of insert mode, then the editor
+  expect(run("\x1bk", "v")).toEqual(["?"]);            // on an empty line, history first
+  expect(run("\x18", "\x05")).toEqual(["?"]);
+  for (const k of ["\x07", "\x1d", "\x1e", "\x1f", "\x1b[1;5D", "\x1b[24~", "\x1bOP", "\x9b"]) expect([JSON.stringify(k), run(`id${k}`)]).toEqual([JSON.stringify(k), ["id?"]]);
+  // Its second half may be Enter: the text may still be in the line. Ctrl-C drops it all.
+  expect(run("id\x18", "\n", "ls\n", "pwd\n")).toEqual(["id?", "id?", "ls?", "pwd"]);
+  expect(run("\x18\x03ls\n")).toEqual(["ls"]);
+  // Completion, history and the kill ring change the text and run nothing.
+  for (const k of ["\t", "\x10", "\x12", "\x19", "\x1b[A", "\x1bOB"]) expect([JSON.stringify(k), run(`id${k}`, "x")]).toEqual([JSON.stringify(k), []]);
+});
+
+test("a key the terminal takes on an empty line is no part of the next one", () => {
+  for (const k of ["\x04", "\x1a", "\x1c"]) {
+    expect([JSON.stringify(k), step(step(EMPTY, `hello\n${k}`).next, "ls\n").keyed]).toEqual([JSON.stringify(k), false]);
+    // (After text the terminal may have dropped it, or handed it on: not known.)
+    expect([JSON.stringify(k), step(step(EMPTY, `echo ${k}`).next, "ls\n").keyed]).toEqual([JSON.stringify(k), true]);
+  }
+});
+
 test("a line that ends with a key in it is said to be keyed, also when the key came in an earlier write", () => {
   expect(step(EMPTY, "id\n").keyed).toBe(false);
   expect(step(EMPTY, "id #\x01\x0b\n").keyed).toBe(true);

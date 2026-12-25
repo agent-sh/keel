@@ -821,7 +821,7 @@ async function execGate(l: LoopRecord, signal: AbortSignal, timeoutMs = gateLimi
   let pid = 0;
   try {
     const g = gates.of();
-    const how = g ? await g.commandOf(s.id, l.gate!, join(D().store.stateDir, "spill", s.id, "loop-gates")) : { wrap: (a: string[]) => a, env: {} };
+    const how = g ? await g.commandOf(s.id, l.gate!, join(D().store.stateDir, "spill", s.id)) : { wrap: (a: string[]) => a, env: {} };
     signal.throwIfAborted();
     if ("deny" in how) return { exit: null, error: how.deny, output: "" };
     const argv = ["bash", "-c", l.gate!];
