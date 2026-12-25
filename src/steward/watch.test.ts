@@ -138,3 +138,43 @@ test("a green look while GitHub has not said whether it conflicts keeps the coun
   await st.look(s.id);
   expect(st.get(s.id)).toMatchObject({ state: "ended", end: "green", tries: 0 });
 });
+
+test("what changes on a watch while gh answers is kept: a fix a look started, and the owner's stop", async () => {
+  const { s, store, make, watch } = world();
+  const st = make();
+  const sent: string[] = [];
+  (st as any).io.send = async (_id: string, text: string) => { sent.push(text); return "sent"; };
+  const tree = store.session(s.id)!.workspace;
+  Bun.spawnSync(["git", "-C", tree, "remote", "add", "origin", "https://github.com/o/r.git"]);
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 300 && !ok(); i++) await Bun.sleep(10); expect(ok()).toBe(true); };
+  const idle = { state: "watching" as const, fixing: undefined, tries: 0, turns: 0 };
+  // An option changes with a slow gh, and a look starts a fix meanwhile.
+  (st as any).save(watch(idle));
+  pr({ statusCheckRollup: FAILED });
+  flag("slow", true);
+  const change = st.start(s.id, { stay: true });
+  await st.look(s.id);
+  expect(st.get(s.id)!.state).toBe("fixing");
+  flag("slow", false);
+  await change;
+  expect(st.get(s.id)).toMatchObject({ state: "fixing", stay: true, turns: 1, fixing: { why: ["checks"] } });
+  expect(st.guardOf(s.id)?.branch).toBe("feat");
+  await st.look(s.id);
+  expect(sent).toHaveLength(1);
+  // The owner turns it off while a look, or a turn's end, asks who the owner is.
+  const said = [{ id: 1, author: { login: "boss" }, authorAssociation: "OWNER", body: "rename x", createdAt: new Date().toISOString() }];
+  pr({ comments: said });
+  for (const at of [watch(idle), watch({ fixing: { why: ["checks"], head: "g", since: 1, key: "k", seq: 5, ended: { reason: "end_turn" } } })]) {
+    (st as any).save(at);
+    gh.forgetViewer();
+    flag("who-asked", false);
+    flag("who-slow", true);
+    const looked = st.look(s.id);
+    await until(() => existsSync(join(root, "who-asked")));
+    st.stop(s.id);
+    flag("who-slow", false);
+    await looked;
+    expect(st.get(s.id)!.state).toBe("ended");
+  }
+  expect(sent).toHaveLength(1);
+});

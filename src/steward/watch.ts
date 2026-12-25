@@ -126,18 +126,21 @@ export class Steward {
     const wt = this.io.worktree(sessionId);
     if (!wt || wt.state !== "active") throw Object.assign(new Error("the session has no worktree of its own to work in"), { status: 409 });
     const bots = [...new Set((o.bots ?? []).map((b) => String(b).trim()).filter((b) => /^[A-Za-z0-9][A-Za-z0-9._\[\]/-]{0,60}$/.test(b)))].slice(0, 10);
-    const had = this.get(sessionId);
     const found = await gh.prOfBranch(wt.path, wt.branch);
     if (!found) throw Object.assign(new Error("this branch has no pull request yet: open one first"), { status: 404 });
     if (found.state !== "OPEN") throw Object.assign(new Error(`the pull request is ${found.state.toLowerCase()}`), { status: 409 });
-    // The same pull request that is watched: only its options change.
-    if (had && had.state !== "ended" && had.number === found.number && had.repo === found.repo) {
-      had.stay = !!o.stay;
-      had.bots = bots;
-      return this.save(had);
-    }
+    // The same pull request that is watched: only its options change. (Read after gh answered: a look may have started a
+    // fix meanwhile, whose mark holds its turn to its lane.)
+    const options = () => {
+      const had = this.get(sessionId);
+      return had && had.state !== "ended" && had.number === found.number && had.repo === found.repo ? this.save({ ...had, stay: !!o.stay, bots }) : undefined;
+    };
+    const on = options();
+    if (on) return on;
     const now = Date.now();
     const seen = await gh.look(found.repo, found.number);
+    const late = options(); // (another start of it was first)
+    if (late) return late;
     const f = readFacts(seen.view, seen.inline);
     const w: Watch = {
       session_id: sessionId, repo: found.repo, number: found.number, url: found.url, branch: found.branch, state: "watching",
@@ -189,6 +192,7 @@ export class Steward {
       this.save(w);
       return;
     }
+    await this.believe(w, facts);
     w = this.get(sessionId);
     if (!w || w.state !== "watching") return; // the owner turned it off while gh answered
     w.errors = 0;
@@ -199,7 +203,6 @@ export class Steward {
     w.checks = { summary: facts.checks.summary, passed: facts.checks.passed, failed: facts.checks.failed, pending: facts.checks.pending };
     // A conflict or a green end clears the failures that were tried.
     if (facts.checks.summary === "passing" && !facts.conflict && !facts.unsure) w.tries = 0;
-    await this.believe(w, facts);
     // What is dealt with is old: the list stays short and the cut cannot bring an old comment back.
     Object.assign(w, settle(w, facts));
     const step = decide(w, facts, now);
@@ -245,6 +248,8 @@ export class Steward {
     // The owner turned it off while the logs were read.
     const cur = this.get(w.session_id);
     if (!cur || cur.state !== "watching") return;
+    w.stay = cur.stay;
+    w.bots = cur.bots;
     const text = task(w, f, step, logs, f.base);
     const fixes = step.why.includes("checks") || step.why.includes("conflict");
     w.state = "fixing";
@@ -327,6 +332,7 @@ export class Steward {
       if (fx.ended.reason === "interrupted" && ownerStop(fx.ended.by)) return void this.finish(w, "stopped", "Stopped by you.");
       let f: Facts;
       try { const got = await gh.look(w.repo, w.number); f = readFacts(got.view, got.inline); } catch { return; } // the next look settles it
+      const viewer = await gh.viewer();
       const cur = this.get(w.session_id);
       if (!cur || cur.state !== "fixing") return;
       w = cur;
@@ -336,7 +342,6 @@ export class Steward {
       w.fixing = undefined;
       if (pushed) { w.pushes++; w.head = f.head; w.head_at = Date.now(); }
       // What the turn said itself on the pull request (as the owner, through gh) is not news.
-      const viewer = await gh.viewer();
       for (const c of f.said) if (viewer && c.author.toLowerCase() === viewer.toLowerCase() && c.at >= mine.since - 5_000 && !w.seen.includes(c.id)) w.seen.push(c.id);
       const reason = mine.ended!.reason;
       const fixes = mine.why.includes("checks") || mine.why.includes("conflict");
