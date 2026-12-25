@@ -403,6 +403,45 @@ test("a server whose event stream ended is connected again in the background", a
   }
 });
 
+test("a server that keeps ending its event stream is connected again after longer and longer waits, until a connection lasts", async () => {
+  const m = new McpManager({ capture() {} } as any, mkdtempSync(join(tmpdir(), "keel-mcp-")), "/");
+  const was = { ...RETRY };
+  Object.assign(RETRY, { first: 20, cap: 60_000 });
+  const s = startSseMcp();
+  try {
+    (m as any).addEntry("sse", { url: s.url, transport: "sse", timeout_secs: 2 });
+    await m.ensure("sse");
+    const now = () => m.list().find((x) => x.name === "sse")!;
+    const cut = async () => {
+      await s.control({ close: true });
+      await until(() => now().state === "error", "the ended stream noticed");
+      return now().retry!;
+    };
+    const first = await cut();
+    for (const attempt of [2, 3, 4]) {
+      await until(() => now().state === "ready", "the server again");
+      expect(now().retry).toBeUndefined();
+      expect(await cut()).toMatchObject({ attempt, until_ms: first.until_ms });
+    }
+    // The day the tries are bounded by runs from the first loss.
+    await until(() => now().state === "ready", "the server again");
+    RETRY.giveUp = 0;
+    expect(await cut()).toBeUndefined();
+    expect(now().error).toContain("stopped trying again");
+    // One that lasted the longest wait starts the count again.
+    Object.assign(RETRY, { ...was, first: 20, cap: 100 });
+    await m.ensure("sse");
+    await cut();
+    await until(() => now().state === "ready", "the server again");
+    await Bun.sleep(300);
+    expect(await cut()).toMatchObject({ attempt: 1 });
+  } finally {
+    Object.assign(RETRY, was);
+    m.dispose();
+    s.stop();
+  }
+});
+
 test("a server found to speak the older transport is found again once it moved to Streamable HTTP, and an outage is no move", async () => {
   // Reconnected by the owner, then by itself.
   for (const again of ["reconnect", "ensure"] as const) {

@@ -265,6 +265,7 @@ type Entry = {
   www?: string | null;
   failures: number;
   // A remote server that failed on the network is tried again at `next` (src/mcp/retry.ts); `since` is its first failure.
+  // Kept for a while after it connected (retryHeld).
   retry?: { attempt: number; since: number; next: number; timer: ReturnType<typeof setTimeout> };
   bundled?: BundledServer;
   // The calls under way, and when the last one began or ended (the idle close of a browser the server opened).
@@ -1373,7 +1374,7 @@ export class McpManager {
         e.state = "ready";
         e.readyMs = Date.now() - began;
         e.ran = true;
-        this.clearRetry(e);
+        this.retryHeld(e);
         this.told(e, "started");
         this.publish(e, client.instructions);
         this.keep(e);
@@ -1446,6 +1447,15 @@ export class McpManager {
     }, wait);
     timer.unref?.();
     e.retry = { attempt, since, next: now + wait, timer };
+  }
+  // Connected again: the count of tries is forgotten once the connection has lasted the longest wait. One that ends
+  // sooner (a proxy that cuts long streams) goes on with the waits it had, and with the day they are bounded by.
+  private retryHeld(e: Entry) {
+    const r = e.retry;
+    if (!r) return;
+    clearTimeout(r.timer);
+    r.timer = setTimeout(() => { if (e.retry === r) e.retry = undefined; }, RETRY.cap);
+    r.timer.unref?.();
   }
   private clearRetry(e: Entry) {
     if (e.retry) clearTimeout(e.retry.timer);
@@ -1742,6 +1752,7 @@ export class McpManager {
         e.error = e.bundled.remote.refused?.() ?? "its sign-in was refused";
         e.client?.close();
         e.client = undefined;
+        this.clearRetry(e);
         return { content: `${shown} is not available: ${e.error}`, is_error: true };
       }
       if (err instanceof AuthRequired && e) {

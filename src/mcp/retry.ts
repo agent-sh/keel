@@ -2,6 +2,7 @@
 // back when the network or the server does, with nobody at the keyboard. Claude Code and Claude Desktop
 // retry a failed remote server for about a day; so does Keel: the first retry after `first`, each wait
 // twice the one before, never past `cap`, and no retry once `giveUp` has passed since the first failure.
+// A connection that lasted `cap` ends the count; one that was lost sooner goes on with it.
 // (An object so a test can shorten the waits.)
 import { neverSent } from "../providers/unreachable.ts";
 
