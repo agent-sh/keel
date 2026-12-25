@@ -194,8 +194,11 @@ export async function webFetch(url: string, o: FetchOpts, signal?: AbortSignal):
 // (src/tools/pinned.ts), at every hop. `refused`: the fetch program refused
 // the page by its type, so this is the second request for it.
 export async function plainFetch(u: URL, o: FetchOpts, signal?: AbortSignal, refused = false): Promise<Fetched> {
+  // A request ends by time also when the caller can stop it.
+  const late = AbortSignal.timeout(60_000);
+  signal = signal ? AbortSignal.any([signal, late]) : late;
   const got = await vettedFetch(u, {
-    method: o.method ?? "GET", body: o.body, redirect: "manual", signal: signal ?? AbortSignal.timeout(60_000),
+    method: o.method ?? "GET", body: o.body, redirect: "manual", signal,
     headers: { "user-agent": "Keel (coding agent)", accept: "text/markdown, text/html;q=0.9, */*;q=0.5", ...o.headers },
   });
   if ("refused" in got) return { text: got.refused, error: true };

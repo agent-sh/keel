@@ -337,6 +337,21 @@ test("a text body without an end is read to the same bound and its stream is let
   } finally { restore(); rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a page that never ends its answer is given up by time, with the caller's signal too", async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? ".", "webfetch-"));
+  const srv = Bun.serve({ port: 0, idleTimeout: 0, fetch: () => new Response(new ReadableStream({ start(c) { c.enqueue(Buffer.from("a start\n")); } }), { headers: { "content-type": "text/plain" } }) });
+  const restore = nameLocal(HOST, srv.url.origin);
+  const timeout = AbortSignal.timeout;
+  const asked: number[] = [];
+  AbortSignal.timeout = (ms) => { asked.push(ms); return timeout.call(AbortSignal, 100); };
+  const stop = new AbortController();
+  const guard = setTimeout(() => stop.abort(new Error("only the caller ended it")), 3000);
+  try {
+    await expect(plainFetch(new URL(`https://${HOST}/slow`), { spillDir: dir }, stop.signal)).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(asked).toEqual([60_000]);
+  } finally { clearTimeout(guard); AbortSignal.timeout = timeout; restore(); srv.stop(true); rmSync(dir, { recursive: true, force: true }); }
+});
+
 // The transport itself: the request goes to the address it is given, the name is the Host header and the name the
 // certificate is checked against, and the name is never looked up.
 test.skipIf(!Bun.which("openssl"))("a pinned request connects to the given address and checks the certificate against the name", async () => {
