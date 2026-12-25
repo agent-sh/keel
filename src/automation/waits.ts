@@ -170,9 +170,11 @@ type LogCursor = { offset: number; ident?: string; skip?: boolean; skipped?: num
 // `probing`: the one probe of the wait that has not answered yet (`late` once
 // it was given up on).
 type Probing = { started: number; abort: AbortController; late?: boolean };
-const live = new Map<string, { cpu?: number; quietSince?: number; aliveAt?: number; grew?: string; offset?: number; ident?: string; skip?: boolean; skipped?: number; lastProbe?: number; probing?: Probing; proc?: Bun.Subprocess; ws?: WebSocket; batch?: string[]; flushAt?: number; tail?: string[]; dropped?: number; seen?: number; errs?: number; recent?: string[] }>();
+const live = new Map<string, { cpu?: number; quietSince?: number; aliveAt?: number; grew?: string; offset?: number; ident?: string; skip?: boolean; skipped?: number; lastProbe?: number; probing?: Probing; proc?: Bun.Subprocess; ws?: WebSocket; batch?: string[]; flushAt?: number; tail?: string[]; held?: number; left?: number; seen?: number; errs?: number; recent?: string[] }>();
+export const batchOf = (id: string): readonly string[] | undefined => live.get(id)?.batch; // (a test's look at what is held)
 const LOG_READ = 4 << 20; // a probe reads at most this much of a log
 const LINE_MAX = 64 * 1024; // a monitor matches lines up to this long; a longer one is cut there
+const BATCH_MAX = 8192; // characters of lines in one batch of events
 const DISPLAY = 2000; // characters of one line shown in an event
 // What is kept of an outcome, and so what its wake says: room for the longest
 // one made here (a monitor's five last lines, each with its marks). A longer
@@ -1052,17 +1054,20 @@ export function shown(line: string, re?: RegExp): string {
 // Feeds a monitor's lines into its batch: a matching line waits up to
 // coalesce_ms for the next before the batch is delivered. The match is on the
 // whole line (or socket message); only what is shown is cut. `cut`: the line
-// went past LINE_MAX and was cut there.
+// went past LINE_MAX and was cut there. What the batch has no room for is counted,
+// not kept, and a command still ending once its monitor is settled feeds nothing.
 function lineSink(id: string, s: { match?: string; coalesce_ms?: number }) {
   const st = live.get(id)!;
   const re = s.match ? new RegExp(s.match) : undefined;
   return (line: string, cut = false) => {
-    if (!line.trim()) return;
+    if (!line.trim() || live.get(id) !== st) return;
     const text = shown(line, re) + (cut ? ` (the line went on past ${LINE_MAX / 1024} KiB; matched up to there)` : "");
     st.tail!.push(text);
     if (st.tail!.length > 20) st.tail!.shift();
     if (re && !re.test(line)) return;
-    st.batch!.push(text);
+    const held = (st.held ?? 0) + text.length;
+    if (held > BATCH_MAX) st.left = (st.left ?? 0) + 1;
+    else { st.batch!.push(text); st.held = held + 1; }
     st.flushAt ??= Date.now() + (s.coalesce_ms ?? 500);
   };
 }
@@ -1076,7 +1081,6 @@ function startSocket(w: WaitRecord) {
   live.set(w.id, st);
   st.batch = [];
   st.tail = [];
-  st.dropped = 0;
   const onLine = lineSink(w.id, s);
   const end = (why: string) => {
     if (get(w.id)?.status !== "active") return;
@@ -1153,7 +1157,6 @@ function startMonitor(w: WaitRecord, run: MonitorRun = {}) {
   live.set(w.id, st);
   st.batch = [];
   st.tail = [];
-  st.dropped = 0;
   const argv = ["bash", "-c", s.command];
   const scope = sessionScope("monitor", run.wrap ? run.wrap(argv) : argv, w.session_id);
   const proc = Bun.spawn(scope.argv, {
@@ -1227,14 +1230,9 @@ function flushMonitor(id: string, force = false) {
   const w = get(id);
   if (!st?.batch?.length || !w) return;
   if (!force && Date.now() < (st.flushAt ?? 0)) return;
-  const lines = st.batch.splice(0);
-  st.flushAt = undefined;
-  let text = "";
-  let left = 0;
-  for (const l of lines) {
-    if (text.length + l.length > 8192) { left++; continue; }
-    text += l + "\n";
-  }
+  const text = st.batch.splice(0).map((l) => `${l}\n`).join("");
+  const left = st.left;
+  st.flushAt = st.held = st.left = undefined;
   const events = w.events + 1;
   const db = D().store.db;
   // The batch is stored before it is on its way: it is owed until its prompt is.

@@ -549,6 +549,34 @@ test("a monitor whose command ignores SIGTERM is gone soon after its cancel, a r
   }
 }, 20_000);
 
+// The daemon holds no more of a monitor's output than one batch shows, however fast it comes, and nothing of a
+// command that goes on past its monitor's end.
+test("a monitor that prints fast keeps a bounded batch, and one that was cancelled keeps nothing", async () => {
+  const marker = join(dir, "fast-wrote"), go = join(dir, "fast-go"), again = join(dir, "fast-again");
+  const w = waits.create(s.id, waits.normalize({ kind: "monitor", command: `trap '' TERM; seq -f 'fast %.0f' 1 100000; touch ${marker}; while [ ! -e ${go} ]; do sleep 0.02; done; seq -f 'fast %.0f' 1 100000; touch ${again}; sleep 1`, coalesce_ms: 0 }, dir), { timeout_seconds: 60 });
+  try {
+    await until(() => existsSync(marker), 10_000);
+    await Bun.sleep(300);
+    const batch = waits.batchOf(w.id)!;
+    expect(batch.length).toBeGreaterThan(0);
+    expect(batch.join("\n").length).toBeLessThanOrEqual(8192);
+    await waits.tick();
+    const mine = () => sent.find((t) => t.includes(`<monitor_event id="${w.id}"`));
+    await until(() => !!mine());
+    const event = mine()!;
+    const [, left] = /\[(\d+) more lines left out\]/.exec(event)!;
+    expect(event.match(/^fast /gm)!.length + Number(left)).toBe(100_000);
+    // Cancelled, and its command does not end at the signal: what it prints now goes nowhere.
+    waits.cancel(w.id);
+    writeFileSync(go, "");
+    await until(() => existsSync(again), 2500);
+    await Bun.sleep(100);
+    expect(batch).toHaveLength(0);
+  } finally {
+    waits.cancel(w.id);
+  }
+}, 30_000);
+
 // A monitor's batches for a session that is busy are kept in the table until
 // their prompt is stored: a restart in that time loses none and sends none
 // twice. Only the newest EVENTS_KEPT are kept, and the event says how many
