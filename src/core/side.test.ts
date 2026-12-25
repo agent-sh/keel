@@ -5,6 +5,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { initSearchIndex, keepIndexed } from "../server/routes/search-index.ts";
 import { SIDE_MAX } from "./side.ts";
 import { Store } from "./store.ts";
 
@@ -78,6 +79,46 @@ test("a side write that fails is dropped and said, and neither the others nor th
   for (let i = 0; i < SIDE_MAX + 10; i++) w.add(`n${i}`);
   expect(w.store.side.pending).toBeLessThan(SIDE_MAX);
   expect(w.committed().length).toBeGreaterThanOrEqual(SIDE_MAX);
+  w.other.close();
+  w.store.db.close();
+});
+
+test("a store that takes no writes for longer than a few tries loses no side write, and says so once", () => {
+  const w = open();
+  w.add("before");
+  w.store.side.later("a call's cost", () => void w.store.db.run("INSERT INTO activity (text) VALUES ('cost')"), { durable: true });
+  w.store.db.exec("PRAGMA query_only = ON");
+  w.store.refuse(true);
+  for (let i = 0; i < 10; i++) w.store.side.flush();
+  expect([w.store.side.pending, w.failures]).toEqual([2, ["2 side writes"]]);
+  // More than may wait: the newest go, a durable one stays.
+  for (let i = 0; i < SIDE_MAX + 5; i++) w.add(`n${i}`);
+  w.store.side.later("a call's cost", () => void w.store.db.run("INSERT INTO activity (text) VALUES ('cost two')"), { durable: true });
+  w.store.side.flush();
+  expect(w.store.side.pending).toBe(SIDE_MAX);
+  w.store.db.exec("PRAGMA query_only = OFF");
+  w.store.refuse(false);
+  w.store.side.flush();
+  const has = w.committed();
+  expect([has.length, has.slice(0, 3), has.at(-1)]).toEqual([SIDE_MAX, ["before", "cost", "n0"], "cost two"]);
+  expect(w.failures.length).toBe(1);
+  w.other.close();
+  w.store.db.close();
+});
+
+test("a message stored just before the store stopped taking writes is searchable when it takes them again", () => {
+  const w = open();
+  initSearchIndex(w.store.db);
+  keepIndexed(w.store);
+  const s = w.store.createSession({ model: "m", workspace: "/" });
+  w.store.append(s.id, "user", { text: "zebra prompt" });
+  w.store.db.exec("PRAGMA query_only = ON");
+  w.store.refuse(true);
+  for (let i = 0; i < 10; i++) w.store.side.flush();
+  w.store.db.exec("PRAGMA query_only = OFF");
+  w.store.refuse(false);
+  w.store.append(s.id, "user", { text: "giraffe prompt" });
+  expect(w.store.db.query("SELECT COUNT(DISTINCT doc) AS n FROM search_rows").get()).toEqual({ n: 2 });
   w.other.close();
   w.store.db.close();
 });
