@@ -2,7 +2,7 @@
 // toolchains run, its secrets are not there, what it writes in its home stays
 // the sandbox's own, and Keel's own folders are never shown.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gitViewsDir, setGitViews } from "../core/git.ts";
@@ -322,6 +322,91 @@ test.skipIf(!sandboxStatus().available)("the package managers' registry settings
   } finally {
     for (const f of [".npmrc", ".config/pip/pip.conf", ".bunfig.toml"]) rmSync(join(home, f), { force: true });
   }
+});
+
+test.skipIf(!sandboxStatus().available)("git's global config is shown without the sign-ins in it, to a command and to a file tool alike", () => {
+  const was = readFileSync(join(home, ".gitconfig"), "utf8"), files = join(state(), "sandbox/files");
+  const read = () => shownTo(join(home, ".gitconfig"), ws).shown;
+  expect(read()).toBe(true);
+  run("true"); // (the copy as it is, made before the sign-in came)
+  // An ssh address's user is no sign-in: the file stays as the owner wrote it.
+  put(".gitconfig", `${was}# a note\n[url "ssh://git@github.com/"]\n\tinsteadOf = https://github.com/\n`);
+  expect(run("cat ~/.gitconfig")).toContain("# a note");
+  put(".gitconfig", `${was}# old: https://x:SECRET@h.example/
+[url "https://x-access-token:SECRET@github.com/"]
+	insteadOf = https://github.com/
+[http "https://git.corp.example/"]
+	extraHeader = X-Key: SECRET
+	proxy = "http://me:SECRET@proxy.example:80"
+[github]
+	token = SECRET
+[alias]
+	who = "!f() { echo \\"a b\\"; }; f"
+`);
+  try {
+    expect(run("cat ~/.gitconfig | grep -c SECRET; grep -r -l SECRET /run/keel-sandbox-files | wc -l; git config user.name; git who; git config --get-urlmatch http.proxy https://git.corp.example/; git config --get-regexp '^(url|core)'"))
+      .toBe("0\n0\nThe Owner\na b\nhttp://proxy.example:80\ncore.excludesfile ~/.ignore_global\nurl.https://github.com/.insteadof https://github.com/\n");
+    expect(readdirSync(files).filter((f) => readFileSync(join(files, f), "utf8").includes("SECRET"))).toEqual([]);
+    expect(read()).toBe(false);
+    // The same where the name is a link to a file kept elsewhere in the home.
+    put("dots/gitconfig", readFileSync(join(home, ".gitconfig"), "utf8"));
+    rmSync(join(home, ".gitconfig"));
+    symlinkSync(join(home, "dots/gitconfig"), join(home, ".gitconfig"));
+    expect(run("cat ~/.gitconfig | grep -c SECRET; git config user.name; [ -e ~/dots/gitconfig ] || echo gone")).toBe("0\nThe Owner\ngone\n");
+    // One the owner's list names is the owner's choice.
+    expect(run("cat ~/dots/gitconfig | grep -c SECRET", { read: ["~/dots"] })).toBe("5\n");
+  } finally {
+    rmSync(join(home, ".gitconfig"), { force: true });
+    rmSync(join(home, "dots"), { recursive: true, force: true });
+    put(".gitconfig", was);
+  }
+});
+
+test("of another system's root under /run/host only its system folders are shown: not its homes, not its sockets", () => {
+  expect(["/run/host/home/x/.ssh/id", "/run/host/run/user/1000/bus", "/run/host/root/x"].map((p) => shownTo(p, ws).shown)).toEqual([false, false, false]);
+  expect(shownTo("/run/host/usr/lib/x", ws).shown).toBe(true);
+  // (What the view binds, where there is one: a stand-in for a container's /run, in a sandbox of its own.)
+  if (!sandboxStatus().available) return;
+  const host = join(root, "host");
+  for (const d of ["home/x/.ssh", "usr/lib", "etc"]) mkdirSync(join(host, d), { recursive: true });
+  const script = `const { readView } = await import(${JSON.stringify(join(import.meta.dir, "sandbox-view.ts"))}); console.log(readView(${JSON.stringify(ws)}, "read-only").before.filter((a, i, l) => l[i - 1] === "--ro-bind" && a.startsWith("/run/host")).join(" "));`;
+  const r = Bun.spawnSync(["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/run", "--bind", host, "/run/host", "--", process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe", env: { ...process.env, XDG_DATA_HOME: join(root, "xdg"), BUN_BE_BUN: "1" } as Record<string, string> });
+  expect(r.stdout.toString() + r.stderr.toString()).toBe("/run/host/usr /run/host/etc\n");
+});
+
+test.skipIf(!sandboxStatus().available)("the sandbox's own folders are made again for a repository that was away while the sandboxes were tended", async () => {
+  const at = join(home, "away/once");
+  mkdirSync(at, { recursive: true });
+  readView(at, "workspace-write");
+  renameSync(at, `${at}-moved`);
+  await tendSandboxes();
+  renameSync(`${at}-moved`, at);
+  readView(at, "workspace-write");
+  expect(existsSync(join(scopeDir(at), "rw/.keel-sandbox/cache"))).toBe(true);
+});
+
+test.skipIf(!sandboxStatus().available)("a command runs when what an earlier one of its session was shown is gone: a tool folder, or the repository's own sandbox folder", async () => {
+  forgetProfiles();
+  const at = join(home, "away/repo"), ran = () => { const r = Bun.spawnSync(confine(["echo", "ran"], { sandbox: "workspace-write", network: false }, at), { cwd: at, stdout: "pipe", stderr: "pipe", env: process.env as Record<string, string> }); return r.stdout.toString() + r.stderr.toString(); };
+  mkdirSync(at, { recursive: true });
+  tool(".deno/bin/deno", "deno-ran");
+  try {
+    expect(ran()).toBe("ran\n");
+    rmSync(join(home, ".deno"), { recursive: true });
+    expect(ran()).toBe("ran\n");
+    setProfileAge(0);
+    tool(".deno/bin/deno", "deno-ran");
+    forgetProfiles();
+    expect(ran()).toBe("ran\n");
+    rmSync(join(home, ".deno"), { recursive: true });
+    expect(ran()).toBe("ran\n");
+    setProfileAge(5_000);
+    // The repository is away while the sandboxes are tended, and is back.
+    renameSync(at, `${at}-moved`);
+    await tendSandboxes();
+    renameSync(`${at}-moved`, at);
+    expect(ran()).toBe("ran\n");
+  } finally { setProfileAge(5_000); }
 });
 
 test.skipIf(!sandboxStatus().available)("the owner's list opens a folder for a workspace; the credential stores and Keel's own folders stay hidden whatever is bound", () => {

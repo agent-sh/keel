@@ -523,12 +523,24 @@ under `~/.cache/keel-work/bun/research/`.
   its scope (`src/automation/undelivered.ts`), never dropped in silence.
 - Text bound for a public place under the owner's name is read for private words before it leaves
   (`src/safety/public-send.ts`, the words in `private-words.ts`): the commits a `git push` sends (messages, authors,
-  file names, branch and tag names, added lines), what a commit made on the same command line will hold (its `-m`/`-F`
-  messages, the index and working tree against HEAD), and the text of the `gh` writes that publish (pr, issue, release,
-  gist when public, repo edit, api, with a body file the line writes itself). A pull request review Keel posts by itself
-  is read the same (`heldText`): a hit keeps it a draft with the words, for the owner to post or not. Public is asked of the remote (`gh repo
-  view`, else an anonymous `git ls-remote`, kept ten minutes, each probe cut at its end with its process group); a
-  private repository is not read. A push after the same line changes where a remote leads in a way that is not
+  file names, branch and tag names, tag messages, added lines, what a merge adds beyond its parents, and the text of a
+  file an attribute hides or that is UTF-16; of a picture or a program its name only; with no refspec what the settings
+  make it send, `bySettings`), what a commit made on the same command line will hold (its `-m`/`-F`/`--trailer`
+  messages, the message `-C` or `--fixup` takes of another commit, the index and working tree against HEAD,
+  the ignored files a `git add -f` names,
+  the lines the files it writes and adds have over HEAD, one it moves or copies (`mv`, `cp`) under its new name and one it removes (`rm`) not at all, where a text a program made is not known and holds nothing, but for what the line shows of it, `wroteFor`), the
+  commits the line merges, checks out, rebases or picks before the push (`moveOf`, `movedInto`; a branch or tag it
+  makes is read by what it starts from; a pull from elsewhere than the push goes is not read, and says nothing new when that repository is public itself), and the text of the `gh` writes that publish
+  (pr, issue, release, gist when public, repo create when public,
+  repo edit, api, with a body file the line writes itself; a GraphQL query is a read, a mutation is not). A pull request review Keel posts by itself
+  is read the same (`heldText`): a hit keeps it a draft with the words, for the owner to post or not. A message or body a substitution or a variable makes is read
+  from what makes it (a here-document, `cat FILE`, a value the line sets), else it counts as not read (`madeInto`). Public is asked of the remote (`gh repo
+  view`, else an anonymous `git ls-remote`, each probe cut at its end with its process group; only a public answer is kept,
+  ten minutes: a private or missing repository may be public by the next push, and one the line itself makes public
+  counts as public); a private repository is not read. A `gh` write goes where gh sends it: the address of the pull
+  request or issue, `-R`, `GH_REPO`, then the folder's remotes (`ghRepo`). A remote with several push addresses is read when any of them is public, and commits
+  the clone knows only from the remote's fetch address count as new when it pushes to another repository, unless the
+  fetched one is public. A push after the same line changes where a remote leads in a way that is not
   followed (a second address, a rename, a setting or a config of the line's own) is read as going to a public place,
   and so is one to an address written on the line (one it gives a remote, or one the push names) where a url rewrite
   is in force, the repository's or the owner's.

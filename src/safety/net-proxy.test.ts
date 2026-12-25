@@ -5,12 +5,12 @@
 // machine's loopback: what a sandbox must never reach.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createConnection, createServer, type Server } from "node:net";
+import { createConnection, createServer, type NetConnectOpts, type Server, type Socket } from "node:net";
 import { hostname, networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { addressBytes, addressText, internalAddress, privateHost } from "../core/hosts.ts";
 import { sessionPorts, forgetOwnership } from "../fleet/portal.ts";
-import { failProxyThread, onProxyTrouble, ownPort, proxiesClosed, proxyDir, publicOnly, reopenProxies, reachInto, RELAY_JS, setInterfaces, startProxy, type Conn, type Policy, type Refusal } from "./net-proxy.ts";
+import { failProxyThread, flushTo, onProxyTrouble, ownPort, proxiesClosed, proxyDir, publicOnly, reopenProxies, reachInto, RELAY_JS, setInterfaces, startProxy, type Conn, type Policy, type Refusal } from "./net-proxy.ts";
 import { sandboxScope, scopeDir } from "./sandbox-scope.ts";
 import { sandboxSaid } from "./refwatch.ts";
 import { confine, sandboxStatus } from "./sandbox.ts";
@@ -223,6 +223,47 @@ test("an allowed destination is carried: CONNECT as a tunnel, a plain request as
     server.close();
   }
 });
+
+test("what a server sent before it closed reaches a slow reader whole: through the proxy, and through the relay in each of its modes", async () => {
+  const SIZE = 3_000_000;
+  const big = createServer((c) => { c.on("error", () => {}); c.once("data", () => c.end(Buffer.alloc(SIZE, 120))); });
+  await new Promise<void>((ok) => big.listen(0, "127.0.0.1", ok));
+  const port = (big.address() as { port: number }).port;
+  const sock = join(root, "big.sock"), into = join(root, "into.sock"), file = join(root, "big-relay.js");
+  writeFileSync(file, RELAY_JS);
+  const server = startProxy(sock, { policy: () => () => ({ allow: true }) });
+  const relay = (...args: string[]) => Bun.spawn([process.execPath, file, ...args], { stdin: "pipe", stdout: "pipe", env: { ...process.env, BUN_BE_BUN: "1" } as Record<string, string> });
+  const listening = relay("listen", sock), inward = relay("into", into, String(port), String(process.pid)), through = Array.from({ length: 16 }, () => relay("connect", sock, "127.0.0.1", String(port)));
+  // (A reader that takes a piece, then rests: what it has not taken waits on the way.)
+  const slowly = (to: NetConnectOpts, text: string) => new Promise<number>((done) => {
+    const c = createConnection(to);
+    let got = 0;
+    c.on("data", (d: Buffer) => { got += d.length; c.pause(); setTimeout(() => c.resume(), 2); });
+    c.on("error", () => {});
+    c.on("close", () => done(got));
+    c.write(text);
+  });
+  try {
+    const relayPort = Number(new TextDecoder().decode((await listening.stdout.getReader().read()).value).trim());
+    await inward.stdout.getReader().read();
+    const get = `GET http://127.0.0.1:${port}/ HTTP/1.1\r\n\r\n`;
+    expect(await slowly({ path: sock }, get)).toBe(SIZE);
+    expect(await slowly({ port: relayPort, host: "127.0.0.1" }, get)).toBe(SIZE);
+    expect(await slowly({ path: into }, "x")).toBe(SIZE);
+    // (Several at once: what one loses as it ends is lost in some runs only.)
+    expect(await Promise.all(through.map(async (p) => {
+      p.stdin.write("x");
+      p.stdin.flush();
+      let got = 0;
+      for await (const d of p.stdout as unknown as AsyncIterable<Uint8Array>) { got += d.length; await Bun.sleep(2); }
+      return got;
+    }))).toEqual(through.map(() => SIZE));
+  } finally {
+    for (const p of [listening, inward, ...through]) p.kill();
+    server.close();
+    big.close();
+  }
+}, 30_000);
 
 test("every connection the proxy judges is said for the outward ledger: its call's tag from the relay, the host, the port and the bytes sent", async () => {
   const sock = join(root, "tag.sock");
@@ -465,3 +506,37 @@ test("the proxies' thread is started again when it fails, and after three failur
     reopenProxies();
   }
 }, 60_000);
+
+test("a side that takes nothing after the other left is closed, though it keeps sending; one that reads slowly gets it all", async () => {
+  // The client leaves in the middle of 20 MB: how much the near side had of it, how much a server took, and whether
+  // both ends of its connection were closed.
+  const run = async (serve: (s: Socket, took: (n: number) => void) => void) => {
+    let had = 0, got = 0, closed = 0;
+    const far = createServer((s) => { s.on("error", () => {}); s.on("close", () => { closed++; }); serve(s, (n) => { got += n; }); });
+    const near = createServer((c) => {
+      const up = createConnection((far.address() as { port: number }).port, "127.0.0.1");
+      c.on("error", () => {}); up.on("error", () => {});
+      up.on("close", () => { closed++; });
+      c.on("data", (d) => { had += d.length; });
+      c.pipe(up); up.pipe(c);
+      flushTo(c, up, 300); flushTo(up, c, 300);
+    });
+    for (const s of [far, near]) await new Promise<void>((done) => s.listen(0, "127.0.0.1", done));
+    const client = createConnection((near.address() as { port: number }).port, "127.0.0.1");
+    client.on("error", () => {});
+    client.write(Buffer.alloc(20_000_000));
+    await Bun.sleep(300);
+    client.destroy();
+    for (let i = 0; i < 100 && closed < 2; i++) await Bun.sleep(50);
+    far.close(); near.close();
+    return { had, got, closed };
+  };
+  let ticks: ReturnType<typeof setInterval> | undefined;
+  const stuck = await run((s) => { s.pause(); ticks = setInterval(() => { if (!s.destroyed) s.write("tick"); }, 50); });
+  clearInterval(ticks);
+  expect(stuck.closed).toBe(2);
+  const slow = await run((s, took) => { s.on("data", (d) => { took(d.length); s.pause(); setTimeout(() => s.resume(), 10); }); });
+  expect(slow.closed).toBe(2);
+  expect(slow.got).toBeGreaterThan(0);
+  expect(slow.got).toBe(slow.had);
+}, 20_000);

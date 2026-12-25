@@ -520,7 +520,8 @@ one inside a script it runs.) It reads, by design:
   directly in your home (`~/.tool/bin`), only `bin` and the folders named
   `lib`, `lib64`, `libexec`, `share` and `include` beside it;
 - git's global config and the ignore and attributes files it names, and
-  version files (`.tool-versions`, `.nvmrc`);
+  version files (`.tool-versions`, `.nvmrc`). A git config that holds a
+  sign-in (a token in a URL, an `extraHeader`) is passed on without it;
 - your package caches, as they are: cargo's registry, the Go module cache,
   bun's, npm's, pnpm's, uv's, pip's, Playwright's browsers and the like
   (`CACHES` and `XDG_CACHES` in `src/safety/sandbox-view.ts`). A build of

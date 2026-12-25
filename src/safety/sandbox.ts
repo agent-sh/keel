@@ -529,7 +529,8 @@ function cleaned(profile: string[], bwrap: string, read: ReadOpts, filter: strin
 // caches and checkouts exist) is read again when a kept one is older than
 // PROFILE_MS: the command at hand runs with the kept one, and the new one is
 // made on the sandboxes' thread (src/safety/net-proxy-worker.ts), off this
-// loop. Only a session's first profile is made here.
+// loop. Only a session's first profile is made here, and one in place of a
+// profile that names a folder that is gone: bubblewrap starts nothing then.
 let PROFILE_MS = 5_000;
 // (A test makes a kept profile old at once.)
 export const setProfileAge = (ms: number) => void (PROFILE_MS = ms);
@@ -537,12 +538,19 @@ type Perm = { sandbox: "workspace-write" | "read-only"; network: boolean };
 // `mark`: a name on disk whose kind the profile was made from and that a command can change, with that kind: a
 // linked worktree's own `modules` folder, which is bound read-only only when it is there (see linkedGitBinds). A
 // first `git submodule update --init` makes it: the next command gets a profile that binds it, not the kept one.
-type Kept = { at: number; argv: string[]; busy?: boolean; view: View; mark?: [string, ReturnType<typeof kindOf>] };
+// `from`: what it binds, which must all be there.
+type Kept = { at: number; argv: string[]; from: string[]; busy?: boolean; view: View; mark?: [string, ReturnType<typeof kindOf>] };
 const profiles = new Map<string, Kept>();
 const markOf = (workspace: string, perm: Perm): Kept["mark"] => {
   if (perm.sandbox !== "workspace-write") return undefined;
   const own = linkedWorktree(workspace)?.own;
   return own ? [join(own, "modules"), kindOf(join(own, "modules"))] : undefined;
+};
+const BINDS = new Set(["--bind", "--ro-bind", "--overlay-src"]);
+// The names on disk a profile binds. (A cache layer's upper folder is made by the command's wrapper, for the slot it takes.)
+const boundIn = (argv: string[], view: View) => {
+  const args = [...argv.slice(0, argv.lastIndexOf("/bin/sh")), ...(view.layers?.args ?? [])];
+  return [...new Set(args.filter((a, i) => BINDS.has(args[i - 1] ?? "") && !a.includes(SLOT)))];
 };
 // Every kept profile is dropped (the owner changed what a sandbox shows; a test changed the disk).
 export function forgetProfiles() { profiles.clear(); forgetViews(); }
@@ -551,37 +559,35 @@ function profileOf(bwrap: string, perm: Pick<SessionPerm, "sandbox" | "network">
   const p = perm as Perm;
   const flock = flockPath();
   const layered = !!flock && overlays(bwrap);
-  const have = profiles.get(key);
-  if (have?.mark && kindOf(have.mark[0]) !== have.mark[1]) {
-    // (The view is the kept one: only the binds of git's files are made again.)
+  // (`at`: when the view was read, where it is a kept one and only the binds of git's files are made again.)
+  const keep = (view: View, at = Date.now()) => {
     const mark = markOf(workspace, p);
-    profiles.set(key, { at: have.at, view: have.view, mark, argv: compose(bwrap, p, workspace, scratch, have.view, flock, read.root, read.held, read.layers, read.tmp) });
-    return profiles.get(key)!.argv;
-  }
+    const argv = compose(bwrap, p, workspace, scratch, view, flock, read.root, read.held, read.layers, read.tmp);
+    profiles.set(key, { at, view, mark, argv, from: boundIn(argv, view) });
+    return argv;
+  };
+  let have = profiles.get(key);
+  // (What is kept between views may hold the name that is gone too.)
+  if (have && !have.from.every((f) => existsSync(f))) { profiles.delete(key); forgetViews(); have = undefined; }
+  if (have?.mark && kindOf(have.mark[0]) !== have.mark[1]) return keep(have.view, have.at);
   if (have) {
-    if (Date.now() - have.at >= PROFILE_MS && !have.busy) {
+    const was = have;
+    if (Date.now() - was.at >= PROFILE_MS && !was.busy) {
       const asked = viewOnThread({ workspace, profile: p.sandbox, read, env: { ...process.env }, layered, offers: offeredPaths(), state: dirname(gitViewsDir()) });
-      if (asked) {
-        have.busy = true;
-        void asked.then((view) => {
-          // (No answer: the kept one stays for another round.)
-          if (profiles.get(key) !== have) return;
-          if (view) profiles.set(key, { at: Date.now(), view, mark: markOf(workspace, p), argv: compose(bwrap, p, workspace, scratch, view, flock, read.root, read.held, read.layers, read.tmp) });
-          else { have.busy = false; have.at = Date.now(); }
-        });
-      } else {
-        const view = readView(workspace, p.sandbox, read, process.env, layered);
-        profiles.set(key, { at: Date.now(), view, mark: markOf(workspace, p), argv: compose(bwrap, p, workspace, scratch, view, flock, read.root, read.held, read.layers, read.tmp) });
-      }
+      if (!asked) return keep(readView(workspace, p.sandbox, read, process.env, layered));
+      was.busy = true;
+      void asked.then((view) => {
+        // (No answer: the kept one stays for another round.)
+        if (profiles.get(key) !== was) return;
+        if (view) keep(view);
+        else { was.busy = false; was.at = Date.now(); }
+      });
     }
-    return profiles.get(key)!.argv;
+    return was.argv;
   }
   const view = readView(workspace, p.sandbox, read, process.env, layered);
-  const mark = markOf(workspace, p);
-  const argv = compose(bwrap, p, workspace, scratch, view, flock, read.root, read.held, read.layers, read.tmp);
   if (profiles.size > 256) profiles.clear();
-  profiles.set(key, { at: Date.now(), view, mark, argv });
-  return argv;
+  return keep(view);
 }
 
 // The sandbox's arguments around a view (src/sandbox-view.ts: what the

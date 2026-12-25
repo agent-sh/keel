@@ -117,7 +117,12 @@ export const trustRoutes: RouteModule = (deps: Deps) => {
       snaps.delete(snapKey(s, call));
       if (before && !gate?.ownerAllowed(s.id, call.id)) {
         try {
-          const b = quarantine.sweep(s.id, before.root, before.snap);
+          const left: string[] = [];
+          const b = quarantine.sweep(s.id, before.root, before.snap, (rel, e) => { left.push(rel); errors.capture("server", e, { at: `quarantine of ${rel}`, session: s.id }); });
+          if (left.length) {
+            add(`Keel could not undo what this call did to ${left.join(", ")}: only the owner adds or changes protected files. Tell the owner.`);
+            notify(s.id, `Could not be quarantined, look at them yourself: ${left.join(", ")}. An unapproved call created or changed them.`, "quarantine");
+          }
           if (b) {
             add(`Keel moved ${b.paths.length} protected file${b.paths.length === 1 ? "" : "s"} this call created or changed out of the workspace (${b.paths.join(", ")}): they run or configure things outside the sandbox later, so only the owner adds them. A changed one has its previous content back. The owner can restore them.`);
             notify(s.id, `Moved to quarantine: ${b.paths.join(", ")}. Restore or discard them in the Trust panel.`, "quarantine");

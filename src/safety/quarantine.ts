@@ -6,7 +6,7 @@
 // batch (a changed one gets its previous content back), the model is told,
 // and the owner restores or discards the batch.
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { Store } from "../core/store.ts";
 
@@ -14,22 +14,25 @@ const FILES = [".envrc", ".mcp.json", ".npmrc", ".pypirc", ".gitattributes", ".g
 const DIRS = [".git/hooks", ".husky", ".githooks"];
 const MAX = 256 * 1024;
 
-export type Snap = Map<string, { sha: string; content: Buffer | null }>;
+// `link`: what a symbolic link points at, as it is written in it.
+type Was = { sha: string; mode: number; content: Buffer | null; link?: string };
+export type Snap = Map<string, Was>;
 export type Batch = { id: string; session_id: string; root: string; created: number; paths: string[]; bytes: number; state: "held" | "restored" | "discarded"; dir: string };
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS quarantine (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, created INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS quarantine_session ON quarantine(session_id, created);`;
 
-// The protected files under `root` now, each with its hash (and content when small).
+// The protected files under `root` now, each with its hash (and content when small). A link is what it points at.
 export function snapshot(root: string): Snap {
   const out: Snap = new Map();
   const take = (rel: string) => {
     const p = join(root, rel);
     try {
       const st = lstatSync(p);
-      if (!st.isFile() && !st.isSymbolicLink()) return;
-      const b = st.isSymbolicLink() ? Buffer.from(`link\0${p}`) : readFileSync(p);
-      out.set(rel, { sha: createHash("sha256").update(b).digest("hex"), content: st.isFile() && st.size <= MAX ? b : null });
+      if (st.isSymbolicLink()) { const link = readlinkSync(p); out.set(rel, { sha: `link ${link}`, mode: 0, content: null, link }); return; }
+      if (!st.isFile()) return;
+      const b = readFileSync(p);
+      out.set(rel, { sha: createHash("sha256").update(b).digest("hex"), mode: st.mode & 0o7777, content: st.size <= MAX ? b : null });
     } catch {}
   };
   for (const f of FILES) take(f);
@@ -39,13 +42,32 @@ export function snapshot(root: string): Snap {
     const rel = relative(root, f);
     if (rel && !rel.startsWith("..") && !rel.startsWith("/")) take(rel);
   }
-  for (const d of DIRS) {
-    let names: string[] = [];
-    try { names = readdirSync(join(root, d)); } catch { continue; }
-    for (const n of names) take(join(d, n));
-  }
+  // (All that is in them: husky's own hooks are a folder down, in .husky/_. No link is followed.)
+  const walk = (rel: string) => {
+    let names: string[] | undefined;
+    try { if (lstatSync(join(root, rel)).isDirectory()) names = readdirSync(join(root, rel)); } catch { return; } // not there
+    if (names) for (const n of names) walk(join(rel, n)); else take(rel);
+  };
+  for (const d of DIRS) walk(d);
   return out;
 }
+
+// A file or a link taken to a place that may be on another filesystem, where a rename cannot reach.
+function move(src: string, dst: string) {
+  try { renameSync(src, dst); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EXDEV") throw e;
+    cpSync(src, dst, { verbatimSymlinks: true });
+    rmSync(src);
+  }
+}
+
+// What was at `p` before, put back: a link as it was, a file with its mode (a hook that is not executable is not run).
+function putBack(p: string, was: Was) {
+  mkdirSync(dirname(p), { recursive: true });
+  if (was.link !== undefined) symlinkSync(was.link, p);
+  else if (was.content) { writeFileSync(p, was.content, { mode: was.mode }); chmodSync(p, was.mode); }
+}
+const there = (p: string) => { try { return lstatSync(p); } catch { return undefined; } };
 
 export class Quarantine {
   constructor(private store: Store, private dir: string) {
@@ -68,8 +90,9 @@ export class Quarantine {
   }
 
   // After a call: what it created or changed among the protected files goes to
-  // a batch. Returns the batch, or null when nothing protected changed.
-  sweep(sessionId: string, root: string, before: Snap): Batch | null {
+  // a batch. Returns the batch, or null when nothing was moved. `failed` is told of each file that could not be moved
+  // out, or got no previous content back.
+  sweep(sessionId: string, root: string, before: Snap, failed?: (rel: string, e: Error) => void): Batch | null {
     const after = snapshot(root);
     const moved: string[] = [];
     const id = crypto.randomUUID();
@@ -79,7 +102,7 @@ export class Quarantine {
     for (const [rel, now] of after) {
       const was = before.get(rel);
       if (was && was.sha === now.sha) continue;
-      if (was && !was.content) continue; // a large file changed: there is nothing to put back, leave it
+      if (was && !was.content && was.link === undefined) continue; // a large file changed: there is nothing to put back, leave it
       const src = join(root, rel);
       const dst = join(dir, rel);
       try {
@@ -87,10 +110,14 @@ export class Quarantine {
         if (lstatSync(dirname(src)).isSymbolicLink()) continue;
         mkdirSync(dirname(dst), { recursive: true });
         bytes += lstatSync(src).size;
-        renameSync(src, dst);
-        if (was?.content) writeFileSync(src, was.content); // a changed file gets its previous content back
+        move(src, dst);
         moved.push(rel);
-      } catch {}
+        // A changed one gets its previous content back, and a folder a link took the place of the files it held.
+        if (was) putBack(src, was);
+        else if (now.link !== undefined) for (const [f, held] of before) if (f.startsWith(`${rel}/`)) putBack(join(root, f), held);
+      } catch (e) {
+        failed?.(rel, e as Error);
+      }
     }
     if (!moved.length) return null;
     return this.save({ id, session_id: sessionId, root, created, paths: moved, bytes, state: "held", dir });
@@ -102,10 +129,12 @@ export class Quarantine {
     if (!b) throw Object.assign(new Error("no such quarantine batch"), { status: 404 });
     if (b.state !== "held") throw Object.assign(new Error(`the batch is ${b.state}`), { status: 409 });
     for (const rel of b.paths) {
-      const src = join(b.dir, rel);
-      if (!existsSync(src)) continue;
-      mkdirSync(dirname(join(b.root, rel)), { recursive: true });
-      cpSync(src, join(b.root, rel), { force: true });
+      const src = join(b.dir, rel), dst = join(b.root, rel);
+      if (!there(src)) continue;
+      mkdirSync(dirname(dst), { recursive: true });
+      // (What is there goes first: nothing is written through a link.)
+      rmSync(dst, { recursive: true, force: true });
+      cpSync(src, dst, { verbatimSymlinks: true });
     }
     rmSync(b.dir, { recursive: true, force: true });
     return this.save({ ...b, state: "restored" });
@@ -125,7 +154,9 @@ export class Quarantine {
     const b = this.get(id);
     if (!b || !b.paths.includes(rel)) throw Object.assign(new Error("no such file in the batch"), { status: 404 });
     const p = join(b.dir, rel);
-    if (!existsSync(p) || statSync(p).size > MAX) return "";
+    const st = there(p);
+    if (st?.isSymbolicLink()) return `a link to ${readlinkSync(p)}`;
+    if (!st || st.size > MAX) return "";
     return readFileSync(p, "utf8");
   }
 }
