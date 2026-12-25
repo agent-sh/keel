@@ -1262,6 +1262,9 @@ test("a file a checker is given is not a script the line runs", async () => {
     "deno run --check -A send.ts", "deno run -c deno.json -A send.ts", "deno run -A -c deno.json send.ts", "bun -c=bunfig.toml run send.js", "bun -c bunfig.toml send.js", "npx ts-node -c send.ts",
   ]) expect([c, (await act(s, c)).is]).toEqual([c, "card"]);
   for (const c of ["bun -e '1' send.js", "bun --print 1 send.js"]) expect([c, (await act(s, c)).is]).toEqual([c, "ran"]);
+  // A module of python that runs its script does so joined to `-m` too, and the options behind it are its own.
+  for (const c of ["python3 -mpdb client.py", "python3 -umpdb client.py", "python3 -m pdb -c continue client.py", "python3 -m trace -c client.py", "python3 -m trace -c -m client.py"]) expect([c, (await act(s, c)).is]).toEqual([c, "card"]);
+  for (const c of ["python3 -mmypy client.py", "python3 -m cProfile -m mypy client.py", "python3 -m cProfile -o out -mmypy client.py", "python3 -m trace --count --module mypy client.py"]) expect([c, (await act(s, c)).is]).toEqual([c, "ran"]);
 });
 
 // Ordinary work after reading a library's pages, which name the hosts such pages name. What is held here is a cost to the

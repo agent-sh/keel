@@ -811,7 +811,8 @@ const TS_RUNNER = /^(?:tsx|ts-node)$/;
 // syntax, which runs nothing (`bash -n`, `node --check`; to bun and deno `-c` is a config file, and `--check` runs the script).
 const NO_SCRIPT = (prog: string): RegExp => SHELLS.test(prog) ? /^-[A-Za-z]*[cn]/ : /^python/.test(prog) ? /^-[bBdEhiIOPqsSuvVx]*[cm]/ : prog === "php" ? /^-[rRBl]/
   : /^(?:ruby|perl)$/.test(prog) ? /^-(?:c|(?![MIr])\w*[eE])$/ : /^node/.test(prog) ? /^(?:-p|-p?e|--eval|--print|-c|--check)(?:=|$)/ : /^(?:-p|-p?e|--eval|--print)(?:=|$)/;
-// Modules of python that run the script they are given.
+// Modules of python that run the script they are given. What stands behind one is its own option, and ends the search only
+// where it names another module to run (`-m`; to trace that is `--module`).
 const RUNS_SCRIPT = /^(?:pdb|cProfile|profile|trace|runpy)$/;
 function scriptsRun(parts: Simple[], at: number, words: string[], prog: string, wrapped: boolean): Ran[] {
   const p = parts[at]!, prev = parts[at - 1];
@@ -824,10 +825,15 @@ function scriptsRun(parts: Simple[], at: number, words: string[], prog: string, 
   }
   const by = SHELLS.test(prog) || RUNS_CODE.test(prog) ? prog : TS_RUNNER.test(prog) ? "node" : undefined;
   if (!by) return wrapped && /\.py$/.test(words[0]!) ? [{ file: words[0]!, prog: "python3", args }] : words[0]!.includes("/") ? [{ file: words[0]!, args }] : [];
-  const none = NO_SCRIPT(prog);
+  let none = NO_SCRIPT(prog);
   const out: Ran[] = [];
   for (const [i, a] of args.entries()) {
-    if (none.test(a) && !(/^-\w*m$/.test(a) && RUNS_SCRIPT.test(args[i + 1] ?? ""))) return out;
+    const end = none.exec(a)?.[0];
+    if (end) {
+      const mod = /^-\w*m$/.test(end) ? a.slice(end.length) || (args[i + 1] ?? "") : "";
+      if (!RUNS_SCRIPT.test(mod)) return out;
+      none = mod === "trace" ? /^--module/ : /^-m/;
+    }
     if (a === "-" || (SHELLS.test(by) && /^-[A-Za-z]*s/.test(a))) break;
     if (/^[-+]/.test(a) || (/^(?:run|test|watch)$/.test(a) && /^(?:bun|deno|tsx)$/.test(prog))) continue;
     out.push({ file: a, prog: by, args: args.slice(i + 1) });
