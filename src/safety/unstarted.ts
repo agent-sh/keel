@@ -12,7 +12,8 @@
 // answer for a rewritten or removed ref.
 // Pure: the policy gives it the line's parts.
 import { docsRun, splitCommand, type Simple } from "./shell.ts";
-import { DEPTH, SHELLS, evalGiven, name, scriptsOf, shellGiven, unwrap } from "./risk-words.ts";
+import { handedLines } from "./risk.ts";
+import { DEPTH, SHELLS, evalGiven, lineHanded, name, pipedText, scriptsOf, shellGiven, substituted, unwrap, type Run } from "./risk-words.ts";
 
 // Options of gh (and of git before its subcommand) that take their value in the next word.
 const GH_VALUED = /^(-R|--repo|-t|--title|-b|--body|-F|--body-file|-B|--base|-H|--head|-a|--assignee|-l|--label|-m|--milestone|-p|--project|-r|--reviewer|--hostname|--header|--match-head-commit|--subject|--author-email|--body-env)$/;
@@ -89,9 +90,9 @@ function gh(words: string[]): string | null {
   return null;
 }
 
-// A request to a forge's merge or approve route, one that deletes a branch or tag, or a GraphQL mutation that does, by whatever
-// program makes the request (curl, wget, glab api, a client of its own). gh is read by its own forms above, where a GET is no act. A program that only
-// shows text (grep, cat, echo) is no request.
+// A request to a forge's merge or approve route, one that deletes a branch or tag, or a GraphQL mutation that does, by
+// whatever program makes the request (curl, wget, glab api, a client of its own). gh is read by its own forms above,
+// where a GET is no act. A program that only shows text (grep, cat, echo) is no request.
 const TEXT_TOOLS = /^(grep|egrep|fgrep|rg|ag|cat|echo|printf|head|tail|less|more|ls|find|sed|awk|wc|diff|cmp|man|test|\[|stat|file|tee|sort|uniq|cut|tr|xargs|time|nice|nohup|env|command|builtin|exec|sudo|doas|timeout|git|gh)$/;
 const MERGE_ROUTE = /(^|\/)repos\/[^/\s]+\/[^/\s]+\/(pulls\/[^/\s]+\/merge|merges)(?![\w/.-])|(^|\/)merge_requests\/[^/\s]+\/(merge|approve)(?![\w/.-])/;
 const REVIEW_ROUTE = /(^|\/)repos\/[^/\s]+\/[^/\s]+\/(pulls\/[^/\s]+\/reviews|reviews\/[^/\s]+\/events)(?![\w/.-])/;
@@ -155,22 +156,31 @@ function formOf(words: string[]): string | null {
 export const UNPARSED = Symbol("unparsed shell line");
 export const TOO_DEEP = Symbol("shell script nesting limit");
 
+// The scripts a part of the line hands a shell, eval, a wrapper (watch 'cmd', env -S, flock -c) or a program that runs
+// one (git submodule foreach, script -c, tmux, trap): each a line of its own.
+function scriptsIn(parts: Simple[], runs: Run[], i: number): (string | undefined)[] {
+  const part = parts[i]!, run = runs[i]!, prog = name(run.words[0]);
+  const handed = lineHanded(part.words, run);
+  if (handed !== undefined) return [handed];
+  if (prog === "eval") return [evalGiven(run.words.slice(1))];
+  if (!SHELLS.test(prog)) return handedLines(run.words);
+  const given = shellGiven(run.words.slice(1));
+  return [...scriptsOf(given).map((g) => g.script), substituted(parts, runs, i, given), ...(given.input ? [part.here, pipedText(parts, runs, i)] : [])];
+}
+
 // The first act no turn nobody started may do. An unreadable part does not hide a known act elsewhere.
 export function unstartedAct(parts: Simple[] | null, depth = 0): string | typeof UNPARSED | typeof TOO_DEEP | null {
   if (!parts) return UNPARSED;
   let unreadable = false;
   let tooDeep = false;
   const docs = docsRun(parts);
-  for (const part of parts) {
+  const runs = parts.map((p) => unwrap(p.words));
+  for (const [i, part] of parts.entries()) {
     if (part.heredoc && !docs) continue;
     if (part.heredoc && part.docUnread) unreadable = true;
-    const run = unwrap(part.words);
-    const found = formOf(run.words);
+    const found = formOf(runs[i]!.words);
     if (found) return found;
-    // A shell given the program (bash -c '...', eval '...'): its text is a line of its own.
-    const prog = name(run.words[0]);
-    const codes = prog === "eval" ? [evalGiven(run.words.slice(1))] : SHELLS.test(prog) ? scriptsOf(shellGiven(run.words.slice(1))).map((g) => g.script) : [];
-    for (const code of codes) {
+    for (const code of scriptsIn(parts, runs, i)) {
       if (!code) continue;
       // The risk reader can describe a long script without reading it. The unattended guard
       // must still look for the acts that no Full auto risk label would stop.

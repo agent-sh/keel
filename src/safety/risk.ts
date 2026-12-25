@@ -350,14 +350,41 @@ function gitRisks(words: string[]): Risk[] {
   }
   return out;
 }
-// The command a git subcommand is given to run: rebase --exec, bisect run, submodule foreach.
-function gitRuns(words: string[]): string | null {
+// The words a program runs as a command, as a line: one word is a line already, and a word with a space among several is quoted.
+const lineOf = (words: string[]) => (words.length === 1 ? words[0]! : words.map((w) => (/\s/.test(w) ? `"${w.replace(/["\\]/g, "\\$&")}"` : w)).join(" "));
+// The commands a git subcommand is given to run: rebase --exec (each of them), bisect run, submodule foreach.
+function gitRuns(words: string[]): string[] {
   const g = gitParts(words);
-  if (!g) return null;
-  if (g.sub === "rebase") { const k = g.args.findIndex((a) => a === "--exec" || a === "-x"); return k >= 0 ? g.args[k + 1] ?? null : g.args.find((a) => a.startsWith("--exec="))?.slice(7) ?? null; }
-  if (g.sub === "bisect" && g.args[0] === "run") return g.args.slice(1).join(" ") || null;
-  if (g.sub === "submodule" && g.args.includes("foreach")) return g.args.slice(g.args.indexOf("foreach") + 1).filter((a) => !a.startsWith("--")).join(" ") || null;
-  return null;
+  if (!g) return [];
+  if (g.sub === "rebase") return g.args.flatMap((a, k) => { const v = /^-i?x$|^--exec$/.test(a) ? g.args[k + 1] : /^(?:-i?x|--exec=)([^]+)$/.exec(a)?.[1]; return v === undefined ? [] : [v]; });
+  if (g.sub === "bisect" && g.args[0] === "run") return g.args.length > 1 ? [lineOf(g.args.slice(1))] : [];
+  const each = g.sub === "submodule" ? g.args.indexOf("foreach") + 1 : 0;
+  if (!each) return [];
+  const from = g.args.findIndex((a, k) => k >= each && !/^(--recursive|--quiet|-q|--)$/.test(a));
+  return from < 0 ? [] : [lineOf(g.args.slice(from))];
+}
+// What tmux starts in a pane, or runs itself: the words after the subcommand and its options.
+const TMUX_RUNS = /^(new|new-session|neww|new-window|splitw|split-window|respawnp|respawn-pane|respawnw|respawn-window|run|run-shell)$/;
+function tmuxRuns(args: string[]): string[] {
+  let k = args.findIndex((a) => TMUX_RUNS.test(a));
+  if (k < 0) return [];
+  const valued = args[k]!.startsWith("run") ? /^-[a-zA-Z]*[cdt]$/ : /^-[a-zA-Z]*[ceFfnstxylp]$/;
+  for (k++; k < args.length && args[k]!.startsWith("-"); k++) { if (args[k] === "--") { k++; break; } if (valued.test(args[k]!)) k++; }
+  return k < args.length ? [lineOf(args.slice(k))] : [];
+}
+// The lines a program that is no shell is handed to run: su and script after their -c, nix-shell after --run, a trap's
+// action, git's own (gitRuns), tmux's and env's. (A wrapper handed its command as one word is lineHanded's, risk-words.ts.)
+export function handedLines(words: string[]): string[] {
+  const p = name(words[0]), args = words.slice(1);
+  if (p === "su" || p === "script" || p === "nix-shell") {
+    const k = args.findIndex((a) => (p === "nix-shell" ? a === "--run" || a === "--command" : /^(-[a-zA-Z]*c|--command)$/.test(a)));
+    const given = k >= 0 ? args[k + 1] : args.find((a) => a.startsWith("--command="))?.slice(10);
+    return given === undefined ? [] : [given];
+  }
+  if (p === "trap") { const action = args.find((a) => !a.startsWith("-")); return action && args.length > 1 ? [action] : []; }
+  // (env with the whole command attached to its option, -S'cmd': unwrap finds no command after it.)
+  if (p === "env") return args.flatMap((a) => /^(?:-[i0v]*S|--split-string=)([^]+)$/.exec(a)?.[1] ?? []);
+  return p === "git" ? gitRuns(words) : p === "tmux" ? tmuxRuns(args) : [];
 }
 
 // The commands tar is given to run, with how: --to-command (each extracted file on its input), --checkpoint-action=exec=, the
@@ -1174,26 +1201,17 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
     if (/^(vi|vim|nvim|ex|view)$/.test(x.p)) for (const [k, a] of args.entries()) { const told = /^\+?:?!(.+)$/s.exec(/^-[a-zA-Z]*c$/.test(args[k - 1] ?? "") || a.startsWith("+") ? a : ""); if (told) sub(told[1]!, dir, out); }
     if (/^(make|gmake)$/.test(x.p) && (before || s.text.includes("<<<")) && args.some((a, k) => /^(-f|--file|--makefile)$/.test(args[k - 1] ?? "") && (a === "-" || STDIN.test(a)))) out.push({ rule: "hidden", why: "runs a makefile it is handed on its input: its text is not in the command" });
     if (x.p === "parallel" && !x.plain.length) out.push({ rule: "hidden", why: "runs as commands the lines another command prints: their text is not in the command" });
-    if (x.p === "tmux" && /^(new|new-session|neww|new-window|splitw|split-window|respawn-pane|run-shell|run)$/.test(x.plain[0] ?? "")) { const given = x.plain.slice(1).at(-1); if (given && /\s/.test(given)) sub(given, dir, out); }
     if (/^(rm|kill|stop)$/.test(given[0] ?? "") && (s.how ?? []).some((m) => m.subs.some((sub) => sub.some((q) => CONTAINERS.test(name(q.words[0])) && /^(ps|ls|list)$/.test(containerArgs(q.words.slice(1))[0] ?? "")))))
       out.push({ rule: "destroys", why: `stops or removes every container ${x.p} lists` });
+    for (const line of handedLines(words)) sub(line, dir, out);
     // (A wrapper handed its command as one word: watch 'cmd', env -S 'cmd', flock LOCK -c 'cmd'.)
     const handed = run.wrapped ? lineHanded(s.words, run) : undefined;
     if (handed !== undefined) sub(handed, dir, out);
-    else if (SHELLS.test(x.p) || x.p === "su" || x.p === "script" || x.p === "nix-shell") {
-      // (A shell's own script is found as every rule finds it, shellGiven; su and script take it after their -c.)
-      const started = SHELLS.test(x.p) ? shellGiven(args) : null;
-      const k = started ? -1 : args.findIndex((a) => (x.p === "nix-shell" ? a === "--run" || a === "--command" : /^-[a-zA-Z]*c$/.test(a)));
-      const given = started ? started.script : k >= 0 ? args[k + 1] : undefined;
+    else if (SHELLS.test(x.p)) {
+      const started = shellGiven(args), given = started.script;
       // Fed by xargs or find with no script of its own, or with one that is only what it is fed: what runs comes from there.
-      if (run.fed && started?.c && (given === undefined || /^\{\}$|^"?\$[@*1]"?$/.test(given.trim()))) out.push({ rule: "hidden", why: `runs in ${x.p} what another command prints: its text is not in the command` });
-      else if (given !== undefined) { for (const other of started?.also ?? []) sub(other.script, dir, out); sub(given, dir, out); }
-    } else if (x.p === "trap") {
-      const action = args.find((a) => !a.startsWith("-"));
-      if (action && args.length > 1 && action !== "-") sub(action, dir, out);
-    } else if (x.p === "git") {
-      const given = gitRuns(words);
-      if (given) sub(given, dir, out);
+      if (run.fed && started.c && (given === undefined || /^\{\}$|^"?\$[@*1]"?$/.test(given.trim()))) out.push({ rule: "hidden", why: `runs in ${x.p} what another command prints: its text is not in the command` });
+      else for (const one of given === undefined ? [] : scriptsOf(started)) sub(one.script, dir, out);
     } else if (x.p === "tar" || x.p === "bsdtar") {
       // The commands tar runs: on each file it extracts (--to-command, which gets the file on its input), at a checkpoint,
       // as its compressor, between volumes, or as its remote shell. Each is read as the command it is.

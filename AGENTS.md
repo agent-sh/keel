@@ -539,7 +539,8 @@ under `~/.cache/keel-work/bun/research/`.
   agent's card or a review's fix; an agent's task and its parent's or a peer's messages carry that word only
   when the sender's turn held it. This is a guard against an unattended turn doing those acts by their usual
   commands (gh, glab, git, a request to a forge's merge or approve route or one that deletes a branch or tag
-  from any program, a gh alias or a git alias made to run them), not a sandbox: a program that reaches the
+  from any program, a gh alias or a git alias made to run them), also in a script the line itself hands a shell or a
+  program that runs one (`bash <<<`, `echo ... | bash`, `trap`, `tmux`, `git rebase -x`), not a sandbox: a program that reaches the
   forge by a route it does not know, or a script on disk, is beyond it. `--force-with-lease` and the delete of a branch are refused there by design,
   an agent's own branch included. A stored shell rule covers nothing in Read only and Plan.
 - A card is the last resort, and one call opens one. A push or a gh write the owner would be asked about because the

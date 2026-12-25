@@ -43,6 +43,12 @@ const REFUSED = [
   "cd /w/repo && git status && gh pr merge 12", "FOO=1 gh pr merge 12", "env GH_TOKEN=x gh pr merge 12", "bash -c 'gh pr merge 12'", "sh -c \"git push -f origin x\"", "eval 'gh pr merge 12'", "echo 1 | xargs gh pr merge",
   "/usr/bin/time -o /tmp/o gh pr merge 12", "/usr/bin/time -f %e gh pr merge 12", "stdbuf --output L gh pr merge 1", "taskset 1 git push -f origin main", "echo 1 | xargs --max-args 1 gh pr merge", "sudo -nu bot gh pr merge 1",
   "find . -maxdepth 0 -exec true \\; -exec git push -f \\;", "find . -maxdepth 0 -exec true \\; -exec sh -c 'gh pr merge 5' \\;",
+  // A script handed to a shell on its input, or to another program that runs one.
+  "bash <<< 'gh pr merge 12'", "echo 'gh pr merge 12' | bash", "echo \"gh pr merge $N\" | sh", "printf '%s' 'gh pr merge 12' | bash", "printf '%s\\n' ls 'gh pr merge 12' | bash -s", "bash <(echo 'gh pr merge 12')",
+  "env -S 'gh pr merge 12'", "env -S'gh pr merge 12'", "env --split-string='gh pr merge 12'", "watch 'gh pr merge 12'", "trap 'gh pr merge 12' EXIT",
+  "git submodule foreach 'git push --force'", "git submodule foreach --recursive git push --force", "git submodule foreach sh -c 'git push -f'", "git rebase -x 'git push -f' HEAD~1", "git rebase -x true --exec='git push -f' HEAD~1", "git bisect run sh -c 'git push -f'",
+  "flock /tmp/l -c 'gh pr merge 5'", "script -qc 'gh pr merge 5' /dev/null", "script --command='gh pr merge 5' /dev/null", "su bot -c 'gh pr merge 5'",
+  "tmux new -d 'gh pr merge 5'", "tmux new-session -d -s x gh pr merge 5", "tmux -L s neww -n x \"bash -c 'gh pr merge 5'\"", "tmux run-shell 'gh pr merge 5'",
   "caffeinate gh pr merge 5", "xvfb-run -a gh pr merge 5", "gtimeout 5 git push -f origin main",
 ];
 const ALLOWED = [
@@ -51,6 +57,7 @@ const ALLOWED = [
   "gh api repos/o/r/pulls/12/merge", "gh api repos/o/r/pulls/12", "gh api repos/o/r/pulls/12/reviews", "gh api repos/o/r/pulls/12/reviews -f event=COMMENT -f body=x", "gh api graphql -f query='query { viewer { login } }'",
   "gh pr close 5", "gh pr close 5 -c done", "gh release delete v1", "gh release delete-asset v1 a.zip", "glab release delete v1", "glab mr close 4", "gh api repos/o/r/git/refs/heads/x", "gh api -X DELETE repos/o/r/issues/comments/5",
   "gh api -X POST repos/o/r/git/refs -f ref=refs/heads/x -f sha=abc", "glab api projects/9/repository/branches/x", "glab api -X DELETE projects/9/merge_requests/4/notes/5", "curl https://api.github.com/repos/o/r/git/refs/heads/x", "curl -X DELETE https://git.example.com/api/v4/projects/9/protected_branches/x",
+  "bash run.sh <<< 'gh pr merge 12'", "cat <<< 'gh pr merge 12'", "echo 'gh pr merge 12' | cat", "echo 'gh pr view 12' | bash", "trap - EXIT", "tmux new -d -s gh 'bun run dev'", "tmux ls", "script -qc 'git push' /dev/null", "git submodule foreach git push", "git rebase -x 'bun test' HEAD~3",
   "gh alias list", "gh alias delete m", "git config alias.p", "git config --get alias.p", "git config user.name x", "git -c user.name=x commit -m y", "git config --list",
   "curl https://api.github.com/repos/o/r/pulls/12", "curl -X POST https://api.github.com/repos/o/r/pulls/12/comments -d '{}'", "curl -d '{\"event\":\"COMMENT\"}' https://api.github.com/repos/o/r/pulls/12/reviews",
   "curl -d '{\"query\":\"query { viewer { login } }\"}' https://api.github.com/graphql", "grep -rn mergePullRequest src", "cat repos/o/r/merges", "ls /w/repos/a/b/merges", "rg 'pulls/1/merge' docs",

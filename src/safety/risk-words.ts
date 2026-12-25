@@ -162,7 +162,19 @@ export function shellGiven(args: string[]): Given {
 export const scriptsOf = (given: Given): { script: string; at: number }[] => [...(given.also ?? []), ...(given.script !== undefined ? [{ script: given.script, at: given.at }] : [])];
 // The words a plain echo or printf prints, as the script they are for a shell that is handed them.
 export const PRINTS = /^(echo|printf)$/;
-export const printed = (words: string[]) => words.slice(1).filter((w) => !/^-[neE]+$/.test(w)).join(" ").replace(/\\n/g, "\n");
+export function printed(words: string[]): string {
+  const said = words.slice(1).filter((w) => !/^-[neE]+$/.test(w));
+  // (printf with a format that only prints its words, '%s\n': the words.)
+  const plain = name(words[0]) === "printf" && said.length > 1 ? /^%[sb](\\n)?$/.exec(said[0]!) : null;
+  return (plain ? said.slice(1).join(plain[1] ? "\n" : "") : said.join(" ")).replace(/\\n/g, "\n");
+}
+// The text a plain echo or printf right before a part pipes into it (`echo 'script' | bash`).
+export function pipedText(parts: Simple[], runs: Run[], i: number): string | undefined {
+  const before = i > 0 ? parts[i - 1]! : undefined;
+  if (!before || before.heredoc || (before.sep !== "|" && before.sep !== "|&")) return undefined;
+  const w = runs[i - 1]!.words;
+  return PRINTS.test(name(w[0])) ? printed(w) : undefined;
+}
 // What the substitution right before a shell's part prints, when the shell is handed it as its script file or as
 // its input (`bash <(echo 'script')`, `bash < <(echo 'script')`) and a plain echo or printf prints it: the script.
 export function substituted(parts: Simple[], runs: Run[], i: number, given: Given): string | undefined {

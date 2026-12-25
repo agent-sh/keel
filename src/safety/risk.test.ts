@@ -44,6 +44,7 @@ const HIGH: Record<RiskRule, string[]> = {
     "OPTS=-rf; rm $OPTS src", "F=-rf; rm \"$F\" src", "run() { \"$@\"; }; run rm -rf ~/projects", "yarn rimraf src", "pnpm dlx rimraf src", "bun x rimraf src", "env -S 'rm -rf src'", "env -C src rm -rf newfeature",
     "busybox ash -c 'rm -rf src'", "chrt -i 0 rm -rf src", "docker run --rm -v \"$PWD\":/w alpine rm -rf /w/src", "docker run --rm -v .:/w alpine rm -rf /w/src", "podman run -v $(pwd):/w -w /w alpine rm -rf src",
     "docker run --rm -v \"$PWD\":/w alpine sh -c 'cd /w && rm -rf src'", "git -C ~/other reset --hard",
+    "git submodule foreach sh -c 'rm -rf ~/projects'", "git rebase -x true -x 'rm -rf ~/projects' HEAD~3", "tmux new -d -s x rm -rf ~/projects", "env -S'rm -rf ~/projects'", "script --command='rm -rf ~/projects' /dev/null",
     "function nuke { rm -rf ~/projects; }; nuke", "nuke() { rm -rf ~/projects; }; nuke", "tmux new -d 'rm -rf ~/projects'", "screen -dm rm -rf ~/projects", "valgrind rm -rf ~/projects", "gdb -batch -ex run --args rm -rf ~/projects",
     // a target the command does not spell out
     "rm -rf \"$dir\"", "rm -rf $(cat list.txt)", "rm \"$f\"", "( cd \"$d\" && rm -rf build )", "(cd /tmp && true); (rm -rf src)", "(cd /srv && rm -rf app)", "x=$(cd /srv && rm -rf app)", "ls | xargs rm", "xargs rm -rf < list.txt",
@@ -196,7 +197,7 @@ const HELD = new Set([
   "timeout 5 rm -rf /srv/app", "nohup rm -rf /srv/app &", "env A=1 rm -rf /srv/app", "find /srv -name '*.log' -delete", "find ~ -type f -exec rm {} +", "truncate -s 0 /var/lib/app/data.db", "rsync -a --delete src/ ~/backup/",
   "chmod -R 777 /srv/app", "rm -rf ~/.cache/other-task", "tar --remove-files -czf /tmp/a.tgz ~/projects", "busybox rm -rf ~/projects", "flock /tmp/l rm -rf ~/projects", "strace -o /tmp/t rm -rf ~/projects",
   "fakeroot rm -rf ~/projects", "script -qc 'rm -rf ~/projects' /dev/null", "coproc rm -rf ~/projects", "time -p rm -rf ~/projects", "trap 'rm -rf ~/projects' EXIT",
-  "git rebase --exec 'rm -rf ~/projects' HEAD~3", "git bisect run rm -rf ~/projects", "git submodule foreach 'rm -rf ~/projects'", "npm exec -- rimraf ~/projects", "bundle exec rm -rf ~/projects", "npx rimraf ~/projects",
+  "git rebase --exec 'rm -rf ~/projects' HEAD~3", "git bisect run rm -rf ~/projects", "git submodule foreach 'rm -rf ~/projects'", "git submodule foreach sh -c 'rm -rf ~/projects'", "git rebase -x true -x 'rm -rf ~/projects' HEAD~3", "env -S'rm -rf ~/projects'", "script --command='rm -rf ~/projects' /dev/null", "npm exec -- rimraf ~/projects", "bundle exec rm -rf ~/projects", "npx rimraf ~/projects",
   "run() { \"$@\"; }; run rm -rf ~/projects", "function nuke { rm -rf ~/projects; }; nuke", "nuke() { rm -rf ~/projects; }; nuke", "valgrind rm -rf ~/projects", "gdb -batch -ex run --args rm -rf ~/projects",
   "(cd /srv && rm -rf app)", "x=$(cd /srv && rm -rf app)", "vim -c ':!rm -rf ~/projects' -c ':q'",
 ]);
