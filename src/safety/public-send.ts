@@ -84,8 +84,9 @@ type Move = { dir: string | null; said: string; revs?: string[]; path?: true; pi
 type Same = { messages: Msg[]; trees: Tree[]; moves: Move[] };
 // What an earlier part of the same command line writes to a file: its text, or null when it cannot be known.
 type Written = Map<string, Maybe>;
-// The part of the line that first writes each, how much of its text was there before, and the part that moves it away.
-type When = Map<string, { at: number; had: number; gone?: number }>;
+// The part of the line that first writes each, how much of its text was there before, the part that wrote it last, and the
+// `mv` it went through last, as its source or its target. `gone`: that one moved it away, for sure or if it ran.
+type When = Map<string, { at: number; had: number; last: number; moved?: number; gone?: "sure" | "perhaps" }>;
 // `loose`: the line makes a repository the folder a push or a commit runs in would be in, before it; `over`: where
 // (line-makes.ts). Such a repository is not on the disk when the line is read.
 // `added`: the remotes the line gave an address before the push, in the folder the push runs in. `rewired`: the line
@@ -385,32 +386,39 @@ async function fedBy(parts: Simple[], k: number, dir: string | null, docAt: (str
 // The files the line writes before it sends: `> f`, `>> f` and `tee f`, with their text where it can be known, and where
 // `mv` puts one of them.
 async function writtenIn(parts: Simple[], dirs: (string | null)[], cwd: string, docAt: (string | undefined)[], when: When): Promise<Written> {
-  const out: Written = new Map();
+  const out: Written = new Map(), folders: string[] = [];
+  let prev = -1;
   for (let k = 0; k < parts.length; k++) {
-    const p = parts[k]!;
+    const p = parts[k]!, before = prev;
     if (p.heredoc) continue;
+    prev = k;
     const dir = dirs[k] ?? cwd;
     const at = (f: string) => resolve(dir, untilde(f.replace(/^["']|["']$/g, ""), homeDir()));
     const targets: { path: string; append: boolean }[] = [];
     if (p.redirects) for (const m of p.text.matchAll(/(?:^|[\s;&|])\d?(>>?)\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)/g)) if (!/^\/dev\//.test(m[2]!.replace(/^["']|["']$/g, ""))) targets.push({ path: at(m[2]!), append: m[1] === ">>" });
     if (basename(p.words[0] ?? "") === "tee") for (const w of p.words.slice(1)) if (!w.startsWith("-")) targets.push({ path: at(w), append: p.words.includes("-a") });
+    if (p.words[0] === "mkdir") folders.push(...p.words.slice(1).filter((w) => !w.startsWith("-")).map(at));
     const mv = p.words[0] === "mv" ? p.words.slice(1).filter((w) => !/^(-[fv]+|--force|--verbose|--)$/.test(w)) : [];
     if (mv.length > 1 && !mv.some((w) => w.startsWith("-") || /[$`*?]/.test(w))) {
-      const to = at(mv.pop()!), folder = await stat(to).then((s) => s.isDirectory(), () => false);
+      const last = mv.pop()!, to = at(last);
+      const folder = mv.length > 1 || last.endsWith("/") || folders.some((f) => f === to || f.startsWith(`${to}/`)) || await stat(to).then((s) => s.isDirectory(), () => false);
       for (const from of mv.map(at)) {
         const was = when.get(from), path = folder ? resolve(to, basename(from)) : to;
         if (!was || path === from) continue;
-        when.set(path, { at: when.get(path)?.at ?? k, had: 0 });
-        out.set(path, out.get(from)!);
-        // (One that may not run leaves the file where it is.)
-        if (!p.flow && p.led === undefined) was.gone = k;
+        const there = when.get(path), text = out.get(from)!, other = there?.moved === undefined ? null : out.get(path)!;
+        when.set(path, { at: there?.at ?? k, had: 0, last: k, moved: k });
+        // (Two moved to one name may be two files of a folder that is not known: both are read.)
+        out.set(path, text === null || other === null ? text ?? other : `${other}\n${text}`);
+        was.moved = k;
+        // (One that may not run leaves the file where it is, but for what runs only after it.)
+        if (p.led === undefined) was.gone = !p.flow && (parts[before]?.sep !== "&&" || was.last === before) ? "sure" : "perhaps";
       }
     }
     if (!targets.length) continue;
     const text = await produced(parts, k, dir, docAt, out);
     for (const t of targets) {
       const old = t.append ? (out.has(t.path) ? out.get(t.path)! : await textOf(t.path)) : "", was = when.get(t.path);
-      when.set(t.path, { at: was?.at ?? k, had: !t.append ? 0 : was ? was.had : old?.length ?? 0 });
+      when.set(t.path, { at: was?.at ?? k, had: !t.append ? 0 : was ? was.had : old?.length ?? 0, last: k });
       out.set(t.path, text === null || old === null ? null : old + text);
     }
   }
@@ -510,6 +518,12 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
   const pre = laid(parts, cwd, home);
   const docAt = docsAt(parts, command);
   const when: When = new Map(), written = await writtenIn(parts, pre.dirs, cwd, docAt, when);
+  // The files the line has written when part i runs.
+  const wroteBy = (i: number) => [...written].flatMap(([path, text]) => {
+    const w = when.get(path)!, moved = w.moved !== undefined && w.moved < i;
+    const left = moved && !!w.gone && (w.gone === "sure" || parts.slice(w.moved, i).every((p) => p.heredoc || p.sep === "&&"));
+    return w.at < i && !left ? [{ path, text, had: w.had }] : [];
+  });
   const out: Act[] = [];
   // The folders the line's own git makes as it goes: one of them is not on the disk yet.
   // (A folder git is given with a `..` in it is where the disk walks it: each is asked first, off the loop and within
@@ -612,7 +626,7 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
       if (TREE_SUBS.has(at)) {
         const has = same.trees.find((t) => t.dir === where);
         const adds = at === "add" ? addsOf(args) : [];
-        const wrote = where && (at === "add" || at === "commit") ? wroteFor(at, args, where, [...written].flatMap(([path, text]) => { const w = when.get(path)!; return w.at < i && !(w.gone! < i) ? [{ path, text, had: w.had }] : []; })) : [];
+        const wrote = where && (at === "add" || at === "commit") ? wroteFor(at, args, where, wroteBy(i)) : [];
         if (has) { has.adds.push(...adds); has.wrote.push(...wrote); Object.assign(has, moved()); } else same.trees.push({ dir: where, adds, wrote, ...moved(), ...madeAt(where) });
       }
     } else if (prog === "gh") {

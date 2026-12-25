@@ -633,6 +633,25 @@ test("a tracked file rewritten through a temporary one is read as that file, for
   ] as const) expect([c, await at(c)]).toEqual([c, where]);
 });
 
+test("every file a line writes and moves is read, into a folder it makes and by a move that may not run", async () => {
+  const dir = await repo("Fix", "n.md", "old buildbox\n");
+  await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  const at = async (c: string) => { const h = await held(c, dir, deps(), "s"); return h && (h.found.map((f) => `${f.where}:${f.line}`)[0] ?? h.unread[0] ?? ""); };
+  const push = "git add -A && git commit -m x && git push", two = `echo "on buildbox" > a && echo ok > b`;
+  for (const [c, where] of [
+    [`mkdir docs && cat > a.md <<'EOF'\non buildbox\nEOF\ncat > b.md <<'EOF'\nhello\nEOF\nmv a.md b.md docs/ && ${push}`, "working tree:docs/a.md:1"],
+    [`mkdir d && ${two} && mv a d && mv b d && ${push}`, "working tree:d/a:1"],
+    [`mkdir -p d/e && ${two} && mv a d && mv b d && ${push}`, "working tree:d/a:1"],
+    [`mkdir d && ${two} && mv a d/ && git add d/a && git commit -m x && git push`, "working tree:d/a:1"],
+    // A folder made in a way that is not followed: neither file takes the other's place.
+    [`make-folder && ${two} && mv a d && mv b d && ${push}`, "working tree:d:1"],
+    [`echo "on buildbox" > a; test -f no && mv a ../zz; ${push}`, "working tree:a:1"],
+    [`echo "on buildbox" > a; if test -f no; then mv a ../zz; fi; ${push}`, "working tree:a:1"],
+  ] as const) expect([c, await at(c)]).toEqual([c, where]);
+  // What runs only after the move finds the file moved, and so does what follows a write and its move.
+  for (const c of [`cat n.md > t && test -s t && mv t n.md && ${push}`, `cat n.md > t && mv t n.md; ${push}`, `echo hi | cat - n.md > t && test -s t && mv t n.md && ${push}`]) expect([c, await at(c)]).toEqual([c, null]);
+});
+
 test("a push of a branch or a tag the same line makes is read by what it starts from", async () => {
   const dir = await repo();
   const why = async (c: string, d = deps()) => { const h = await held(c, dir, d, "s"); return h && (h.found[0]?.word ?? h.unread[0] ?? ""); };
