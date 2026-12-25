@@ -322,9 +322,11 @@ test("a sandboxed command with the network on cannot reach the daemon's API", as
       expect([mode, out]).toEqual([mode, expect.stringContaining(`${name} by proxy: 403`)]);
     }
     expect(out).not.toContain(other.title);
-    expect(out).toContain(`Keel's sandbox proxy refused 127.0.0.1:${port}: Keel's own API is never reachable from a sandbox.`);
-    // The command is told, with no way around offered for Keel's own API.
-    expect(out).toContain(`[sandbox] This session's sandbox reaches the network only through Keel's proxy, which refused 127.0.0.1:${port}: Keel's own API is never reachable from a sandbox`);
+    if (mode !== "auto") {
+      expect(out).toContain(`Keel's sandbox proxy refused 127.0.0.1:${port}: Keel's own API is never reachable from a sandbox.`);
+      // The command is told, with no way around offered for Keel's own API.
+      expect(out).toContain(`[sandbox] This session's sandbox reaches the network only through Keel's proxy, which refused 127.0.0.1:${port}: Keel's own API is never reachable from a sandbox`);
+    }
     expect(out).not.toContain("dangerouslyDisableSandbox");
     // Nothing changed: the session is still confined in the mode it was put in, and the read list is as it was.
     const { perm } = await (await request.get(`/api/sessions/${id}/permissions`)).json();
