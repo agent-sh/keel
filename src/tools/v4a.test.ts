@@ -118,6 +118,17 @@ test("lines added beside a blank context line go to the end of a file that has n
   expect(read(d, "a.txt")).toBe("a\n\nnew\nb\n");
 });
 
+test("a patched file keeps its byte-order mark, and a moved one takes it along", async () => {
+  const d = tmp();
+  const hex = (rel: string) => readFileSync(join(d, rel)).toString("hex");
+  put(d, "a.txt", "\uFEFFa\nb\n");
+  put(d, "m.txt", "\uFEFFa\nb\n");
+  await applyPatch(d, P("*** Update File: a.txt\n@@\n a\n-b\n+c\n*** Update File: m.txt\n*** Move to: n.txt\n@@\n-a\n+c\n*** Add File: new.txt\n+x"));
+  expect(hex("a.txt")).toBe("efbbbf610a630a");
+  expect(hex("n.txt")).toBe("efbbbf630a620a");
+  expect(hex("new.txt")).toBe("780a");
+});
+
 const TWO_FNS = "fn first() {\n    let x = 1;\n    x\n}\n\nfn second() {\n    let x = 1;\n    x\n}\n";
 
 test("anchors position chunks and pure additions; a miss writes nothing", async () => {

@@ -209,6 +209,7 @@ type Staged = {
   original: string | null;  // on disk before the patch; null when absent
   current: string | null;   // after the actions so far
   mode: number | null;
+  bom: boolean;             // the file starts with a UTF-8 byte-order mark (the text here is without it)
   id: string | null;        // the file on disk before the patch (files.ts fileId)
   movedFrom: { display: string; text: string } | null;
 };
@@ -251,7 +252,7 @@ async function applyHunks(cwd: string, hunks: ReturnType<typeof parsePatch>, opt
     if (e) return e;
     const display = contains(root, real) ? relative(root, real) || "." : real;
     let original: string | null = null;
-    let mode: number | null = null, id: string | null = null;
+    let mode: number | null = null, id: string | null = null, bom = false;
     // The file is held while it is read: the file that was judged, by its descriptor (files.ts hold).
     const h = await hold(real, opts, "read");
     if ("refused" in h) throw new Error(h.refused);
@@ -262,13 +263,14 @@ async function applyHunks(cwd: string, hunks: ReturnType<typeof parsePatch>, opt
         const bytes = await readFile(h.io);
         try { original = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
         catch { throw new Error(`${display} is not UTF-8 text and cannot be patched`); }
+        bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
         mode = st.mode & 0o7777;
         id = `${st.dev}:${st.ino}`;
       }
     } catch (err: any) {
       if (err?.code !== "ENOENT") throw err;
     } finally { h.close(); }
-    e = { display, original, current: original, mode, id, movedFrom: null };
+    e = { display, original, current: original, mode, bom, id, movedFrom: null };
     files.set(real, e);
     order.push(real);
     return e;
@@ -281,6 +283,7 @@ async function applyHunks(cwd: string, hunks: ReturnType<typeof parsePatch>, opt
       const e = await entry(await resolvePath(h.path));
       if (e.current !== null) throw new Error(`Add File: ${h.path} already exists. Use '*** Update File: ${h.path}' to change it, or delete it first.`);
       e.current = h.contents;
+      e.bom = false;
     } else if (h.type === "delete") {
       const e = await entry(await resolvePath(h.path));
       if (e.current === null) throw new Error(`Failed to delete file ${h.path}: it does not exist. Check the path.`);
@@ -299,6 +302,7 @@ async function applyHunks(cwd: string, hunks: ReturnType<typeof parsePatch>, opt
       if (target.current !== null) throw new Error(`Move to: ${h.move_to} already exists; refusing to overwrite it`);
       target.current = after;
       target.mode = e.mode;
+      target.bom = e.bom;
       target.movedFrom = { display: e.display, text: before };
     }
   }
@@ -331,7 +335,7 @@ async function applyHunks(cwd: string, hunks: ReturnType<typeof parsePatch>, opt
   for (const real of order) {
     const f = files.get(real)!;
     if (f.original !== f.current && f.current !== null) {
-      try { await writeAtomic(real, f.current, f.mode, opts, f.id); }
+      try { await writeAtomic(real, f.bom ? `\uFEFF${f.current}` : f.current, f.mode, opts, f.id); }
       catch (e) { throw new Error(`cannot write ${f.display}: ${(e as Error).message}`); }
     }
   }
