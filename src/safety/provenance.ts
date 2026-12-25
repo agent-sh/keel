@@ -44,9 +44,12 @@
 //   `inside`. What is held is what outside content named whole;
 // - a variable set outside the line (the environment, a file, what a program
 //   other than echo and printf prints) is not read, nor the choice of a `select`,
-//   a script on another machine, one over 256 KB or in a package's folder
-//   (node_modules, a virtual environment), a script whose folder the line makes
-//   and that is neither where the command runs nor beside the script that names
+//   what a function takes from its input but by `read` and `mapfile` (`$(cat)`,
+//   `$(</dev/stdin)`), what another function of the line prints, an argument a
+//   function hands on to a script or an inner shell, a script on another machine,
+//   one over 256 KB or in a package's folder (node_modules, a virtual
+//   environment), a script whose folder the line makes and that is neither where
+//   the command runs nor beside the script that names
 //   it, a module a script imports, or what a build tool (make, a package.json
 //   script), `find -exec` or most modules of python (`-m coverage run x.py`)
 //   run. A script changed between the check and the run is not seen;
@@ -54,6 +57,10 @@
 //   began (for a fork, the session it was made from) names it, by the commit's
 //   date. A command that sets that date itself is noticed, a script that does so
 //   is not. In a repository cloned during the session it is what its author wrote;
+// - it holds some sends it need not: a loop behind a pipe also takes the echo of an
+//   earlier group, a call before a function's body feeds that body's `read` even when
+//   it calls another function, and past a budget (provenance-line.ts) a name made from
+//   others holds every word of the line;
 // - another customer's name on a shared host is not held for the one a page named;
 // - the choice of a link is itself a message to the page's server: one bit of
 //   two links, six of 64. FOLLOWED_MAX bounds how many such choices are made

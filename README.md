@@ -382,6 +382,9 @@ What this does not catch:
 - a host the model or a program puts together from pieces, or one read from
   the environment, a data file or another program's output when the command
   runs;
+- in a function: input it takes with `$(cat)` or `$(</dev/stdin)`, what another
+  function of the line prints, the choice of a `select`, and an argument it
+  hands on to a script or an inner shell (`bash -c`);
 - a script on another machine, over 256 KB, in `node_modules` or a virtual
   environment, a module a script imports, or what `make`, `find -exec`, a
   `package.json` script or a Python module (`python3 -m coverage run x.py`) runs;
@@ -391,6 +394,11 @@ What this does not catch:
 - the choices below the limit of 24, a limit each agent and each fork has for
   itself, and which a restart of the daemon starts again. Reads on a site you
   or the model named first are not counted.
+
+It can also ask when it need not. On a line with several groups, loops or
+functions, text that one of them prints or is given can count as the input of
+another. In a very long line that builds many variables from one another, any
+place the line names can count for each.
 
 It reads what a call says, and is no sandbox: to keep a session off the
 network, turn the sandbox's network off.
