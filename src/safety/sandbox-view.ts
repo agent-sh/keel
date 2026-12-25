@@ -92,8 +92,10 @@ const SYSTEM_OWN = ["/run", "/tmp", "/proc", "/dev"];
 const VAR_HIDDEN = ["tmp", "log", "mail", "spool", "backups", "crash"];
 // In /run, what stays: the system's own program folders on distributions
 // that keep them there, and the journal's intake (a login shell's profile
-// scripts log through it; it takes lines and gives nothing back).
-const RUN_KEPT = ["/run/current-system", "/run/opengl-driver", "/run/wrappers", "/run/host", "/run/systemd/journal/stdout", "/run/systemd/journal/socket"];
+// scripts log through it; it takes lines and gives nothing back). /run/host
+// is another system's root as a container sees it: of a toolbox or distrobox
+// container's host with its homes and sockets, so its system folders alone.
+const RUN_KEPT = ["/run/current-system", "/run/opengl-driver", "/run/wrappers", "/run/host/usr", "/run/host/etc", "/run/systemd/journal/stdout", "/run/systemd/journal/socket"];
 
 // Toolchains in a home, by their well-known names: the parts that hold
 // programs and runtimes, not their caches (those are layered, below).

@@ -324,6 +324,18 @@ test.skipIf(!sandboxStatus().available)("the package managers' registry settings
   }
 });
 
+test("of another system's root under /run/host only its system folders are shown: not its homes, not its sockets", () => {
+  expect(["/run/host/home/x/.ssh/id", "/run/host/run/user/1000/bus", "/run/host/root/x"].map((p) => shownTo(p, ws).shown)).toEqual([false, false, false]);
+  expect(shownTo("/run/host/usr/lib/x", ws).shown).toBe(true);
+  // (What the view binds, where there is one: a stand-in for a container's /run, in a sandbox of its own.)
+  if (!sandboxStatus().available) return;
+  const host = join(root, "host");
+  for (const d of ["home/x/.ssh", "usr/lib", "etc"]) mkdirSync(join(host, d), { recursive: true });
+  const script = `const { readView } = await import(${JSON.stringify(join(import.meta.dir, "sandbox-view.ts"))}); console.log(readView(${JSON.stringify(ws)}, "read-only").before.filter((a, i, l) => l[i - 1] === "--ro-bind" && a.startsWith("/run/host")).join(" "));`;
+  const r = Bun.spawnSync(["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/run", "--bind", host, "/run/host", "--", process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe", env: { ...process.env, XDG_DATA_HOME: join(root, "xdg"), BUN_BE_BUN: "1" } as Record<string, string> });
+  expect(r.stdout.toString() + r.stderr.toString()).toBe("/run/host/usr /run/host/etc\n");
+});
+
 test.skipIf(!sandboxStatus().available)("the owner's list opens a folder for a workspace; the credential stores and Keel's own folders stay hidden whatever is bound", () => {
   expect(run(can(["~/projects/other/.env", "~/notes/plan.md"]), { read: ["~/projects", join(home, "notes")] })).toBe("~/projects/other/.env yes\n~/notes/plan.md yes\n");
   // A list that names the whole home (the settings refuse it; the view holds anyway): the stores are hidden in it, and Keel's own folders.
