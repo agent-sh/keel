@@ -2268,6 +2268,28 @@ test("a report schema the check cannot read is refused at the spawn, and one sto
   expect(agents.get(a.id)!.result).toContain("could not be checked against its schema");
 });
 
+test("an agent stopped with its archived parent session starts agents in the owner's own turn there", async () => {
+  const p = store.createSession({ model: "m:x", workspace: dir, title: "archived later" });
+  store.append(p.id, "assistant", { blocks: [] });
+  const a = await agents.spawn(p.id, { prompt: "work", isolation: "none", background: true });
+  busy.add(a.session_id);
+  store.db.query("UPDATE sessions SET archived = 1 WHERE id = ?").run(p.id);
+  agents.stopChildrenOf(p.id);
+  await settled();
+  expect(agents.get(a.id)).toMatchObject({ status: "stopped", stopped_by: "parent_archived" });
+  store.append(a.session_id, "user", { text: "go on" });
+  busy.add(a.session_id);
+  agents.onTurnStart(a.session_id);
+  const kid = await agents.spawn(a.session_id, { prompt: "kid task", isolation: "none", background: true });
+  expect(kid).toMatchObject({ status: "running", stopped_by: null });
+  expect(sends.some((x) => x.id === kid.session_id && x.text.includes("kid task"))).toBe(true);
+  // A stop made while the next one is being made still ends that one.
+  const forSpawn = spyOn(writeAsks, "forSpawn").mockImplementationOnce(async () => { agents.stop(a.id, "owner"); return { json: null, left: [] } as any; });
+  try { expect(await agents.spawn(a.session_id, { prompt: "never sent", isolation: "none", background: true })).toMatchObject({ status: "stopped", stopped_by: "owner" }); }
+  finally { forSpawn.mockRestore(); }
+  await settled();
+});
+
 // RSH-S54: an agent takes its parent's effort and speed when its spawn names none, and a spawn may name either.
 // What the child's model does not list is left off and said; a speed it does not list is refused with the ones it does.
 test("an agent inherits its parent's effort and speed, a spawn may set either, and what a model lacks is said", async () => {

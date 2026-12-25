@@ -1105,6 +1105,7 @@ const API_LINE = `Your commands may read the daemon's read-only lists through it
 async function startSpawn(parent: Session, input: SpawnInput, def: AgentDef, release: () => void, signal: AbortSignal | undefined, depth: number, max: number, queued?: number) {
   const { store, bus, engine } = D();
   const parentId = parent.id;
+  const endedBefore = byChild(parentId)?.ended;
   const route = routeOf(store, parentId);
   const explore = def.name === "Explore" && def.source === "built-in";
   // The owner's tier for it (agents.tiers): when the spawn names no model and names a tier, or its type names no
@@ -1297,7 +1298,7 @@ async function startSpawn(parent: Session, input: SpawnInput, def: AgentDef, rel
   release(); // the persisted running row now occupies the slot
   // The repositories it may change, as they are before its first step: what it makes there is told at its end.
   if (!placed) await leftovers.before(store, id, [child.workspace, parent.workspace]).catch((e) => capture(e, { at: "agent leftovers before", agent: id }));
-  const cut = await cutBy(parentId, signal);
+  const cut = await cutBy(parentId, endedBefore, signal);
   if (cut) {
     update(id, { background: false }); // this call holds the result: no report is owed to the stopped parent
     const ended = waitFor(id);
@@ -1315,11 +1316,13 @@ async function startSpawn(parent: Session, input: SpawnInput, def: AgentDef, rel
 }
 
 // Who stopped the parent while its agent was being made: that stop found no record of the agent to go down to.
-async function cutBy(parentId: string, signal?: AbortSignal): Promise<StopBy | undefined> {
+// (An agent stopped before that may run again with its record as it was: its parent session is archived, and the turn is
+// the owner's own, see reopen.)
+async function cutBy(parentId: string, endedBefore: number | null | undefined, signal?: AbortSignal): Promise<StopBy | undefined> {
   const at = byChild(parentId);
   if (at && !losing.has(parentId)) await settling.get(at.id); // its end is being written: the record says how it ended after
   const p = at && byChild(parentId);
-  const by = p && (stopping.get(p.id) ?? (p.status === "stopped" ? p.stopped_by ?? "unknown" : undefined));
+  const by = p && (stopping.get(p.id) ?? (p.status === "stopped" && p.ended !== endedBefore && !D().engine.isRunning(parentId) ? p.stopped_by ?? "unknown" : undefined));
   if (by) return by === "owner" ? "owner" : "ancestor";
   if (D().store.session(parentId)?.archived !== false) return "parent_archived";
   return signal?.aborted && !D().engine.isParking?.(parentId) ? "parent_turn" : undefined;
