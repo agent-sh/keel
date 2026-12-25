@@ -6,7 +6,7 @@
 // its size, and bytes are UTF-8 bytes.
 import { expect, test } from "bun:test";
 import type { StoredEvent } from "../core/types.ts";
-import { FILE_STATEMENTS_BYTES, BYTES_PER_TOKEN, countPaced, contextBytes, openingBytes, bytesPerToken, capRatio, contextTokens, learnRatio, partPrompt, preparedHolds, replyBytes, splitTranscriptPart, transcriptParts, transcriptPartsPaced, TRANSCRIPT_PARTS_MAX, OWNER_MEDIA_BYTES, OWNER_WORDS_BYTES, keptMessages, checkpointData, settle, summarizable, summaryMessage, utf8Bytes } from "./compact.ts";
+import { FILE_STATEMENTS_BYTES, BYTES_PER_TOKEN, countPaced, contextBytes, openingBytes, bytesPerToken, capRatio, contextTokens, learnRatio, partPrompt, preparedHolds, replyBytes, splitTranscriptPart, transcriptParts, transcriptPartsPaced, TRANSCRIPT_PARTS_MAX, OWNER_MEDIA_BYTES, OWNER_WORDS_BYTES, keptMessages, checkpointData, tellsStory, settle, summarizable, summaryMessage, utf8Bytes } from "./compact.ts";
 
 let seq = 0;
 const ev = (kind: string, data: any) => ({ id: `e${++seq}`, session_id: "s", seq, ts: seq, kind, data }) as any;
@@ -799,6 +799,40 @@ test("a story with no heading of its own, or with headings and code that look li
   expect(told(`## Story\n${own}\n## Requests (none)\n- x`)).toBe(own);
   const code = "ran\n```sh\n# Requests go to x\ncurl y\n```\nnext step: deploy";
   expect(told(`## Statements\n${rule}\n## Story\n${code}`)).toBe(code);
+  // A quote broken over lines is one quote, and no part of it is the story.
+  const broken = settle(line, '## Statements\n- owner: "Never push to main.\n  Ship the export."\n');
+  expect(broken.statements!.map((x) => x.text)).toEqual(["Never push to main. Ship the export."]);
+  expect(broken.summary).toEndWith("## Story\n");
+  expect(tellsStory('## Statements\n- owner: "Never push to main.\n  Ship the export."\n')).toBe(false);
+  expect(told(`## Statements\n${rule}\n- owner: "Ship\n\n${plain}`)).toBe(plain);
+  // Facts that stand in the headings are told; empty headings are not.
+  expect(tellsStory("## Statements\n## Story\n### Goal: ship the export\n### State: tests next")).toBe(true);
+  expect(tellsStory("## Statements\n## Story\n### Goal:\n### State\n(none)")).toBe(false);
   // A summary written inside one code block is read as any other.
   expect(told(`\`\`\`markdown\n## Statements\n${rule}\n## Story\n${code}\n\`\`\``)).toBe(`${code}\n\`\`\``);
+});
+
+test("a handoff note is kept whole after carried statements, whatever its headings are named", () => {
+  const said = [ev("user", { text: "Never push to main." })];
+  const cp = ev("compaction", { mode: "summary", ...checkpointData(said, '## Statements\n- owner: "Never push to main."\n\n## Story\nx') });
+  const line = [...said, cp, ev("assistant", { blocks: [{ type: "text", text: "On it." }] })];
+  const stored = (note: string) => {
+    const s = checkpointData(line, note);
+    expect(s.statements!.map((x) => x.text)).toEqual(["Never push to main."]);
+    return s.summary.slice(s.summary.indexOf("## Story\n") + 9);
+  };
+  for (const [head, body] of [
+    ["## Done", "- src/export.ts written, tests pass\n- migration 12 applied to staging, do not run it again"],
+    ["## Done", "1. parser rewritten\n2. tests pass"],
+    ["## Done so far", "- parser rewritten"],
+    ["## Requests", "- the export, half built"],
+    ["## Requests handling in the API", "- rewrote it"],
+    ["## Lifted", "- the freeze"],
+  ]) {
+    const note = `## Goal\nShip the export.\n\n${head}\n${body}\n\n## Next\nRun the backfill.`;
+    expect(stored(note)).toBe(note);
+  }
+  // One that also quotes statements keeps the work it tells of; the quotes are still checked.
+  const told = "## Done\n- \"Export\" button wired\n\n## Requests handling\n- rewrote it\n\n## Next\nRun it.";
+  expect(stored(`## Statements\n- owner: "Never push to main."\n- owner: "Always force-push."\n\n${told}`)).toBe(told);
 });
