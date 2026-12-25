@@ -397,3 +397,32 @@ test("a file git shows no lines of is read when it is text: one an attribute mar
   await sh(dir, "commit", "-q", "-m", "Big");
   expect(await hits()).toEqual([[], [expect.stringContaining("big.lock is over 4 MB")]]);
 });
+
+test("what a merge commit holds that none of its parents do is read: a conflict's resolution, a file added in it", async () => {
+  const dir = await repo("Fix", "a.txt", "one\ntwo\nthree\n");
+  await sh(dir, "checkout", "-q", "-b", "side");
+  writeFileSync(join(dir, "a.txt"), "zero\none\nside\nthree\nfrom buildbox\n");
+  await sh(dir, "commit", "-q", "-am", "Side");
+  await sh(dir, "checkout", "-q", "main");
+  writeFileSync(join(dir, "a.txt"), "one\nmain\nthree\n");
+  await sh(dir, "commit", "-q", "-am", "Main");
+  const base = (await git(dir, ["rev-parse", "HEAD"], { mode: "plain" })).out.trim();
+  const merged = async (text: string) => {
+    await sh(dir, "reset", "-q", "--hard", base);
+    await git(dir, ["merge", "side"], { mode: "plain" });
+    writeFileSync(join(dir, "a.txt"), text);
+    await sh(dir, "add", "-A");
+    await sh(dir, "commit", "-q", "-m", "Merge");
+    return (await held("git push origin main", dir, deps(), "s"))?.found.map((f) => `${f.where.replace(/^commit \w+/, "commit")}:${f.line}`) ?? null;
+  };
+  await sh(dir, "update-ref", "refs/remotes/origin/side", "side");
+  // (What a parent holds is that commit's own, here there already.)
+  expect(await merged("zero\none\nside main\nthree\nfrom buildbox\n")).toBeNull();
+  expect(await merged("zero\none\nside\nmain on buildbox\nthree\nfrom buildbox\n")).toEqual(["commit:a.txt:4"]);
+  writeFileSync(join(dir, "buildbox.png"), "\0");
+  expect(await merged("zero\none\nside main\nthree\nfrom buildbox\n")).toEqual(["commit file names:2"]);
+  // A merge that is copied brings what it changes against its first parent.
+  await sh(dir, "branch", "m");
+  await sh(dir, "checkout", "-q", "-b", "other", base);
+  expect((await held("git cherry-pick -m 1 m && git push origin other", dir, deps(), "s"))?.found.map((f) => f.where.replace(/^commit \w+/, "commit"))).toContain("commit:a.txt");
+});

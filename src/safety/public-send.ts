@@ -663,20 +663,24 @@ type Read = { units: Unit[]; unread: string[] };
 
 // The file a diff's `diff --git a/F b/F` line names: both sides are one name, as renames are off. (The one place that names
 // a file with no lines to show: an empty one, a binary one, a change of mode.)
-const headed = (line: string) => { const n = line.slice(11 + (line.length - 10) / 2); return (n.startsWith('"') ? n.slice(1, -1) : n).replace(/^b\//, ""); };
+// (`diff --cc F` is a merge's.)
+const headed = (line: string) => { const cc = line.startsWith("diff --cc "), n = line.slice(cc ? 10 : 11 + (line.length - 10) / 2), f = n.startsWith('"') ? n.slice(1, -1) : n; return cc ? f : f.replace(/^b\//, ""); };
 // The added lines of a diff, each run with the line it starts at, and the names of the files it touches.
+// A merge's diff has a column of marks for each parent: a line it adds is one none of them has.
 // `unshown`: the files it says differ and shows no lines of.
-type Unshown = { file: string; where: string; was: string; now: string };
+type Unshown = { file: string; where: string; was: string[]; now: string };
 function diffUnits(d: string, label: string, units: Unit[], unshown: Unshown[], base?: Base) {
-  let file = "", ids = ["", ""], at = 0, buf: string[] = [], first = 0;
+  let file = "", ids = ["", ""], at = 0, plus = "", buf: string[] = [], first = 0;
   const names: string[] = [];
   const flush = () => { if (buf.length && file) units.push({ where: `${label}:${file}`, first, text: buf.join("\n") }); buf = []; };
   for (const line of d.split("\n")) {
-    if (line.startsWith("diff --git ")) { flush(); names.push((file = headed(line))); at = 0; continue; }
-    if (at === 0 && line.startsWith("index ")) { ids = line.slice(6).split(" ")[0]!.split(".."); continue; }
-    if (at === 0 && line.startsWith("Binary files ")) { unshown.push({ file, where: `${label}:${file}`, was: ids[0]!, now: ids[1]! }); continue; }
-    if (line.startsWith("@@")) { flush(); const m = /^@@ -\S+ \+(\d+)/.exec(line); at = m ? Number(m[1]) : 1; first = at; continue; }
-    if (at > 0 && line.startsWith("+")) buf.push(line.slice(1));
+    if (/^diff --(git|cc) /.test(line)) { flush(); names.push((file = headed(line))); plus = ""; continue; }
+    if (!plus && line.startsWith("index ")) { ids = line.slice(6).split(" ")[0]!.split(".."); continue; }
+    if (!plus && line.startsWith("Binary files ")) { unshown.push({ file, where: `${label}:${file}`, was: ids[0]!.split(","), now: ids[1]! }); continue; }
+    if (line.startsWith("@@")) { flush(); const m = /^@(@+) .*?\+(\d+)/.exec(line); at = m ? Number(m[2]) : 1; plus = "+".repeat(m ? m[1]!.length : 1); continue; }
+    if (!plus || !line || line.startsWith("\\") || line.slice(0, plus.length).includes("-")) continue;
+    if (line.startsWith(plus)) { if (!buf.length) first = at; buf.push(line.slice(plus.length)); } else flush();
+    at++;
   }
   flush();
   if (names.length) units.push({ where: `${label} file names`, first: 1, text: [...new Set(names)].join("\n"), known: base?.file });
@@ -701,7 +705,7 @@ async function unshownUnits(dir: string, all: Unshown[], budget: Budget, disk?: 
   if (!files.length) return { units, unread };
   const missed = (what: string, r: { code: number; err: string }) => { if (!notRepo(r)) unread.push(`git push: ${why(what, r)}`); };
   const sizes = new Map<string, number>();
-  const ids = [...new Set(files.flatMap((f) => [f.was, ...(disk === undefined ? [f.now] : [])]))].filter((x) => /[1-9a-f]/.test(x));
+  const ids = [...new Set(files.flatMap((f) => [...f.was, ...(disk === undefined ? [f.now] : [])]))].filter((x) => /[1-9a-f]/.test(x));
   if (ids.length) {
     const r = await git(dir, ["cat-file", "--batch-check=%(objectname) %(objectsize)"], { input: ids.join("\n") + "\n", read: true, timeout: LOG_MS });
     if (r.code !== 0) missed("reading the files a diff does not show", r);
@@ -710,7 +714,7 @@ async function unshownUnits(dir: string, all: Unshown[], budget: Budget, disk?: 
   const large: string[] = [];
   let set: Unshown[] = [], sum = 0;
   const flush = async () => {
-    const texts = new Map<string, Maybe>(), ids = [...new Set(set.flatMap((f) => [f.was, f.now]))].filter((x) => (sizes.get(x) ?? Infinity) <= UNIT_MAX);
+    const texts = new Map<string, Maybe>(), ids = [...new Set(set.flatMap((f) => [...f.was, f.now]))].filter((x) => (sizes.get(x) ?? Infinity) <= UNIT_MAX);
     if (ids.length) {
       const r = await git(dir, ["cat-file", "--batch"], { input: ids.join("\n") + "\n", raw: true, read: true, timeout: LOG_MS }), b = r.bytes ?? new Uint8Array();
       if (r.code !== 0) missed("reading the files a diff does not show", r);
@@ -729,7 +733,7 @@ async function unshownUnits(dir: string, all: Unshown[], budget: Budget, disk?: 
       const now = disk !== undefined ? await readFile(resolve(disk, f.file)).then(textIn, () => undefined) : texts.get(f.now);
       if (now === undefined) unread.push(`${f.where} could not be read`);
       if (!now) continue;
-      const old = new Set(texts.get(f.was)?.split("\n"));
+      const old = new Set(f.was.flatMap((x) => texts.get(x)?.split("\n") ?? []));
       const text = now.split("\n").map((l) => (old.has(l) ? "" : l)).join("\n");
       if (text.trim()) units.push({ where: f.where, first: 1, text });
       budget.left -= now.length;
@@ -742,7 +746,7 @@ async function unshownUnits(dir: string, all: Unshown[], budget: Budget, disk?: 
     const size = disk !== undefined ? await stat(resolve(disk, f.file)).then((s) => s.size, () => 0) : sizes.get(f.now) ?? 0;
     if (size > UNIT_MAX) { large.push(f.file); continue; }
     if (sum + size > BLOBS) await flush();
-    set.push(f); sum += size + Math.min(UNIT_MAX, sizes.get(f.was) ?? 0);
+    set.push(f); sum += size + f.was.reduce((n, x) => n + Math.min(UNIT_MAX, sizes.get(x) ?? 0), 0);
   }
   if (set.length && !budget.cut) await flush();
   // (A large one is not read. It is text by all that is known when an attribute hides its lines, not its content.)
@@ -841,8 +845,9 @@ async function pushUnits(dir: string, t: Sent, budget: Budget, base: Base, moves
   const unshown: Unshown[] = [];
   const log = ["-c", "core.quotePath=false", "log", "--no-color", "--no-textconv", "--no-ext-diff", "--no-renames", "--full-index", "-p", "-U0", "--format=%x00H%h%x00%B%x00P%an <%ae>%n%cn <%ce>%x00D"];
   let hash = "", stage: "head" | "message" | "people" | "diff" = "head";
-  // (A commit that is copied is sent alone, not with those before it.)
-  for (const args of [[...revs, ...(t.fresh ? [] : ["--not", t.remote ? `--remotes=${t.remote}` : "--remotes"])], ...(moved.pick.length ? [["--no-walk", ...moved.pick]] : [])]) {
+  // (A merge is read for what its parents do not hold: a conflict's resolution. A commit that is copied is sent alone, not
+  // with those before it, and a merge copied is what it changes against its first parent.)
+  for (const args of [["--cc", ...revs, ...(t.fresh ? [] : ["--not", t.remote ? `--remotes=${t.remote}` : "--remotes"])], ...(moved.pick.length ? [["--no-walk", "--diff-merges=first-parent", ...moved.pick]] : [])]) {
     if (budget.cut) break;
     stage = "head";
     const r = await gitEach(dir, [...log, ...args, "--"], { read: true, timeout: LOG_MS }, (entries) => {
