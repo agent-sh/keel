@@ -15,6 +15,7 @@ import { instructionFiles, instructionFilter } from "../../engine/turn.ts";
 import { Hooks, pinKey, projectRoot } from "../../integrations/hooks.ts";
 import { namedFor, repoOf } from "../../checks/ledger.ts";
 import { headHold } from "../../safety/head-trust.ts";
+import { Worktrees } from "../../worktree/manager.ts";
 import { headHeld, SetupPins, setupHook } from "../../worktree/setup.ts";
 import { skillFilter } from "../../tools/skills.ts";
 import { usePresence } from "./permissions.ts";
@@ -290,6 +291,57 @@ test("a worktree made from a held head is held as it is, and one from the base i
   expect((await t.head(copies[0]!.id)).held).toBe(true);
   // Once the head is trusted, a fork of it is any repository's tree.
   expect(await t.head((await t.copy("fork", copies[1]!)).id)).toBeNull();
+});
+
+const change = (cwd: string, ...how: string[]) => {
+  writeFileSync(join(cwd, "more.txt"), `${how}\n`);
+  run(cwd, "add", "more.txt");
+  run(cwd, "commit", "-qm", "more", ...how);
+};
+const branchOf = (cwd: string) => run(cwd, "symbolic-ref", "--short", "HEAD");
+
+test("a held head's branch is held under its name when its folder is gone, and when the head was amended or rebased", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  const isHeld = async (t: ReturnType<typeof scenario>, c: { id: string; workspace: string }) => {
+    expect(await t.head(c.id)).toMatchObject({ held: true, number: 7 });
+    const l = loaded(c.workspace, t.store);
+    expect(l.prompt).toContain("BASE-RULE");
+    expect(l.prompt).not.toContain("HEAD-RULE");
+    expect(l.hookEvents).toEqual([]);
+  };
+  for (const how of ["commit", "amend", "rebase"]) for (const gone of [false, true]) {
+    const t = scenario();
+    const s = await t.start(), main = { id: s.id, workspace: t.repo }, branch = branchOf(s.workspace);
+    // The owner's own work on the base, which origin does not have yet.
+    change(t.repo);
+    if (how === "rebase") run(s.workspace, "rebase", "-q", "main");
+    else change(s.workspace, ...(how === "amend" ? ["--amend"] : []));
+    if (gone) run(t.repo, "worktree", "remove", "--force", s.workspace);
+    await isHeld(t, await t.copy("start", main, branch));
+    // The base's own commits are not the head's, on a branch rebased on them too.
+    expect(await t.head((await t.copy("start", main, "main")).id)).toBeNull();
+    if (!gone) continue;
+    // An agent that takes the branch over (Worktrees.attach) holds it too, at the commit it has out.
+    const wts = new Worktrees(t.store, join(t.store.stateDir, "worktrees"));
+    const c = t.store.createSession({ workspace: t.repo, model: "m" });
+    const { wt } = await wts.attach(c.id, t.repo, branch);
+    wts.adopt(c.id, wt);
+    await isHeld(t, { id: c.id, workspace: wt.path });
+    expect((await t.head(c.id)).head_commit).toBe(run(wt.path, "rev-parse", "HEAD"));
+  }
+});
+
+test("a head the owner trusted is not held again under its branch's name for a copy made before", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  const t = scenario();
+  const s = await t.start(), main = { id: s.id, workspace: t.repo };
+  const before = await t.copy("fork", s);
+  expect((await t.trust(s.id)).status).toBe(200);
+  for (const from of [main, s]) expect(await t.head((await t.copy("start", from, branchOf(s.workspace))).id)).toBeNull();
+  // The copy itself stays held, and so does what was committed there: the owner trusted neither.
+  expect((await t.head(before.id)).held).toBe(true);
+  change(before.workspace);
+  expect(await t.head((await t.copy("start", main, branchOf(before.workspace))).id)).toMatchObject({ held: true });
 });
 
 test("the diff before trusting shows every changed line, one that reads like a diff's own header too", async () => {

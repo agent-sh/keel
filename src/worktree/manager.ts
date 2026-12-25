@@ -27,8 +27,8 @@ export type Worktree = {
   // What the repository's setup for new worktrees came to (src/worktree/setup.ts); none when it names none.
   setup?: SetupOutcome | null;
 };
-// `head_from`: the held pull request head it was made from (headHeld.from), which `adopt` carries over to it; not kept in the row.
-type Made = Omit<Worktree, "session_id"> & { head_from?: string };
+// `head_from`: the held pull request head it was made from (headHeld.from) and the commit it starts at, which `adopt` carries over to it; not kept in the row.
+type Made = Omit<Worktree, "session_id"> & { head_from?: { path: string; commit: string } };
 // exists: the folder is on disk; branch_missing: the branch ref is gone;
 // unknown: git could not say what the branch holds (then nothing is removed);
 // inner: the repositories inside it (a submodule, a nested clone) that hold
@@ -249,7 +249,7 @@ export class Worktrees {
       : await runSetup({ path, dir: setupDir(this.root, path), madeFor, pins: this.pins }).catch((e): SetupOutcome => ({ state: "failed", ms: 0, steps: 0, note: `the setup could not start: ${(e as Error).message}` }));
     const now = Date.now();
     return {
-      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(setup ? { setup } : {}), ...(from ? { head_from: from } : {}) },
+      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(setup ? { setup } : {}), ...(from ? { head_from: { path: from, commit: baseCommit } } : {}) },
       cwd: join(path, relative(repo.top, workspace)),
     };
   }
@@ -343,17 +343,18 @@ export class Worktrees {
       mkdirSync(this.root, { recursive: true });
       await git(repo.root, ["worktree", "add", "-q", path, branch], { fetch: gitReach(madeFor) });
     }
-    const from = await headHeld.from?.(workspace, tip, true);
+    // (A folder taken over that is held stays so, whatever is trusted elsewhere: it may hold more than its commits.)
+    const from = (out && await headHeld.from?.(out, tip, true)) || await headHeld.from?.(workspace, tip, true);
     const now = Date.now();
     return {
-      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(from ? { head_from: from } : {}) },
+      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(from ? { head_from: { path: from, commit: tip } } : {}) },
       cwd: join(path, relative(repo.top, workspace)),
     };
   }
 
   adopt(sessionId: string, { head_from, ...wt }: Made) {
     this.put({ ...wt, session_id: sessionId });
-    if (head_from) headHeld.carry?.(head_from, { path: wt.path, sessionId, commit: wt.base_commit });
+    if (head_from) headHeld.carry?.(head_from.path, { path: wt.path, sessionId, commit: head_from.commit });
     // A setup that did not run well is told on the session (what the owner and its model need to know first).
     if (wt.setup && wt.setup.state !== "ok" && !wt.setup.pending) try { setupHook.told?.(sessionId, wt.setup, wt.branch); } catch {}
   }

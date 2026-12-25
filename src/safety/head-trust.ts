@@ -227,23 +227,36 @@ export class HeadTrust {
   }
 
   // The held tree whose head a new worktree at `commit` would carry, by its path. From inside a held tree that is any
-  // commit but one of the base's own; `named` (the owner gave the branch to start from) also looks at the held trees'
-  // branches from anywhere else.
+  // commit but one of the base's own; `named` (the owner gave the branch to start from) also looks at what the other
+  // held trees' branches hold, unless a tree whose head is trusted holds the commit too.
   async from(workspace: string, commit: string, named: boolean): Promise<string | undefined> {
-    const within = async (dir: string, a: string, b: string) => (await git(dir, ["merge-base", "--is-ancestor", a, `${b}^{commit}`], { read: true })).code === 0;
+    const within = async (ref: string) => (await git(workspace, ["merge-base", "--is-ancestor", commit, `${ref}^{commit}`], { read: true })).code === 0;
+    const some = async (refs: string[]) => { for (const r of refs) if (await within(r)) return true; return false; };
     const own = this.held(workspace)?.root;
+    let trusted: boolean | undefined;
     for (const r of this.rows.values()) {
       if (r.state !== "held" || !(r.path === own || named)) continue;
+      if (r.path !== own && !(await some(await this.tips(r)))) continue;
+      // (The base as it was at the start, and as it is now on origin and here: what the base holds is the repository's own.)
+      if (await some([...(r.merge_base ? [r.merge_base] : []), ...(r.base_ref ? [r.base_ref, `refs/heads/${r.base_ref.replace(/^origin\//, "")}`] : [])])) continue;
       if (r.path !== own) {
-        const tip = existsSync(r.path) ? (await git(r.path, ["rev-parse", "--verify", "HEAD"], { read: true })).out.trim() : "";
-        if (!(await within(workspace, r.head_commit, commit)) || !(await within(workspace, commit, tip || r.head_commit))) continue;
+        if (trusted === undefined) {
+          trusted = false;
+          for (const t of this.rows.values()) if (t.state !== "held" && (trusted = await some(await this.tips(t)))) break;
+        }
+        if (trusted) continue;
       }
-      // (The base as it was at the start, and as it is now: what the base holds is the repository's own.)
-      let base = false;
-      for (const b of [r.merge_base, r.base_ref]) if (b && !base) base = await within(workspace, commit, b);
-      if (!base) return r.path;
+      return r.path;
     }
     return undefined;
+  }
+
+  // Where a tree's commits are found: the head it started at, what its folder has out, and its branch, which is there
+  // when the folder is gone (an amended or rebased head is no longer under the first).
+  private async tips(r: HeadRow): Promise<string[]> {
+    const out = existsSync(r.path) ? (await git(r.path, ["rev-parse", "--verify", "HEAD"], { read: true })).out.trim() : "";
+    const branches = this.store.db.query<{ branch: string }, [string]>("SELECT branch FROM worktrees WHERE path = ?").all(r.path);
+    return [r.head_commit, ...(out ? [out] : []), ...branches.map((b) => `refs/heads/${b.branch}`)];
   }
 
   // A tree made from a held one is held as it is, until the owner trusts the head from its own session.
