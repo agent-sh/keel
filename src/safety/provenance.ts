@@ -42,6 +42,7 @@ import { name as baseName, scriptsOf, shellGiven, unwrap, type Run } from "./ris
 import { groupOf, readerAnswered, withScheme } from "./addresses.ts";
 import { bareFetch } from "./bare-fetch.ts";
 import { familyOf } from "./interp-code.ts";
+import { SOCAT_NET } from "./risk-reach.ts";
 import { otherOf, planOf, readAny, type Lang, type Other } from "./interp-other.ts";
 
 export type TargetKind = "host" | "email" | "remote" | "branch";
@@ -339,10 +340,9 @@ const FILE_FED: Record<string, RegExp> = {
 const OPENSSL_PLACE: Record<string, RegExp> = Object.assign(Object.create(null), {
   s_client: /^-(?:connect|host|proxy)$/, s_time: /^-(?:connect|proxy)$/, ocsp: /^-(?:url|host)$/, cmp: /^-(?:server|proxy)$/, ts: /^-(?:url)$/,
 });
-// socat's address types that open a connection, and git's options that take a value (the repository is the first word that is none).
-const SOCAT_NET = /^(?:TCP[46]?(?:-CONNECT)?|UDP[46]?(?:-(?:CONNECT|SENDTO|DATAGRAM))?|UDPLITE[46]?(?:-(?:CONNECT|SENDTO|DATAGRAM))?|SCTP[46]?(?:-CONNECT)?|IP[46]?(?:-(?:SENDTO|DATAGRAM))?|SSL|OPENSSL(?:-CONNECT|-DTLS-CLIENT)?|SOCKS4A?|SOCKS5-CONNECT|PROXY|VSOCK-CONNECT):/i;
 // What socat runs: the program or the shell line an EXEC or SYSTEM address names.
 const SOCAT_RUNS = /^(?:EXEC|SYSTEM):/i;
+// git's options that take a value (the repository is the first word that is none).
 const GIT_FETCH_VALUED = /^(?:-b|-o|-c|-j|--branch|--depth|--origin|--reference|--reference-if-able|--separate-git-dir|--config|--template|--jobs|--filter|--upload-pack|--shallow-since|--shallow-exclude|--server-option|--bundle-uri|--refmap|--negotiation-tip|--deepen)$/;
 // (-u names the upload program of a clone and of ls-remote's older spelling; for fetch and pull it is --update-head-ok and takes nothing.)
 const GIT_CLONE_VALUED = /^-u$/;

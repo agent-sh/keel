@@ -54,7 +54,7 @@ export function outputsOf(words: string[]): { to: string; at: number }[] {
 
 // curl's short options that take a value (the rest of their cluster, else the next word), and the files each writes: -o the page,
 // -D the headers, -c the cookies.
-const CURL_VALUED = "AbcCdDeEFHKmoPQrtTuUwxXyYz";
+export const CURL_VALUED = "AbcCdDeEFHKmoPQrtTuUwxXyYz";
 const CURL_FILE_SHORT = "oDc";
 const CURL_FILE_LONG = ["output", "dump-header", "cookie-jar", "trace", "trace-ascii", "stderr", "libcurl", "etag-save", "alt-svc", "hsts"];
 // wget's: -O the page, -o and -a a log, -P the folder its files go into.
@@ -65,7 +65,7 @@ const WGET_FILE_LONG = ["output-document", "output-file", "append-output", "save
 const WGET_RC = /^\s*(output_document|logfile|dir_prefix|save_cookies)\s*=\s*(.+?)\s*$/i;
 
 // A long option's name as given, `--out` for `--output`: any start of a name that is long enough to be one.
-const longOf = (a: string, names: string[]): string | undefined => {
+export const longOf = (a: string, names: string[]): string | undefined => {
   const eq = a.indexOf("="), name = a.slice(2, eq < 0 ? undefined : eq);
   if (name.length < 3) return names.find((n) => n === name);
   return names.find((n) => n === name) ?? names.find((n) => n.startsWith(name));

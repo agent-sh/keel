@@ -81,7 +81,7 @@ export async function trialRead(db: Database, a: TrialAsk, o: TrialOpts = {}): P
     `SELECT id, workspace, ${parentCol ? "parent_id" : "NULL AS parent_id"}, ${machineCol ? "machine" : "NULL AS machine"} FROM sessions WHERE updated > ?${sc.has("outside") ? " AND outside IS NULL" : ""} ORDER BY updated DESC`).all(since);
   const parents = new Map(parentCol ? db.query<{ id: string; parent_id: string }, []>("SELECT id, parent_id FROM sessions WHERE parent_id IS NOT NULL").all().map((r) => [r.id, r.parent_id]) : []);
   const treeRoot = (id: string) => { let at = id; for (let n = 0; n < 64 && parents.has(at); n++) at = parents.get(at)!; return at; };
-  const perms = new Map(has(db, "perm_sessions") ? db.query<{ session_id: string; mode: string; sandbox: string }, []>("SELECT session_id, mode, sandbox FROM perm_sessions").all().map((r) => [r.session_id, r]) : []);
+  const perms = new Map(has(db, "perm_sessions") ? db.query<{ session_id: string; mode: string; sandbox: string; network: number }, []>("SELECT session_id, mode, sandbox, network FROM perm_sessions").all().map((r) => [r.session_id, r]) : []);
   const pins = new Map(has(db, "session_roots") ? db.query<{ session_id: string; workspace: string; real: string }, []>("SELECT session_id, workspace, real FROM session_roots").all().map((r) => [`${r.session_id}\0${r.workspace}`, r.real]) : []);
   const allRules = has(db, "perm_rules") ? db.query<Rule, []>("SELECT * FROM perm_rules ORDER BY created").all() : [];
   const candRules = grantsWith(allRules, a.change);
@@ -139,7 +139,7 @@ export async function trialRead(db: Database, a: TrialAsk, o: TrialOpts = {}): P
     const root = treeRoot(s.id);
     const facts: own.SessionFacts = {
       id: s.id, workspace: s.workspace, agent: !!s.parent_id, machine, mode: modeNow,
-      sandboxed: !!p && p.sandbox !== "off" && a.sandbox,
+      sandboxed: !!p && p.sandbox !== "off" && a.sandbox, network: p?.network !== 0,
       scope: { workspace: machine ? realOf(s.workspace) : pins.get(`${s.id}\0${s.workspace}`) ?? realOf(s.workspace), scratch: machine ? [] : [realOf(artifactsDir(a.state, root))] },
       folders: machine ? new Map() : foldersOf(join(a.state, "spill", s.id, "jobs")),
       ...(s.parent_id && !machine ? { shared: sharedOf(s.id, s.workspace) } : {}),

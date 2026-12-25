@@ -27,13 +27,15 @@ export const RULE_MODULES: { file: string; fn: string; what: string }[] = [
   { file: "resolved-line.ts", fn: "resolvedLine", what: "a line whose program words are variables it set, written out for the rules to judge" },
   { file: "line-makes.ts", fn: "makerOf", what: "the folders a line's own git makes a repository in (worktree add, clone, init)" },
   { file: "outputs.ts", fn: "outputsOf", what: "the files a program is told to write by an option of its own (git --output, sort -o, curl -o, wget -O)" },
+  { file: "sends.ts", fn: "sendsAt", what: "what a line visibly sends out of this machine, which Auto's judge reads also under a sandbox" },
+  { file: "interp-code.ts", fn: "readCode", what: "what code given to an interpreter does with the network" },
   { file: "autonomy.ts", fn: "neverAllowed", what: "the commands that never run without the owner" },
   { file: "marks.ts", fn: "classOf", what: "a stored call as the gate classes it" },
 ];
 
 // A session's facts, as the read thread gathers them (trial-read.ts).
 export type SessionFacts = {
-  id: string; workspace: string; scope: { workspace: string; scratch: string[] }; agent: boolean; machine: boolean; mode: Mode; sandboxed: boolean;
+  id: string; workspace: string; scope: { workspace: string; scratch: string[] }; agent: boolean; machine: boolean; mode: Mode; sandboxed: boolean; network?: boolean;
   // Where a call ran, by its id (the records its commands left).
   folders: Map<string, string>;
   // An agent in a worktree Keel made: what it shares with the other checkouts (shared-branches.ts), as git says now.
@@ -74,7 +76,7 @@ export function replayCall(u: ReplayCall, s: SessionFacts, c: CommonFacts, r: Re
   const places = placesOf(c.home, { state: c.state, ...(c.config[0] ? { config: c.config[0] } : {}) });
   const worktrees = `${c.state}/worktrees`;
   const f: Facts = {
-    mode: r.mode, workspace: edit || !s.machine ? s.scope.workspace : s.workspace, sandboxed: s.sandboxed, rules: r.rules, tool: name, scratch,
+    mode: r.mode, workspace: edit || !s.machine ? s.scope.workspace : s.workspace, sandboxed: s.sandboxed, network: s.network, rules: r.rules, tool: name, scratch,
     looked: l.view(), ...(real ? { real: (p: string) => real[p] === true } : {}),
     accounts: { names: namesOf(r.namespaces), ...(s.agent ? { agent: true as const } : {}) },
     ...(s.agent ? { agent: true as const } : {}),

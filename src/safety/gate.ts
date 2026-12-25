@@ -1474,7 +1474,7 @@ export class Gate {
     const edit = cls.kind === "edit";
     let own: { home: string; config: string[]; bins: string[]; land: (p: string) => string[] } | undefined;
     return decide(cls, {
-      mode: p.mode, workspace: edit || !session.machine ? workspace : session.workspace, sandboxed: !free && !(cls.kind === "shell" && cls.unconfined) && this.sandboxed(session, p), rules: before === undefined ? this.rules(session) : this.rules(session).filter((r) => r.created <= before), tool: name, bind, scratch: named.length ? [...scratch, ...named] : scratch, real: facts?.real, looked: facts?.looked,
+      mode: p.mode, workspace: edit || !session.machine ? workspace : session.workspace, sandboxed: !free && !(cls.kind === "shell" && cls.unconfined) && this.sandboxed(session, p), network: p.network, rules: before === undefined ? this.rules(session) : this.rules(session).filter((r) => r.created <= before), tool: name, bind, scratch: named.length ? [...scratch, ...named] : scratch, real: facts?.real, looked: facts?.looked,
       // The owner's namespaces: a write with his accounts beyond them is his alone (accounts.ts).
       accounts: { names: accountNames(), ...(session.parent_id ? { agent: true as const } : {}) },
       // An agent in a worktree Keel made: what it shares with the other checkouts (shared-branches.ts).

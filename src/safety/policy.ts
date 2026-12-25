@@ -15,6 +15,7 @@ import { outputsOf } from "./outputs.ts";
 import { resolvedLine } from "./resolved-line.ts";
 import { gitStoreOf, sharedMessage, sharedRefusal, type Shared } from "./shared-branches.ts";
 import { LEAVES, PARTS_MAX, WORDS_MAX, asksReal, dirsOf, elseOf, evalGiven, name as baseName, namesCdpath, scriptsOf, shellGiven, startsReal, untrailed, unwrap, valuesOf, PRINTS, type Run, type Values } from "./risk-words.ts";
+import { sendsAt } from "./sends.ts";
 import { TOO_DEEP, UNPARSED, unstartedAct, unstartedWhy } from "./unstarted.ts";
 import { follow } from "./line-makes.ts";
 import { isReadOnly, matchRule, packageRule, readForm, redirectTargets, resolveVariables, runsAnyPackage, shimmedRead, splitCommand, suggestRule, type Simple } from "./shell.ts";
@@ -38,7 +39,7 @@ export const MODE_GROUPS = [
 export const MODES = [
   { id: "ask", name: "Ask", group: "you", summary: "Reads run; changes ask unless granted", description: "Reads run. Edits, commands and other tools ask first unless a grant covers them." },
   { id: "auto-edits", name: "Auto edits", group: "you", summary: "Folder edits run; commands ask unless read-only or sandboxed", description: "Edits inside the folder run. Commands ask, except read-only ones and sandboxed ones." },
-  { id: "auto", name: "Auto", group: "model", summary: "A judge reviews what no rule covers", description: "Reads, edits inside the folder, read-only or sandboxed commands, and standing grants run as usual. The judge reviews other calls and refuses them if it cannot approve. Actions requiring your consent still ask." },
+  { id: "auto", name: "Auto", group: "model", summary: "A judge reviews what no rule covers", description: "Reads, edits inside the folder, read-only or sandboxed commands, and standing grants run as usual. A sandboxed command that visibly sends data out (an upload, a push) goes to the judge too, unless the session's network is off; a send inside a script is not seen. The judge reviews other calls and refuses them if it cannot approve. Actions requiring your consent still ask." },
   { id: "full-auto", name: "Full auto", group: "model", summary: "Runs everything; nothing is checked", description: "Every call runs without review, high-risk ones too; the activity list names what was flagged. Use Auto for a judge model. Tools that explicitly require your confirmation still ask." },
   { id: "read-only", name: "Read only", group: "none", summary: "Reads and read-only commands; the rest is refused", description: "Reads and read-only commands run, and so do the session's own records: its agents (they hold this mode), waits, todos and notes to you. A web fetch to an address the session has not seen that carries data asks you. Everything else is refused, a schedule that would run later included." },
   { id: "plan", name: "Plan", group: "none", summary: "Plans first; you approve the plan", description: "Reads and read-only commands run, and so do the session's own records: its agents (they hold this mode), waits, todos and notes to you; a web fetch to an address the session has not seen that carries data asks you. The model plans, and you approve the plan before anything changes." },
@@ -566,6 +567,8 @@ export const ownPath = (p: string, f: Pick<Facts, "workspace" | "scratch">) => (
 export type Facts = {
   mode: Mode; workspace: string; sandboxed: boolean; rules: Rule[]; tool: string; bind?: string; scratch?: string[]; home?: string; config?: string[]; bins?: string[];
   own?: () => { home: string; config: string[]; bins?: string[]; land: (p: string) => string[] };
+  // Whether the sandbox gives its commands a network (absent: it does). With none a command sends nothing.
+  network?: boolean;
   // What this machine's disk says, asked by the gate before it decides (looked.ts): what git cannot bring back
   // under a path, whether a path is there, the files a patch or an archive writes. Without it a delete inside the
   // folder is judged by names, and a patch or an archive is not read.
@@ -1782,7 +1785,15 @@ function partsDecided({ command, parts }: { command: string; parts: Simple[] }, 
   if (!open.length) return { allow: true };
   // The form that would be read as a read, when an expansion among the arguments is all that keeps it from being one.
   const form = interpreter === undefined ? readForm(open[0]!) : null;
-  if ((f.mode === "auto-edits" || f.mode === "auto") && f.sandboxed) return { allow: true, why: "sandboxed" };
+  // A sandboxed command runs, but for one Auto's judge reads: a part no rule covers, or a script it hands a shell, that
+  // visibly sends data out (sends.ts).
+  let send: number | undefined;
+  if (f.sandboxed && f.mode === "auto" && f.network !== false) {
+    const at = sendsAt(parts, pre, home);
+    for (const s of scripts) if (sendsAt(s.parts, s.pre, home).size) at.add(s.at);
+    send = openAt.find((i) => at.has(i));
+  }
+  if ((f.mode === "auto-edits" || f.mode === "auto") && f.sandboxed && send === undefined) return { allow: true, why: "sandboxed" };
   // A part with no command word (a redirect after a group, a loop or nothing) has no rule to suggest.
   // (The first five different ones: a line of thousands of parts is not read past them.)
   const patterns = new Set<string>();
@@ -1793,7 +1804,7 @@ function partsDecided({ command, parts }: { command: string; parts: Simple[] }, 
   const any = anyPackage[0];
   const named = any && packageRule(any.part);
   const notice = any ? `Your rule "${any.rule}" runs any package, so it does not cover this one${named ? `: allow ${named.slice(0, -2)} only with "${named}"` : ""}.` : readNotice;
-  return naming({ ask: { risk: "low", suggest, ...(notice ? { notice } : {}) } }, parts, openAt[0]);
+  return naming({ ask: { risk: "low", suggest, ...(notice ? { notice } : {}) } }, parts, send ?? openAt[0]);
 }
 
 // Driving another session. An allow rule for a tool does not cover another
