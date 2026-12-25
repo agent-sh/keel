@@ -379,7 +379,8 @@ test("a first line the disk refuses after a cut one leaves the next line whole",
 
 // A daemon started with no room for what the one before it owed: `room()` gives it some. The first session's turn was
 // stopped (its end and its hold are owed), the second's was cut, and both carry the working mark.
-async function fullDaemon(body: string) {
+// `left`: what the earlier daemon stored besides.
+async function fullDaemon(body: string, left = "") {
   const dir = mkdtempSync(join(tmpdir(), "keel-owed-"));
   dirs.push(dir);
   const state = join(dir, "state");
@@ -397,6 +398,7 @@ async function fullDaemon(body: string) {
     });
     const line = (r) => encodeOwed(before.owedKey, { v: 1, life: "life-1", ...r });
     writeFileSync(state + "/${OWED_FILE}", line({ op: "event", id: Bun.randomUUIDv7(), session: id, kind: "turn_end", data: { reason: "interrupted" }, at: 1 }) + line({ op: "sql", name: "hold", params: [id, "owner"] }));
+    ${left}
     before.db.close();
     const { makeOwed, nextOwedFile } = Store.prototype;
     Store.prototype.makeOwed = Store.prototype.nextOwedFile = () => { throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }); };
@@ -487,6 +489,63 @@ test("a turn stopped while the recovery waits for room stays stopped when the da
   await engine.closeCut(next.bootWorking);
   expect([next.session(cut)!.phase, next.events(cut).length, next.cutSessions().length]).toEqual(["idle", 3, 0]);
   next.db.close();
+}, 60_000);
+
+// The cut turn's last reply made calls that wait on the owner: three with an open approval card, and a question.
+const CARDS = `
+    const { Gate } = await import("./src/safety/gate.ts");
+    const { Bus } = await import("./src/core/bus.ts");
+    new Gate(before, new Bus());
+    const bash = (n) => ({ type: "tool_use", id: n, name: "Bash", input: { command: "touch " + n } });
+    before.append(cut, "assistant", { blocks: [bash("open"), bash("allowed"), bash("denied"), { type: "tool_use", id: "asked", name: "AskUserQuestion", input: {} }], stop: "tool_use" });
+    for (const n of ["open", "allowed", "denied"]) before.db.query("INSERT INTO approvals (id, session_id, state, data, created) VALUES (?, ?, 'pending', ?, 1)")
+      .run("card-" + n, cut, JSON.stringify({ id: "card-" + n, session_id: cut, call_id: n, tool: "Bash", kind: "shell", summary: "touch " + n, input: { command: "touch " + n }, risk: "low", suggest: [], state: "pending", created: 1 }));`;
+const ANSWERS = `${STOPS}
+    const card = (n, choice) => fetch(url + "/api/sessions/" + cut + "/approvals/card-" + n, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ choice, seen: "whole", ...(choice === "deny" ? { reason: "not that" } : {}) }) }).then((r) => r.status);
+    const answers = [await card("allowed", "once"), await card("denied", "deny"), await card("allowed", "deny")];`;
+const cardsOf = (store: Store, session: string) => [
+  store.events(session).flatMap((e) => (e.kind === "tool_result" ? e.data.results.map((r: any) => [r.tool_use_id, r.content]) : [])),
+  store.db.query<{ state: string; reason: string | null }, []>("SELECT state, data ->> '$.reason' AS reason FROM approvals ORDER BY id").all().map((c) => [c.state, c.reason]),
+];
+const STOPPED_CARDS = [
+  [["open", "Interrupted by the user before this tool ran."], ["allowed", "Interrupted by the user before this tool ran."], ["denied", "The owner denied this call: not that"], ["asked", "Interrupted by the user while this tool ran."]],
+  // (By the cards' ids: the allowed one, the denied one, the open one.)
+  [["allowed", null], ["denied", "not that"], ["cancelled", "the turn was stopped"]],
+];
+
+test("a stop while the recovery waits for room answers the calls that wait on the owner and closes their cards", async () => {
+  const { said, state } = await fullDaemon(`${ANSWERS}
+    say(answers, await stopTurn(cut, "owner"), await card("open", "once"), await card("allowed", "once"));
+    room();
+    await until(() => !store.refusing);
+    await Bun.sleep(1_500);
+    say(await card("open", "once"), kinds(cut), starts.length, cut);`, CARDS);
+  const cut = said[1]?.pop();
+  expect(said).toEqual([[[200, 200, 409], 200, 409, 409], [409, ["user", "turn_start", "assistant", "tool_result", "turn_end:interrupted:owner"], 0]]);
+  const store = new Store(state);
+  expect(cardsOf(store, cut)).toEqual(STOPPED_CARDS);
+  store.db.close();
+}, 60_000);
+
+test("the calls and cards of a turn stopped while the recovery waits for room stay closed when the daemon ends before there is any", async () => {
+  const { said, state } = await fullDaemon(`${ANSWERS}
+    say(await stopTurn(cut, "owner"), cut);
+    await stop();`, CARDS);
+  const store = new Store(state);
+  expect(store.owedAtStart?.failed).toEqual([]);
+  expect(cardsOf(store, said[0][1])).toEqual(STOPPED_CARDS);
+  store.db.close();
+}, 60_000);
+
+test("a call that waited on its card since an earlier restart is answered when its turn is stopped", async () => {
+  const { said, state } = await fullDaemon(`${STOPS}
+    say(await stopTurn(cut, "owner"), cut);
+    await stop();`, `${CARDS}
+    before.append(cut, "turn_end", { reason: "restart" }); before.append(cut, "user", { text: "restarted", origin: "restart" }); before.append(cut, "turn_start", { model: "p:m" });`);
+  const store = new Store(state);
+  const [results, cards] = cardsOf(store, said[0][1]);
+  expect([results!.map((r) => r[0]), cards!.map((c) => c[0])]).toEqual([["open", "allowed", "denied", "asked"], ["cancelled", "cancelled", "cancelled"]]);
+  store.db.close();
 }, 60_000);
 
 test("a daemon whose recovery waits for room takes a drain", async () => {

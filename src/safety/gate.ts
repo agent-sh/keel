@@ -627,8 +627,8 @@ export class Gate {
   // unanswered (it never ran). An allowed call, or one without a card, may have run.
   callOutcome(sessionId: string, callId: string): { denied: string } | "not_run" | "waiting" | undefined {
     if (this.parked.has(callKey(sessionId, callId))) return "waiting";
-    const r = this.store.db.query<{ data: string }, [string, string]>("SELECT data FROM approvals WHERE session_id = ? AND json_extract(data, '$.call_id') = ? ORDER BY created DESC LIMIT 1").get(sessionId, callId);
-    const a = r ? (JSON.parse(r.data) as Approval) : undefined;
+    const r = this.store.db.query<{ id: string }, [string, string]>("SELECT id FROM approvals WHERE session_id = ? AND json_extract(data, '$.call_id') = ? ORDER BY created DESC LIMIT 1").get(sessionId, callId);
+    const a = r ? this.approval(r.id) : undefined;
     if (a?.state === "cancelled") return "not_run";
     if (a?.state === "denied") return { denied: a.choice === "deny" ? ownerDenial(a.reason) : a.reason ?? ownerDenial() };
     return undefined;
@@ -1379,7 +1379,10 @@ export class Gate {
   // Whether a session is the owner's helper itself (set by src/helper/): its own cards are never its to answer.
   helperSession?: (sessionId: string) => boolean;
 
+  // (An answer the store has yet to take counts: a card is answered once.)
   approval(id: string): Approval | undefined {
+    const owed = this.store.owedCard(id);
+    if (owed) return JSON.parse(owed);
     const r = this.store.db.query<{ data: string }, [string]>("SELECT data FROM approvals WHERE id = ?").get(id);
     return r ? JSON.parse(r.data) : undefined;
   }
@@ -2429,6 +2432,14 @@ export class Gate {
     this.parked.delete(key);
     const a = this.approval(id);
     if (a?.state === "pending") this.finish(a, { state: "cancelled", reason });
+  }
+
+  // The turn of a call that waits on its parked card is stopped before it goes on: an open card closes, one
+  // answered meanwhile keeps its answer, and the call is not run for either. False: no card was parked for it.
+  callStopped(sessionId: string, callId: string): boolean {
+    const had = this.parked.has(callKey(sessionId, callId));
+    this.settled(sessionId, callId, "the turn was stopped");
+    return had;
   }
 
   // A parked card of this call (a one-call card only for askOnce), taken back.

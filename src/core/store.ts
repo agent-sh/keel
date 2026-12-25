@@ -715,6 +715,10 @@ export class Store {
   owesEnd(session: string): boolean {
     return this.later.some((o) => o.records.some((r) => r.op === "event" && r.session === session && r.kind === "turn_end"));
   }
+  // A card's record as its owed answer leaves it, while the table still has the one before.
+  owedCard(id: string): string | undefined {
+    for (const o of this.later.toReversed()) for (const r of o.records) if (r.op === "sql" && r.name === "approval" && r.params[0] === id) return String(r.params[3]);
+  }
   // `f` with no wait for a lock at all: what it cannot have at once it does not get.
   // The last thing the daemon does with its store, as its process exits: the log is read to its end
   // and closed with a number written into the store, so the process that starts next can follow it

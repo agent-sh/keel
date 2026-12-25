@@ -125,6 +125,13 @@ const cutResult = (session: string, u: { id: string; name: string }, reading?: (
 // card is open (Gate), a question, a plan put up for approval. A restart does
 // not answer it: it keeps no result and waits on the same card afterwards.
 const waitsOnOwner = (session: string, u: { id: string; name: string }) => asksOwner(u.name) || outcomeOf(session, u.id) === "waiting";
+// What such a call is answered with when its turn is stopped `by` before it was continued. Its card closes with it;
+// a denial the owner gave meanwhile reaches the model.
+const stoppedResult = (session: string, u: { id: string }, by: string): { content: string; is_error: boolean } => {
+  const unrun = allHooks().map((h) => h.callStopped?.(session, u.id)).some(Boolean);
+  const o = outcomeOf(session, u.id);
+  return { content: o && typeof o === "object" && "denied" in o ? o.denied : unrun ? stoppedBefore(by) : stoppedWhile(by), is_error: true };
+};
 // A call a restart cut while its card was open has no result: the next turn
 // runs it again on that card. These are such calls of the branch.
 const owedCalls = (session: string, line: readonly StoredEvent[]): ToolUseBlock[] => unanswered(line).filter((b) => waitsOnOwner(session, b));
@@ -5580,14 +5587,17 @@ export class Engine {
 
   // The events that close the turn the last daemon left open in the session: as cut by the restart, or as
   // stopped `by` who stopped it before it was closed. None when nothing is open.
+  // A call whose card is still open is left for the continued turn (owedCalls). A stop answers it and closes its card.
   private cutEnd(id: string, session: Session, by?: string): { kind: StoredEvent["kind"]; data: unknown }[] {
     const line = this.lineage(id);
     const lastStart = line.findLastIndex((e) => e.kind === "turn_start");
     const lastEnd = line.findLastIndex((e) => e.kind === "turn_end");
     const why = by === undefined ? { reason: "restart" } : { reason: "interrupted", stopped_by: by };
+    const result = (calls: ToolUseBlock[], of: (u: ToolUseBlock) => { content: string; is_error: boolean }) => calls.map((u) => ({ type: "tool_result", tool_use_id: u.id, ...of(u) }));
+    const answered = (results: unknown[]) => (results.length ? [{ kind: "tool_result" as const, data: { results } }] : []);
+    const stopped = () => (by === undefined ? [] : result(owedCalls(id, line), (u) => stoppedResult(id, u, by)));
     if (lastStart > lastEnd) {
       const results = new Set(line.slice(lastStart).flatMap((e) => (e.kind === "tool_result" ? e.data.results.map((r: any) => r.tool_use_id) : [])));
-      // A call whose card is still open is left for the continued turn (owedCalls), or for the next one after a stop.
       const cut = line.slice(lastStart).flatMap((e) => (e.kind === "assistant" ? e.data.blocks.filter((b: any) => b.type === "tool_use" && !results.has(b.id) && !waitsOnOwner(id, b)) : []));
       // It ran until the daemon went down (its last sign of life, or the
       // turn's own last event when that is later), not until this start.
@@ -5596,14 +5606,14 @@ export class Engine {
       const duration = Math.max(0, down - line[lastStart]!.ts);
       const waitMs = waiting === undefined ? 0 : Math.max(0, down - Math.max(waiting.at, line[lastStart]!.ts));
       return [
-        ...(cut.length ? [{ kind: "tool_result" as const, data: { results: cut.map((u: any) => ({ type: "tool_result", tool_use_id: u.id, ...cutResult(id, u, this.cutReading) })) } }] : []),
+        ...answered([...result(cut, (u) => cutResult(id, u, this.cutReading)), ...stopped()]),
         { kind: "turn_end", data: { ...why, usage: emptyUsage(), ms: duration - waitMs, crashed: true, down_ms: down,
           ...(waiting === undefined ? {} : { provider_waiting: true, provider_wait_ms: waitMs, provider_retry: waiting.retry }),
         } },
       ];
     }
     if (!owedTurn(line.slice(lastEnd + 1))) return [];
-    return [{ kind: "turn_start", data: { model: session.model } }, { kind: "turn_end", data: { ...why, usage: emptyUsage(), ms: 0, crashed: true, unstarted: true } }];
+    return [{ kind: "turn_start", data: { model: session.model } }, ...answered(stopped()), { kind: "turn_end", data: { ...why, usage: emptyUsage(), ms: 0, crashed: true, unstarted: true } }];
   }
 
   private async continueCut(waitModel: (model: string) => Promise<void>) {
