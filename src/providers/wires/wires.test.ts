@@ -372,6 +372,16 @@ test("an in-stream Gemini 429 is a spent quota or a rate, with its wait", () => 
   expect(fail("GenerateRequestsPerMinutePerProjectPerModel")).toEqual(["rate", 22_900]);
 });
 
+test("an in-stream Gemini 503 is a model at capacity, and any other 5xx a server fault", () => {
+  const kind = (code: number, status: string, message: string) => {
+    try { geminiWire().parser(req, ctx, () => {}).event({ data: JSON.stringify({ error: { code, status, message } }) } as any); } catch (e: any) { return [e.kind, e.status]; }
+  };
+  expect(kind(503, "UNAVAILABLE", "The model is overloaded. Please try again later.")).toEqual(["overloaded", 503]);
+  expect(kind(503, "UNAVAILABLE", "This model is currently experiencing high demand.")).toEqual(["overloaded", 503]);
+  expect(kind(500, "INTERNAL", "boom")).toEqual(["server", 500]);
+  expect(kind(400, "INVALID_ARGUMENT", "boom")).toEqual(["invalid", 400]);
+});
+
 test("a prompt Gemini blocks is a refusal with its reason, not a stream that broke off", async () => {
   const run = (promptFeedback: object) => runEvents(geminiWire(), req, ctx, () => {}, async function* () { yield { data: JSON.stringify({ promptFeedback, usageMetadata: { promptTokenCount: 7 } }) } as any; });
   const r = await run({ blockReason: "PROHIBITED_CONTENT", blockReasonMessage: "not allowed" });

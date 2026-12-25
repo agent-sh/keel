@@ -112,8 +112,8 @@ export function geminiWire(o: GeminiOpts = {}, systemPrefix?: string): WireCodec
           }
           if (ev.error) {
             const status = ev.error.code;
-            // (A daily quota or a per-minute limit, and its wait, as in an HTTP answer.)
-            if (status === 429) throw classify("gemini", 429, new Headers(), JSON.stringify({ error: ev.error }));
+            // (A daily quota or a per-minute limit, and its wait, and a model at capacity, as in an HTTP answer.)
+            if (status === 429 || status === 503) throw classify("gemini", status, new Headers(), JSON.stringify({ error: ev.error }));
             throw new ProviderError(status >= 500 ? "server" : "invalid", `gemini: ${ev.error.status ?? status}: ${ev.error.message}`, status);
           }
           const um = ev.usageMetadata;
