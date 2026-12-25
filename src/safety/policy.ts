@@ -999,7 +999,7 @@ export function accountWrites(parts: Simple[], pre: Runs, f: Pick<Facts, "looked
         const dirs = preset && runs.some((r) => /^(cd|pushd|popd)$/.test(r.words[0] ?? "")) ? new Array<string | null>(inner.length).fill(null) : dirsOf(inner, runs, dir, runs.some(readsHome) && !innerKept() ? null : home);
         out.push(...accountWrites(inner, { runs, dirs }, f, depth + 1, { vars: new Map([...scope.vars, ...run.set.map((a) => [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] as [string, string])]), exported: new Set([...scope.exported, ...run.set.map((a) => a.slice(0, a.indexOf("=")))]), rebinds: scope.rebinds, added: scope.added, moved: !!env.moved, unsure: others.length > 0,
           homeKept: innerKept, cdpath, real: real || (shell > 0 && startsReal(run.words, shell)), makes: made.mayHold, evaled: first === "eval" || !!from?.evaled }));
-      } else if (/\b(push|publish|upload)\b|\b(gh|glab) /.test(script)) out.push({ does: first, account: null, why: split ? `the script it runs holds ${split.length} commands, more than the rules read through (${PARTS_MAX})` : "the script it runs is nested deeper than the rules read, or not one they can read" });
+      } else if (MAY_WRITE.test(script)) out.push({ does: first, account: null, why: split ? `the script it runs holds ${split.length} commands, more than the rules read through (${PARTS_MAX})` : "the script it runs is nested deeper than the rules read, or not one they can read" });
     }
     // What this part gives the parts after it.
     made.step(part, run, dir);
@@ -1556,17 +1556,32 @@ function credentialDecided(parts: Simple[], cwd: string, home: string, f: Facts,
 // owner's call (a write of a file that is his alone to change, a command that never runs without him, a risk class)
 // is refused for the read, not asked about for the rest. His yes to that card, or Full auto's run of a flagged
 // line, would run the read with it.
+// A write with the owner's accounts is held the same way whatever else is said of the line: an agent's is refused, and
+// the owner's keeps it on his card in every mode, with both reasons.
 function decideParts(line: { command: string; parts: Simple[] }, f: Facts, cwd: string, interpreter: string | undefined, resolved: boolean, home: string, worst: string | null,
   shellRules: Rule[], uncovered: (d: Decision, why: string) => Decision, unread: Unread[]): Decision {
-  const kept: { credential?: () => Decision | null } = {};
+  const kept: Kept = {};
   const d = partsDecided(line, f, cwd, interpreter, resolved, home, worst, shellRules, uncovered, unread, kept);
-  if (!f.agent || "deny" in d) return d;
-  const refused = kept.credential?.();
-  return refused && "deny" in refused ? refused : d;
+  if ("deny" in d) return d;
+  const refused = f.agent ? kept.credential?.() : null;
+  if (refused && "deny" in refused) return refused;
+  const account = "ask" in d && d.ask.account === undefined ? kept.account?.() : null;
+  if (!account || !("ask" in account) || !("ask" in d)) return account ?? d;
+  return { ask: { ...d.ask, ...account.ask, why: [d.ask.why, account.ask.why].filter(Boolean).join("; and "), part: d.ask.part } };
 }
-// (`kept`: the line's read of credentials, worked out once, for the caller to ask after another answer.)
+// The line's read of credentials and its write beyond the owner's namespaces, each for the caller to ask after another
+// answer (`account`: left only by an answer given before the rules came to it).
+type Kept = { credential?: () => Decision | null; account?: () => Decision | null };
+// A text that may write with an account, where the rules read no more of it than its words.
+const MAY_WRITE = /\b(push|publish|upload)\b|\b(gh|glab) /;
 function partsDecided({ command, parts }: { command: string; parts: Simple[] }, f: Facts, cwd: string, interpreter: string | undefined, resolved: boolean, home: string, worst: string | null,
-  shellRules: Rule[], uncovered: (d: Decision, why: string) => Decision, unread: Unread[], kept: { credential?: () => Decision | null }): Decision {
+  shellRules: Rule[], uncovered: (d: Decision, why: string) => Decision, unread: Unread[], kept: Kept): Decision {
+  const accounts = f.mode !== "read-only" && f.accounts && (interpreter === undefined || /(^|\/)(sh|bash|zsh|dash|ksh)$/.test(interpreter)) ? f.accounts : undefined;
+  const beyond = (writes: Write[]): Decision | null => {
+    const hit = foreign(accounts!.names, writes);
+    // (An agent's line waits for the owner only when every write of it that is beyond his namespaces goes to a remote of the repository.)
+    return hit && uncovered(accountDecision(hit, f, "the command", hit.account !== null && foreignAll(accounts!.names, writes).every((w) => w.own && w.account)), whyForeign(hit, accounts!.names));
+  };
   // A line of more commands than the rules read through is not read at all: high risk, said at once.
   if (parts.length > PARTS_MAX) {
     let n = 0;
@@ -1575,8 +1590,10 @@ function partsDecided({ command, parts }: { command: string; parts: Simple[] }, 
       // (An agent's line is still read for the credentials its words name: such a read is refused, not asked about
       // for the line's length. The caller asks for it after this answer.)
       if (f.agent) kept.credential = () => credentialDecided(parts, cwd, home, f, laid(parts, cwd, home), f.mode !== "read-only");
-      if (worst) return uncovered(never(worst, f), worst);
       const why = `holds ${n} commands, more than the rules read through (${PARTS_MAX})`;
+      // (One that may write with an account is a write nobody can place, as in a script of that many commands.)
+      if (accounts && MAY_WRITE.test(command)) kept.account = () => beyond([{ does: "a push or another write with an account", account: null, why: `the line ${why}` }]);
+      if (worst) return uncovered(never(worst, f), worst);
       return f.mode === "read-only" ? { deny: `This session is read-only, and the command ${why}.` } : { ask: { risk: "high", why: `the command ${why}`, rule: RULE_WORDS.hidden, suggest: [] } };
     }
   }
@@ -1596,12 +1613,13 @@ function partsDecided({ command, parts }: { command: string; parts: Simple[] }, 
   // (In Read only a line that starts a shell is refused below as no read: its script adds no card to that.)
   let read: Decision | null | undefined;
   const credential = (kept.credential = (): Decision | null => (read !== undefined ? read : (read = credentialDecided(parts, cwd, home, f, pre, f.mode !== "read-only" && scripts))));
-  if (worst) return uncovered(never(worst, f), worst);
-  if (f.mode !== "read-only" && f.accounts && (interpreter === undefined || /(^|\/)(sh|bash|zsh|dash|ksh)$/.test(interpreter))) {
-    const writes = accountWrites(parts, pre, f);
-    const hit = foreign(f.accounts.names, writes);
-    // (An agent's line waits for the owner only when every write of it that is beyond his namespaces goes to a remote of the repository.)
-    if (hit) return uncovered(accountDecision(hit, f, "the command", hit.account !== null && foreignAll(f.accounts.names, writes).every((w) => w.own && w.account)), whyForeign(hit, f.accounts.names));
+  if (worst) {
+    if (accounts) kept.account = () => beyond(accountWrites(parts, pre, f));
+    return uncovered(never(worst, f), worst);
+  }
+  if (accounts) {
+    const hit = beyond(accountWrites(parts, pre, f));
+    if (hit) return hit;
   }
   // The scripts the line hands a shell it starts (`bash -c '...'`, a here-document into sh, eval), each read as a line
   // of its own where its shell starts (nested-shell.ts): what is never allowed, a write of a file that is the owner's

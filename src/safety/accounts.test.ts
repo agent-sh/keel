@@ -934,3 +934,23 @@ test("an ssh name is asked once at a time, and an answer that came late is not a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a line that is too long to read, or holds a command that is never allowed, keeps its account write", () => {
+  const judged = (command: string, mode: Mode, agent = false) => {
+    const d = decide({ kind: "shell", command, cwd: ws }, facts(mode, agent));
+    return "deny" in d ? "deny" : "allow" in d ? "allow" : d.ask.account === undefined ? "ask" : "account";
+  };
+  const long = "true;".repeat(PARTS_MAX + 4);
+  const padded = `${long} git push https://github.com/other/x main`, deleting = "rm -rf ~; gh issue create -R other/x -t a -b b";
+  for (const mode of ["ask", "auto-edits", "auto", "full-auto"] as Mode[]) {
+    expect([mode, judged(padded, mode), judged(padded, mode, true)]).toEqual([mode, "account", "deny"]);
+    // (Auto refuses the delete to everyone.)
+    expect([mode, judged(deleting, mode), judged(deleting, mode, true)]).toEqual([mode, mode === "auto" ? "deny" : "account", "deny"]);
+    // With no such write, and with one of the owner's own, each is what it was.
+    expect([mode, judged(`${long} ls`, mode), judged("rm -rf ~; gh issue create -R me/x -t a -b b", mode)]).toEqual([mode, "ask", mode === "auto" ? "deny" : "ask"]);
+  }
+  expect(judged(padded, "read-only")).toBe("deny");
+  const d = decide({ kind: "shell", command: deleting, cwd: ws }, facts("full-auto"));
+  const why = "ask" in d ? d.ask.why : "";
+  expect([why?.includes("deletes"), why?.includes("other/x"), "ask" in d && d.ask.risk]).toEqual([true, true, "high"]);
+});
