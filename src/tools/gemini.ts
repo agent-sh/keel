@@ -5,7 +5,7 @@ import { heldFile } from "../core/store-files.ts";
 import { decodeText } from "../core/text.ts";
 import { join } from "node:path";
 import { notFound } from "./missing.ts";
-import { abs, changing, editFile, editShown, fileOf, globCall, guardOverwrite, hold, lineRange, mtime, mtimeOf, numbered, readFile, ripgrep, textPage, WHOLE_FILE_BYTES, writeFile, type ReadResult } from "./files.ts";
+import { abs, changing, editFile, editShown, fileOf, globCall, guardOverwrite, hold, lineRange, mtime, mtimeOf, numbered, readFile, ripgrep, textPage, WHOLE_FILE_BYTES, withoutLines, writeFile, type ReadResult } from "./files.ts";
 import { GEMINI_RAW } from "./reading.ts";
 import { answerText, ask, ruledText, shownOf, type Question } from "./interact.ts";
 import { jobsOf, running, waitJob } from "./jobs.ts";
@@ -229,11 +229,8 @@ const grep_search: Tool = {
       context: input.context, after: input.after, before: input.before,
       noIgnore: String(input.no_ignore) === "true", perFile: input.max_matches_per_file, headLimit: Number(input.total_max_matches) || 100,
     }, ctx);
-    let text = r.text;
-    if (input.exclude_pattern && !r.error) {
-      try { const re = new RegExp(input.exclude_pattern); text = text.split("\n").filter((l) => !re.test(l)).join("\n"); } catch {}
-    }
-    return { content: text, is_error: r.error };
+    const left = input.exclude_pattern && !r.error ? await withoutLines(r.text, String(input.exclude_pattern), ctx) : r;
+    return { content: left.text, is_error: left.error };
   },
 };
 

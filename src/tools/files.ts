@@ -1165,3 +1165,13 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   const more = found - offset - limit;
   return { text: lines.slice(offset, offset + limit).join("\n") + (more > 0 ? `\n[${more} more; continue with offset ${offset + limit}]` : "") + total + note };
 }
+
+// The lines of a result that a pattern of the model's does not match. ripgrep tells them apart, not this process:
+// its time grows with the text alone, whatever the pattern is, and a stop ends it.
+export async function withoutLines(text: string, pattern: string, ctx: ToolContext): Promise<{ text: string; error?: boolean }> {
+  const argv = ["rg", "--color=never", "--no-filename", "--no-line-number", "--text", "-v", "-e", pattern, "--", "-"];
+  const { out, err, code } = await outputOf(Bun.spawn(ctx.wrapSpawn ? ctx.wrapSpawn(argv) : argv, { cwd: ctx.cwd, stdin: new Blob([text]), stdout: "pipe", stderr: "pipe", signal: ctx.signal }));
+  if (code === 1 && !err.trim()) return { text: "No matches found." };
+  if (code !== 0) return { text: `ripgrep refused the pattern of lines to exclude: ${err.trim() || `exit ${code}`}`, error: true };
+  return { text: out.replace(/\n$/, "") };
+}

@@ -125,3 +125,19 @@ test.skipIf(!rgHere)("a log with a NUL byte some way in is counted whole, and a 
   expect(text).toStartWith("nul/a:1:hit\nnul/big.log:6:hit\nnul/big.log:10006:hit\n[1 file has a NUL byte and was searched only up to it, so matches after it are missing: nul/big.log. ");
   expect((await search({ path, mode: "count" }, c())).text).toStartWith("nul/a:1\nnul/big.log:3\nTotal: 4 matches in 2 files");
 });
+
+test.skipIf(!rgHere)("grep_search's exclude_pattern takes any pattern without holding the loop, and says when it is not one", async () => {
+  put("ex/a", `${"a".repeat(28)}!\n`.repeat(3) + "aa end\nkeep aa\n-v aa\n");
+  const grep = geminiTools.find((t) => t.name === "grep_search")!;
+  const run = (exclude_pattern: string) => grep.run({ pattern: "aa", dir_path: join(root, "ex"), exclude_pattern }, ctx());
+  let gap = 0, at = performance.now();
+  const beat = setInterval(() => { const now = performance.now(); gap = Math.max(gap, now - at); at = now; }, 5);
+  try { expect(String((await run("(a+)+$")).content).split("\n")).toHaveLength(3 + 1); await Bun.sleep(10); } finally { clearInterval(beat); }
+  expect(gap).toBeLessThan(400);
+  expect((await run("!$|end")).content).toBe("ex/a:5:keep aa\nex/a:6:-v aa");
+  expect((await run("-v")).content).not.toContain("-v");
+  expect((await run("a")).content).toBe("No matches found.");
+  const bad = await run("(");
+  expect(bad.is_error).toBe(true);
+  expect(bad.content).toContain("refused the pattern of lines to exclude");
+});
