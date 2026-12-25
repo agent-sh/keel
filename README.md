@@ -359,7 +359,7 @@ agent is refused. The card says where the place first appeared. This is
 decided by rules, with no model asked.
 
 The place is also read from a variable the command sets, a list it loops
-over, a function's argument, and a shell, Python, JavaScript, Ruby, Perl or
+over, a function's argument or input, and a shell, Python, JavaScript, Ruby, Perl or
 PHP script the command runs. A host your repository's files named when the
 session began is the project's; one committed since is not. A fork began when
 the session it was made from did.

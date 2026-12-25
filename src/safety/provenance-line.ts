@@ -6,7 +6,8 @@ import { literalElements, redirectTargets, type Made, type Simple } from "./shel
 import { name as baseName, unwrap } from "./risk-words.ts";
 
 // `values`: what the line writes out for a name (an assignment, export, a loop's items). `loose`: the text of the parts
-// that give a name something else (a substitution, `read`, the arguments of a function or a script, under `@`).
+// that give a name something else (a substitution, `read`, the arguments of a function or a script, under `@`; what the
+// call of a function hands it to read, under `<`).
 export type Given = { values: Map<string, string[]>; loose: Map<string, string> };
 // (An element of an array is given by its index or its key: `H[1]=x`.)
 const ASSIGNED = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/;
@@ -18,18 +19,21 @@ const MOST = 32;
 const LONGEST = 4096;
 const LOOSE = 16_384;
 
-// A function's body stands before the call that gives it its arguments: the line is read again with what the calls give.
+// A function's body stands before the call that gives it its arguments and its input: the line is read again with what the
+// calls give.
 const PASSES = 3;
+const CALLS = ["@", "<"];
 export function givenBy(parts: Simple[], from?: Given): Given {
   const defs = new Set(parts.flatMap((p) => p.def ? [p.words.at(-1)!] : p.words[0] === "function" && p.words[1] ? [p.words[1]] : []));
   let g = pass(parts, defs, from);
-  for (let n = 1; n < PASSES && defs.size && g.loose.has("@"); n++) g = pass(parts, defs, { values: from?.values ?? new Map(), loose: new Map([...(from?.loose ?? []), ["@", g.loose.get("@")!]]) });
+  for (let n = 1; n < PASSES && defs.size && CALLS.some((k) => g.loose.has(k)); n++) g = pass(parts, defs, { values: from?.values ?? new Map(), loose: new Map([...(from?.loose ?? []), ...CALLS.flatMap((k) => { const t = g.loose.get(k); return t ? [[k, t] as const] : []; })]) });
   return g;
 }
 
 function pass(parts: Simple[], defs: Set<string>, from?: Given): Given {
   const g: Given = { values: new Map(from?.values), loose: new Map(from?.loose) };
-  const loose = (n: string, text: string) => { const was = g.loose.get(n) ?? ""; if (was.length < LOOSE) g.loose.set(n, `${was} ${text}`); };
+  // (A long text keeps each of its words once: names made from one another would double it at each step.)
+  const loose = (n: string, text: string) => { const was = g.loose.get(n) ?? ""; if (was.length < LOOSE) g.loose.set(n, `${was} ${text.length > LOOSE ? [...new Set(text.split(/\s+/))].join(" ") : text}`); };
   const value = (n: string, v: string) => {
     const has = g.values.get(n) ?? [];
     if (/[$`]/.test(v) || has.length >= MOST || v.length > LONGEST) loose(n, v.slice(0, LONGEST)); else if (!has.includes(v)) g.values.set(n, [...has, v]);
@@ -59,19 +63,22 @@ function pass(parts: Simple[], defs: Set<string>, from?: Given): Given {
       if (array >= 0 && !made.has(i)) {
         const body = p.text.slice(array + n[0].length + 1).split(")")[0]!;
         const items = literalElements(body);
-        if (items) for (const x of items) value(n[1]!, x); else loose(n[1]!, body);
+        if (items) for (const x of items) value(n[1]!, x); else madeFrom(n[1]!, body);
       } else if (n[0].endsWith("+=") && !made.has(i)) for (const v of g.values.get(n[1]!) ?? [""]) value(n[1]!, v + w.slice(n[0].length));
       else if (!made.has(i)) value(n[1]!, w.slice(n[0].length));
       else {
         const all = filled(p.words[i]!, made.get(i), g);
-        if (all) for (const m of all) value(n[1]!, m.slice(n[0].length)); else loose(n[1]!, `${p.text} ${sources(p, i, g)}`);
+        if (all) for (const m of all) value(n[1]!, m.slice(n[0].length)); else loose(n[1]!, `${p.text} ${sources(p, i, g)} ${array >= 0 ? named(p.text.slice(array), g) : ""}`);
       }
     }
+    const handed = () => `${p.here ?? ""} ${/^\|&?$/.test(p.led ?? "") || p.inputs?.length ? printedBefore(parts, at) : ""}`;
     if (READS.test(prog)) for (const w of p.words.slice(first + 1)) if (/^[A-Za-z_]\w*$/.test(w)) {
-      madeFrom(w, `${p.text} ${p.here ?? ""} ${/^\|&?$/.test(p.led ?? "") || p.inputs?.length ? printedBefore(parts, at) : ""}`);
-      if (p.flow) loose(w, fed());
+      madeFrom(w, `${p.text} ${handed()}`);
+      if (p.flow) loose(w, `${fed()} ${g.loose.get("<") ?? ""}`);
     }
-    if (prog === "set" || (defs.has(prog) && !p.def)) madeFrom("@", p.words.slice(first + 1).join(" "));
+    const calls = defs.has(prog) && !p.def;
+    if (prog === "set" || calls) madeFrom("@", p.words.slice(first + 1).join(" "));
+    if (calls && handed().trim()) madeFrom("<", handed());
   }
   return g;
 }

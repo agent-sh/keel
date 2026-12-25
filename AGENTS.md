@@ -762,7 +762,7 @@ under `~/.cache/keel-work/bun/research/`.
   the repository's: what the model's own call spells after that is no sighting (the call is stored before the
   gate sees it). A host is any name in a URL or an ssh form (any
   top-level domain, punycode, an IPv6 literal, a trailing dot); a bare name needs a known one. A send is also read from
-  the variables its line sets, a function's arguments and the script files it runs (`src/safety/provenance-line.ts`;
+  the variables its line sets, a function's arguments and input, and the script files it runs (`src/safety/provenance-line.ts`;
   a script counts only for the places it spells; an address the line's variables write out is a plain read only where
   `surely` finds each was given before it, in the same shell, by a part that always runs). A send to another name under a domain that outside content was
   the first to name is held, unless the owner or the repository names that domain or it is a host many customers

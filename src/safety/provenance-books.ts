@@ -15,6 +15,10 @@ const MAX_BOOKS = 1024;
 // The most sightings a plan carries to a fresh session; past it the fresh session's book is unbounded.
 const MAX_CARRIED = 5000;
 const SHORT_SCRIPT = 16_384;
+// What may stand right before a name a file writes whole (git grep -E): the start of the line or a character no name holds, and
+// behind that a dot (`.acme.com`), emphasis (`_acme.com_`) or a short option (`-hacme.com`); a wildcard, a shell's default
+// (`${API:-acme.com}`), an escape in a string (`\nacme.com`, but not the share `\\nacme.com`), an escaped mark of a URL (`%2F`).
+const BEFORE = String.raw`(^|[^[:alnum:]_.+-])(\.|_+|-[[:alpha:]]?)?|[*]\.|\$\{[[:alnum:]_]+:?-|(^|[^\])\\[nrt]|%(0[aA]|2[0278cCfF]|3[aAc-eC-E]|40)`;
 
 export class Provenance {
   private books = new Map<string, ProvenanceBook>();
@@ -226,7 +230,7 @@ class Repo {
   private async names(text: string, under = false): Promise<boolean> {
     const at = await this.before();
     const find = async (...how: string[]) => (await this.git("grep", "-q", "-I", ...how, at!, "--")) !== null;
-    const whole = `(^|[^[:alnum:]_+${under ? "" : "."}-])${text.replace(/[\\^$.*+?()[{|]/g, "\\$&")}($|[^[:alnum:]_.-]|\\.($|[^[:alnum:]_-]))`;
+    const whole = `(${BEFORE}${under ? "|[.]" : ""})${text.replace(/[\\^$.*+?()[{|]/g, "\\$&")}(\\.?_*($|[^[:alnum:]_.-])|\\.\\.)`;
     return !!at && (await find("-F", "-e", text)) && (await find("-E", "-e", whole));
   }
   // Whether the project works with a domain: a remote on one of its hosts, or a file that names one.
