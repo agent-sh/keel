@@ -833,10 +833,11 @@ const MADE_FILE = /\.(o|a|so|pyc|pyo|class|log|tmp|orig|rej|swp|egg-info|tsbuild
 export const madeName = (rel: string) => rel.split("/").some((seg) => MADE_DIRS.has(seg)) || MADE_FILE.test(rel.slice(rel.lastIndexOf("/") + 1));
 export const literal = (p: string) => `:(literal)${p}`;
 
-// The targets of the redirects a part writes through: each with whether it empties the file first (`>`, not `>>`).
-export function redirected(s: Simple): { to: string; empties: boolean }[] {
+// The targets of the redirects a part writes through: each with whether it empties the file first (`>`, not `>>`),
+// and whether it takes the errors alone (`2>`).
+export function redirected(s: Simple): { to: string; empties: boolean; errors: boolean }[] {
   if (!s.redirects) return [];
-  const out: { to: string; empties: boolean }[] = [];
-  for (const m of s.text.matchAll(/(&>>?|>>|>\||>)\s*("[^"]*"|'[^']*'|[^\s;|&<>()]+)/g)) out.push({ to: m[2]!.replace(/^(["'])(.*)\1$/s, "$2"), empties: m[1] !== ">>" && m[1] !== "&>>" });
+  const out: { to: string; empties: boolean; errors: boolean }[] = [];
+  for (const m of s.text.matchAll(/((?<!\S)2)?(&>>?|>>|>\||>)\s*("[^"]*"|'[^']*'|[^\s;|&<>()]+)/g)) out.push({ to: m[3]!.replace(/^(["'])(.*)\1$/s, "$2"), empties: m[2] !== ">>" && m[2] !== "&>>", errors: m[1] !== undefined });
   return out;
 }

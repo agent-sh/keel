@@ -1274,7 +1274,14 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
       const pages = p === "curl" || p === "wget" ? outputsOf([p, ...args]).flatMap((x) => (x.page ? [x.to] : []))
         : args.flatMap((a, k) => { const m = /^(?:--out(?:put)?(?:=(.+))?|-[a-np-zA-Z]*o(.+)?)$/s.exec(a); return m ? [m[1] ?? m[2] ?? args[k + 1] ?? ""] : []; });
       // (A name the line gives a value written out reads as that value: f=x.sh; curl -o $f ...; sh x.sh.)
-      const files = [...new Set([...redirected(s).slice(0, 1).map((r) => r.to), ...pages].map((to) => name(expand(to, i))))].filter((f) => f && f !== "null");
+      const outs = (q: Simple) => redirected(q).filter((r) => !r.errors).map((r) => r.to);
+      const named = (to: string[], at: number) => to.map((f) => name(expand(f, at))).filter((f) => f && f !== "null" && f !== "$(...)");
+      const files = [...new Set(named([...outs(s), ...pages], i))];
+      // (Printed into a pipe: the files the stages after it write, by a redirect or tee.)
+      if (!pages.length && !outs(s).length) for (let k = i + 1, last = i; k < n && k < i + 64; k++) if (prev[k] === last) {
+        last = k;
+        for (const f of named(writtenFrom({ words: runs[k]!.words, redirects: outs(parts[k]!) }, false, true), k)) if (!files.includes(f)) files.push(f);
+      }
       const file = files.join(", ").slice(0, 100);
       const module = files.map((f) => /^([A-Za-z_]\w*)\.py$/.exec(f)?.[1]).find((m) => m !== undefined);
       // (Not a here-document's lines, unless a shell on the line reads them as commands: else they are what a program
@@ -1312,7 +1319,7 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
         if (!t) {
           const mentions = (j: number) => runs[j]!.words.some(hit) || files.some((x) => parts[j]!.text.includes(x));
           const from = prev[k]! >= 0 && mentions(prev[k]!);
-          for (const w of writtenFrom({ words: wk, redirects: redirected(parts[k]!).map((r) => r.to) }, mentions(k), from)) known.add(name(w));
+          for (const f of named(writtenFrom({ words: wk, redirects: outs(parts[k]!) }, mentions(k), from), k)) known.add(f);
           if (/^(tar|bsdtar|unzip|7z|7za|gunzip|gzip|bunzip2|xz|unxz|zstd|unzstd|cpio|ar)$/.test(name(wk[0])) && wk.slice(1).some(hit) && !wk.slice(1).some((a) => /^-[A-Za-z]*t[A-Za-z]*$|^--list$/.test(a))) extracted = true;
         }
         if (t) { line.push({ rule: "hidden", why: t.how === "runs" ? `runs ${file}, a script the same line downloads` : t.how === "handed" ? `hands ${file}, a file the same line downloads, to ${t.by}, which is not known only to read it: it may run it` : `gives ${t.by} code that may run ${file}, a file the same line downloads` }); break; }
