@@ -635,6 +635,12 @@ test("a branch of the owner's that a worktree was started from inside a held fol
   change(t.repo, "--allow-empty", "-m", "later");
   t.restart();
   expect(await t.head((await t.copy("start", main, "mine")).id)).toBeNull();
+  // A copy's branch renamed is still the copy's.
+  run(again.workspace, "branch", "-m", "nice");
+  change(again.workspace, "-m", "in the copy");
+  run(t.repo, "worktree", "remove", "--force", again.workspace);
+  expect(await t.head((await t.copy("start", main, "nice")).id)).toMatchObject({ held: true, number: 7 });
+  expect(await t.head((await t.copy("start", main, "mine")).id)).toBeNull();
   // What was committed in a copy is still held, and so is what is built on it or on the head.
   change(mine.workspace, "-m", "there");
   for (const [name, at] of [["on-copy", mine.workspace], ["on-head", amended.workspace]] as const) {
@@ -647,6 +653,67 @@ test("a branch of the owner's that a worktree was started from inside a held fol
     run(t.repo, "checkout", "-q", "main");
     expect([name, await t.head((await t.copy("start", main, name)).id)]).toMatchObject([name, { held: true, number: 7 }]);
   }
+});
+
+test("a branch made on a held head, or its own renamed, stays held once it is amended or rebased, its folder gone or not", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  for (const made of ["side", "renamed", "detached"]) for (const how of ["amend", "rebase"]) for (const copied of [true, false]) {
+    if (made === "detached" && !copied) continue; // (what a detached HEAD had out goes with its folder)
+    const t = scenario(), at = [made, how, copied].join(" ");
+    const s = await t.start(), main = { id: s.id, workspace: t.repo };
+    const heldAt = async (from: typeof main, base: string) => {
+      const c = await t.copy("start", from, base);
+      expect([at, base, await t.head(c.id)]).toMatchObject([at, base, { held: true, number: 7 }]);
+      const l = loaded(c.workspace, t.store);
+      expect(l.prompt).not.toContain("HEAD-RULE");
+      expect(l.hookEvents).toEqual([]);
+      // (The copy holds the commit under its own name: gone, so that the next one is held for the folder's sake.)
+      if (from === main) { t.store.db.query("DELETE FROM head_trust WHERE path = ?").run(c.workspace); t.restart(); }
+    };
+    // The owner's own work, on the base and on a branch of it.
+    change(t.repo);
+    run(t.repo, "branch", "mine");
+    run(s.workspace, ...(made === "side" ? ["checkout", "-q", "-b", "side"] : made === "renamed" ? ["branch", "-m", "side"] : ["checkout", "-q", "--detach"]));
+    if (how === "amend") change(s.workspace, "--amend");
+    else run(s.workspace, "rebase", "-q", "main");
+    const tip = run(s.workspace, "rev-parse", "HEAD");
+    if (copied) await heldAt(s, tip);
+    // A branch of that branch, rewritten in its turn, and one with more work on it.
+    run(t.repo, "checkout", "-q", "-b", "next", tip);
+    if (made !== "detached") change(t.repo, "--amend", "-m", "again");
+    run(t.repo, "checkout", "-q", "-b", "side2", tip);
+    change(t.repo, "--allow-empty");
+    run(t.repo, "checkout", "-q", "main");
+    for (const gone of [false, true]) {
+      if (gone) { run(t.repo, "worktree", "remove", "--force", s.workspace); t.restart(); }
+      for (const base of made === "detached" ? ["side2"] : ["side", "side2", "next"]) await heldAt(main, base);
+      for (const base of ["main", "mine"]) expect([at, base, await t.head((await t.copy("start", main, base)).id)]).toEqual([at, base, null]);
+    }
+  }
+});
+
+test("a branch of the owner's that had a held head out is held from there only, and one made in a trusted head's folder is not", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  const t = scenario();
+  const s = await t.start(), main = { id: s.id, workspace: t.repo };
+  run(t.repo, "checkout", "-q", "-b", "mine");
+  change(t.repo);
+  const own = run(t.repo, "rev-parse", "HEAD");
+  run(t.repo, "reset", "-q", "--hard", branchOf(s.workspace));
+  change(t.repo, "--amend");
+  run(t.repo, "worktree", "remove", "--force", s.workspace);
+  expect(await t.head((await t.copy("start", main, "mine")).id)).toMatchObject({ held: true, number: 7 });
+  run(t.repo, "reset", "-q", "--hard", own);
+  expect(await t.head((await t.copy("start", main, "mine")).id)).toBeNull();
+
+  const u = scenario();
+  const h = await u.start();
+  await u.copy("fork", h); // (still held)
+  expect((await u.trust(h.id)).status).toBe(200);
+  run(h.workspace, "checkout", "-q", "-b", "side");
+  change(h.workspace, "--amend");
+  run(u.repo, "worktree", "remove", "--force", h.workspace);
+  expect(await u.head((await u.copy("start", { id: h.id, workspace: u.repo }, "side")).id)).toBeNull();
 });
 
 test("the diff before trusting shows every changed line, one that reads like a diff's own header too", async () => {
