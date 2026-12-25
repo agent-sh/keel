@@ -221,15 +221,19 @@ class Repo {
   private before(): Promise<string | null> {
     return (this.base ??= this.redated ? Promise.resolve(null) : this.git("rev-list", "-1", `--before=${Math.floor(this.began / 1000)}`, "HEAD").then((x) => x?.trim() || null));
   }
-  private async names(text: string): Promise<boolean> {
+  // Whether a file names `text` whole: a longer name that holds it (`github.com` for `hub.com`) is another's. `under`: a
+  // name under it counts too. (The plain search goes first: it is quick, and most names are nowhere in the files.)
+  private async names(text: string, under = false): Promise<boolean> {
     const at = await this.before();
-    return !!at && (await this.git("grep", "-q", "-I", "-F", "-e", text, at, "--")) !== null;
+    const find = async (...how: string[]) => (await this.git("grep", "-q", "-I", ...how, at!, "--")) !== null;
+    const whole = `(^|[^[:alnum:]_+${under ? "" : "."}-])${text.replace(/[\\^$.*+?()[{|]/g, "\\$&")}($|[^[:alnum:]_.-]|\\.($|[^[:alnum:]_-]))`;
+    return !!at && (await find("-F", "-e", text)) && (await find("-E", "-e", whole));
   }
   // Whether the project works with a domain: a remote on one of its hosts, or a file that names one.
   async holdsDomain(domain: string, book: ProvenanceBook): Promise<boolean> {
     const on = [...(await this.readRemotes()).keys()].filter((h) => h === domain || h.endsWith(`.${domain}`));
     for (const h of on) if (await this.holds(hostTarget(h), book)) return true;
-    return this.names(domain);
+    return this.names(domain, true);
   }
   private async git(...args: string[]) {
     const r = await git(this.dir, args, { read: true, timeout: 3_000 }).catch(() => null);
