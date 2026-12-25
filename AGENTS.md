@@ -508,12 +508,14 @@ under `~/.cache/keel-work/bun/research/`.
   (`src/safety/public-send.ts`, the words in `private-words.ts`): the commits a `git push` sends (messages, authors,
   file names, branch and tag names, tag messages, added lines, what a merge adds beyond its parents, and the text of a
   file an attribute hides or that is UTF-16; of a picture or a program its name only; with no refspec what the settings
-  make it send, `bySettings`), what a commit made on the same command line will hold (its `-m`/`-F`
-  messages, the index and working tree against HEAD, the ignored files a `git add -f` names,
-  the files the line writes and adds, `wroteFor`), the commits the line merges,
+  make it send, `bySettings`), what a commit made on the same command line will hold (its `-m`/`-F`/`--trailer`
+  messages, the message `-C` or `--fixup` takes of another commit, the index and working tree against HEAD,
+  the ignored files a `git add -f` names,
+  the lines the files it writes and adds have over HEAD, `wroteFor`), the commits the line merges,
   checks out, rebases or picks before the push (`moveOf`, `movedInto`; a pull from elsewhere than the push goes is not
-  read), and the text of the `gh` writes that publish (pr, issue, release, gist when public, repo create when public,
-  repo edit, api, with a body file the line writes itself). A message or body a substitution or a variable makes is read
+  read, and says nothing new when that repository is public itself), and the text of the `gh` writes that publish
+  (pr, issue, release, gist when public, repo create when public,
+  repo edit, api, with a body file the line writes itself; a GraphQL query is a read, a mutation is not). A message or body a substitution or a variable makes is read
   from what makes it (a here-document, `cat FILE`, a value the line sets), else it counts as not read (`madeInto`). Public is asked of the remote (`gh repo
   view`, else an anonymous `git ls-remote`, each probe cut at its end with its process group; only a public answer is kept,
   ten minutes: a private or missing repository may be public by the next push, and one the line itself makes public

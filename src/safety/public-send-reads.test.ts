@@ -281,7 +281,8 @@ test("what the line merges, checks out, rebases or picks before the push is read
   await sh(dir, "commit", "-q", "-m", "More");
   await sh(dir, "commit", "-q", "--allow-empty", "-m", "Clean on top");
   await sh(dir, "checkout", "-q", "main");
-  const why = async (c: string) => { const h = await held(c, dir, deps(), "s"); return h && (h.found[0]?.word ?? h.unread[0] ?? ""); };
+  const world: Deps = { ...deps(), visibility: async (r) => (r.path[0] === "other" ? "private" : "public") };
+  const why = async (c: string) => { const h = await held(c, dir, world, "s"); return h && (h.found[0]?.word ?? h.unread[0] ?? ""); };
   for (const c of ["git merge topic && git push origin main", "git merge --no-ff -m x topic 2>&1 | tail -3; git push", "git checkout topic && git push -u origin HEAD", "git switch topic && git push", "git checkout -b other topic && git push -u origin HEAD",
     "git rebase topic && git push origin main", "git rebase --onto topic main && git push origin main", "git reset --hard topic && git push -f origin main", "git cherry-pick topic~1 && git push origin main", "git cherry-pick main..topic && git push origin main",
     "git checkout topic -- b.txt && git commit -m x && git push", "git branch -f main topic && git push origin main", "git pull . topic && git push origin main", "sh -c 'git merge topic' && git push origin main", "git merge topic && sh -c 'git push origin main'",
@@ -295,6 +296,12 @@ test("what the line merges, checks out, rebases or picks before the push is read
   await sh(dir, "remote", "add", "fork", "git@github.com:other/open.git");
   for (const c of ["git pull && git push", "git pull --rebase origin main && git push origin main", "git fetch origin && git rebase origin/main && git push", "git fetch fork && git push origin main"]) expect([c, await why(c)]).toEqual([c, null]);
   for (const c of ["git pull fork main && git push origin main", "git fetch fork && git merge fork/main && git push origin main", "git fetch fork x && git merge FETCH_HEAD && git push origin main", "git merge no-such && git push origin main"]) expect([c, await why(c)]).toEqual([c, expect.stringContaining("the commits it brings could not be read")]);
+  // What comes from a repository that is public itself says nothing new, unless the line leads the remote elsewhere.
+  await sh(dir, "remote", "add", "upstream", "git@github.com:big/open.git");
+  await sh(dir, "update-ref", "refs/remotes/upstream/main", "topic");
+  for (const c of ["git fetch upstream && git rebase upstream/main && git push origin main", "git fetch upstream && git merge upstream/main && git push origin main", "git pull upstream main && git push origin main", "git pull https://github.com/big/open.git main && git push origin main", "git fetch upstream main && git merge FETCH_HEAD && git push origin main"]) expect([c, await why(c)]).toEqual([c, null]);
+  for (const c of ["git fetch --all && git merge upstream/main && git push origin main", "git remote set-url upstream git@github.com:other/open.git && git pull upstream main && git push origin main", "git fetch fork && git fetch upstream && git merge FETCH_HEAD && git push origin main"]) expect([c, await why(c)]).toEqual([c, expect.stringContaining("the commits it brings could not be read")]);
+  expect(await why("git fetch upstream && git merge topic && git push origin main")).toBe("buildbox");
   // A patch is read for what it adds and says.
   writeFileSync(join(dir, "p.patch"), "From: o\nSubject: Fix\n\ndiff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-on buildbox\n+plain\n");
   expect(await why("git am p.patch && git push origin main")).toBeNull();
@@ -517,4 +524,73 @@ test("a file the line writes and then commits is read from what writes it, or sa
     `git add -A && ${push} 2>&1 | tee n.txt`,
     `echo fine > n.txt && git add -A && ${push}`,
   ]) expect([c, await why(c)]).toEqual([c, null]);
+});
+
+test("a clean line added to a file is not held for the lines the file has already", async () => {
+  const dir = await repo("Fix", "n.md", "old line about buildbox\n");
+  await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  const at = async (c: string) => { const h = await held(c, dir, deps(), "s"); return h && (h.found.map((f) => `${f.where}:${f.line}`)[0] ?? h.unread[0] ?? ""); };
+  const push = "git commit -m x && git push";
+  for (const c of [`echo more >> n.md && git add n.md && ${push}`, "echo more >> n.md && git commit -am x && git push origin main", `cat >> n.md <<'EOF'\nmore\nEOF\ngit add n.md && ${push}`, `echo more | tee -a n.md; git add n.md && ${push}`,
+    `echo more >> n.md; echo again >> n.md; git add n.md && ${push}`, `git checkout -b feat && echo more >> n.md && git add n.md && git commit -m x && git push -u origin HEAD`]) expect([c, await at(c)]).toEqual([c, null]);
+  // What it adds is read, at its line, and so is what stood in the file but not in HEAD.
+  expect(await at(`echo "on buildbox" >> n.md && git add n.md && ${push}`)).toBe("working tree:n.md:2");
+  // (After the line moves HEAD, a line it writes is new there though the HEAD of now has it.)
+  expect(await at(`git checkout -b feat && echo "old line about buildbox" >> n.md && git add n.md && git commit -m x && git push -u origin HEAD`)).toBe("working tree:n.md:2");
+  expect(await at(`git checkout -b feat && sh -c 'echo "old line about buildbox" >> n.md && git commit -am x' && git push -u origin HEAD`)).toBe("working tree:n.md:2");
+  writeFileSync(join(dir, "n.md"), "old line about buildbox\nnew on buildbox\n");
+  expect(await at(`echo more >> n.md && git add n.md && ${push}`)).toBe("working tree:n.md:2");
+});
+
+test("a GraphQL query through gh is a read, and a value a loop gives is known", async () => {
+  const dir = await repo();
+  const why = async (c: string) => { const h = await held(c, dir, deps(), "s"); return h && (h.found[0]?.word ?? h.unread[0] ?? ""); };
+  writeFileSync(join(dir, "q.graphql"), "query($n:Int!){x(n:$n){id}}\n");
+  writeFileSync(join(dir, "m.graphql"), "mutation($b:String!){add(body:$b){id}}\n");
+  for (const c of [
+    `gh api graphql -F owner=acme -F name=open -F pr="$PR" -f query='query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){id}}'`,
+    "gh api graphql -f query='query($n:Int!){x(n:$n){id}}' -F n=$PR",
+    "PR=$(gh pr view --json number -q .number); gh api graphql -f query='query($n:Int!){x(n:$n){id}}' -F n=$PR",
+    "Q='query($n:Int!){x(n:$n){id}}'; gh api graphql -f query=\"$Q\" -F n=$PR",
+    "gh api graphql -F query=@q.graphql -F n=$PR",
+    "for n in 1 2; do gh api graphql -F pr=$n -f query='query($pr:Int!){x}'; done",
+    "for n in 1 2; do gh api repos/acme/open/issues/3/comments -f body=$n; done",
+  ]) expect([c, await why(c)]).toEqual([c, null]);
+  const lost = expect.stringContaining("could not be read");
+  for (const [c, what] of [
+    ["gh api graphql -f query='mutation($b:String!){add(body:$b){id}}' -f b='on buildbox'", "buildbox"],
+    ["gh api graphql -f query='mutation($b:String!){add(body:$b){id}}' -f b=\"$B\"", lost],
+    ["gh api graphql -F query=@m.graphql -f b='on buildbox'", "buildbox"],
+    ["gh api graphql -f query=\"$Q\" -f b=x", lost],
+    ["gh api graphql -f query='{x}' -f \"$K=$V\"", lost],
+    ["for b in buildbox other; do gh api repos/acme/open/issues -f title=$b; done", "buildbox"],
+    ["for b in $(make-names); do gh api repos/acme/open/issues -f title=$b; done", lost],
+  ] as const) expect([c, await why(c)]).toEqual([c, what]);
+});
+
+test("a changed file whose name git shows quoted is read under its own name", async () => {
+  const dir = await repo("Fix", ".gitattributes", "*.lock -diff\n"), name = 'q"b\\ c\td.lock';
+  writeFileSync(join(dir, name), "plain\n");
+  await sh(dir, "add", "-A");
+  await sh(dir, "commit", "-q", "-m", "More");
+  const push = "git commit -am x && git push";
+  writeFileSync(join(dir, name), "clean\n");
+  expect(await held(push, dir, deps(), "s")).toBeNull();
+  writeFileSync(join(dir, name), "on buildbox\n");
+  expect((await held(push, dir, deps(), "s"))?.found[0]?.where).toBe(`working tree:${name}`);
+});
+
+test("a commit's trailers, and a message it takes from another commit, are read", async () => {
+  const dir = await repo();
+  await sh(dir, "checkout", "-q", "-b", "topic");
+  await sh(dir, "commit", "-q", "--allow-empty", "-m", "work on buildbox");
+  await sh(dir, "checkout", "-q", "main");
+  const why = async (c: string) => { const h = await held(`${c} && git push origin main`, dir, deps(), "s"); return h && (h.found[0]?.word ?? h.unread[0] ?? ""); };
+  for (const c of ["git commit --allow-empty -C topic", "git commit --allow-empty -c topic", "git commit --allow-empty --reuse-message=topic", "git commit --allow-empty --reedit-message topic", "git commit --allow-empty --fixup topic", "git commit --allow-empty --squash=topic -m x",
+    "git commit --allow-empty -m x --trailer 'By: buildbox'", "git commit --allow-empty -m x --trailer='By: buildbox'", "sh -c 'git commit --allow-empty -C topic'"]) expect([c, await why(c)]).toEqual([c, "buildbox"]);
+  expect(await why("git commit --allow-empty -C no-such")).toContain("a commit it takes the message of could not be read");
+  for (const c of ["git commit --amend -C HEAD", "git commit --allow-empty -m x --trailer 'By: o'"]) expect([c, await why(c)]).toEqual([c, null]);
+  // (One the repository it goes to has says nothing new.)
+  await sh(dir, "update-ref", "refs/remotes/origin/topic", "topic");
+  expect(await why("git commit --allow-empty -C topic")).toBeNull();
 });
