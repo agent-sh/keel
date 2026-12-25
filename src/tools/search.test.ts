@@ -66,3 +66,24 @@ test.skipIf(!rgHere)("grep_search's no_ignore reads ignored files but no credent
   const all = await run({ no_ignore: true, max_matches_per_file: 1 });
   expect(all).toStartWith("g/a:1:hit\ng/out:1:hit\n[Left out 1 file");
 });
+
+test.skipIf(!rgHere)("a search that matches most lines of a big file asks about the file once, gives its page and lets the loop go on", async () => {
+  put("big/app.log", "hit\n".repeat(2_000_000));
+  put("big/z.txt", "hit\n"); put("big/k.env", "hit\n".repeat(1000)); put("big/b.env", "hit\n");
+  const asked: string[] = [];
+  let gap = 0, at = performance.now();
+  const beat = setInterval(() => { const now = performance.now(); gap = Math.max(gap, now - at); at = now; }, 5);
+  try {
+    const credential = (p: string) => { asked.push(p); return p.endsWith(".env") ? { what: "x" } : null; };
+    const o = { path: join(root, "big"), mode: "content" as const };
+    const lines = (await search(o, ctx({ credential }))).text.split("\n");
+    expect(lines.slice(0, 250)).toEqual(Array.from({ length: 250 }, (_, i) => `big/app.log:${i + 1}:hit`));
+    expect(lines.slice(250)).toEqual(["[1999751 more; continue with offset 250]", expect.stringContaining("Left out 2 files that hold credentials: big/b.env, big/k.env.")]);
+    expect(asked.sort()).toEqual(["app.log", "b.env", "k.env", "z.txt"].map((f) => join(root, "big", f)));
+    expect((await search({ ...o, offset: 1_999_999 })).text).toBe("big/app.log:2000000:hit\nbig/b.env:1:hit\n" + Array.from({ length: 248 }, (_, i) => `big/k.env:${i + 1}:hit`).join("\n") + "\n[753 more; continue with offset 2000249]");
+    expect((await search({ ...o, mode: "count" }, ctx({ credential }))).text).toStartWith("big/app.log:2000000\nbig/z.txt:1\nTotal: 2000001 matches in 2 files");
+    expect((await search({ ...o, path: join(root, "big/app.log"), headLimit: 1 })).text).toBe("1:hit\n[1999999 more; continue with offset 1]");
+  } finally { clearInterval(beat); }
+  // (About 20 ms alone, and a second when the whole output was gone through at the end.)
+  expect(gap).toBeLessThan(400);
+}, 30_000);

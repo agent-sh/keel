@@ -11,7 +11,7 @@ import { notFound } from "./missing.ts";
 import { mtimes } from "./fs-bound.ts";
 import type { ToolContext } from "./types.ts";
 import { removedNote } from "./spill.ts";
-import { outputOf } from "../core/proc.ts";
+import { chunks, outputOf } from "../core/proc.ts";
 import { decodeText, textEncoding } from "../core/text.ts";
 import { credentialAt, homeOf, placesOf, storesUnder } from "../safety/credentials.ts";
 import { CLAUDE_RAW, edited, editGuard, knownOf, pageOf, sawText, throughReader, type RawForm } from "./reading.ts";
@@ -904,31 +904,78 @@ export const leftOut = (names: string[]) => names.length ? `\n[Left out ${names.
 
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-// A folder search's lines (each with a NUL after its path) with the files in path order, a file's own lines and
-// separators kept together. ripgrep searches on several threads and prints a file when it is done with it, so its
-// own order differs from run to run, and the pages of a search are cut from separate runs.
-function inPathOrder(out: string, mode: "content" | "count", kept: (path: string) => boolean, rel: (path: string) => string): string[] {
-  const files = new Map<string, string[]>();
-  let last: string | undefined, gap = false, gaps = false;
-  for (const l of out.trimEnd().split("\n")) {
+// What a search prints, taken as it comes: a pattern that matches most lines of a big log prints far more than the
+// page the call answers with, and all of it held and gone through at the end stopped the daemon. A folder's lines each
+// have a NUL after their path (a list of files: only that). The files are in path order, a file's own lines and
+// separators kept together: ripgrep searches on several threads and prints a file when it is done with it, so its own
+// order differs from run to run, and the pages of a search are cut from separate runs. `need`: the lines up to the
+// page's end. Of a file no more than that many are kept, only counted, and none of a file the files before it already
+// fill the page without. `kept` is asked once for each file.
+function pageLines(mode: "content" | "files_with_matches" | "count", folder: boolean, need: number, kept: (path: string) => boolean, rel: (path: string) => string) {
+  type File = { path: string; lines: string[]; n: number };
+  const files = new Map<string, File | null>(); // null: left out
+  const list = folder && mode === "files_with_matches";
+  let last: File | null | undefined, gap = false, gaps = false, held = 0, matches = 0;
+  const fileAt = (path: string) => {
+    let f = files.get(path);
+    if (f === undefined) files.set(path, (f = !folder || kept(path) ? { path, lines: [], n: 0 } : null));
+    return f;
+  };
+  const push = (f: File, l: string) => { if (f.n++ < need) { f.lines.push(l); held++; } };
+  const inOrder = () => [...files.values()].filter((f) => !!f).sort((a, b) => byText(a.path, b.path));
+  const line = (l: string) => {
+    if (!folder) { if (l) { push(fileAt("")!, rel(l)); matches += Number(l) || 0; } return; }
+    if (list) { const path = l.replace(/^\n/, ""), f = path && fileAt(path); if (f) push(f, rel(path)); return; }
     const cut = l.indexOf("\0");
-    if (cut < 0) { if (l === "--") gap = gaps = true; continue; }
-    const path = l.slice(0, cut), rest = l.slice(cut + 1);
-    let own = files.get(path);
-    if (!own) files.set(path, (own = []));
-    if (gap && last === path) own.push("--");
-    gap = false; last = path;
-    // (As rg prints it without the NUL: a match's line number is followed by `:`, a context line's by `-`.)
-    const sep = mode === "content" && /^\d+-/.test(rest) ? "-" : ":";
-    own.push(`${rel(path)}${sep}${rest}`);
+    if (cut < 0) { if (l === "--") gap = gaps = true; return; }
+    const path = l.slice(0, cut), rest = l.slice(cut + 1), f = fileAt(path);
+    if (f) {
+      if (gap && last === f) push(f, "--");
+      // (As rg prints it without the NUL: a match's line number is followed by `:`, a context line's by `-`.)
+      push(f, `${rel(path)}${mode === "content" && /^\d+-/.test(rest) ? "-" : ":"}${rest}`);
+      if (mode === "count") matches += Number(rest) || 0;
+    }
+    gap = false; last = f;
+  };
+  let tail = "", any = false;
+  return {
+    add(text: string) {
+      any ||= !!text;
+      const rows = (tail + text).split(list ? "\0" : "\n");
+      tail = rows.pop()!;
+      for (const l of rows) line(l);
+      if (held <= 4 * need + files.size + 10_000) return;
+      let before = 0;
+      for (const f of inOrder()) {
+        if (before >= need) { held -= f.lines.length; f.lines = []; }
+        before += f.n;
+      }
+    },
+    any: () => any,
+    end() {
+      if (tail) line(tail);
+      const lines: string[] = [];
+      let total = 0;
+      for (const f of inOrder()) {
+        if (gaps && total) { if (lines.length === total) lines.push("--"); total++; }
+        if (lines.length === total) for (const l of f.lines) lines.push(l);
+        total += f.n;
+      }
+      return { lines, total, matches };
+    },
+  };
+}
+
+// A child's output handed on in small steps, with the loop let go between them: a pipe can give all that came
+// meanwhile as one chunk.
+async function pumpSteps(pipe: ReadableStream<Uint8Array>, onText: (t: string) => void) {
+  const STEP = 16 * 1024, dec = new TextDecoder();
+  let since = performance.now();
+  for await (const c of chunks(pipe)) for (let i = 0; i < c.length; i += STEP) {
+    onText(dec.decode(c.subarray(i, i + STEP), { stream: true }));
+    if (performance.now() - since > 10) { await new Promise<void>((r) => setImmediate(r)); since = performance.now(); }
   }
-  const lines: string[] = [];
-  for (const path of [...files.keys()].sort(byText)) {
-    if (!kept(path)) continue;
-    if (gaps && lines.length) lines.push("--");
-    for (const l of files.get(path)!) lines.push(l);
-  }
-  return lines;
+  onText(dec.decode());
 }
 
 // A bad glob in an ignore file: ripgrep skips that glob and searches on. (ripgrep 13 prints no `rg: ` before a message.)
@@ -986,26 +1033,22 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   }
   args.push("--", o.pattern, target);
   const proc = Bun.spawn(ctx.wrapSpawn ? ctx.wrapSpawn(args) : args, { cwd: ctx.cwd, stdout: "pipe", stderr: "pipe", signal: ctx.signal });
-  const { out, err, code } = await outputOf(proc);
-  // Exit 2 is any error, one unreadable file among thousands included: what was searched still counts.
-  const { unread, other } = code === 2 ? troubleIn(err, target) : { unread: [], other: false };
-  const ran = code === 0 || (code === 1 && (!err.trim() || fromRg(err))) || (code === 2 && !!(out || (err.trim() && !other)));
-  if (!ran) return { text: `ripgrep refused the search: ${err.trim() || `exit ${code}`}`, error: true };
   const rel = (l: string) => (l.startsWith(ctx.cwd + "/") ? l.slice(ctx.cwd.length + 1) : l);
   const skipped = new Set<string>();
   const kept = (path: string) => { if (!credential(path)) return true; skipped.add(rel(path)); return false; };
-  let lines: string[];
-  if (!folder) lines = out.trimEnd().split("\n").filter(Boolean).map(rel);
-  else if (mode === "files_with_matches") lines = out.split("\0").map((l) => l.replace(/^\n/, "")).filter((l) => l && kept(l)).sort(byText).map(rel);
-  else lines = inPathOrder(out, mode, kept, rel);
-  const note = unreadNote(unread.filter(kept).map(rel), other) + leftOut([...skipped]);
-  if (!lines.length) return { text: (mode === "count" ? "No matches. Total: 0" : "No matches found.") + note };
+  const offset = o.offset ?? 0, limit = o.headLimit ?? 250;
+  const page = pageLines(mode, folder, Math.max(0, offset + limit), kept, rel);
+  const [{ err, code }] = await Promise.all([outputOf({ exited: proc.exited, stderr: proc.stderr, kill: (s) => proc.kill(s) }), pumpSteps(proc.stdout, (t) => page.add(t))]);
+  // Exit 2 is any error, one unreadable file among thousands included: what was searched still counts.
+  const { unread, other } = code === 2 ? troubleIn(err, target) : { unread: [], other: false };
+  const ran = code === 0 || (code === 1 && (!err.trim() || fromRg(err))) || (code === 2 && !!(page.any() || (err.trim() && !other)));
+  if (!ran) return { text: `ripgrep refused the search: ${err.trim() || `exit ${code}`}`, error: true };
+  const { lines, total: found, matches } = page.end();
+  const note = unreadNote(unread.filter(kept).map(rel), other) + leftOut([...skipped].sort(byText));
+  if (!found) return { text: (mode === "count" ? "No matches. Total: 0" : "No matches found.") + note };
   let total = "";
-  if (mode === "count") total = `\nTotal: ${lines.reduce((n, l) => n + Number(l.slice(l.lastIndexOf(":") + 1) || 0), 0)} matches in ${lines.length} files`;
-  const offset = o.offset ?? 0;
-  if (offset && offset >= lines.length) return { text: "No entries at this offset." + note };
-  const limit = o.headLimit ?? 250;
-  const more = lines.length - offset - limit;
-  lines = lines.slice(offset, offset + limit);
-  return { text: lines.join("\n") + (more > 0 ? `\n[${more} more; continue with offset ${offset + limit}]` : "") + total + note };
+  if (mode === "count") total = `\nTotal: ${matches} matches in ${found} files`;
+  if (offset && offset >= found) return { text: "No entries at this offset." + note };
+  const more = found - offset - limit;
+  return { text: lines.slice(offset, offset + limit).join("\n") + (more > 0 ? `\n[${more} more; continue with offset ${offset + limit}]` : "") + total + note };
 }
