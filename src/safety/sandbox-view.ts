@@ -886,7 +886,8 @@ export function readView(workspace: string, profile: "workspace-write" | "read-o
   const disk = (p: string) => join(own.rw, p.slice(home.length + 1));
   // What must be on disk before the view is built: the sandbox's own folders, and a place for a layer inside one of them.
   const layout = [...privates, ...layers.map((c) => c.at), rwAt].join("\n");
-  if (laid.get(own.dir) !== layout) {
+  // (A repository that was away had its folder tidied up since: tendSandboxes.)
+  if (laid.get(own.dir) !== layout || !isDir(join(own.rw, RW))) {
     for (const [, dir] of XDG) mkdirSync(join(own.rw, RW, dir), { recursive: true });
     for (const p of privates) mkdirSync(disk(p), { recursive: true });
     for (const c of layers) {

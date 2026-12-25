@@ -2,7 +2,7 @@
 // toolchains run, its secrets are not there, what it writes in its home stays
 // the sandbox's own, and Keel's own folders are never shown.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gitViewsDir, setGitViews } from "../core/git.ts";
@@ -372,6 +372,17 @@ test("of another system's root under /run/host only its system folders are shown
   const script = `const { readView } = await import(${JSON.stringify(join(import.meta.dir, "sandbox-view.ts"))}); console.log(readView(${JSON.stringify(ws)}, "read-only").before.filter((a, i, l) => l[i - 1] === "--ro-bind" && a.startsWith("/run/host")).join(" "));`;
   const r = Bun.spawnSync(["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/run", "--bind", host, "/run/host", "--", process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe", env: { ...process.env, XDG_DATA_HOME: join(root, "xdg"), BUN_BE_BUN: "1" } as Record<string, string> });
   expect(r.stdout.toString() + r.stderr.toString()).toBe("/run/host/usr /run/host/etc\n");
+});
+
+test.skipIf(!sandboxStatus().available)("the sandbox's own folders are made again for a repository that was away while the sandboxes were tended", async () => {
+  const at = join(home, "away/once");
+  mkdirSync(at, { recursive: true });
+  readView(at, "workspace-write");
+  renameSync(at, `${at}-moved`);
+  await tendSandboxes();
+  renameSync(`${at}-moved`, at);
+  readView(at, "workspace-write");
+  expect(existsSync(join(scopeDir(at), "rw/.keel-sandbox/cache"))).toBe(true);
 });
 
 test.skipIf(!sandboxStatus().available)("the owner's list opens a folder for a workspace; the credential stores and Keel's own folders stay hidden whatever is bound", () => {
