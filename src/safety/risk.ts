@@ -1215,9 +1215,9 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
       const code = inline(x.p, args);
       if (code !== null) out.push(...codeRisks(x.p, code, judge), ...codeWrites(code, i, dir, vals, cx.w));
     } else if (x.p === "awk" || x.p === "gawk") {
-      // awk runs what its script hands to system() or pipes into a shell.
-      const code = x.plain[0] ?? "";
-      if (/\bsystem\s*\(|\|\s*"(sh|bash)"/.test(code)) out.push(...(codeRisks(x.p, code).length ? codeRisks(x.p, code) : [{ rule: "hidden" as const, why: "gives awk a script that runs commands it builds" }]));
+      // awk runs what its script hands to system() or pipes into a shell. (Any word that does is taken for a script: the
+      // options before it take values, and -e gives one too.)
+      for (const code of args) if (/\bsystem\s*\(|\|\s*"(sh|bash)"/.test(code)) out.push(...(codeRisks(x.p, code).length ? codeRisks(x.p, code) : [{ rule: "hidden" as const, why: "gives awk a script that runs commands it builds" }]));
     }
   }
   const whole = lineRisk(parts);
