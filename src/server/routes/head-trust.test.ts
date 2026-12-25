@@ -556,6 +556,49 @@ test("a branch pushed from a held head's folder stays held when the head is amen
   }
 });
 
+test("a branch made on top of a held head is held, its folder gone or not, and one on a trusted head or on a base that took the head is not", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  for (const how of ["there", "gone", "amended", "main checkout"]) {
+    const t = scenario();
+    const s = await t.start(), main = { id: s.id, workspace: t.repo };
+    if (how === "amended") change(s.workspace, "--amend");
+    const at = how === "main checkout" ? t.repo : s.workspace;
+    run(at, "checkout", "-q", "-b", "side", branchOf(s.workspace));
+    change(at, "--allow-empty");
+    if (how === "main checkout") run(at, "checkout", "-q", "main");
+    if (how === "amended") { run(s.workspace, "checkout", "-q", "-"); change(s.workspace, "--amend", "-m", "again"); }
+    if (how !== "there") run(t.repo, "worktree", "remove", "--force", s.workspace);
+    const c = await t.copy("start", main, "side");
+    expect([how, await t.head(c.id)]).toMatchObject([how, { held: true, number: 7 }]);
+    const l = loaded(c.workspace, t.store);
+    expect(l.prompt).toContain("BASE-RULE");
+    expect(l.prompt).not.toContain("HEAD-RULE");
+    expect(l.hookEvents).toEqual([]);
+    // The owner's own work on the base is not the head's.
+    run(t.repo, "checkout", "-q", "-b", "mine");
+    change(t.repo, "--allow-empty");
+    expect(await t.head((await t.copy("start", main, "mine")).id)).toBeNull();
+    // Nor is what is built on the base once it took the head.
+    run(t.repo, "checkout", "-q", "main");
+    run(t.repo, "merge", "-q", "--no-ff", "-m", "take it", "-X", "theirs", "side");
+    run(t.repo, "checkout", "-q", "-b", "after");
+    change(t.repo, "--allow-empty");
+    expect([how, await t.head((await t.copy("start", main, "after")).id)]).toEqual([how, null]);
+  }
+  // In a tree the owner trusted, a copy made before that is still held does not hold the branches made there; its own it does.
+  const t = scenario();
+  const s = await t.start(), main = { id: s.id, workspace: t.repo }, copy = await t.copy("fork", s);
+  expect((await t.trust(s.id)).status).toBe(200);
+  change(copy.workspace);
+  for (const [name, at] of [["trusted", s.workspace], ["held", copy.workspace]] as const) {
+    run(at, "checkout", "-q", "-b", name);
+    change(at, "--allow-empty");
+    run(t.repo, "worktree", "remove", "--force", at);
+    const h = await t.head((await t.copy("start", main, name)).id);
+    expect([name, h?.held]).toEqual([name, name === "held" ? true : undefined]);
+  }
+});
+
 test("the diff before trusting shows every changed line, one that reads like a diff's own header too", async () => {
   const t = scenario({ "AGENTS.md": "one\n-- old rule\ntwo\n" });
   expect((await t.trustFile(t.repo, "AGENTS.md")).status).toBe(200);

@@ -258,8 +258,8 @@ export class HeadTrust {
   }
 
   // The held tree whose head a new worktree at `commit` would carry, by its path. From inside a held tree that is any
-  // commit but one of the base's own; from anywhere else, one that another held tree's branch holds or held, unless a tree
-  // whose head is trusted holds it too.
+  // commit but one of the base's own; from anywhere else, one that another held tree's branch holds or held, or that is
+  // built on such a one, unless a tree whose head is trusted holds that too.
   async from(workspace: string, commit: string): Promise<string | undefined> {
     const known = new Map<string, boolean>(); // (most rows share their base: each ref is asked about once)
     const within = async (ref: string) => {
@@ -269,20 +269,19 @@ export class HeadTrust {
     };
     const some = async (refs: string[]) => { for (const r of refs) if (await within(r)) return true; return false; };
     const own = this.heldRow(workspace);
-    let trusted: boolean | undefined;
+    let trusted: string[] | undefined;
     for (const r of new Set([...(own ? [own] : []), ...this.rows.values()])) {
       // (A checkout made for a review speaks for what is made from inside it only: its hold says nothing of who wrote the commits.)
       if (r.state !== "held" && r !== own) continue;
       // (The base as it is now on origin and here, and as it was at the start: what the base holds is the repository's own.
       // So is what other branches of origin held then.)
-      if (await some([...(r.base_ref ? [r.base_ref, `refs/heads/${r.base_ref.replace(/^origin\//, "")}`] : []), ...(r.merge_base ? [r.merge_base] : []), ...r.origin_had.split(" ").filter(Boolean)])) continue;
+      const base = [...(r.base_ref ? [r.base_ref, `refs/heads/${r.base_ref.replace(/^origin\//, "")}`] : []), ...(r.merge_base ? [r.merge_base] : []), ...r.origin_had.split(" ").filter(Boolean)];
+      if (await some(base)) continue;
       if (r !== own) {
-        if (!(await some(await this.tips(r))) && !(await this.hadOut(r, workspace, commit))) continue;
-        if (trusted === undefined) {
-          trusted = false;
-          for (const t of this.rows.values()) if ((t.state === "trusted" || t.state === "owner") && (trusted = await some(await this.tips(t)))) break;
-        }
-        if (trusted) continue;
+        const its = (await some(await this.tips(r))) || (await this.hadOut(r, workspace, commit)) ? [commit] : await this.builtOn(r, workspace, commit, base);
+        if (!its.length) continue;
+        trusted ??= (await Promise.all([...this.rows.values()].filter((t) => t.state === "trusted" || t.state === "owner").map((t) => this.tips(t)))).flat();
+        if (!(await this.commits(workspace, "-1", ...its, "--not", ...trusted)).length) continue;
       }
       return r.path;
     }
@@ -315,11 +314,30 @@ export class HeadTrust {
   // under none of the tips. The reflogs of its folder and of its branch say what was out. (Read for held trees only: what a
   // trusted tree once had out does not make it trusted.)
   private async hadOut(r: HeadRow, workspace: string, commit: string): Promise<boolean> {
-    const log = async (dir: string, ref: string) => (await git(dir, ["log", "-g", "--format=%H", ref, "--"], { read: true })).out.split("\n").filter(Boolean);
-    const had = new Set(existsSync(r.path) ? await log(r.path, "HEAD") : []);
-    for (const b of this.branches(r)) for (const c of await log(workspace, `refs/heads/${b}`)) had.add(c);
+    const had = new Set([...(existsSync(r.path) ? await this.log(r.path, "HEAD") : []), ...(await this.branchHad(r, workspace))]);
     // (Its merge base with all of them at once is the commit itself when any of them holds it.)
     return had.size > 0 && (await git(workspace, ["merge-base", commit, ...had], { read: true })).out.trim() === commit;
+  }
+
+  // The held head's commits under `commit`: another branch made on the head and worked on holds them, whether the held folder
+  // is there or not. What the base holds by now is the repository's own, and so is what is built on it. (Not all the folder
+  // had out: it may have had a branch of the owner's out, whose later work is not the head's.)
+  private async builtOn(r: HeadRow, workspace: string, commit: string, base: string[]): Promise<string[]> {
+    const made = await this.commits(workspace, "--no-walk", r.head_commit, ...this.branches(r).map((b) => `refs/heads/${b}`), ...(await this.branchHad(r, workspace)));
+    if (!made.length) return []; // (another repository's)
+    const under = new Set(await this.commits(workspace, commit, "--not", ...base));
+    return made.filter((c) => under.has(c));
+  }
+
+  // (A name or a commit this repository does not have counts for nothing.)
+  private async commits(dir: string, ...of: string[]): Promise<string[]> {
+    return (await git(dir, ["rev-list", "--ignore-missing", ...of, "--"], { read: true })).out.split("\n").filter(Boolean);
+  }
+  private async log(dir: string, ref: string): Promise<string[]> {
+    return (await git(dir, ["log", "-g", "--format=%H", ref, "--"], { read: true })).out.split("\n").filter(Boolean);
+  }
+  private async branchHad(r: HeadRow, workspace: string): Promise<string[]> {
+    return (await Promise.all(this.branches(r).map((b) => this.log(workspace, `refs/heads/${b}`)))).flat();
   }
 
   private branches(r: HeadRow): string[] {
