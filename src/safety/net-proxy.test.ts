@@ -5,12 +5,12 @@
 // machine's loopback: what a sandbox must never reach.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createConnection, createServer, type NetConnectOpts, type Server } from "node:net";
+import { createConnection, createServer, type NetConnectOpts, type Server, type Socket } from "node:net";
 import { hostname, networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { addressBytes, addressText, internalAddress, privateHost } from "../core/hosts.ts";
 import { sessionPorts, forgetOwnership } from "../fleet/portal.ts";
-import { failProxyThread, onProxyTrouble, ownPort, proxiesClosed, proxyDir, publicOnly, reopenProxies, reachInto, RELAY_JS, setInterfaces, startProxy, type Conn, type Policy, type Refusal } from "./net-proxy.ts";
+import { failProxyThread, flushTo, onProxyTrouble, ownPort, proxiesClosed, proxyDir, publicOnly, reopenProxies, reachInto, RELAY_JS, setInterfaces, startProxy, type Conn, type Policy, type Refusal } from "./net-proxy.ts";
 import { sandboxScope, scopeDir } from "./sandbox-scope.ts";
 import { sandboxSaid } from "./refwatch.ts";
 import { confine, sandboxStatus } from "./sandbox.ts";
@@ -503,3 +503,37 @@ test("the proxies' thread is started again when it fails, and after three failur
     reopenProxies();
   }
 }, 60_000);
+
+test("a side that takes nothing after the other left is closed, though it keeps sending; one that reads slowly gets it all", async () => {
+  // The client leaves in the middle of 20 MB: how much the near side had of it, how much a server took, and whether
+  // both ends of its connection were closed.
+  const run = async (serve: (s: Socket, took: (n: number) => void) => void) => {
+    let had = 0, got = 0, closed = 0;
+    const far = createServer((s) => { s.on("error", () => {}); s.on("close", () => { closed++; }); serve(s, (n) => { got += n; }); });
+    const near = createServer((c) => {
+      const up = createConnection((far.address() as { port: number }).port, "127.0.0.1");
+      c.on("error", () => {}); up.on("error", () => {});
+      up.on("close", () => { closed++; });
+      c.on("data", (d) => { had += d.length; });
+      c.pipe(up); up.pipe(c);
+      flushTo(c, up, 300); flushTo(up, c, 300);
+    });
+    for (const s of [far, near]) await new Promise<void>((done) => s.listen(0, "127.0.0.1", done));
+    const client = createConnection((near.address() as { port: number }).port, "127.0.0.1");
+    client.on("error", () => {});
+    client.write(Buffer.alloc(20_000_000));
+    await Bun.sleep(300);
+    client.destroy();
+    for (let i = 0; i < 100 && closed < 2; i++) await Bun.sleep(50);
+    far.close(); near.close();
+    return { had, got, closed };
+  };
+  let ticks: ReturnType<typeof setInterval> | undefined;
+  const stuck = await run((s) => { s.pause(); ticks = setInterval(() => { if (!s.destroyed) s.write("tick"); }, 50); });
+  clearInterval(ticks);
+  expect(stuck.closed).toBe(2);
+  const slow = await run((s, took) => { s.on("data", (d) => { took(d.length); s.pause(); setTimeout(() => s.resume(), 10); }); });
+  expect(slow.closed).toBe(2);
+  expect(slow.got).toBeGreaterThan(0);
+  expect(slow.got).toBe(slow.had);
+}, 20_000);

@@ -34,13 +34,20 @@ import { takeTag } from "./egress-count.ts";
 import type { ReadOpts, View } from "./sandbox-view.ts";
 
 // When `from` of a pipe pair closes, `to` still holds bytes that came from it: they are written out, then `to` is
-// closed. One that takes nothing for a minute is closed as it is. (Set after the pipes: they pause `to` as `from` goes.)
-function flushTo(from: Socket, to: Socket) {
+// closed. One that takes nothing for a minute (`quiet`), whatever it sends meanwhile, is closed as it is. (Set after the
+// pipes: they pause `to` as `from` goes.)
+export function flushTo(from: Socket, to: Socket, quiet = 60_000) {
   from.on("close", () => {
     if (to.destroyed) return;
     if (to.writableFinished) return void to.destroy();
     to.once("finish", () => to.destroy());
-    to.setTimeout(60_000, () => to.destroy());
+    let left = Infinity;
+    const slow = setInterval(() => {
+      const now = from.readableLength + to.writableLength;
+      if (now < left) left = now; else to.destroy();
+    }, quiet);
+    slow.unref();
+    to.once("close", () => clearInterval(slow));
     if (!from.readableLength) to.end();
     to.resume();
   });
