@@ -2,6 +2,7 @@
 // the test sets: a turn cut at a chosen point and a restart on the same state
 // folder cannot be made to happen on cue from the page.
 import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -863,4 +864,34 @@ test("a self-paced loop whose runs fail goes on until the third, and the owner's
   // Two finished runs that named none still end it.
   expect(run(stopped.id, o.id, "end_turn")).toMatchObject({ enabled: true });
   expect(run(stopped.id, o.id, "end_turn")).toMatchObject({ enabled: false, disabled_reason: "two runs in a row named no next delay" });
+});
+
+// --- a signed delivery sent again
+
+test("a signed delivery refused while the loop is paused runs when it is sent again after, once", () => {
+  const t0 = Date.now();
+  at(t0);
+  fresh();
+  const s = session();
+  const { loop, hook_key, hook_secret } = loops.create({ session_id: s.id, schedule: "webhook", prompt: "handle it", signed: true });
+  const post = (id: string) => loops.webhook(hook_key!, "{}", new Headers({ "x-github-delivery": id, "x-hub-signature-256": `sha256=${createHmac("sha256", hook_secret!).update("{}").digest("hex")}` }));
+  const turn = (on: boolean) => void loops.update(loop.id, { enabled: on });
+  turn(false);
+  expect(post("d1").status).toBe(200);
+  turn(true);
+  post("d1");
+  expect(started(loop.id)).toHaveLength(1);
+  step(s.id, 5);
+  post("d1");
+  expect(skipped(loop.id)).toHaveLength(2);
+  expect(skipped(loop.id)).toContain("a delivery it had already taken was sent again");
+  // One that waited behind the run and was dropped by a pause was not taken either.
+  at(t0 + 60_000);
+  post("d2");
+  turn(false);
+  turn(true);
+  end(s.id);
+  expect(started(loop.id)).toHaveLength(1);
+  post("d2");
+  expect(started(loop.id)).toHaveLength(2);
 });

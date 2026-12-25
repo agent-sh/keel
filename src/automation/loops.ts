@@ -992,13 +992,16 @@ export function webhook(key: string, body: string, headers: Headers = new Header
     const v = verifySignature(r.hook_secret, body, headers, now);
     if ("error" in v) { skip(l, now, `its signature was refused: ${v.error}`); return { status: 401, error: v.error }; }
     delivery = v.id;
-    // A push is stored once under its delivery id (input_keys): a resend is told it is a duplicate.
-    const fresh = db().query("INSERT OR IGNORE INTO webhook_seen (loop_id, msg_id, ts) VALUES (?, ?, ?)").run(l.id, v.id, now).changes;
-    if (!fresh && !l.push) { skip(l, now, "a delivery it had already taken was sent again"); return { status: 200 }; }
   }
   if (!l.enabled) { skip(l, now, "the loop was off when its webhook was called"); return { status: 200 }; }
   if (l.until_ms && now >= l.until_ms) { skip(l, now, "the loop had expired"); return { status: 200 }; }
   if (l.max_runs && l.runs >= l.max_runs) { skip(l, now, "the loop had run its runs"); return { status: 200 }; }
+  // Taken only now: a delivery refused above may be sent again once the loop takes one. A push is stored
+  // once under its delivery id (input_keys): a resend is told it is a duplicate.
+  if (delivery && !l.push && !db().query("INSERT OR IGNORE INTO webhook_seen (loop_id, msg_id, ts) VALUES (?, ?, ?)").run(l.id, delivery, now).changes) {
+    skip(l, now, "a delivery it had already taken was sent again");
+    return { status: 200 };
+  }
   if (l.push) return { status: 200, pushed: pushEvent(l, body, delivery ?? deliveryId(headers)) };
   const open = !!openRunOf(l.id);
   const free = (r.last_hook_ms ?? 0) + gapOf(r);
@@ -1007,7 +1010,7 @@ export function webhook(key: string, body: string, headers: Headers = new Header
     // drains it) or for the minimum interval (the scheduler takes it when the
     // loop's next time, set here, comes). Either way it outlives a restart.
     if (r.webhook_pending) skip(l, JSON.parse(r.webhook_pending).at, "a newer request replaced it");
-    db().query("UPDATE loops SET webhook_pending = ? WHERE id = ?").run(JSON.stringify({ body, at: now }), l.id);
+    db().query("UPDATE loops SET webhook_pending = ? WHERE id = ?").run(JSON.stringify({ body, at: now, id: delivery }), l.id);
     patch(l.id, { next_ms: open ? null : free });
     return { status: 200 };
   }
@@ -1051,9 +1054,10 @@ function drainWebhook(id: string, now = Date.now()) {
   if (!r || !isEvent(r.kind)) return;
   if (!r.webhook_pending) return void (r.next_ms !== null && patch(id, { next_ms: null }));
   const l = toRec(r);
-  const p = JSON.parse(r.webhook_pending) as { body: string; at: number; n?: number };
+  const p = JSON.parse(r.webhook_pending) as { body: string; at: number; n?: number; id?: string };
   const drop = (why: string) => {
     db().query("UPDATE loops SET webhook_pending = NULL WHERE id = ?").run(id);
+    if (p.id) db().query("DELETE FROM webhook_seen WHERE loop_id = ? AND msg_id = ?").run(id, p.id); // not taken after all
     patch(id, { next_ms: null });
     skip(l, p.at, why);
   };
