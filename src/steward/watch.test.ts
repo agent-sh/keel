@@ -179,6 +179,31 @@ test("what changes on a watch while gh answers is kept: a fix a look started, an
   expect(sent).toHaveLength(1);
 });
 
+test("GitHub failing as a fix turn ends is waited out like any failed look: it backs off, ends after an hour, and an answer clears it", async () => {
+  const { s, make, watch } = world();
+  const st = make();
+  const ended = (o: Partial<Watch> = {}) => watch({ fixing: { why: ["checks"], head: "g", since: 1, key: "k", seq: 5, ended: { reason: "end_turn" } }, ...o });
+  const idle = async () => { for (let i = 0; i < 300 && (st as any).looking.size; i++) await Bun.sleep(10); };
+  pr();
+  flag("looks", false);
+  flag("down", true);
+  (st as any).save(ended());
+  for (let i = 0; i < 3; i++) { st.tick(Date.now() + i * 1_000); await idle(); }
+  expect(readFileSync(join(root, "looks"), "utf8")).toBe("x\n");
+  expect(st.get(s.id)).toMatchObject({ state: "fixing", errors: 1, down_since: expect.any(Number) });
+  // It answers again: the turn is settled and the count starts over.
+  flag("down", false);
+  await st.look(s.id);
+  expect(st.get(s.id)).toMatchObject({ state: "watching", pushes: 1, errors: 0, limited: false });
+  expect(st.get(s.id)!.down_since).toBeUndefined();
+  // An hour of silence ends it.
+  flag("down", true);
+  (st as any).save(ended({ errors: 9, down_since: Date.now() - 3_600_000 }));
+  await st.look(s.id);
+  expect(st.get(s.id)).toMatchObject({ state: "ended", end: "unreadable" });
+  flag("down", false);
+});
+
 test("a watch the owner turns off during a look that fails stays off", async () => {
   const { s, make, watch } = world();
   const st = make();

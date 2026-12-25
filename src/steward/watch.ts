@@ -202,7 +202,7 @@ export class Steward {
     if (step.do === "fix") await this.fix(w, facts, step);
   }
 
-  // GitHub did not answer a look. The watch is read again: the owner may have turned it off meanwhile.
+  // GitHub did not answer a look, or the look that settles an ended turn. The watch is read again: the owner may have turned it off meanwhile.
   private unread(sessionId: string, e: unknown): void {
     const w = this.get(sessionId);
     if (!w || w.state === "ended") return;
@@ -338,7 +338,7 @@ export class Steward {
     try {
       if (fx.ended.reason === "interrupted" && ownerStop(fx.ended.by)) return void this.finish(w, "stopped", "Stopped by you.");
       let f: Facts;
-      try { const got = await gh.look(w.repo, w.number); f = readFacts(got.view, got.inline); } catch { return; } // the next look settles it
+      try { const got = await gh.look(w.repo, w.number); f = readFacts(got.view, got.inline); } catch (e) { return this.unread(w.session_id, e); } // a later look settles it
       const viewer = await gh.viewer();
       const cur = this.get(w.session_id);
       if (!cur || cur.state !== "fixing") return;
@@ -347,6 +347,9 @@ export class Steward {
       const pushed = !!f.head && f.head !== mine.head;
       w.state = "watching";
       w.fixing = undefined;
+      w.errors = 0;
+      w.down_since = undefined;
+      w.limited = false;
       if (pushed) { w.pushes++; w.head = f.head; w.head_at = Date.now(); }
       // What the turn said itself on the pull request (as the owner, through gh) is not news.
       for (const c of f.said) if (viewer && c.author.toLowerCase() === viewer.toLowerCase() && c.at >= mine.since - 5_000 && !w.seen.includes(c.id)) w.seen.push(c.id);
