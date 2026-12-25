@@ -21,7 +21,7 @@ const LOOSE = 16_384;
 // A function's body stands before the call that gives it its arguments: the line is read again with what the calls give.
 const PASSES = 3;
 export function givenBy(parts: Simple[], from?: Given): Given {
-  const defs = new Set(parts.filter((p) => p.def).map((p) => p.words.at(-1)!));
+  const defs = new Set(parts.flatMap((p) => p.def ? [p.words.at(-1)!] : p.words[0] === "function" && p.words[1] ? [p.words[1]] : []));
   let g = pass(parts, defs, from);
   for (let n = 1; n < PASSES && defs.size && g.loose.has("@"); n++) g = pass(parts, defs, { values: from?.values ?? new Map(), loose: new Map([...(from?.loose ?? []), ["@", g.loose.get("@")!]]) });
   return g;
@@ -48,11 +48,12 @@ function pass(parts: Simple[], defs: Set<string>, from?: Given): Given {
       else if (/[$`]/.test(item)) madeFrom(p.loop!.name, /\$\(|`/.test(item) ? `${item} ${printedBefore(parts, at)}` : item);
       else value(p.loop!.name, item);
     }
-    const prog = p.words[0] ?? "";
+    // (Behind the assignments in front of it, and the name of the function it opens the body of.)
+    const first = unwrap(p.words).at, prog = p.words[first] ?? "";
     const made = madeOf(p);
     for (const [i, w] of p.words.entries()) {
       const n = ASSIGNED.exec(w);
-      if (!n) { if (DECLARES.test(prog) || i === 0) continue; break; }
+      if (!n) { if (DECLARES.test(prog) || i <= first) continue; break; }
       // (An assignment stands in front of a command, or after export and its kind.)
       const array = p.text.indexOf(`${n[0]}(`);
       if (array >= 0 && !made.has(i)) {
@@ -66,11 +67,11 @@ function pass(parts: Simple[], defs: Set<string>, from?: Given): Given {
         if (all) for (const m of all) value(n[1]!, m.slice(n[0].length)); else loose(n[1]!, `${p.text} ${sources(p, i, g)}`);
       }
     }
-    if (READS.test(prog)) for (const w of p.words.slice(1)) if (/^[A-Za-z_]\w*$/.test(w)) {
+    if (READS.test(prog)) for (const w of p.words.slice(first + 1)) if (/^[A-Za-z_]\w*$/.test(w)) {
       madeFrom(w, `${p.text} ${p.here ?? ""} ${/^\|&?$/.test(p.led ?? "") || p.inputs?.length ? printedBefore(parts, at) : ""}`);
       if (p.flow) loose(w, fed());
     }
-    if (prog === "set" || (defs.has(prog) && !p.def)) madeFrom("@", p.words.slice(1).join(" "));
+    if (prog === "set" || (defs.has(prog) && !p.def)) madeFrom("@", p.words.slice(first + 1).join(" "));
   }
   return g;
 }
