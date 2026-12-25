@@ -1255,6 +1255,10 @@ function onClose(ws: WebSocket) {
   // Already not heard (it had gone silent): the tries go on.
   if (state.connected || !downTimer) lose("closed");
 }
+// Since when the page has asked for a daemon it never heard, once that is no slow start any more: its try was refused, or
+// nothing at all answered for a while. (`downSince` is of a daemon the page has lost.)
+export const unheardSince = (now = Date.now()) =>
+  !opened && !state.connected && downFrom && now - downFrom >= (trying.refused ? 2_000 : 10_000) ? downFrom : null;
 export function connect() {
   startLate();
   downFrom = Date.now();
