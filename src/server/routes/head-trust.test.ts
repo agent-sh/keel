@@ -391,6 +391,32 @@ test("a head the owner trusted is not held again under its branch's name for a c
   expect(await t.head((await t.copy("start", main, branchOf(before.workspace))).id)).toMatchObject({ held: true });
 });
 
+test("a session opened in a held head's folder shows the head and takes the owner's trust, the session it was made for deleted or not", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  for (const gone of [false, true]) {
+    const t = scenario({}, { ".keel/worktree.json": JSON.stringify({ setup: ["echo ran >> setup-ran.txt"] }) });
+    const s = await t.start();
+    t.store.db.query("INSERT INTO worktree_setup_pins (root, sha256, created) VALUES (?, ?, 1)").run(pinKey(projectRoot(s.workspace)), new SetupPins(t.store).show(s.workspace).sha256!);
+    setupHook.confine = () => ({});
+    const open = (workspace: string) => t.store.createSession({ workspace, model: "m" }).id;
+    const other = open(join(s.workspace, ".keel")), outside = open(t.repo);
+    if (gone) { t.store.deleteSession(s.id); t.restart(); }
+    expect(await t.head(other)).toMatchObject({ held: true, author: "stranger", number: 7 });
+    expect(await t.head(outside)).toBeNull();
+    expect((await t.trust(outside)).status).toBe(404);
+    expect((await t.trustFile(s.workspace, "AGENTS.md")).status).toBe(409);
+    expect((await t.trust(other)).status).toBe(200);
+    expect(await t.head(other)).toMatchObject({ held: false, state: "owner" });
+    expect(loaded(s.workspace, t.store).prompt).toContain("HEAD-RULE");
+    if (gone) continue;
+    expect((await t.head(s.id)).held).toBe(false);
+    // The worktree's setup, which waited for the trust, runs.
+    const until = Date.now() + 15_000;
+    while (!existsSync(join(s.workspace, "setup-ran.txt")) && Date.now() < until) await Bun.sleep(50);
+    expect(existsSync(join(s.workspace, "setup-ran.txt"))).toBe(true);
+  }
+});
+
 test("the owner's branch a stranger's request is built on is the repository's own, and a branch or ref with the head is not", async () => {
   say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
   const t = scenario(), main = { id: "", workspace: t.repo };

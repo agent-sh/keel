@@ -171,10 +171,15 @@ export class HeadTrust {
     return files![path.slice(r.path.length + 1)] ?? null;
   }
 
-  // (The newest: a session that moved to the main checkout and out again has a row for each folder.)
+  // The row of the folder the session works in, whoever's session started it (the hold is the folder's, and that session
+  // may be gone), else the session's own: the newest, as one that moved to the main checkout and out again has one for each.
   forSession(sessionId: string): HeadRow | undefined {
+    const s = this.store.session(sessionId);
     let last: HeadRow | undefined;
-    for (const r of this.rows.values()) if (r.session_id === sessionId && (!last || r.decided >= last.decided)) last = r;
+    for (const r of this.rows.values()) {
+      if (s && !s.machine && (s.workspace === r.path || s.workspace.startsWith(r.path + "/"))) return r;
+      if (r.session_id === sessionId && (!last || r.decided >= last.decided)) last = r;
+    }
     return last;
   }
 
@@ -286,13 +291,13 @@ export class HeadTrust {
     return [r.head_commit, ...(out ? [out] : []), ...branches.map((b) => `refs/heads/${b.branch}`)];
   }
 
-  // A tree made from a held one is held as it is, until the owner trusts the head from its own session.
+  // A tree made from a held one is held as it is, until the owner trusts the head from a session in it.
   carry(from: string, to: { path: string; sessionId: string; commit: string }) {
     const r = this.rows.get(from);
     if (r) this.put({ ...r, path: to.path, session_id: to.sessionId, state: "held", head_commit: to.commit, decided: Date.now() });
   }
 
-  // The owner trusts the session's head: its files load as any repository's tree does.
+  // The owner trusts the head of the session's folder: its files load as any repository's tree does.
   trust(sessionId: string): HeadRow | undefined {
     const r = this.forSession(sessionId);
     if (!r || r.state !== "held") return r;
