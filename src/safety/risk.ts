@@ -416,6 +416,8 @@ const FETCHES = /^(curl|wget|aria2c|http|xh)$/;
 const CODE_DELETES = /\b(rmtree|os\.(remove|unlink|rmdir|removedirs|truncate)|rmSync|rmdirSync|unlinkSync|removeSync|fs\.(rm|unlink|rmdir|truncate)|promises\.(rm|unlink|rmdir)|Deno\.remove|rm_rf|rm_r|remove_dir|remove_tree|remove_entry|File\.(delete|unlink)|rimraf|unlink)\b|["']rm["']|\brm\s*\(|\brm\s+-[a-zA-Z]*[rRf]/;
 // A delete in code whose path is written out in the call: `shutil.rmtree("dist")`, `rmSync("dist", ...)`.
 const CODE_DELETE_OF = /\b(?:rmtree|remove|unlink|rmdir|removedirs|rmSync|rmdirSync|unlinkSync|removeSync|rm|rm_rf|rm_r|remove_dir|remove_tree|delete)\s*\(\s*(?:"([^"]*)"|'([^']*)')/g;
+// Its path is all of the argument: a string joined to something else is not the path.
+const CODE_PATH = /^\s*\(\s*(?:"[^"]*"|'[^']*')\s*[,)]/;
 const CODE_NETWORK = /https?:\/\/|urlopen|urllib|requests\.|\bfetch\s*\(|socket|http\.client|net\.connect|XMLHttpRequest/;
 // (Not a pattern's own compile and exec, nor a model's eval(): they run no text.)
 const CODE_EVALS = /(?<!\/[a-z]{0,8}\.)\bexec\s*\(|\beval\s*\((?!\s*\))|\bFunction\s*\(|(?<!\bre\.)\bcompile\s*\(|\bnew\s+Function\b/;
@@ -427,8 +429,8 @@ function codeRisks(prog: string, code: string, judge?: (path: string) => Risk[])
   if (CODE_DELETES.test(code)) {
     // Every delete names its path in the call: each is the delete it would be as a command. Else the code is not read.
     const paths = [...code.matchAll(CODE_DELETE_OF)].map((m) => m[1] ?? m[2]!);
-    const calls = code.match(new RegExp(CODE_DELETES.source, "g"))?.length ?? 0;
-    if (judge && paths.length && paths.length >= calls && !/["']rm["']|\brm\s+-/.test(code)) return paths.flatMap(judge);
+    const spelt = () => [...code.matchAll(new RegExp(CODE_DELETES.source, "g"))].every((m) => { const at = m.index + m[0].replace(/\s*\($/, "").length; return CODE_PATH.test(code.slice(at, at + SCRIPT_MAX)); });
+    if (judge && paths.length && spelt()) return paths.flatMap(judge);
     return [{ rule: "destroys", why: `deletes files from code given to ${prog}, which no rule reads as a command` }];
   }
   // Code that reads a credential file and talks to the network.

@@ -749,3 +749,9 @@ test("a forced checkout, switch, worktree remove, submodule deinit or branch del
     expect([c, how(c), how(c, "full-auto")]).toEqual([c, "high:destroys", "high:destroys"]);
   for (const c of ["git checkout -bfix", "git checkout -qbfix", "git switch -cfix", "git switch -q main", "git worktree remove ../wt", "git branch -d main", "git branch -df feature"]) expect([c, how(c)]).toEqual([c, "low"]);
 });
+
+test("a delete in code whose path is computed is high risk, whatever other call of the code names a string", () => {
+  for (const c of [`python3 -c 'import os,shutil; d=os.listdir("."); d.remove("dist"); [shutil.rmtree(x) for x in d]'`, `node -e 's.delete("dist"); fs.rmSync(x, {recursive: true})'`, `python3 -c 'import shutil; shutil.rmtree("dist" + x)'`, `python3 -c 'import shutil; shutil.rmtree("dist"); shutil.rmtree(x)'`])
+    expect([c, how(c)]).toEqual([c, "high:destroys"]);
+  for (const c of [`python3 -c 'import shutil; shutil.rmtree("dist")'`, `python3 -c 'import shutil; shutil.rmtree( "dist", ignore_errors=True); shutil.rmtree("build")'`, `node -e 'fs.rm("dist", {recursive: true}, () => {})'`]) expect([c, how(c)]).toEqual([c, "low"]);
+});
