@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Bus } from "./bus.ts";
 import { fingerprint, sessionOf, type Store } from "./store.ts";
 import type { ErrorRecord } from "./types.ts";
+import { keyShaped } from "./conceal.ts";
 import { ErrorSites } from "./error-sites.ts";
 
 // The turn the running code belongs to. The engine opens one scope per turn it
@@ -35,21 +36,24 @@ const sizeOf = (r: { message: string; stack?: string; context?: unknown }) => {
   return n;
 };
 // What one text of a failure may hold (its message, its stack, each text of its context): a server can answer with
-// megabytes, and all of it is looked through for secrets on the loop, then stored. Cut before that look, so the cut
-// takes with it what it could split: the word it falls in, and a key's block that has no end any more.
+// megabytes, and all of it is looked through for secrets on the loop, then stored. So a long one is looked through
+// this far and CUT_SPARE further, and then loses that much of its end: a secret the first cut fell in, which no look
+// can tell from its part alone, goes whole. So does a key's block that has no end any more.
 const TEXT_MAX = KEPT_RECORD_BYTES;
-function cut(s: string): string {
+const CUT_SPARE = 4_096;
+type Scrub = (s: string) => string;
+function cut(s: string, scrub: Scrub): string {
   if (s.length <= TEXT_MAX) return s;
-  const at = TEXT_MAX - 1_000;
-  let kept = s.slice(0, at) + (/^[\s\S]*\s/.exec(s.slice(at, TEXT_MAX))?.[0] ?? "");
+  const head = s.slice(0, TEXT_MAX + CUT_SPARE), clean = scrub(head);
+  let kept = clean.slice(0, Math.min(TEXT_MAX, clean.length - (head.length < s.length ? CUT_SPARE : 0)));
   const block = kept.lastIndexOf("-----BEGIN");
   if (block > kept.lastIndexOf("-----END")) kept = kept.slice(0, block);
   return `${kept}... (${s.length - kept.length} more characters)`;
 }
 // (To a depth: a context that holds itself must not throw here.)
-const cutDeep = (v: any, depth = 0): any =>
-  typeof v === "string" ? cut(v) : !v || typeof v !== "object" || depth > 8 ? v : Array.isArray(v) ? v.map((x) => cutDeep(x, depth + 1))
-    : Object.getPrototypeOf(v) === Object.prototype ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cutDeep(x, depth + 1)])) : v;
+const cutDeep = (v: any, scrub: Scrub, depth = 0): any =>
+  typeof v === "string" ? cut(v, scrub) : !v || typeof v !== "object" || depth > 8 ? v : Array.isArray(v) ? v.map((x) => cutDeep(x, scrub, depth + 1))
+    : Object.getPrototypeOf(v) === Object.prototype ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cutDeep(x, scrub, depth + 1)])) : v;
 // A record within KEPT_RECORD_BYTES: the message and the stack are cut, and a context too large to keep is left out and said.
 function bounded<T extends { message: string; stack?: string; context?: unknown }>(r: T): T {
   const message = r.message.length > 4_000 ? `${r.message.slice(0, 4_000)}... (${r.message.length - 4_000} more characters)` : r.message;
@@ -210,7 +214,9 @@ export class ErrorTracker {
     // what fits it (Open billing, Try again, Switch model) as the session's failure box does.
     const facts = source === "provider" ? failureFacts(err) : undefined;
     const ctx = facts && (context === undefined || (typeof context === "object" && context !== null && !Array.isArray(context))) ? { ...(context as object | undefined), ...facts } : context;
-    const raw = { source, message: cutDeep(e.message), stack: cutDeep(e.stack), context: cutDeep(ctx), session_id, turn_event, span_id };
+    // (As the store looks at a row's text. A look that fails keeps nothing of the text.)
+    const scrub: Scrub = (t) => { try { return keyShaped(String(this.store.redact(null, "error", t))); } catch { return "a text that could not be checked for secrets"; } };
+    const raw = { source, message: cutDeep(e.message, scrub), stack: cutDeep(e.stack, scrub), context: cutDeep(ctx, scrub), session_id, turn_event, span_id };
     try {
       rec = this.store.recordError(raw, at.group);
     } catch (failed) {

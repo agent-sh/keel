@@ -123,7 +123,13 @@ test("a failure's text is cut before it is looked through, with nothing of a sec
     expect(rec.message).toMatch(/\.\.\. \(96\d{4} more characters\)$/);
     // The cut falls inside a secret, and inside a key's block.
     const split = (words: number, tail: string) => errors.capture("tool", new Error("word ".repeat(words) + tail + " end".repeat(100))).message;
-    expect(split(6_550, ` ${secret}`)).toEndWith("word  ... (423 more characters)");
+    expect(split(6_550, ` ${secret}`)).toContain("word  [secret:1a2b] end");
+    // Wherever the cut falls in it, in text with no space at all: a secret the vault knows, and one it does not.
+    const github = `ghp_${"Ab1".repeat(12)}`;
+    for (const s of [secret, github]) for (const at of [32_768, 32_768 + 4_096]) for (const before of [1, 9, s.length - 1]) {
+      const text = errors.capture("tool", new Error(",".repeat(at - before) + s + ",".repeat(9_000))).message;
+      expect([text.includes(s.slice(0, 8)), text.length > 31_000]).toEqual([false, true]);
+    }
     expect(split(6_500, `\n-----BEGIN ${"PRIVATE"} KEY-----\n${"MIIB abc\n".repeat(200)}`)).not.toContain("MIIB");
     // A context that holds itself is kept without it: nothing is thrown.
     const own: Record<string, unknown> = {};
