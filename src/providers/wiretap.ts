@@ -49,10 +49,11 @@ export function keptHeaders(h: Headers): Record<string, string> {
   return out;
 }
 
-// The request's headers with every credential replaced by its length.
-export function redactHeaders(h: Record<string, string>): Record<string, string> {
+// The request's headers with every credential replaced by its length: a header named like one, and any that holds
+// one of the request's `secrets` (an endpoint's configured header may have any name).
+export function redactHeaders(h: Record<string, string>, secrets: string[] = []): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(h)) out[k.toLowerCase()] = SECRET_NAME.test(k) ? `${v.length} chars, redacted` : v.slice(0, 200);
+  for (const [k, v] of Object.entries(h)) out[k.toLowerCase()] = SECRET_NAME.test(k) || secrets.some((s) => s && v.includes(s)) ? `${v.length} chars, redacted` : v.slice(0, 200);
   return out;
 }
 

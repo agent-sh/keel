@@ -237,7 +237,7 @@ async function* stream(o: StreamOpts, guard: ReturnType<typeof idleGuard>): Asyn
       throw new ProviderError("invalid", `${o.label}: request_too_large: the request is ${mb(bytes)}, over the ${mb(o.maxBodyBytes)} this host takes; it was not sent`, 413);
     }
     const sent = { "content-type": "application/json", accept: o.format === "json_array" ? "application/json" : "text/event-stream", ...headers };
-    if (w) Object.assign(w, { method: "POST", url: safeUrl(o.url), req_headers: redactHeaders(sent), body_bytes: bytes, transport: "http", resent_after_auth: renewed || undefined });
+    if (w) Object.assign(w, { method: "POST", url: safeUrl(o.url), req_headers: redactHeaders(sent, o.secrets), body_bytes: bytes, transport: "http", resent_after_auth: renewed || undefined });
     const headersMs = o.connectWaitMs && Math.min(o.connectWaitMs, streamIdleMs(o.idleMs));
     if (headersMs) guard.touch(headersMs);
     try {

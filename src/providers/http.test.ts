@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { allPages, classify, getJson, MAX_PAGES, ProviderError, streamEvents } from "./http.ts";
+import { EndpointProvider } from "./endpoint.ts";
 import { type Wire, wireScope } from "./wiretap.ts";
 import { requestTooLarge } from "./image-limits.ts";
 import { retryable } from "../engine/retry.ts";
@@ -40,6 +41,22 @@ test("the wire record counts the request body in bytes", async () => {
     expect(got).toBe(JSON.stringify({ text: "hello E" }).length + 3);
     expect(tap.body_bytes).toBe(got);
   } finally {
+    server.stop(true);
+  }
+});
+
+// An endpoint's configured header may carry a secret under any name: the record keeps its length, not its value.
+test("the wire record has no secret of a configured header, whatever the header is called", async () => {
+  const server = Bun.serve({ port: 0, fetch: () => new Response('data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } }) });
+  process.env.KEEL_TEST_GW = "correct-horse";
+  try {
+    const p = new EndpointProvider({ id: "gw", base_url: `http://127.0.0.1:${server.port}/v1`, headers: { "x-gw-pass": "user:{env:KEEL_TEST_GW}", "x-team": "docs" } } as any);
+    const tap: Wire = {};
+    await wireScope.run(tap, () => p.stream({ model: "m", system: "", messages: [], tools: [], signal: new AbortController().signal } as any, () => {}));
+    expect(tap.req_headers).toMatchObject({ "x-gw-pass": "18 chars, redacted", "x-team": "docs" });
+    expect(JSON.stringify(tap)).not.toContain("correct-horse");
+  } finally {
+    delete process.env.KEEL_TEST_GW;
     server.stop(true);
   }
 });
