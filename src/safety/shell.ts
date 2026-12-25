@@ -2,7 +2,7 @@
 // the simple commands it runs, decide which are read-only, which are high
 // risk, and whether a stored rule covers each one. Pure functions.
 import { ENDS, KEPT, READERS, SHIMMED, anyArguments, denied, long, xargsCommand } from "./shell-reads.ts";
-import { name, unwrap } from "./risk-words.ts";
+import { findActions, name, unwrap } from "./risk-words.ts";
 
 // One simple command: its words with quotes removed, and whether it writes
 // through a redirection. `nested`: it runs inside a substitution or a
@@ -25,6 +25,7 @@ import { name, unwrap } from "./risk-words.ts";
 // `|&` or `&`, whatever it follows (a command, a group, a subshell): it runs only when that failed, as one side of a
 // pipe, or after what stands before it was sent to the background. `def`: its words are a function's name, with the
 // `()` of a definition right after them (`cd () ...`, `function cd () ...`): they run nothing.
+// A find that does several things (-exec a ; -exec b ; -delete) is a part for each (findActions).
 export type Simple = { words: string[]; text: string; redirects: boolean; nested?: true; unknown?: true; heredoc?: true; doc?: string; docSpan?: number; docUnread?: true; here?: string; loop?: { name: string; items: string[] }; dyn?: number[]; splits?: true; how?: Made[]; inputs?: string[]; targets?: Made["vars"]; quotes?: number[]; sep?: string; led?: string; flow?: true; def?: true };
 
 // What is known of a word an expansion makes. `one`: it stays one word (every
@@ -35,6 +36,7 @@ export type Simple = { words: string[]; text: string; redirects: boolean; nested
 // ${x:-y}, $'..', $"..", arithmetic, a positional or special parameter).
 export type Made = { one: boolean; lead: string; subs: Simple[][]; vars: { name: string; at: number; len: number }[]; rest: boolean };
 
+const FIND_MAX = 64; // things one find does; a line with more is not followed
 const OPS = ["&&", "||", "|&", ";;", ";", "|", "&", "\n"];
 const OPS_START = "&|;\n"; // the characters an operator starts with: most characters start none
 // A variable's name that neither the shell nor a program reads for itself: small letters, and not one of KEPT.
@@ -259,15 +261,20 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
     const kept = dyn.map((n, k) => ({ n: moved(n), m: how[k]! })).filter((d) => d.n >= 0);
     dyn = kept.map((d) => d.n);
     how = kept.map((d) => d.m);
-    if (words.length || redirects || unknown || inputs.length)
-      out.push({
+    if (words.length || redirects || unknown || inputs.length) {
+      const one: Simple = {
         words, text: text.trim(), redirects,
         ...(depth > 0 ? { nested: true as const } : {}), ...(unknown ? { unknown: true as const } : {}),
         ...(dyn.length ? { dyn, how } : {}), ...(dyn.length && splits ? { splits: true as const } : {}), ...(inputs.length ? { inputs } : {}), ...(here !== undefined ? { here } : {}), ...(loop && words.length ? { loop } : {}),
         ...(targets.length ? { targets } : {}), ...(quoteds.length ? { quotes: quoteds } : {}),
         ...(sep && sep !== ";" && sep !== "\n" ? { sep } : {}), ...(led === "||" || led === "|" || led === "|&" || led === "&" ? { led } : {}), ...(flow ? { flow: true as const } : {}),
         ...(def && (words.length === 1 || (words.length === 2 && words[0] === "function")) ? { def: true as const } : {}),
-      });
+      };
+      const does = findActions(words, FIND_MAX + 1);
+      if (!does) out.push(one);
+      else if (does.length > FIND_MAX) bad = true;
+      else out.push(...does.map((ks, k) => only(one, ks, k === 0, k === does.length - 1)));
+    }
     if (words.length) loop = undefined;
     words = [];
     dyn = [];
@@ -606,6 +613,15 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
   return bad || inner ? null : { parts: out, end: cmd.length };
 }
 
+// A part with the words at `ks` alone: one of the things a find does. What feeds it is before the first, what it feeds after the last.
+function only(s: Simple, ks: number[], first: boolean, last: boolean): Simple {
+  const at = new Map(ks.map((k, n) => [k, n]));
+  const { dyn, how, quotes, sep, led, ...rest } = s;
+  const made = dyn?.map((d, n) => ({ d: at.get(d), m: how![n]! })).filter((x): x is { d: number; m: Made } => x.d !== undefined);
+  const quoted = quotes?.map((q) => at.get(q)).filter((q) => q !== undefined);
+  return { ...rest, words: ks.map((k) => s.words[k]!), ...(made?.length ? { dyn: made.map((x) => x.d), how: made.map((x) => x.m) } : {}), ...(quoted?.length ? { quotes: quoted } : {}),
+    ...(first && led ? { led } : {}), ...(!last ? { sep: "&&" } : sep ? { sep } : {}) };
+}
 const nestedIn = (sub: Simple[]): Simple[] => sub.map((s) => ({ ...s, nested: true as const }));
 
 // Whether the { at i opens a brace expansion: its } in the same word, with a

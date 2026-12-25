@@ -267,6 +267,28 @@ export function copyPaths(prog: "rsync" | "scp", args: string[]): number[] {
   }
   return out;
 }
+// The actions of find that run a command, and the word that ends one: a `;`, or a `+` right after `{}`.
+const FIND_RUNS = /^-(exec|execdir|ok|okdir)$/;
+const endsRun = (words: string[], k: number) => words[k] === ";" || (words[k] === "+" && words[k - 1] === "{}");
+// A find that does several things (-exec a ; -exec b ; -delete) as one find for each: the places of the words of its
+// tests with that one action. null: it runs at most one command and nothing else. No more than `max` are told apart.
+export function findActions(words: string[], max: number): number[][] | null {
+  if (words.length < 5) return null;
+  const x = words.findIndex((a) => FIND_RUNS.test(a));
+  if (x < 1 || name(unwrap(words.slice(0, x)).words[0]) !== "find") return null;
+  const tests = Array.from({ length: x }, (_, k) => k);
+  const out: number[][] = [];
+  for (let k = x; k < words.length && out.length < max; k++) {
+    tests.push(k);
+    if (!FIND_RUNS.test(words[k]!)) continue;
+    const own = [...tests];
+    tests.pop();
+    while (++k < words.length) { own.push(k); if (endsRun(words, k)) break; }
+    out.push(own);
+  }
+  if (tests.some((k) => /^-(delete|fprint0?|fprintf|fls)$/.test(words[k]!))) out.push(tests);
+  return out.length > 1 ? out : null;
+}
 const NONE: string[] = [];
 export function unwrap(words: string[]): Run {
   // Most commands: a program that starts no other, with nothing set in front of it.
@@ -323,11 +345,11 @@ export function unwrap(words: string[]): Run {
     wrapped = true;
   }
   const run = words.slice(at);
-  // find runs what follows -exec, once for the paths it found.
+  // find runs what follows -exec, once for the paths it found. (The parser gives one with several actions as several.)
   if (name(run[0]) === "find") {
-    const x = run.findIndex((a) => a === "-exec" || a === "-execdir" || a === "-ok" || a === "-okdir");
+    const x = run.findIndex((a) => FIND_RUNS.test(a));
     if (x > 0 && run[x + 1]) {
-      const end = run.findIndex((a, k) => k > x && (a === ";" || a === "+"));
+      const end = run.findIndex((_, k) => k > x && endsRun(run, k));
       const inner = unwrap(run.slice(x + 1, end < 0 ? undefined : end));
       return { words: inner.words, at: at + x + 1 + inner.at, set: [...set, ...inner.set], fed: "find", find: run.slice(0, x), timed, deep: inner.deep, wrapped: true };
     }

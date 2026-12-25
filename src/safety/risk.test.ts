@@ -731,3 +731,15 @@ test("a script the line downloads and runs is seen however the download's file i
   // Its headers, its cookies and its log are no script it downloads, and what goes to the output is no file.
   for (const c of [`curl -D h.txt -o d.json ${U}; python3 show.py h.txt`, `curl -c jar -o /dev/null ${U}; ./login.sh jar`, `wget -qO- ${U} | head; sh install.sh`, `curl -OL ${U}; ls`, `curl -so d.json ${U}; cat d.json`]) expect([c, how(c)]).toEqual([c, "low"]);
 });
+
+test("every action of a find is read, not its first command alone", () => {
+  for (const c of ["find ~/projects -type f -exec echo {} \\; -delete", "find ~/projects -type f -exec echo {} \\; -exec rm {} \\;", "find ~/projects -exec echo {} + -exec rm {} +", "find ~/projects -delete -exec echo {} \\;", "nohup find ~/projects -exec true \\; -ok rm {} \\;",
+    "find . -maxdepth 0 -exec echo + -x \\; -exec sh -c 'rm -rf ~/projects' \\;"]) expect([c, how(c), how(c, "full-auto")]).toEqual([c, "high:destroys", "high:destroys"]);
+  for (const c of ["find . -name '*.pyc' -exec chmod 644 {} \\; -delete", "find src -type f -exec chmod 644 {} + -exec touch {} +"]) expect([c, how(c)]).toEqual([c, "low"]);
+  expect(how("find src -type f -exec cat {} \\; -exec grep x {} +")).toBe("allow");
+  // The folder a cd before it moved to is still the one it runs in, and the pipe after it takes what all of it prints.
+  expect(how("cd build && find . -exec echo {} \\; -delete")).toBe("low");
+  expect(splitCommand("a | find . -exec b $x \\; -exec 'c' $y \\; | d")!.map((p) => [p.words.join(" "), p.led, p.sep, p.dyn, p.quotes])).toEqual([
+    ["a", undefined, "|", undefined, undefined], ["find . -exec b $x ;", "|", "&&", [4], [5]], ["find . -exec c $y ;", undefined, "|", [4], [3, 5]], ["d", "|", undefined, undefined, undefined]]);
+  expect(splitCommand(`find . ${"-exec true \\; ".repeat(65)}`)).toBeNull();
+});
