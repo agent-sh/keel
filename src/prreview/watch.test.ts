@@ -3,6 +3,7 @@ import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { GitHubStandin, TOKEN } from "../../test/e2e/fixtures/github-standin.ts";
 import { ownEnv, tempTree } from "../../test/env.ts";
 import { Bus } from "../core/bus.ts";
 import { ErrorTracker } from "../core/errors.ts";
@@ -15,7 +16,8 @@ import { permissionRoutes } from "../server/routes/permissions.ts";
 import { headsRef, trustRoutes } from "../server/routes/trust.ts";
 import { skillFilter } from "../tools/skills.ts";
 import { headHeld, setupHook } from "../worktree/setup.ts";
-import { PrWatcher } from "./watch.ts";
+import { forgetToken } from "./github.ts";
+import { PrWatcher, type Auto } from "./watch.ts";
 
 setDefaultTimeout(30_000);
 const hooksBefore = new Set(allHooks());
@@ -59,4 +61,41 @@ test.skipIf(!sandboxStatus().available)("a review's prompt holds the base's inst
   // The owner is asked nothing about it: no chip offers to trust the head under review.
   expect(headsRef!.view(w.review(review.id)!.session_id!)).toBeNull();
   w.stop();
+});
+
+// A watcher of acme/widgets over a stand-in of GitHub's API, whose reviews are claimed and not started.
+async function polled(auto: Auto = "push") {
+  const root = tempTree("keel-prpoll-"), gh = new GitHubStandin();
+  ownEnv({ KEEL_GITHUB_API: await gh.start(), GH_TOKEN: TOKEN });
+  afterAll(() => gh.stop());
+  forgetToken();
+  gh.repo("acme/widgets", "");
+  const store = new Store(join(root, "state")), bus = new Bus();
+  const w = new PrWatcher({ store, bus, errors: new ErrorTracker(store, bus), engine: { isRunning: () => true } } as any);
+  (w as any).start = async () => {};
+  w.watch("acme/widgets", { auto });
+  w.stop(); // (its own timer: each poll here is asked for)
+  const poll = async () => { await (w as any).poll(store.db.query("SELECT * FROM pr_watch").get()); return w.reviews().map((r) => [r.number, r.head[0]!, r.why]).reverse(); };
+  const pull = (number: number, h: string, draft = false) => ({ number, head: h.repeat(40), title: "t", draft });
+  const list = (...p: ReturnType<typeof pull>[]) => { gh.pulls.set("acme/widgets", p); };
+  return { gh, w, store, poll, pull, list };
+}
+
+test("a draft marked ready with no push is reviewed; one that was open when the watch began is not", async () => {
+  for (const auto of ["push", "open"] as const) {
+    const { poll, pull, list } = await polled(auto);
+    list(pull(1, "a", true));
+    await poll(); // the first listing
+    list(pull(1, "a", true), pull(2, "b", true));
+    expect(await poll()).toEqual([]);
+    list(pull(1, "a", true), pull(2, "c", true)); // a push to a draft
+    expect(await poll()).toEqual([]);
+    list(pull(1, "a"), pull(2, "c"));
+    expect(await poll()).toEqual([[2, "c", "opened"]]);
+    // Back to a draft, a push there, and ready again: a new head for "push", no new pull request for "open".
+    list(pull(1, "a"), pull(2, "d", true));
+    await poll();
+    list(pull(1, "a"), pull(2, "d"));
+    expect(await poll()).toEqual([[2, "c", "opened"], ...(auto === "push" ? [[2, "d", "updated"]] : [])] as any);
+  }
 });

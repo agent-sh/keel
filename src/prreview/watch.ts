@@ -353,12 +353,18 @@ export class PrWatcher {
   // A listing of the open pull requests that changed: each head that is new
   // is reviewed (as the repository's setting says), and every head is kept.
   private sawPulls(w: WatchRow, pulls: Pull[]) {
-    const seen = new Map(this.db.query<{ number: number; head: string }, [string]>("SELECT number, head FROM pr_heads WHERE repo = ?").all(w.repo).map((r) => [r.number, r.head]));
+    // The head each was last ready at (`seen`): a draft's is not seen before it is ready, but for what was open when the
+    // watch began. (A row of before `seen` was kept counts as seen.)
+    const seen = new Map<number, string>();
+    for (const r of this.db.query<{ number: number; head: string; data: string }, [string]>("SELECT number, head, data FROM pr_heads WHERE repo = ?").all(w.repo)) {
+      const s = (JSON.parse(r.data) as { seen?: string | null }).seen;
+      if (s !== null) seen.set(r.number, s ?? r.head);
+    }
     const todo = w.auto === "comment" ? [] : newHeads(pulls, seen, !w.primed).filter((p) => w.auto === "push" || !seen.has(p.number));
     this.db.transaction(() => {
       this.db.query("DELETE FROM pr_heads WHERE repo = ?").run(w.repo);
       const ins = this.db.query("INSERT INTO pr_heads (repo, number, head, data) VALUES (?, ?, ?, ?)");
-      for (const p of pulls) ins.run(w.repo, p.number, p.head, JSON.stringify(p));
+      for (const p of pulls) ins.run(w.repo, p.number, p.head, JSON.stringify({ ...p, seen: p.draft && w.primed ? seen.get(p.number) ?? null : p.head }));
     })();
     for (const p of todo) this.claim({ ...p, repo: w.repo }, seen.has(p.number) ? "updated" : "opened");
     // The checkouts of pull requests that are not open any more go (closed, merged).
