@@ -673,6 +673,30 @@ test("a file rewritten by a program through a temporary one is not held as unrea
   ] as const) expect([c, await at(c)]).toEqual([c, where]);
 });
 
+test("a file whose name the shell makes is not held as unread, and what is known of a moved one is read", async () => {
+  const dir = await repo("Fix", "n.md", "old buildbox\n");
+  await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  const at = async (c: string) => { const h = await held(c, dir, deps(), "s"); return h && (h.found.map((f) => `${f.where}:${f.line}`)[0] ?? h.unread[0] ?? ""); };
+  const push = "git commit -m x && git push";
+  for (const c of [`tmp=$(mktemp) && jq . n.md > "$tmp" && mv "$tmp" n.md && git add -A && ${push}`, `tmp=$(mktemp); jq . n.md > $tmp; mv $tmp n.md; git add .; ${push}`,
+    `for f in *.md; do sed 's/a/b/' "$f" > "$f.tmp" && mv "$f.tmp" "$f"; done && git add -A && ${push}`, `npm test > "$TMPDIR/out.log" 2>&1; git add -A && ${push}`,
+    `LOG=$(mktemp); npm test 2>&1 | tee -a "$LOG"; git add -A && ${push}`, `npm test > \`mktemp\`; git add -A && ${push}`,
+    `jq . n.md > t && mv t n.md && echo >> n.md && git add n.md && ${push}`, `{ echo hi; jq . n.md; } > t && mv t n.md && git add -A && ${push}`]) expect([c, await at(c)]).toEqual([c, null]);
+  const lost = (f: string) => `the commit made on this line: ${f} is written by an earlier command of the line, and its text could not be read`;
+  for (const [c, where] of [
+    [`echo "on buildbox" > "$f.md" && git add -A && ${push}`, "working tree:$f.md:1"],
+    [`jq . n.md > 'r.$id.md' && git add -A && ${push}`, lost("r.$id.md")],
+    [`make-notes | tee 'r.$id.md' && git add -A && ${push}`, lost("r.$id.md")],
+    [`jq . n.md > t && mv t n.md && echo "on buildbox" >> n.md && git add n.md && ${push}`, "working tree:n.md:1"],
+    [`{ echo "on buildbox"; date; } > z && mv z y && git add -A && ${push}`, "working tree:y:1"],
+    [`{ jq . n.md; echo "on buildbox"; } > t && mv t n.md && git add -A && ${push}`, "working tree:n.md:1"],
+    [`jq . n.md > t && mv t buildbox.md && git add -A && ${push}`, "working tree new file names:1"],
+    // Its text is a message: a part of it is not enough there.
+    [`M=$(mktemp); make-notes > "$M"; echo hi >> "$M"; git commit --allow-empty -F "$M" && git push`, "$M: $M could not be read"],
+    [`{ echo hi; make-notes; } > t && mv t m.txt && git commit --allow-empty -F m.txt && git push`, "m.txt: m.txt could not be read"],
+  ] as const) expect([c, await at(c)]).toEqual([c, where]);
+});
+
 test("a push of a branch or a tag the same line makes is read by what it starts from", async () => {
   const dir = await repo();
   const why = async (c: string, d = deps()) => { const h = await held(c, dir, d, "s"); return h && (h.found[0]?.word ?? h.unread[0] ?? ""); };

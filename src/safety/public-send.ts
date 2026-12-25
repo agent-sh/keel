@@ -86,7 +86,8 @@ type Same = { messages: Msg[]; trees: Tree[]; moves: Move[] };
 type Written = Map<string, Maybe>;
 // The part of the line that first writes each, how much of its text was there before, the part that wrote it last, and the
 // `mv` it went through last, as its source or its target. `gone`: that one moved it away, for sure or if it ran.
-type When = Map<string, { at: number; had: number; last: number; moved?: number; gone?: "sure" | "perhaps" }>;
+// `said`: what is known of its text, where that is not known whole. `loose`: the shell makes its name, so where it is is not known.
+type When = Map<string, { at: number; had: number; last: number; said: string; loose?: true; moved?: number; gone?: "sure" | "perhaps" }>;
 // `loose`: the line makes a repository the folder a push or a commit runs in would be in, before it; `over`: where
 // (line-makes.ts). Such a repository is not on the disk when the line is read.
 // `added`: the remotes the line gave an address before the push, in the folder the push runs in. `rewired`: the line
@@ -355,19 +356,22 @@ function docsAt(parts: Simple[], cmd: string): (string | undefined)[] {
 }
 
 // The text a part of a command line prints or feeds to what follows it: `echo`, `printf`, `cat <<EOF`, `cat - FILE`.
-async function produced(parts: Simple[], k: number, dir: string | null, docAt: (string | undefined)[], written: Written): Promise<Maybe> {
+// `some`: given what is known of it, where a command of a group prints what is not.
+async function produced(parts: Simple[], k: number, dir: string | null, docAt: (string | undefined)[], written: Written, some?: { said: string }): Promise<Maybe> {
   const p = parts[k];
   if (!p || p.heredoc) return null;
   // (`{ echo ...; cat FILE; } > f`: what its commands print, one after the other, where each is known as it stands.)
   if (!p.words.length && p.text.startsWith("}")) {
-    let text = "";
+    let text = "", lost = false;
     for (let j = k - 1; j >= 0; j--) {
       const q = parts[j]!;
       if (q.heredoc) continue;
       const t = q.nested || (q.sep ?? "&&") !== "&&" || />/.test(q.redirects ? q.text : "") || !/^(\{\s+)?(echo|printf|cat)(\s[^$`]*)?$/.test(q.text) ? null : await produced(parts, j, dir, docAt, written);
-      if (t === null) return null;
-      text = t + text;
-      if (q.text.startsWith("{")) return text;
+      if (t === null) lost = true;
+      text = (t ?? "") + text;
+      if (!q.text.startsWith("{")) continue;
+      if (lost && some) some.said = text;
+      return lost ? null : text;
     }
     return null;
   }
@@ -407,9 +411,11 @@ async function writtenIn(parts: Simple[], dirs: (string | null)[], cwd: string, 
     prev = k;
     const dir = dirs[k] ?? cwd;
     const at = (f: string) => resolve(dir, untilde(f.replace(/^["']|["']$/g, ""), homeDir()));
-    const targets: { path: string; append: boolean }[] = [];
-    if (p.redirects) for (const m of p.text.matchAll(/(?:^|[\s;&|])\d?(>>?)\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)/g)) if (!/^\/dev\//.test(m[2]!.replace(/^["']|["']$/g, ""))) targets.push({ path: at(m[2]!), append: m[1] === ">>" });
-    if (basename(p.words[0] ?? "") === "tee") for (const w of p.words.slice(1)) if (!w.startsWith("-")) targets.push({ path: at(w), append: p.words.includes("-a") });
+    const targets: { path: string; append: boolean; loose: boolean }[] = [];
+    // (A name in single quotes is as it stands, and `$HOME` is known.)
+    const loose = (f: string) => !f.startsWith("'") && /[$`]/.test(untilde(f.replace(/^"|"$/g, ""), homeDir()));
+    if (p.redirects) for (const m of p.text.matchAll(/(?:^|[\s;&|])\d?(>>?)\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)/g)) if (!/^\/dev\//.test(m[2]!.replace(/^["']|["']$/g, ""))) targets.push({ path: at(m[2]!), append: m[1] === ">>", loose: loose(m[2]!) });
+    if (basename(p.words[0] ?? "") === "tee") for (const [n, w] of p.words.entries()) if (n && !w.startsWith("-")) targets.push({ path: at(w), append: p.words.includes("-a"), loose: !!p.dyn?.includes(n) && loose(w) });
     if (p.words[0] === "mkdir") folders.push(...p.words.slice(1).filter((w) => !w.startsWith("-")).map(at));
     const mv = p.words[0] === "mv" ? p.words.slice(1).filter((w) => !/^(-[fv]+|--force|--verbose|--)$/.test(w)) : [];
     if (mv.length > 1 && !mv.some((w) => w.startsWith("-") || /[$`*?]/.test(w))) {
@@ -419,7 +425,7 @@ async function writtenIn(parts: Simple[], dirs: (string | null)[], cwd: string, 
         const was = when.get(from), path = folder ? resolve(to, basename(from)) : to;
         if (!was || path === from) continue;
         const there = when.get(path), text = out.get(from)!, other = there?.moved === undefined ? null : out.get(path)!;
-        when.set(path, { at: there?.at ?? k, had: 0, last: k, moved: k });
+        when.set(path, { at: there?.at ?? k, had: 0, last: k, said: was.said, moved: k });
         // (Two moved to one name may be two files of a folder that is not known: both are read.)
         out.set(path, text === null || other === null ? text ?? other : `${other}\n${text}`);
         was.moved = k;
@@ -428,10 +434,10 @@ async function writtenIn(parts: Simple[], dirs: (string | null)[], cwd: string, 
       }
     }
     if (!targets.length) continue;
-    const text = await produced(parts, k, dir, docAt, out);
+    const some = { said: "" }, text = await produced(parts, k, dir, docAt, out, some);
     for (const t of targets) {
       const old = t.append ? (out.has(t.path) ? out.get(t.path)! : await textOf(t.path)) : "", was = when.get(t.path);
-      when.set(t.path, { at: was?.at ?? k, had: !t.append ? 0 : was ? was.had : old?.length ?? 0, last: k });
+      when.set(t.path, { at: was?.at ?? k, had: !t.append ? 0 : was ? was.had : old?.length ?? 0, last: k, said: (t.append ? old ?? was?.said ?? "" : "") + (text ?? some.said), ...(t.loose ? { loose: true as const } : {}), ...(t.append && was?.moved !== undefined ? { moved: was.moved } : {}) });
       out.set(t.path, text === null || old === null ? null : old + text);
     }
   }
@@ -539,8 +545,9 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
   const wroteBy = (i: number) => [...written].flatMap(([path, text]) => {
     const w = when.get(path)!, moved = w.moved !== undefined && w.moved < i;
     const left = moved && !!w.gone && (w.gone === "sure" || parts.slice(w.moved, i).every((p) => p.heredoc || p.sep === "&&"));
-    // (A file written through a temporary one by a program is not said to be unread.)
-    return w.at < i && !left && !(moved && text === null) ? [{ path, text, had: w.had }] : [];
+    // (One a program wrote through a temporary file is not said to be unread: what is known of it is read. Nor is one
+    // whose name the shell makes, which is most often outside the repository.)
+    return w.at < i && !left && !(w.loose && text === null) ? [{ path, text: text ?? (moved ? w.said : null), had: w.had }] : [];
   });
   const out: Act[] = [];
   // The folders the line's own git makes as it goes: one of them is not on the disk yet.
