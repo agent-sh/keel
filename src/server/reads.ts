@@ -118,7 +118,7 @@ export class Reads {
     const end = begin("read", () => `read on the thread: ${name === "sql" ? sqlName(args) : name}`);
     return new Promise<Result<K>>((resolve, reject) => {
       const id = ++this.seq;
-      const due = setTimeout(() => this.ended(w, `no answer in ${this.deadlineMs >= 1000 ? `${Math.round(this.deadlineMs / 1000)} s` : `${this.deadlineMs} ms`}`, "no_answer"), this.deadlineMs);
+      const due = setTimeout(() => this.ended(w, `no answer in ${this.deadlineMs >= 1000 ? `${Math.round(this.deadlineMs / 1000)} s` : `${this.deadlineMs} ms`}`, id), this.deadlineMs);
       due.unref?.();
       this.waiting.set(id, { resolve, reject, name, args, due });
       w.postMessage({ id, name, args });
@@ -227,18 +227,19 @@ export class Reads {
   // never answered does not work here: what waited is read on the loop, and
   // so is every read after. Called once a thread: by its error, its end or a
   // read's deadline, whichever comes first (ending it here raises the others).
-  // `code`: on the error of the reads that waited, so a caller knows not to make a read the deadline ended on the loop.
-  private ended(w: Worker, why: string, code?: string) {
+  // `late`: the read whose deadline it was. Its error alone has the code "no_answer", so a caller knows not to make it
+  // on the loop; the ones that waited behind it may be short.
+  private ended(w: Worker, why: string, late?: number) {
     if (this.worker !== w) return;
     this.worker = undefined;
     w.terminate();
-    const waited = [...this.waiting.values()];
+    const waited = [...this.waiting];
     this.waiting.clear();
     this.settled();
     if (!this.proved) this.thread = false;
-    for (const p of waited) {
+    for (const [id, p] of waited) {
       clearTimeout(p.due);
-      if (this.proved) { p.reject(Object.assign(new Error(`the read thread failed: ${why}`), code ? { code } : {})); continue; }
+      if (this.proved) { p.reject(Object.assign(new Error(`the read thread failed: ${why}`), id === late ? { code: "no_answer" } : {})); continue; }
       try { p.resolve(this.onLoop(p.name, p.args)); } catch (e) { p.reject(e as Error); }
     }
   }
