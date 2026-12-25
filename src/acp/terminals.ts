@@ -14,7 +14,8 @@ import { contains, realOf } from "../core/paths.ts";
 import type { Session, ToolResultBlock } from "../core/types.ts";
 import type { Tool } from "../tools/types.ts";
 import { shellText } from "../safety/policy.ts";
-import { ASSIGNS, isReadOnly, splitCommand } from "../safety/shell.ts";
+import { ASSIGNS, isReadOnly, splitCommand, type Simple } from "../safety/shell.ts";
+import { xargsCommand } from "../safety/shell-reads.ts";
 import { cleanTerm, stopJob, toolEnv, UNREAD_CAP, type Job } from "../tools/jobs.ts";
 import { slotRefusal, startHeld, takeFor } from "../tools/heavy.ts";
 import { shq } from "../tools/shell.ts";
@@ -28,8 +29,26 @@ const fail = (message: string, code = -32000) => Object.assign(new Error(message
 
 // Programs that only read and that no variable changes but one of ACTS (the locale, the loader, the places a name is
 // looked up in): in a form the gate reads as a read they stand without the variables, which would make it ask for them.
-const UNMOVED = /^(true|false|echo|printf|test|\[|\[\[|cd|pwd|command|type|which|cat|head|tail|wc|grep|egrep|fgrep|cut|tr|nl|sort|uniq|sed|ls)$/;
+const UNMOVED = /^(true|false|echo|printf|test|\[|\[\[|cd|pwd|command|type|which|cat|head|tail|wc|grep|egrep|fgrep|cut|tr|nl|sort|uniq|sed|ls|date|stat|du|df|diff|cmp|basename|dirname|realpath|readlink|exit|wait)$/;
 const ACTS = /^(PATH|HOME|CDPATH|TZ|TZDIR|TMPDIR|LANG|LANGUAGE|LOCPATH|NLSPATH|GCONV_PATH|GLIBC_TUNABLES|POSIXLY_CORRECT|_POSIX2_VERSION|COLS|COLUMNS|TABSIZE|BLOCK_?SIZE|\w+_BLOCK_SIZE|TIME_STYLE|QUOTING_STYLE|(LC|LD|DYLD|MALLOC|BASH|GREP|LS)_\w+)$/;
+// Programs that read variables of their own besides: they stand so while none of those is given.
+const OWN: Record<string, RegExp> = {
+  git: /^(GIT_\w+|\w*PAGER|EDITOR|VISUAL|EMAIL|USER|LOGNAME|GNUPGHOME|(XDG|SSH)_\w+|\w+_PROXY)$/i,
+  rg: /^(RIPGREP|XDG)_\w+$/, jq: /^JQ_\w+$/, awk: /AWK|^WHINY_USERS$/, gawk: /AWK|^WHINY_USERS$/, mawk: /AWK|^WHINY_USERS$/, nawk: /AWK|^WHINY_USERS$/,
+};
+// Whether a command is such a read, for these names.
+function unmoved(p: Simple, program: string, names: string[]): boolean {
+  if (names.some((n) => ACTS.test(n)) || !isReadOnly(p)) return false;
+  const args = p.words.slice(1);
+  // (What they run is one of them too: printenv is a read, and prints the variables.)
+  if (program === "find") return args.every((a, i) => !/^-exec(dir)?$/.test(a) || UNMOVED.test(args[i + 1] ?? ""));
+  if (program === "xargs") return UNMOVED.test(xargsCommand(args)?.[0] ?? "echo");
+  if (!Object.hasOwn(OWN, program)) return UNMOVED.test(program);
+  if (names.some((n) => OWN[program]!.test(n))) return false;
+  // A jq or awk program can read any variable (env, $ENV, ENVIRON), and so can one in a file or a module.
+  if (program === "jq" && (p.dyn || args.some((a) => /^(-[a-zA-Z]*f|--from-file)|import|include/.test(a)))) return false;
+  return program === "git" || program === "rg" || !args.some((a) => /env|symtab/i.test(a));
+}
 // A line's text with what the shell expands nothing in taken out: single quotes, and a character after a backslash.
 // As it stands when it has a comment, whose quotes are none.
 const live = (line: string) => /(^|\s)#/.test(line) ? line : line.replace(/\\[^]|\$'(?:\\[^]|[^'\\])*'|'[^']*'|"(?:\\[^]|[^"\\])*"/g, (q) => (q[0] === '"' ? q.replace(/\\[^]/g, "") : " "));
@@ -39,11 +58,11 @@ const live = (line: string) => /(^|\s)#/.test(line) ? line : line.replace(/\\[^]
 // line: a compound command, one that expands a given variable (the shell does that before it sets it), one whose
 // commands set variables for the next.
 function prefixed(command: string, names: string[], vars: string): string | null {
-  for (const m of live(command).matchAll(/\$(?:(\w+)|\{(\w+)\}|[{(\[])/g)) if (!(m[1] ?? m[2]) || names.includes((m[1] ?? m[2])!)) return null;
+  // (PIPESTATUS is the shell's own: what is given to it is gone after the first command.)
+  for (const m of live(command).replace(/\$\{PIPESTATUS\[(\d+|[@*])\]\}/g, "").matchAll(/\$(?:(\w+)|\{(\w+)\}|[{(\[])/g)) if (!(m[1] ?? m[2]) || names.includes((m[1] ?? m[2])!)) return null;
   if (names.includes("IFS") || (names.includes("HOME") && command.includes("~"))) return null;
   const parts = splitCommand(command);
   if (!parts || (parts.length > 1 && names.some((n) => /^(OLD)?PWD$/.test(n)))) return null; // (a cd sets these)
-  const moved = names.some((n) => ACTS.test(n));
   const given: number[] = []; // how many variables each part has before it
   let line = "", at = 0, led = false; // (every part after a `time` or a `!` is read as one in a flow)
   for (const p of parts) {
@@ -53,7 +72,7 @@ function prefixed(command: string, names: string[], vars: string): string | null
     led ||= !!lead;
     const alone = led ? splitCommand(own) : [p]; // (`time { ...; }` opens a group, not a command)
     if (program === undefined || alone?.length !== 1 || alone[0]!.flow || p.nested || p.unknown || p.heredoc || p.def) return null;
-    const bare = !moved && UNMOVED.test(program) && isReadOnly(p);
+    const bare = unmoved(p, program, names);
     if (!bare && (/^(\[\[|coproc|function)$/.test(program) || (parts.length > 1 && (ASSIGNS.test(program) || /^(trap|alias)$/.test(program))))) return null;
     const from = command.indexOf(p.text, at);
     if (from < 0) return null;

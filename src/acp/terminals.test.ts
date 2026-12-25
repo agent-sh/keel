@@ -38,6 +38,16 @@ test("a command line's variables reach all of it, whatever shell syntax it is ma
   // One that reads by a variable given has it.
   const at = commandLine({ command: "date -d @0 +%H | cat; printf '%(%H)T' 0", env: [{ name: "TZ", value: "UTC-3" }] });
   expect(Bun.spawnSync(["bash", "-c", at]).stdout.toString()).toBe("03\n03");
+  // So has one that can read any variable, or runs one that does.
+  const given = (command: string, name = "FOO") => commandLine({ command, env: [{ name, value: "a b" }] });
+  expect(run("true | awk 'END { print ENVIRON[\"FOO\"] }'")).toBe("a b\n");
+  expect(run("echo BAR | xargs printenv; find / -maxdepth 0 -exec printenv FOO ';'")).toBe("2\na b\n");
+  expect(run("false | true; echo ${PIPESTATUS[0]} ${PIPESTATUS[@]}")).toBe("1 1 0\n");
+  for (const command of ["jq -n env.FOO", "jq -n '$ENV.FOO'", "jq -nf x.jq", "jq --from-file x.jq", "jq 'include \"x\"; y'", 'jq "$F"', "awk 'BEGIN { print ENVIRON[1] }'"]) expect(given(command)).toBe(`FOO='a b' ${command}`);
+  for (const [command, name] of [["git status", "GIT_DIR"], ["git log", "XDG_CONFIG_HOME"], ["git diff", "https_proxy"], ["rg x", "RIPGREP_CONFIG_PATH"], ["jq .", "JQ_COLORS"], ["awk 1 x", "AWKPATH"], ["date", "LC_ALL"]] as const) {
+    expect(given(command, name)).toBe(`${name}='a b' ${command}`);
+    expect(given(command)).toBe(command);
+  }
   // One plain command stays that command to the owner's rules.
   expect(commandLine({ command: "npm run test:unit", env: [{ name: "CI", value: "1" }] })).toBe("CI='1' npm run test:unit");
 });
@@ -48,7 +58,9 @@ test("variables an agent gives a command line the owner's rules cover ask for no
   const env = [{ name: "CI", value: "1" }];
   for (const command of ["npm test", 'npm test -- "a b"', "npm test 2>&1", "npm test -- src/*.ts ~/x", "npm run build && npm test", "npm run build; npm test | npm run fmt", "\nnpm test",
     "npm test 2>&1 | tail -20", "npm test || true", "npm test | grep fail", "npm test; echo done", "cd sub && npm test", "[ -f x ] && npm test", "[[ -f x ]] && npm test", "npm test | sed -n 1,20p",
-    "printf hi; npm test", "command -v npm && npm test", "time npm test", "time -p npm test | tail -3", "! npm test", "npm test -- '$(x) ${y}'"]) expect([command, decided(command), decided(commandLine({ command, env }))]).toEqual([command, { allow: true }, { allow: true }]);
+    "printf hi; npm test", "command -v npm && npm test", "time npm test", "time -p npm test | tail -3", "! npm test", "npm test -- '$(x) ${y}'",
+    "npm test && git status", "git diff --stat; npm test", "npm test | jq .", "npm test | rg fail", "npm test | awk '{print $1}'", "npm run x && find . -name '*.js' | head", "find . -name x -exec cat {} +; npm test",
+    "npm test; date", "npm test | xargs -n 1 echo", "npm test | xargs", "diff a b || npm test", "npm test | tail -3; exit ${PIPESTATUS[0]}", "npm run a & npm run b & wait", "npm test; exit $?"]) expect([command, decided(command), decided(commandLine({ command, env }))]).toEqual([command, { allow: true }, { allow: true }]);
   // A command they do not cover asks, as it does with no variables.
   expect(decided(commandLine({ command: "npm test && make x", env }))).toMatchObject({ ask: { suggest: [{ pattern: "make x *" }] } });
 });
