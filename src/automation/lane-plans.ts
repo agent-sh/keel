@@ -327,7 +327,7 @@ export class LanePlans {
     const known = new Promise<void>((r) => (done = r));
     this.inflight.add(known);
     try {
-      const a = await this.ag.spawn(p.session_id, { title: ls.length > 1 ? ls.map((r) => r.title).join(" + ").slice(0, 120) : first.title, prompt: briefOf(ls, all), type: first.type ?? undefined, background: true });
+      const a = await this.ag.spawn(p.session_id, { title: ls.length > 1 ? ls.map((r) => r.title).join(" + ").slice(0, 120) : first.title, prompt: briefOf(ls, all), type: first.type ?? undefined, base: p.base, background: true });
       for (const r of ls) {
         this.store.db.query("UPDATE plan_lanes SET agent_id = ?, session_id = ? WHERE plan_id = ? AND idx = ?").run(a.id, a.session_id, p.id, r.idx);
         this.bySession.set(a.session_id, { plan: p.id, idx: first.idx });

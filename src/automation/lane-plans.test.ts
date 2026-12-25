@@ -275,3 +275,13 @@ test("a merged unit starts without the lane another press started meanwhile", as
   expect((await order).started).toEqual([0, 1]);
   expect(b.inputs.map((i) => i.title)).toEqual(["one", "b", "a"]);
 });
+
+test("a lane starts from the plan's base, whatever branch the folder has out by then", async () => {
+  const b = bench();
+  const v = await b.plan();
+  await b.lp.start(v.id, "order");
+  b.byTitle("a")!.status = "completed"; // no branch: nothing of it to land
+  git(b.repo, "switch", "-q", "-c", "other");
+  await b.lp.look();
+  expect(b.inputs.map((i) => [i.title, i.base])).toEqual([["a", "main"], ["b", "main"]]);
+});

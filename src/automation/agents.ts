@@ -967,6 +967,7 @@ export type SpawnInput = {
   call_id?: string; // the tool_use id of the spawning call
   budget?: unknown; // steps, minutes or dollars for its task (parseBudget); over its definition's
   branch?: string; // Keel's own: an existing branch its worktree has out (it takes over a gone agent's work); never from a tool's input
+  base?: string; // Keel's own: the branch its new worktree is made from (a lane plan's); else what the parent's folder has out; never from a tool's input
   writes?: unknown; // the folders, files or globs it may write (src/automation/write-asks.ts); a reviewer gets its own folders
   effort?: string; // over its definition's (a skill's with context: fork), and the spawn tools' own; else its parent's
   tier?: string; // a tier of the owner's agent tiers by name, or a task kind one lists (src/engine/tiers.ts)
@@ -1043,7 +1044,7 @@ async function isolate(parent: Session, def: AgentDef, input: SpawnInput, title:
   if (!(await wts().repoOf(parent.workspace))) return null;
   // (What its fill may fetch is bounded by the parent's reach: the agent works under the parent's permissions.)
   if (input.branch) return wts().attach(key, parent.workspace, input.branch, parent.id);
-  return wts().create(key, parent.workspace, title, undefined, parent.id);
+  return wts().create(key, parent.workspace, title, input.base, parent.id);
 }
 
 export async function spawn(parentId: string, input: SpawnInput, signal?: AbortSignal): Promise<AgentFull> {

@@ -2367,3 +2367,18 @@ test("an agent deleted while its end is settled owes nothing and leaves no error
   } finally { baseDeps.errors.capture = was; }
   expect(seen.map(String)).toEqual([]);
 });
+
+test("an agent given a base gets its worktree from that branch, not from the one the parent's folder has out", async () => {
+  const repo = tempTree("keel-agent-base-");
+  const g = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repo }).stdout.toString().trim();
+  g("init", "-q", "-b", "main");
+  g("commit", "-q", "--allow-empty", "-m", "start");
+  g("branch", "other");
+  g("commit", "-q", "--allow-empty", "-m", "landed");
+  g("switch", "-q", "other");
+  const p = store.createSession({ model: "m:x", workspace: repo, title: "based" });
+  const a = await agents.spawn(p.id, { prompt: "do it", isolation: "worktree", background: true, base: "main" });
+  const w = store.db.query<{ base: string; base_commit: string }, [string]>("SELECT base, base_commit FROM worktrees WHERE session_id = ?").get(a.session_id);
+  expect(w).toEqual({ base: "main", base_commit: g("rev-parse", "main") });
+  agents.stop(a.id, "parent");
+});
