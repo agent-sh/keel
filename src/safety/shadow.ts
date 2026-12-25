@@ -398,9 +398,11 @@ export class Shadow {
   // A store with no record of a last pass is read the same way: tidy stays as it is. Returns what it did.
   // `full` "force": checkpoints were dropped that no pass may have seen (no ref tells), so the full pass is owed.
   // Refs under refs/keel/keep/ are an earlier keel's, which pinned trees there that nothing let go: they go too.
-  maintain(trees: Map<string, string>, full: boolean | "force" = false): Promise<"skipped" | "packed" | "full"> {
+  // `held` (the trees, oldest first) is asked under the lock: a checkpoint saved while the pass waited for it is kept.
+  maintain(held: Map<string, string> | (() => Map<string, string>), full: boolean | "force" = false): Promise<"skipped" | "packed" | "full"> {
     return this.lock(async () => {
       if (this.gitDir || !existsSync(join(this.dir, "HEAD"))) return "skipped";
+      const trees = typeof held === "function" ? held() : held;
       const sorted = [...trees].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
       const refs = createHash("sha1").update(["cp only", ...sorted.map(([id, t]) => `${id} ${t}`)].join("\n")).digest("hex");
       const last = this.gcState();
@@ -421,11 +423,25 @@ export class Shadow {
       const doFull = (owed && (full || due)) || counts.packs > MAX_PACKS;
       // Tidy already (no loose object) and not due for a full pass: only the record is made.
       if (!doFull && clean) { this.gcState({ refs, full_at: fullAt, owed }); return "skipped"; }
-      if (doFull) await this.git(["-c", "pack.threads=2", "gc", "--quiet", "--prune=1.hour.ago"], { timeout: 600_000, low: true });
-      else await this.git(["-c", "pack.threads=2", "repack", "-d", "-l", "-q", "--geometric=2"], { timeout: 600_000, low: true });
+      if (doFull) {
+        await this.settleIndex([...trees.values()].at(-1));
+        await this.git(["-c", "pack.threads=2", "gc", "--quiet", "--prune=1.hour.ago"], { timeout: 600_000, low: true });
+      } else await this.git(["-c", "pack.threads=2", "repack", "-d", "-l", "-q", "--geometric=2"], { timeout: 600_000, low: true });
       this.gcState({ refs, full_at: doFull ? Date.now() : fullAt, owed: doFull ? false : owed });
       return doFull ? "full" : "packed";
     });
+  }
+
+  // Before a gc that prunes: git does not count the private index as holding its files, and a snapshot
+  // does not hash a file the index has as unchanged. So the index is put at a tree that is kept (what the
+  // two share stays known as unchanged), or goes when none is: the next snapshot hashes what it does not name.
+  private async settleIndex(kept?: string) {
+    const index = join(this.dir, "keel-index");
+    if (kept !== this.last) this.last = undefined;
+    if (!existsSync(index)) return;
+    if (kept && this.mode === "tree" && (await this.git(["read-tree", "-i", "-m", kept], { index }).then(() => true, () => false))) return;
+    this.last = undefined;
+    rmSync(index, { force: true });
   }
 
   // The last pass of maintain, kept with the store: the trees it held (a digest), when the last full pass ran, and whether a tree was let go since.

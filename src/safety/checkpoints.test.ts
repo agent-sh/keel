@@ -654,6 +654,65 @@ test("a turn that starts while a drop measures the store keeps its checkpoints",
   expect((await t.c.rewind(t.s, { turn: left[0]!.turn, preview: true })).files).toEqual(["base.txt"]);
 });
 
+// The only checkpoints of a folder dropped, every object old: the folder's files are held by nothing else.
+for (const other of [false, true]) for (const restart of [false, true]) for (const change of [false, true]) {
+  test(`a turn after a drop can be rewound (${other ? "another session's checkpoints left" : "none left"}, ${restart ? "after a restart" : "same daemon"}, ${change ? "a file changed" : "nothing changed"})`, async () => {
+    const t = setup({ "base.txt": "0\n", "keep.txt": "k\n" });
+    if (other) {
+      const o = t.store.createSession({ model: "m", workspace: t.ws });
+      const tree = await t.c.shadow(t.ws).snapshot();
+      t.store.db.query("INSERT INTO checkpoints (id, session_id, turn, at, tree, created) VALUES ('o', ?, 1, 'start', ?, 1)").run(o.id, tree);
+      t.write("keep.txt", "own\n");
+    }
+    await t.turn(() => t.write("base.txt", "1\n"));
+    await t.turn(() => t.write("base.txt", "2\n"));
+    await Bun.sleep(1100); // git hashes a file again when it is as new as the index: these are older
+    await t.turn(() => t.write("last.txt", "l\n"));
+    await t.c.maintain();
+    const sh = t.c.shadow(t.ws);
+    age(join(sh.dir, "objects"));
+    const storage = new Storage(t.store, { isRunning: () => false } as any, new Bus(), {} as any);
+    await storage.removeCheckpoints([t.s.id], t.c);
+    const errors: unknown[] = [];
+    const c = restart ? new Checkpoints(t.store, new Bus(), { capture: (_: string, e: unknown) => errors.push(e) } as any, join(t.store.stateDir, "checkpoints")) : t.c;
+    const call = { id: "c", tool: { name: "Bash", readOnly: false, kind: "shell" }, input: { command: "x" }, ctx: { cwd: t.ws } } as any;
+    t.store.append(t.s.id, "turn_start", {});
+    await c.before(t.s, call);
+    if (change) t.write("base.txt", "3\n");
+    await c.after(t.s, call);
+    await c.end(t.s);
+    expect(errors).toEqual([]);
+    const rows = c.list(t.s.id);
+    expect(rows.map((x) => x.at).filter((x) => x !== "step").sort()).toEqual(["end", "start"]);
+    for (const x of rows) expect(await c.shadow(t.ws).git(["ls-tree", "-r", "--name-only", x.tree])).toBe("base.txt\nkeep.txt\nlast.txt\n");
+    const turn = rows[0]!.turn;
+    const p = await c.rewind(t.s, { turn, preview: true });
+    expect(p.files).toEqual(change ? ["base.txt"] : []);
+    if (!change) return;
+    await c.rewind(t.s, { turn });
+    expect([t.read("base.txt"), t.read("keep.txt")]).toEqual(["2\n", other ? "own\n" : "k\n"]);
+  });
+}
+
+test("a checkpoint saved while a full pass waits for the store is kept", async () => {
+  const t = setup({ "base.txt": "0\n" });
+  await t.turn(() => t.write("base.txt", "1\n"));
+  const sh = t.c.shadow(t.ws);
+  age(join(sh.dir, "objects"));
+  t.store.db.query("DELETE FROM checkpoints").run();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const waits = (sh as any).lock(() => promise);
+  t.store.append(t.s.id, "turn_start", {});
+  const call = { id: "c", tool: { name: "Bash", readOnly: false, kind: "shell" }, input: { command: "x" }, ctx: { cwd: t.ws } } as any;
+  const before = t.c.before(t.s, call);
+  (t.c as any).forced.add(t.ws);
+  const drop = t.c.maintain();
+  await Bun.sleep(300);
+  resolve();
+  await Promise.all([waits, before, drop]);
+  expect(await has(t.c, t.ws, t.c.list(t.s.id)[0]!.tree)).toBe(true);
+});
+
 test("the daemon's loop turns while dropped checkpoints are freed", async () => {
   const t = await two();
   age(t.objects);

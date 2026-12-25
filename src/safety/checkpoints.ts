@@ -346,10 +346,10 @@ export class Checkpoints {
     removed += settle();
     const gcAll = async (full = false) => {
       // Each tree is kept in the shadow of the folder it was taken of.
-      const rows = db.query<{ id: string; tree: string; workspace: string }, []>("SELECT c.id, c.tree, COALESCE(c.workspace, s.workspace) AS workspace FROM checkpoints c JOIN sessions s ON s.id = c.session_id WHERE c.tree != ''").all();
-      const by = new Map<string, Map<string, string>>();
-      for (const r of rows) (by.get(r.workspace) ?? by.set(r.workspace, new Map()).get(r.workspace)!).set(r.id, r.tree);
-      for (const ws of new Set([...forced, ...this.shadows.keys(), ...by.keys()])) await this.shadow(ws).maintain(by.get(ws) ?? new Map(), forced.delete(ws) ? "force" : full);
+      const from = "FROM checkpoints c JOIN sessions s ON s.id = c.session_id WHERE c.tree != ''", at = "COALESCE(c.workspace, s.workspace)";
+      const folders = db.query<{ workspace: string }, []>(`SELECT DISTINCT ${at} AS workspace ${from}`).all().map((r) => r.workspace);
+      const held = (ws: string) => new Map(db.query<{ id: string; tree: string }, [string]>(`SELECT c.id, c.tree ${from} AND ${at} = ? ORDER BY c.created`).all(ws).map((r) => [r.id, r.tree]));
+      for (const ws of new Set([...forced, ...this.shadows.keys(), ...folders])) await this.shadow(ws).maintain(() => held(ws), forced.delete(ws) ? "force" : full);
     };
     await gcAll();
     // Over the budget: the oldest tenth goes, until it fits.
