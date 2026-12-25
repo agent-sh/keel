@@ -398,7 +398,8 @@ test("on a host: the pair's refs go from its repository after the run, and a wor
   chmodSync(join(bin, "ssh"), 0o755);
   ownEnv({ PATH: `${bin}:${process.env.PATH}`, STUB_HOME: home });
   expect(patchSettings({ together: { quiet_s: 0, at_once: 1, host: "stubhost", load_share: 4 } }).ok).toBe(true);
-  const t = setup({ check: "test -f shared.txt\n" });
+  // (Its output ends in no newline: the exit is read all the same.)
+  const t = setup({ check: "test -f shared.txt && printf ok\n" });
   t.commit("keel/x", 2); t.commit("keel/y", 30);
   await t.pass();
   await t.tg.idle(t.repo);

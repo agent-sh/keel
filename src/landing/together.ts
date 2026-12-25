@@ -770,7 +770,8 @@ class HostRunner implements Runner {
       ...(setup ? [`bash -c "$(echo ${b64(setup)} | base64 -d)" > "$w.setup.log" 2>&1 || { e=$?; echo "@@keel-pair setup $e"; tail -n 40 "$w.setup.log"; rm -f "$w.setup.log"; exit 0; }`, `rm -f "$w.setup.log"`] : []),
       ...steps.flatMap((s, i) => [
         `( cd "$w/${s.check.dir === "." ? "" : s.check.dir}" && CI=1 KEEL_PAIR=1 timeout ${secs} nice -n 10 bash -c "$(echo ${b64(s.command)} | base64 -d)" ) > "$w.log" 2>&1; e=$?`,
-        `echo "@@keel-pair ${i} $e"; tail -n 200 "$w.log"; echo "@@keel-pair-end ${i}"; rm -f "$w.log"`,
+        // (The end marker starts a line of its own, whatever the output ends in.)
+        `echo "@@keel-pair ${i} $e"; tail -n 200 "$w.log"; printf '\\n@@keel-pair-end ${i}\\n'; rm -f "$w.log"`,
       ]),
     ];
     const out: Ran[] = steps.map((s) => ({ check: s.check.name, exit: null, names: [], ms: 0 }));
