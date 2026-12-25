@@ -626,14 +626,17 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
   return bad || inner ? null : { parts: out, end: cmd.length };
 }
 
-// A part with the words at `ks` alone: one of the things a find does. What feeds it is before the first, what it feeds after the last.
+// A part with the words at `ks` alone: one of the things a find does. In a pipeline each is a stage of it: what feeds the
+// find feeds them all, and what any of them prints goes into the pipe.
 function only(s: Simple, ks: number[], first: boolean, last: boolean): Simple {
   const at = new Map(ks.map((k, n) => [k, n]));
   const { dyn, how, quotes, sep, led, ...rest } = s;
+  const pipe = [sep, led].find((o) => o === "|" || o === "|&");
+  const before = first ? led : pipe, after = last ? sep : pipe ?? "&&";
   const made = dyn?.map((d, n) => ({ d: at.get(d), m: how![n]! })).filter((x): x is { d: number; m: Made } => x.d !== undefined);
   const quoted = quotes?.map((q) => at.get(q)).filter((q) => q !== undefined);
   return { ...rest, words: ks.map((k) => s.words[k]!), ...(made?.length ? { dyn: made.map((x) => x.d), how: made.map((x) => x.m) } : {}), ...(quoted?.length ? { quotes: quoted } : {}),
-    ...(first && led ? { led } : {}), ...(!last ? { sep: "&&" } : sep ? { sep } : {}) };
+    ...(before ? { led: before } : {}), ...(after ? { sep: after } : {}) };
 }
 const nestedIn = (sub: Simple[]): Simple[] => sub.map((s) => ({ ...s, nested: true as const }));
 

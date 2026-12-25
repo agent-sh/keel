@@ -37,7 +37,7 @@ const API_HOST = /^https?:\/\/[^/]+\//i;
 const MERGE_QUERY = /\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b/;
 const APPROVE_QUERY = /\b(addPullRequestReview|submitPullRequestReview)\b[\s\S]*\bAPPROVE\b|\bAPPROVE\b[\s\S]*\b(addPullRequestReview|submitPullRequestReview)\b/;
 
-const DELETE_QUERY = /\bdeleteRef\s*\(/;
+const DELETE_QUERY = /^(?=[^]*\bmutation\b)[^]*\bdeleteRef\s*\(/;
 // The routes of a branch or a tag: GitHub's refs, GitLab's branches and tags (merged_branches is every merged one).
 const REF_ROUTE = /(^|\/)(git\/refs\/[^\s]|repository\/((branches|tags)\/[^/\s]|merged_branches(?![\w/.-])))/;
 
@@ -163,6 +163,8 @@ function scriptsIn(parts: Simple[], runs: Run[], i: number): (string | undefined
   const handed = lineHanded(part.words, run);
   if (handed !== undefined) return [handed];
   if (prog === "eval") return [evalGiven(run.words.slice(1))];
+  // (source <(echo 'script').)
+  if (prog === "source" || prog === ".") return [substituted(parts, runs, i, { c: false, at: 0, rest: run.words.slice(1), input: false })];
   if (!SHELLS.test(prog)) return handedLines(run.words);
   const given = shellGiven(run.words.slice(1));
   return [...scriptsOf(given).map((g) => g.script), substituted(parts, runs, i, given), ...(given.input ? [part.here, pipedText(parts, runs, i)] : [])];

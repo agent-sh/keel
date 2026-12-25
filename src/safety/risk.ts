@@ -372,14 +372,21 @@ function tmuxRuns(args: string[]): string[] {
   for (k++; k < args.length && args[k]!.startsWith("-"); k++) { if (args[k] === "--") { k++; break; } if (valued.test(args[k]!)) k++; }
   return k < args.length ? [lineOf(args.slice(k))] : [];
 }
-// The lines a program that is no shell is handed to run: su and script after their -c, nix-shell after --run, a trap's
+// The lines a program that is no shell is handed to run: su, runuser and script after their -c, nix-shell after --run, a trap's
 // action, git's own (gitRuns), tmux's and env's. (A wrapper handed its command as one word is lineHanded's, risk-words.ts.)
 export function handedLines(words: string[]): string[] {
   const p = name(words[0]), args = words.slice(1);
-  if (p === "su" || p === "script" || p === "nix-shell") {
-    const k = args.findIndex((a) => (p === "nix-shell" ? a === "--run" || a === "--command" : /^(-[a-zA-Z]*c|--command)$/.test(a)));
-    const given = k >= 0 ? args[k + 1] : args.find((a) => a.startsWith("--command="))?.slice(10);
-    return given === undefined ? [] : [given];
+  if (p === "su" || p === "runuser" || p === "script" || p === "nix-shell") {
+    const own = p === "nix-shell" ? /^--(?:run|command)$/ : /^(?:-[aefklmpqrP]*c|--command)$/;
+    for (const [k, a] of args.entries()) {
+      const given = own.test(a) ? args[k + 1] : (p === "nix-shell" ? /^--command=([^]+)$/ : /^(?:-[aefklmpqrP]*c|--command=)([^]+)$/).exec(a)?.[1];
+      if (given !== undefined) return [given];
+    }
+    if (p !== "script") return [];
+    // (macOS's takes the command after the file: script -q /dev/null cmd.)
+    let k = 0;
+    while (k < args.length && args[k]!.startsWith("-")) k += /^-[adefkpqr]*[BEFIOTmot]$/.test(args[k]!) ? 2 : 1;
+    return k + 1 < args.length ? [lineOf(args.slice(k + 1))] : [];
   }
   if (p === "trap") { const action = args.find((a) => !a.startsWith("-")); return action && args.length > 1 ? [action] : []; }
   // (env with the whole command attached to its option, -S'cmd': unwrap finds no command after it.)
@@ -446,13 +453,19 @@ const CODE_DELETE_OF = /\b(?:rmtree|remove|unlink|rmdir|removedirs|rmSync|rmdirS
 // Its path is all of the argument: a string joined to something else is not the path.
 const CODE_PATH = /^\s*\(\s*(?:"[^"]*"|'[^']*')\s*[,)]/;
 const CODE_NETWORK = /https?:\/\/|urlopen|urllib|requests\.|\bfetch\s*\(|socket|http\.client|net\.connect|XMLHttpRequest/;
-// (Not a pattern's own compile and exec, nor a model's eval(): they run no text.)
-const CODE_EVALS = /(?<!\/[a-z]{0,8}\.)\bexec\s*\(|\beval\s*\((?!\s*\))|\bFunction\s*\(|(?<!\bre\.)\bcompile\s*\(|\bnew\s+Function\b/;
+// In a whole script an address alone (one it replaces in a text, one in a comment) is no network use: a client is, or an
+// address or a curl handed to a call that is not one on text.
+const CODE_SENDS = /urlopen|urllib|requests\.|\bfetch\s*\(|socket|http\.client|net\.connect|XMLHttpRequest|\b(?:axios|httpx|aiohttp|undici|smtplib|ftplib|paramiko)\b|\bhttps?\.(?:get|request)\b|Net::HTTP|HTTP::|LWP|WebSocket|(?<!\b(?:replace|replaceAll|sub|split|partition|find|index|indexOf|count|includes|startswith|startsWith|endswith|endsWith|search|match|test|write|append|push|add|insert|print|log|join|escape))\(\s*(?:\[\s*)?(?:\w+\s*=\s*)?f?["'`](?:https?:\/\/|(?:curl|wget|nc)\b)/;
+// (Another object's method of the name runs no text: a pattern's exec and compile, a database's exec, a model's eval.
+// Code that names child_process, builtins or globalThis may hold it under any name.)
+const CODE_EVALS = /(?<![.\w$])(?:exec|compile|eval)\s*\((?!\s*\))|\b(?:window|global|self|Kernel|Process|binding|TOPLEVEL_BINDING)\s*(?:\?\.|\.)\s*(?:exec|eval)\s*\(|\bFunction\s*\(|\bnew\s+Function\b/;
+const CODE_EVALS_AS = /\b(?:child_process|__builtins__|builtins|globalThis)\b/, CODE_EVALS_METHOD = /\.\s*(?:exec|eval)\s*\(/;
+const evals = (code: string) => CODE_EVALS.test(code) || (CODE_EVALS_METHOD.test(code) && CODE_EVALS_AS.test(code));
 const CODE_SOURCE = /https?:\/\/|urlopen|urllib|requests\.|\bfetch\s*\(|b64decode|\batob\s*\(|base64|fromhex|unhexlify|marshal|pickle|codecs\.decode/;
 const CODE_PIPES = /\|\s*(sh|bash|zsh|python3?)\b/;
 // What code given to an interpreter does that the rules can see in its text.
-// `judge`: what a recursive delete of a path written out in the code would be as a command.
-function codeRisks(prog: string, code: string, judge?: (path: string) => Risk[]): Risk[] {
+// `judge`: what a recursive delete of a path written out in the code would be as a command. `network`: what in it is network use.
+function codeRisks(prog: string, code: string, judge?: (path: string) => Risk[], network = CODE_NETWORK): Risk[] {
   if (CODE_DELETES.test(code)) {
     // Every delete names its path in the call: each is the delete it would be as a command. Else the code is not read.
     const paths = [...code.matchAll(CODE_DELETE_OF)].map((m) => m[1] ?? m[2]!);
@@ -462,8 +475,8 @@ function codeRisks(prog: string, code: string, judge?: (path: string) => Risk[])
   }
   // Code that reads a credential file and talks to the network.
   // (A plain word that is a key, headers["token"], {"token": t}, get("token"), names no file.)
-  if (CODE_NETWORK.test(code)) { const f = [...code.matchAll(/([\w)\]]\s?\[|\bget(?:env)?\()?["']([^"'\s]{2,200})["'](\s?:)?/g)].filter((m) => !(m[1] ?? m[3]) || /[./]/.test(m[2]!)).map((m) => m[2]!).find(secretFile); if (f) return [{ rule: "exposes", why: `gives ${prog} code that reads ${f}, a file that holds credentials, and talks to the network` }]; }
-  if ((CODE_EVALS.test(code) && CODE_SOURCE.test(code)) || CODE_PIPES.test(code)) return [{ rule: "hidden", why: `gives ${prog} code that runs what it fetches or decodes` }];
+  if (network.test(code)) { const f = [...code.matchAll(/([\w)\]]\s?\[|\bget(?:env)?\()?["']([^"'\s]{2,200})["'](\s?:)?/g)].filter((m) => !(m[1] ?? m[3]) || /[./]/.test(m[2]!)).map((m) => m[2]!).find(secretFile); if (f) return [{ rule: "exposes", why: `gives ${prog} code that reads ${f}, a file that holds credentials, and talks to the network` }]; }
+  if ((evals(code) && CODE_SOURCE.test(code)) || CODE_PIPES.test(code)) return [{ rule: "hidden", why: `gives ${prog} code that runs what it fetches or decodes` }];
   return [];
 }
 // A file opened for writing, or written whole, at a path written out from the root or the home.
@@ -977,7 +990,7 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
     if (p === "tar" || p === "zip") { const f = r.slice(1).map((a) => envIn(a, dirs[k] ?? null, w)).find((x) => x !== undefined); if (f) return f; }
     return [...q.words.slice(1), ...(q.inputs ?? [])].find(secretFile) ?? (copies.size ? q.words.slice(1).map((a) => copies.get(a)).find((f) => f !== undefined) : undefined);
   };
-  const above = (i: number) => { for (let j = prev[i]!, hops = 0; j >= 0 && hops < 32; j = prev[j]!, hops++) { const f = reads(j); if (f) return f; } return undefined; };
+  const above = (i: number) => { for (let j = prev[i]!, hops = 0; j >= 0 && hops < 96; j = prev[j]!, hops++) { const f = reads(j); if (f) return f; } return undefined; };
   // One named anywhere on the line by a command that does not send, and the variables a substitution filled from one.
   let lineSecret: string | undefined | null = null;
   const anywhere = () => { if (lineSecret === null) { lineSecret = undefined; for (let k = 0; k < n && k < 4_096 && !lineSecret; k++) if (!parts[k]!.heredoc) lineSecret = reads(k); } return lineSecret; };
@@ -1036,7 +1049,7 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
       const f = fed.get(i)!;
       if (f.as === "code" && s.doc !== undefined && i >= docEnd) {
         docEnd = i + (s.docSpan ?? 1);
-        const found = [...codeRisks(f.by, s.doc), ...codeWrites(s.doc, i, dirs[i] ?? null, values, w)];
+        const found = [...codeRisks(f.by, s.doc, undefined, CODE_SENDS), ...codeWrites(s.doc, i, dirs[i] ?? null, values, w)];
         if (found.length) at(i).push(...found);
       }
       if (f.as !== "shell" || f.long) continue;
@@ -1298,7 +1311,8 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
       const named = (to: string[], at: number) => to.map((f) => name(expand(f, at))).filter((f) => f && f !== "null" && f !== "$(...)");
       const files = [...new Set(named([...outs(s), ...pages], i))];
       // (Printed into a pipe: the files the stages after it write, by a redirect or tee.)
-      if (!pages.length && !outs(s).length) for (let k = i + 1, last = i; k < n && k < i + 64; k++) if (prev[k] === last) {
+      let last = i;
+      if (!pages.length && !outs(s).length) for (let k = i + 1; k < n && k < i + 64; k++) if (prev[k] === last) {
         last = k;
         for (const f of named(writtenFrom({ words: runs[k]!.words, redirects: outs(parts[k]!) }, false, true), k)) if (!files.includes(f)) files.push(f);
       }
@@ -1333,7 +1347,9 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
         while (j > 0 && parts[j - 1]!.nested) j--;
         const printed = parts.slice(j, k).some((x, d) => runs[j + d]!.words.slice(1).some(hit));
         const wk = runs[k]!.words.map((a) => (a.includes("$") && a !== "$(...)" ? expand(a, k) : a));
-        const t = takes(wk, (a) => may(a) || (printed && a === "$(...)"), scripts, 0, module)
+        // (A stage of the pipe that writes the file runs as it is written: only one that names it takes it.)
+        const beside = k <= last && ![...wk, ...runs[k]!.set].some((a) => [...known].some((f) => a.includes(f.replace(/\.(py|[cm]?js|ts|rb|pm|pl)$/, ""))));
+        const t = beside ? null : takes(wk, (a) => may(a) || (printed && a === "$(...)"), scripts, 0, module)
           // (A value set for the command alone names a program the command runs: GIT_PAGER=./x.sh git log.)
           ?? (runs[k]!.set.some((kv) => may(kv.slice(kv.indexOf("=") + 1))) ? { how: "handed" as const, by: "an environment variable" } : null);
         if (!t) {

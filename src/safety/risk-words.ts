@@ -172,8 +172,13 @@ export function printed(words: string[]): string {
 export function pipedText(parts: Simple[], runs: Run[], i: number): string | undefined {
   const before = i > 0 ? parts[i - 1]! : undefined;
   if (!before || before.heredoc || (before.sep !== "|" && before.sep !== "|&")) return undefined;
-  const w = runs[i - 1]!.words;
-  return PRINTS.test(name(w[0])) ? printed(w) : undefined;
+  // (Of a find that does several things, all that they print.)
+  const said: string[] = [];
+  for (let k = i - 1; k >= 0 && (k === i - 1 || (runs[k]!.fed === "find" && parts[k]!.text === before.text && parts[k]!.sep === before.sep)); k--) {
+    const w = runs[k]!.words;
+    if (PRINTS.test(name(w[0]))) said.unshift(printed(w));
+  }
+  return said.length ? said.join("\n") : undefined;
 }
 // What the substitution right before a shell's part prints, when the shell is handed it as its script file or as
 // its input (`bash <(echo 'script')`, `bash < <(echo 'script')`) and a plain echo or printf prints it: the script.
@@ -232,17 +237,19 @@ export type Run = { words: string[]; at: number; set: string[]; fed?: "xargs" | 
 // is optional takes it attached only (xargs --max-lines=1, watch -d), so the next word is not its value.
 const VALUED: Record<string, RegExp> = Object.assign(Object.create(null), {
   env: /^(-[i0v]*[uC]|--unset|--chdir)$/, nice: /^(-n|--adjustment)$/, ionice: /^(-t*[cnpPu]|--class|--classdata|--pid|--pgid|--uid)$/, timeout: /^(-[fpv]*[sk]|--signal|--kill-after)$/,
-  stdbuf: /^(-[ioe]|--input|--output|--error)$/, time: /^(-[apqv]*[of]|--output|--format)$/, exec: /^-a$/, sudo: /^(-[ABbEeHiKklNnPSsVv]*[ugCDhprtTRU]|--(user|group|close-from|chdir|host|prompt|role|type|chroot|command-timeout|other-user))$/, doas: /^-[Lns]*[uCa]$/, chrt: /^(-p|-[TPD]|--sched-(runtime|period|deadline))$/, watch: /^(-[a-zA-Z]*n|--interval)$/,
-  xargs: /^(-[0oprtx]*[nLPsEdaIJRS]|--(max-procs|max-args|max-chars|delimiter|arg-file|process-slot-var))$/, parallel: /^(-j|--jobs|-a|--arg-file|-S|--sshlogin|--colsep|-d|--delimiter|-I|-N|--max-args|--results|--joblog|--tmpdir|--timeout)$/,
+  stdbuf: /^(-[ioe]|--input|--output|--error)$/, time: /^(-[apqv]*[of]|--output|--format)$/, exec: /^-[cl]*a$/, sudo: /^(-[ABbEeHiKklNnPSsVv]*[ugCDhprtTRU]|--(user|group|close-from|chdir|host|prompt|role|type|chroot|command-timeout|other-user))$/, doas: /^-[Lns]*[uCa]$/, chrt: /^(-p|-[TPD]|--sched-(runtime|period|deadline))$/, watch: /^(-[a-zA-Z]*n|-[bcCdefgprtwx]*[qs]|--(interval|equexit|shotsdir))$/,
+  xargs: /^(-[0oprtx]*[nLPsEdaIJRS]|--(max-procs|max-args|max-chars|delimiter|arg-file|process-slot-var))$/,
+  parallel: /^(-[0DkmpqrtuvxX]*[aCdEIJjLNnPSs]|--(jobs|max-procs|arg-file|sshlogin|sshloginfile|slf|colsep|delimiter|max-args|max-replace-args|max-chars|results|joblog|tmpdir|tempdir|timeout|delay|retries|halt|halt-on-error|load|memfree|memsuspend|nice|env|workdir|wd|tagstring|basefile|bf|transferfile|tf|return|trc|block|block-size|recstart|recend|profile|arg-sep|arg-file-sep|compress-program|limit|filter|rpl))$/,
   strace: /^(-[cCdDfFiknNqrtTvwxyYzZ]*[oOepsaEuPIbXSU]|--(output|trace|attach|user|env|columns|string-limit|trace-path|summary-sort-by|summary-columns|detach-on|interruptible))$/,
   ltrace: /^-[bcCfiLrStT]*[oepsanulAF]$/, flock: /^(-[sxenuoFv]*[wE]|--timeout|--wait|--conflict-exit-code)$/, chroot: /^--(userspec|groups)$/,
   unshare: /^(-[a-zA-Z]*[RwSG]|--(root|wd|setuid|setgid|map-user|map-group|map-users|map-groups|propagation|setgroups|monotonic|boottime))$/, proot: /^(-[rbmqwvki]|--(rootfs|bind|mount|qemu|cwd|pwd|kernel-release|change-id))$/,
   caffeinate: /^-[dimsu]*[tw]$/, prlimit: /^(-p|--pid|-o|--output)$/, "ssh-agent": /^-[csdD]*[aEOPt]$/, "systemd-inhibit": /^--(what|who|why|mode)$/,
   "xvfb-run": /^(-[ahl]*[efnpsw]|--(error-file|auth-file|server-num|xauth-protocol|server-args|wait))$/, numactl: /^(-[abl]*[iwpPcNCm]|--(interleave|weighted-interleave|preferred|preferred-many|cpubind|cpunodebind|physcpubind|membind))$/,
   setpriv: /^--(ambient-caps|inh-caps|bounding-set|ruid|euid|rgid|egid|reuid|regid|groups|securebits|pdeathsig|selinux-label|apparmor-profile)$/,
-  "systemd-run": /^(-u|--unit|-p|--property|--description|--slice|-M|--machine|-H|--host|--working-directory|--uid|--gid|--nice|-E|--setenv|--on-active|--on-boot|--on-startup|--on-unit-active|--on-unit-inactive|--on-calendar|--timer-property)$/,
-  uv: /^(--with|--with-editable|--with-requirements|--python|-p|--project|--directory|--env-file|--extra|--group|--index|--package|--isolated-from)$/,
-  npx: /^(-p|--package|-w|--workspace|--prefix)$/, bunx: /^(-p|--package)$/, npm: /^(--prefix|-w|--workspace|-c|--call|--package|-p)$/, sshpass: /^-[pfdP]$/, direnv: /^$/, dotenv: /^(-e|-f|--file)$/, runuser: /^(-u|-g|-G|--user|--group)$/, screen: /^(-S|-L|-c|-e|-s|-T|-t|-p)$/,
+  "systemd-run": /^(-[dGPqrStTv]*[upMHEC]|--(unit|property|description|slice|machine|host|capsule|working-directory|uid|gid|nice|setenv|service-type|job-mode|background|on-active|on-boot|on-startup|on-unit-active|on-unit-inactive|on-calendar|path-property|socket-property|timer-property))$/,
+  uv: /^(-[nqv]*[pw]|--with|--with-editable|--with-requirements|--python|--project|--directory|--env-file|--extra|--group|--index|--package|--isolated-from)$/,
+  npx: /^(-[qy]*[pw]|--package|--workspace|--prefix)$/, bunx: /^(-p|--package)$/, npm: /^(--prefix|-w|--workspace|-c|--call|--package|-p)$/, sshpass: /^-[ev]*[pfdP]$/, direnv: /^$/, dotenv: /^(-e|-f|--file)$/, runuser: /^(-[flmpP]*[ugGsw]|--(user|group|supp-group|shell|whitelist-environment))$/,
+  screen: /^(-[aAdDiLmOqrRUx]*[cehpsStT]|-Logfile)$/,
 });
 export const WRAPPERS = new Set(["env", "nohup", "setsid", "nice", "ionice", "timeout", "stdbuf", "command", "builtin", "exec", "sudo", "doas", "time", "chrt", "taskset", "watch", "xargs", "parallel", "npx", "bunx",
   "busybox", "toybox", "coproc", "strace", "ltrace", "unshare", "fakeroot", "flock", "chronic", "systemd-run", "dotenv", "valgrind", "firejail", "proot", "runuser", "chroot", "faketime", "screen", "sshpass",
@@ -337,6 +344,8 @@ export function unwrap(words: string[]): Run {
     if ((prog === "yarn" || prog === "pnpm") && /^(rimraf|del|del-cli|trash)$/.test(words[at + 1] ?? "") && n < DEPTH) { at += 1; wrapped = true; continue; }
     const starts = STARTS[prog]?.test(words[at + 1] ?? "");
     if (!WRAPPERS.has(prog) && !starts) break;
+    // (runuser without -u takes a user and a -c, as su does: handedLines, risk.ts.)
+    if (prog === "runuser" && !words.slice(at + 1).some((a) => /^(-[flmpP]*u|--user(=|$))/.test(a))) break;
     if (n >= DEPTH) return { words: words.slice(at), at, set, fed, timed, deep: true, wrapped: true };
     let i = at + (starts ? 2 : 1);
     const valued = VALUED[prog];
