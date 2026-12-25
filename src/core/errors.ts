@@ -34,6 +34,22 @@ const sizeOf = (r: { message: string; stack?: string; context?: unknown }) => {
   try { n += r.context === undefined ? 0 : JSON.stringify(r.context).length; } catch { n += KEPT_RECORD_BYTES; }
   return n;
 };
+// What one text of a failure may hold (its message, its stack, each text of its context): a server can answer with
+// megabytes, and all of it is looked through for secrets on the loop, then stored. Cut before that look, so the cut
+// takes with it what it could split: the word it falls in, and a key's block that has no end any more.
+const TEXT_MAX = KEPT_RECORD_BYTES;
+function cut(s: string): string {
+  if (s.length <= TEXT_MAX) return s;
+  const at = TEXT_MAX - 1_000;
+  let kept = s.slice(0, at) + (/^[\s\S]*\s/.exec(s.slice(at, TEXT_MAX))?.[0] ?? "");
+  const block = kept.lastIndexOf("-----BEGIN");
+  if (block > kept.lastIndexOf("-----END")) kept = kept.slice(0, block);
+  return `${kept}... (${s.length - kept.length} more characters)`;
+}
+// (To a depth: a context that holds itself must not throw here.)
+const cutDeep = (v: any, depth = 0): any =>
+  typeof v === "string" ? cut(v) : !v || typeof v !== "object" || depth > 8 ? v : Array.isArray(v) ? v.map((x) => cutDeep(x, depth + 1))
+    : Object.getPrototypeOf(v) === Object.prototype ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cutDeep(x, depth + 1)])) : v;
 // A record within KEPT_RECORD_BYTES: the message and the stack are cut, and a context too large to keep is left out and said.
 function bounded<T extends { message: string; stack?: string; context?: unknown }>(r: T): T {
   const message = r.message.length > 4_000 ? `${r.message.slice(0, 4_000)}... (${r.message.length - 4_000} more characters)` : r.message;
@@ -194,13 +210,13 @@ export class ErrorTracker {
     // what fits it (Open billing, Try again, Switch model) as the session's failure box does.
     const facts = source === "provider" ? failureFacts(err) : undefined;
     const ctx = facts && (context === undefined || (typeof context === "object" && context !== null && !Array.isArray(context))) ? { ...(context as object | undefined), ...facts } : context;
-    const raw = { source, message: e.message, stack: e.stack, context: ctx, session_id, turn_event, span_id };
+    const raw = { source, message: cutDeep(e.message), stack: cutDeep(e.stack), context: cutDeep(ctx), session_id, turn_event, span_id };
     try {
       rec = this.store.recordError(raw, at.group);
     } catch (failed) {
       // Kept in memory and shown all the same: a full disk, or a store that
       // takes no writes, is when the owner most needs to see what fails.
-      console.error(`[${source}] ${e.message} (not recorded: ${(failed as Error)?.message ?? failed})`);
+      console.error(`[${source}] ${raw.message} (not recorded: ${(failed as Error)?.message ?? failed})`);
       const kept = this.keep(raw, at.group, String((failed as Error)?.message ?? failed));
       try { this.bus.emit({ t: "error", error: kept }); } catch {}
       return kept;
