@@ -1,8 +1,9 @@
 // The checkpoint engine on a real shadow repository and store: the cases an
 // e2e cannot stage (a git step that fails, retention, an edit landing between
 // two tool calls of one turn, a restore cut before its result was recorded).
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, mock, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 import { ownEnv } from "../../test/env.ts";
 
@@ -632,6 +633,25 @@ test("dropping a session's checkpoints that no upkeep saw frees them, and keeps 
   age(t.objects);
   await t.storage.removeCheckpoints([t.other.id], c);
   expect(await has(c, t.ws, t.others)).toBe(false);
+});
+
+test("a turn that starts while a drop measures the store keeps its checkpoints", async () => {
+  const t = await two();
+  const old = t.c.list(t.s.id).map((c) => c.id);
+  // The store's walk takes as long as the turn: its first look at the objects waits for it.
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const real = { ...fsp };
+  mock.module("node:fs/promises", () => ({ ...real, readdir: async (d: string, ...a: []) => { if (d === t.objects) await promise; return real.readdir(d, ...a); } }));
+  try {
+    const drop = t.storage.removeCheckpoints([t.s.id], t.c);
+    await t.turn(() => t.write("base.txt", "later\n"));
+    resolve();
+    await drop;
+  } finally { resolve(); mock.module("node:fs/promises", () => real); }
+  const left = t.c.list(t.s.id);
+  expect(left.map((c) => c.at).sort()).toEqual(["end", "start", "step"]);
+  expect(left.filter((c) => old.includes(c.id))).toEqual([]);
+  expect((await t.c.rewind(t.s, { turn: left[0]!.turn, preview: true })).files).toEqual(["base.txt"]);
 });
 
 test("the daemon's loop turns while dropped checkpoints are freed", async () => {

@@ -320,9 +320,10 @@ export class Checkpoints {
     const which = "(session_id IN (SELECT value FROM json_each(?)) OR session_id NOT IN (SELECT id FROM sessions))";
     const folders = db.query<{ workspace: string | null }, [string]>(`SELECT DISTINCT COALESCE(workspace, (SELECT s.workspace FROM sessions s WHERE s.id = session_id)) AS workspace FROM checkpoints WHERE ${which}`)
       .all(ids).map((r) => r.workspace).filter((w): w is string => !!w);
+    // The rows go before anything is waited on: a turn that starts while the stores are measured keeps its own.
+    const removed = db.query(`DELETE FROM checkpoints WHERE ${which}`).run(ids).changes;
     const sizes = () => Promise.all(folders.map((w) => sizeOf(this.shadow(w).dir)));
     const before = await sizes();
-    const removed = db.query(`DELETE FROM checkpoints WHERE ${which}`).run(ids).changes;
     for (const w of folders) this.forced.add(w);
     await this.maintain();
     const after = await sizes();
