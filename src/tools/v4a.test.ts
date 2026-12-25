@@ -305,3 +305,20 @@ test("buildDiff gives unified hunks with three lines of context", () => {
   expect(buildDiff("e.txt", "same", "same").diff).toBe("");
   expect(buildDiff("e.txt", "old\nlast", "new\nlast\n").added).toBe(2);
 });
+
+test("a patch that writes a long file anew applies with its counts, in little time and memory", async () => {
+  const d = tmp(), n = 6_000;
+  const text = (w: string) => Array.from({ length: n }, (_, i) => `${w} ${i}`).join("\n") + "\n";
+  put(d, "long.txt", text("old"));
+  Bun.gc(true);
+  const at = performance.now(), rss = process.memoryUsage().rss;
+  const r = await applyPatch(d, P(`*** Delete File: long.txt\n*** Add File: long.txt\n${text("new").trimEnd().split("\n").map((l) => `+${l}`).join("\n")}`));
+  expect([r.files[0]!.added, r.files[0]!.removed]).toEqual([n, n]);
+  expect(read(d, "long.txt")).toBe(text("new"));
+  expect((process.memoryUsage().rss - rss) / 1048576).toBeLessThan(300);
+  expect(performance.now() - at).toBeLessThan(3000);
+  // Few changes far apart in a long file are each their own hunk still.
+  const old = text("same"), now = old.replace("same 10\n", "first\n").replace("same 5000\n", "");
+  expect(buildDiff("x", old, now)).toMatchObject({ added: 1, removed: 2 });
+  expect(buildDiff("x", old, now).diff.match(/^@@/gm)).toHaveLength(2);
+}, 30_000);

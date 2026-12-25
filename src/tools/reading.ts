@@ -73,9 +73,8 @@ export function merge(spans: Span[]): Span[] {
 const has = (known: Span[], line: number) => known.some((s) => line >= s.from && line <= s.to);
 
 // What an edit changes is read between the first and the last line that differ. A line diff of that middle
-// (Myers, src/tools/diff.ts) keeps a row of 2(N+M) numbers for each of up to N+M steps, so its memory and
-// time grow with the square of the middle's lines: 32 MB at most for DIFF_LINES lines, both sides counted,
-// and sixteen times that for four times the lines. A longer middle is not diffed: all of it counts as changed.
+// (Myers, src/tools/diff.ts) takes memory and time that grow with the square of the lines that changed: 16 MB at
+// most for DIFF_LINES lines, both sides counted. A longer middle is not diffed: all of it counts as changed.
 export const DIFF_LINES = 2_000;
 type Middle = { pre: number; a: string[]; b: string[]; suf: number; ops?: Op[] };
 function middle(before: string, after: string): Middle {
