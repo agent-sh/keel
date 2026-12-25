@@ -360,3 +360,18 @@ test("a path with brackets in its name is that file or folder, not a pattern", a
   // A name that is not there is a pattern still.
   expect((await gather({ paths: ["next/app/[ij]/page.tsx"] }, ctxOf(), { budget: 1_000 })).items.map((m) => m.source)).toEqual(["next/app/i/page.tsx"]);
 });
+
+test("a folder that gives no file is named as not read, with the reason", async () => {
+  const repo = join(DIR, "ignoring");
+  for (const d of ["dist", "empty"]) mkdirSync(join(repo, d), { recursive: true });
+  writeFileSync(join(repo, "dist/a.js"), "built\n"); writeFileSync(join(repo, "a.js"), "source\n"); writeFileSync(join(repo, ".gitignore"), "dist\n");
+  const bare = mkdtempSync(join(tmpdir(), "keel-bare-"));
+  try {
+    expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
+    const { items, skipped } = await gather({ paths: ["ignoring/dist", "ignoring/empty", bare, "ignoring/a.js"] }, ctxOf(), { budget: 1_000 });
+    expect(items.map((m) => m.source)).toEqual(["ignoring/a.js"]);
+    expect(skipped).toEqual(["ignoring/dist (git ignores every file in it: name them, or a pattern)", "ignoring/empty (no files in it)", `${bare} (no files in it)`]);
+    // As the reason says: a pattern reads them.
+    expect((await gather({ paths: ["ignoring/dist/*"] }, ctxOf(), { budget: 1_000 })).items.map((m) => m.text)).toEqual(["built\n"]);
+  } finally { rmSync(bare, { recursive: true, force: true }); }
+});

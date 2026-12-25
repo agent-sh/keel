@@ -38,13 +38,18 @@ async function filesIn(dir: string, signal: AbortSignal, ctx: HoldContext): Prom
     const same = () => { try { const a = statSync(h.io), b = lstatSync(dir); return b.isDirectory() && a.dev === b.dev && a.ino === b.ino; } catch { return false; } };
     try {
       const r = await git(dir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { read: true, signal });
-      if (r.code === 0) return same() ? r.out.split("\0").filter(Boolean).map((f) => join(dir, f)).sort() : { skip: "it changed while it was listed" };
+      if (r.code === 0) {
+        if (!same()) return { skip: "it changed while it was listed" };
+        if (r.out) return r.out.split("\0").filter(Boolean).map((f) => join(dir, f)).sort();
+        for await (const _ of new Bun.Glob("**/*").scan({ cwd: h.io, onlyFiles: true, dot: true })) return { skip: "git ignores every file in it: name them, or a pattern" };
+        return { skip: "no files in it" };
+      }
     } catch {}
     // A stop killed the listing: no scan in its place.
     if (signal.aborted) throw Object.assign(new Error("interrupted"), { name: "AbortError" });
     const out: string[] = [], skip = unnamed("");
     for await (const f of new Bun.Glob("**/*").scan({ cwd: h.io, absolute: true, onlyFiles: true })) { const below = f.slice(h.io.length); if (!skip(below)) out.push(dir + below); }
-    return out.sort();
+    return out.length ? out.sort() : { skip: "no files in it" };
   } finally { h.close(); }
 }
 
