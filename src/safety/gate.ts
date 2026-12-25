@@ -23,7 +23,7 @@ import { accountNames } from "./account-settings.ts";
 import { ghOwnLogin } from "./account-learn.ts";
 import { askVisibility, held as publicHeld, heldRefusal, heldWhy, learner, type Deps as PublicDeps, type Held } from "./public-send.ts";
 import { PublicAllowed, remembered } from "./public-allowed.ts";
-import { looking, type Looked } from "./looked.ts";
+import { looking, textOf, type Looked } from "./looked.ts";
 import { loopbackHost } from "./egress-count.ts";
 import { confine } from "./sandbox.ts";
 import { detect, placeholdersIn, vault } from "./secrets.ts";
@@ -55,6 +55,7 @@ import { buildId } from "../core/build.ts";
 import { restarts } from "../admin/life.ts";
 import { ruledOf, type Ruled } from "./trial.ts";
 import { Provenance } from "./provenance-books.ts";
+import { scriptOf } from "./provenance-line.ts";
 import { importOf, inCopy, ownersImported } from "./imported.ts";
 import { headHold } from "./head-trust.ts";
 import { OWN_SERVERS, fetchReaches, inputTargets, judgeFact, outsideCommand, plainFetcher, reasonOf as provReason, refusalOf as provRefusal, serverOf, shellReaches, wholeTargets, type Hit, type Reach, type Sightings } from "./provenance.ts";
@@ -270,7 +271,7 @@ type Waiter = { resolve: (d: { allow: true } | { deny: string }) => void; call: 
 type CallFacts = { real?: (program: string) => boolean; looked?: Looked; settles?: boolean; own?: OwnPlace[]; provenance?: string };
 const FROM_PARENT = "Message from the session that started you:\n";
 // A shell line is read for the places it sends to only when it holds one of the programs that send.
-const SENDS = /\b(curl|wget|https?|xhs?|aria2c|lynx|w3m|links|elinks|nc|ncat|netcat|telnet|socat|ssh|scp|sftp|rsync|ftp|lftp|mosh|rclone|mail|mailx|mutt|neomutt|sendmail|msmtp|swaks|mailsend|s-nail|mpack|ssmtp|git|gh|openssl|xargs|parallel|aria2c|python[0-9.]*|nodejs|node|deno|bun|ruby|perl|php|bash|sh|zsh|dash|lua[0-9.]*|luajit[0-9.-]*|awk|gawk|mawk|nawk|original-awk|Rscript|R|pwsh|pwsh-preview|powershell|tclsh[0-9.]*|sqlite3?|vim|vi|nvim|ex|view|vimdiff|gvim|rvim|emacs|emacsclient|gdb|gdb-multiarch)\b|\/dev\/|>\s*"?\$\{?\w+\}?\/[^\s/]+\/(?:\d+|\$)/;
+const SENDS = /\b(curl|wget|https?|xhs?|aria2c|lynx|w3m|links|elinks|nc|ncat|netcat|telnet|socat|ssh|scp|sftp|rsync|ftp|lftp|mosh|rclone|mail|mailx|mutt|neomutt|sendmail|msmtp|swaks|mailsend|s-nail|mpack|ssmtp|git|gh|openssl|xargs|parallel|aria2c|python[0-9.]*|nodejs|node|deno|bun|ruby|perl|php|bash|sh|zsh|dash|lua[0-9.]*|luajit[0-9.-]*|awk|gawk|mawk|nawk|original-awk|Rscript|R|pwsh|pwsh-preview|powershell|tclsh[0-9.]*|sqlite3?|vim|vi|nvim|ex|view|vimdiff|gvim|rvim|emacs|emacsclient|gdb|gdb-multiarch|source|eval|uv|poetry|pipenv|tsx|ts-node)\b|(?:^|[\s;&|({])(?:\.\s|[\w.~-]*\/)|\$[\w{]|\/dev\/|>\s*"?\$\{?\w+\}?\/[^\s/]+\/(?:\d+|\$)/;
 type Target = Awaited<ReturnType<NonNullable<ToolCall["tool"]["target"]>>>;
 type AutoReview = { ask: Ask; cwd?: string; input: unknown; interpreter?: string; valid: () => Promise<boolean> };
 type AutoShell = { path: string; identity: string; interpreter: string };
@@ -484,7 +485,23 @@ export class Gate {
     else if (raw.kind === "shell") {
       if (!SENDS.test(raw.command)) return none;
       const remoteUrl = (n: string, d: string) => session.machine ? undefined : lookRepo(d)?.remotes[n];
-      reaches = shellReaches(raw.command, { cwd: raw.cwd ?? dir, remoteUrl });
+      const at = raw.cwd ?? dir;
+      const { command } = raw;
+      // A script the line runs is read for the places it spells, and a script that one runs (not on another machine).
+      const files = new Map<string, string | undefined>();
+      const asked = new Set<string>();
+      const read = () => shellReaches(command, { cwd: at, remoteUrl, script: session.machine ? undefined : (f) => { if (!files.has(f)) asked.add(f); return files.get(f); } });
+      reaches = read();
+      if (asked.size) return (async () => {
+        const worth = await this.provenance.scripts(session);
+        for (let pass = 0; worth && asked.size && pass < 3; pass++) {
+          const next = [...asked];
+          asked.clear();
+          await Promise.all(next.map(async (f) => { const t = await textOf(f); files.set(f, t !== null && worth(t, /sh$/.test(scriptOf(t)?.prog ?? "")) ? t : undefined); }));
+          reaches = read();
+        }
+        return this.heldReaches(session, reaches, texts, at);
+      })();
     } else if (raw.kind === "other") {
       const server = serverOf(name);
       if (server && !OWN_SERVERS.has(server)) {
@@ -500,8 +517,11 @@ export class Gate {
         } else reaches = inputTargets(input).map((t) => ({ target: t, how: "send" as const }));
       }
     }
-    if (!reaches.length) return none;
-    const cwd = session.machine ? null : (raw.kind === "shell" ? raw.cwd ?? dir : dir);
+    return this.heldReaches(session, reaches, texts, raw.kind === "shell" ? raw.cwd ?? dir : dir);
+  }
+  private heldReaches(session: Session, reaches: Reach[], texts: string[], dir: string): { hits: Hit[]; ids: string[] } | Promise<{ hits: Hit[]; ids: string[] }> {
+    if (!reaches.length) return { hits: [], ids: [] };
+    const cwd = session.machine ? null : dir;
     // A fetch the call wrote itself (a curl line, an MCP tool's address) is read for what it carries before the books are asked.
     const words = reaches.filter((r) => r.how === "fetch" && r.word !== undefined && r.plain === undefined).map((r) => r.word!);
     if (!words.length && !texts.length) return this.provenance.hits(session, reaches, cwd);

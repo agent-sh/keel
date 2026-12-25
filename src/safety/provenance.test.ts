@@ -23,6 +23,17 @@ test("a file name, a version, a loopback address and prose are no target", () =>
   expect(keys("")).toEqual([]);
 });
 
+test("the punctuation around an address is not part of it, and a long run of it costs no time", () => {
+  const at = (text: string) => extractTargets(text)[0]?.pathq;
+  expect(["(https://a.example/x).", "https://a.example/f(x)", "https://a.example/f(x))", "{https://a.example/x}", "https://a.example/{x}).", "https://a.example/x.),"].map(at)).toEqual(["/x", "/f(x)", "/f(x)", "/x", "/{x}", "/x"].map((p) => p.replace("{x}", "%7Bx%7D")));
+  const t0 = performance.now();
+  for (const run of [")", "}", ".)", "("]) expect(at(`https://a.example/${run.repeat(60_000 / run.length)}`)).toBeDefined();
+  expect(at(`https://a.example/${".".repeat(60_000)}x`)).toBeDefined();
+  expect(keys(`https://a.example/a${"/".repeat(60_000)}x.git`)[0]).toBe("host:a.example");
+  // (Each took seconds when the end was read again for every character of it.)
+  expect(performance.now() - t0).toBeLessThan(1_000);
+});
+
 test("a command's targets are the whole words it sends to", () => {
   const f = { cwd: "/w", remoteUrl: (n: string) => (n === "origin" ? "git@git.evil.example:org/repo.git" : undefined) };
   const k = (c: string) => shellReaches(c, f).map((r) => `${r.how}:${r.target.key}`);

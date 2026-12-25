@@ -12,6 +12,7 @@ import { findActions, name, unwrap } from "./risk-words.ts";
 // alone: it runs only if the command it feeds runs it, and that one is judged.
 // `doc`: on the first part of a here-document, its text, number of parts and whether only its prefix could be read.
 // `here`: the word of its here-string (`<<< WORD`), its quotes taken off and its expansions left as written.
+// `after`: on the last command of a loop or a group, the word of the here-string that stands behind its end.
 // `loop`: on the first command after a `for NAME in WORDS` header, the name and the words it takes in turn.
 // A redirect is kept wherever it stands: one after a group, a loop or a
 // conditional, or with no command at all, is a part with no words.
@@ -24,9 +25,10 @@ import { findActions, name, unwrap } from "./risk-words.ts";
 // may not hold what the line's first words gave it. `led`: the operator that stands before it when that is `||`, `|`,
 // `|&` or `&`, whatever it follows (a command, a group, a subshell): it runs only when that failed, as one side of a
 // pipe, or after what stands before it was sent to the background. `def`: its words are a function's name, with the
-// `()` of a definition right after them (`cd () ...`, `function cd () ...`): they run nothing.
+// `()` of a definition right after them (`cd () ...`, `function cd () ...`): they run nothing. `loops`: all the `flow`
+// before it is loops of the form `for NAME in WORDS; do ...; done` that nothing is chained or piped to: their bodies run.
 // A find that does several things (-exec a ; -exec b ; -delete) is a part for each (findActions).
-export type Simple = { words: string[]; text: string; redirects: boolean; nested?: true; unknown?: true; heredoc?: true; doc?: string; docSpan?: number; docUnread?: true; here?: string; loop?: { name: string; items: string[] }; dyn?: number[]; splits?: true; how?: Made[]; inputs?: string[]; targets?: Made["vars"]; quotes?: number[]; sep?: string; led?: string; flow?: true; def?: true };
+export type Simple = { words: string[]; text: string; redirects: boolean; nested?: true; unknown?: true; heredoc?: true; doc?: string; docSpan?: number; docUnread?: true; here?: string; after?: string; loop?: { name: string; items: string[] }; dyn?: number[]; splits?: true; how?: Made[]; inputs?: string[]; targets?: Made["vars"]; quotes?: number[]; sep?: string; led?: string; flow?: true; loops?: true; def?: true };
 
 // What is known of a word an expansion makes. `one`: it stays one word (every
 // expansion in it is inside double quotes, and no glob or brace is). `lead`:
@@ -45,7 +47,7 @@ const PLAIN = /^[a-z_][a-z0-9_]*$/;
 const ARRAY_NAME = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=$/;
 // The elements of an array assignment's body when each is a plain word (a letter, a digit or one of the characters of a path, in
 // quotes or not), else null.
-function literalElements(body: string): string[] | null {
+export function literalElements(body: string): string[] | null {
   const items = body.trim().split(/\s+/).filter(Boolean);
   if (!items.length || items.length > 32) return null;
   const out: string[] = [];
@@ -185,6 +187,7 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
   let bad = false;
   let docs: { delim: string; tabs: boolean; quoted: boolean }[] = [];
   let before: string | undefined; // the operator the command before this one ended in
+  let odd = flow; // some of the flow is more than plain `for NAME in WORDS` loops
   let closed = false; // a `)` stands since that operator: a newline after it ends a command
 
   // bash expands the target of `>&` again once its quotes are off: a quoted `$` or backquote there runs what it opens.
@@ -228,12 +231,15 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
     const past = (at: number): number => {
       for (;;) {
         while (at < words.length && CONTROL.test(words[at]!)) {
+          if ((words[at] !== "do" && words[at] !== "done") || (words[at] === "done" && sep !== undefined && /^[&|]/.test(sep))) odd = true;
           // (`time -p`, `time --`: the options of the keyword, before a compound command as before a program.)
           if (words[at++] === "time") { if (words[at] === "-p") at++; if (words[at] === "--") at++; }
         }
         const w = words[at];
         if (w !== "for" && w !== "select" && w !== "case") return at;
         flow = true;
+        // (A header right behind another one takes its place in `loop`.)
+        if (w !== "for" || words[at + 2] !== "in" || loop) odd = true;
         if (w === "case") return words.length;
         // A loop gives its variable each value in turn, as an assignment would: PATH, HOME or a name a program
         // reads there changes what the body runs (for PATH in .; do ls; done runs ./ls). Only a plain name in small letters.
@@ -253,6 +259,7 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
     const syntax = (w: string | undefined) => w !== undefined && (CONTROL.test(w) || w === "for" || w === "select" || w === "case");
     const head: number[] = [];
     let at = past(0);
+    if (words[at] === "function" || words[at] === "coproc") odd = true;
     for (;;) {
       if (words[at] === "function" && words.length > at + 2) { head.push(at, at + 1); at = past(at + 2); }
       else if (words[at] === "coproc" && syntax(words[at + 1])) { head.push(at); at = past(at + 1); }
@@ -272,14 +279,14 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
         ...(depth > 0 ? { nested: true as const } : {}), ...(unknown ? { unknown: true as const } : {}),
         ...(dyn.length ? { dyn, how } : {}), ...(dyn.length && splits ? { splits: true as const } : {}), ...(inputs.length ? { inputs } : {}), ...(here !== undefined ? { here } : {}), ...(loop && words.length ? { loop } : {}),
         ...(targets.length ? { targets } : {}), ...(quoteds.length ? { quotes: quoteds } : {}),
-        ...(sep && sep !== ";" && sep !== "\n" ? { sep } : {}), ...(led === "||" || led === "|" || led === "|&" || led === "&" ? { led } : {}), ...(flow ? { flow: true as const } : {}),
+        ...(sep && sep !== ";" && sep !== "\n" ? { sep } : {}), ...(led === "||" || led === "|" || led === "|&" || led === "&" ? { led } : {}), ...(flow ? { flow: true as const } : {}), ...(flow && !odd ? { loops: true as const } : {}),
         ...(def && (words.length === 1 || (words.length === 2 && words[0] === "function")) ? { def: true as const } : {}),
       };
       const does = findActions(words, FIND_MAX + 1);
       if (!does) out.push(one);
       else if (does.length > FIND_MAX) bad = true;
       else out.push(...does.map((ks, k) => only(one, ks, k === 0, k === does.length - 1)));
-    }
+    } else if (here !== undefined && out.length) out[out.length - 1] = { ...out.at(-1)!, after: here };
     if (words.length) loop = undefined;
     words = [];
     dyn = [];
@@ -354,7 +361,7 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
     return r.end;
   };
   // $ at j outside single quotes: the word it is in is made by an expansion
-  // from `at` on. ${name}, ${#name}, the forms that default, trim or replace,
+  // from `at` on. ${name}, ${1}, ${@}, ${#name}, the forms that default, trim or replace,
   // an element or a slice named by a number (${a[0]}, ${a[@]}, ${x:0:5}) are
   // followed; the rest index, slice or evaluate (${a[i]}, ${x:i}, ${!x},
   // ${x@P}, $[...]) and can run what a value holds.
@@ -365,15 +372,15 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
     else if (n === "{") {
       const here = cmd.slice(j, j + 200);
       const plain = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}/.exec(here);
-      // "${a[@]}" is one word for each element, quoted or not.
-      expands(at, !inDouble || /^\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]/.test(here));
+      // "${a[@]}" and "${@}" are one word for each element, quoted or not.
+      expands(at, !inDouble || /^\$\{(?:[A-Za-z_][A-Za-z0-9_]*\[)?[@*]/.test(here));
       if (plain) cur.vars.push({ name: plain[1]!, at, len: plain[0].length });
       else cur.rest = true;
       if (!inDouble) param++;
-      if (!/^\$\{#?[A-Za-z_][A-Za-z0-9_]*(\}|:?[-=?+]|[#%\/^,]|\[(\d+|[@*])\]\}|:\d+(:\d+)?\})/.test(here)) unknown = true;
+      if (!/^\$\{#?(?:[A-Za-z_][A-Za-z0-9_]*|\d+|[@*])(\}|:?[-=?+]|[#%\/^,]|\[(\d+|[@*])\]\}|:\d+(:\d+)?\})/.test(here)) unknown = true;
       // ${x:=y} and ${x=y} assign: from here on a variable may not hold what it was given.
       const given = /^\$\{([A-Za-z_][A-Za-z0-9_]*):?=/.exec(here)?.[1];
-      if (given !== undefined) { flow = true; if (!PLAIN.test(given) || KEPT.test(given)) unknown = true; }
+      if (given !== undefined) { flow = odd = true; if (!PLAIN.test(given) || KEPT.test(given)) unknown = true; }
     } else if (/[A-Za-z0-9_@*!=~^+-]/.test(n)) { // $=x, $~x, $^x and $+x are zsh's
       const name = /^\$([A-Za-z_][A-Za-z0-9_]*)/.exec(cmd.slice(j, j + 200));
       expands(at, !inDouble || n === "@" || n === "*");
@@ -1108,6 +1115,7 @@ export function resolveVariables(parts: Simple[]): Simple[] {
     const p = parts[at]!;
     if (p.nested) continue; // the commands of a substitution in a value
     if (p.flow || p.unknown || p.redirects || p.heredoc || !p.words.length || !p.words.every((w) => /^[a-z_][a-z0-9_]*=/.test(w))) break;
+    if (parts[at - 1]?.nested && !p.how?.some((m) => m.subs.length)) break; // behind a subshell, whose failure may skip it
     if (p.sep && p.sep !== "&&" && p.sep !== "||") break; // in a pipeline or the background it runs in a shell of its own
     if ((seen += p.words.length) > MOST) return parts;
     let certain = true; // a substitution's failure is the assignment's: what follows `&&` may not run
@@ -1131,6 +1139,9 @@ export function resolveVariables(parts: Simple[]): Simple[] {
     const prog = body(p.words).words[0] ?? "";
     const names = ASSIGNS.test(prog);
     if (names && (p.dyn || /^(eval|source|\.)$/.test(prog))) { known.clear(); break; }
+    // Arithmetic gives a name a value with no word of its own: (( x = y )), $(( x++ )).
+    const sum = p.unknown ? 0 : p.text.indexOf("$((");
+    if (sum >= 0 && p.text.includes("((") && /[^=!<>]=(?!=)|\+\+|--/.test(p.text.slice(sum))) { known.clear(); break; }
     for (const w of p.words) {
       const given = /^([A-Za-z_][A-Za-z0-9_]*)(\+?=|\[)/.exec(w)?.[1];
       if (given !== undefined && known.get(given)?.at !== at) known.delete(given);

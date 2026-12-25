@@ -785,7 +785,8 @@ under `~/.cache/keel-work/bun/research/`.
   kept per session with where it first appeared (`src/safety/provenance.ts`, read from the stored events;
   `src/safety/provenance-books.ts` for the sessions above, the agents below and the repository). Outside content is
   a page, an MCP server's answer (every server but Keel's own until servers are classed), the output of curl,
-  wget or gh, a channel event, an imported transcript, and an agent's report when that agent read any of these.
+  wget or gh, a channel event, an imported transcript, and an agent's report
+  (a message, or the result of `wait_agent`, `Agent` and their kind) when that agent read any of these or is gone.
   Of a session copied from the owner's own store here (Claude Code, Codex; not Antigravity, whose store does not
   say whether a person or a script entered a prompt),
   the prompts a person typed are the owner's words: the reader marks them `typed` from its format's own record
@@ -807,13 +808,20 @@ under `~/.cache/keel-work/bun/research/`.
   outside content's), and it then holds a send to any target it has no sighting of that is not the owner's or
   the repository's: what the model's own call spells after that is no sighting (the call is stored before the
   gate sees it). A host is any name in a URL or an ssh form (any
-  top-level domain, punycode, an IPv6 literal, a trailing dot); a bare name needs a known one. Not covered: a
-  subdomain or an IP of a host the page named is another target (a name that carries data in a label, or a
-  host a program computed, is not followed). A call that sends to such a target (a fetch, a
+  top-level domain, punycode, an IPv6 literal, a trailing dot); a bare name needs a known one. A send is also read from
+  the variables its line sets, a function's arguments and input, and the script files it runs (`src/safety/provenance-line.ts`;
+  a script counts only for the places it spells; an address the line's variables write out is a plain read only where
+  `surely` finds each was given before it, in the same shell, by a part that always runs). A send to another name under a domain that outside content was
+  the first to name is held, unless the owner or the repository names that domain or it is a host many customers
+  share (`SHARED`). A plain read by a link that pages or searches gave is counted, and past `FOLLOWED_MAX` since the
+  owner's last message (for an agent, one in a session above it too) it is held: which link is opened tells its
+  server something. Not covered: a host a program computed or put together from pieces; the rest is in the
+  header of `provenance.ts` and in the README, which say the same limits. A call that sends to such a target (a fetch, a
   push, curl, ssh, scp, mail, an MCP tool that does not only read) asks the owner in every mode, a hook's or a
   grant's allow included, and its card says where the target first appeared; an agent is refused with the same
-  words. A target the owner typed, one the repository held before the session, one the model's own call named
-  first, or one the owner allowed on a card is not held; a push to a remote the repository holds is not held
+  words. A target the owner typed, one the repository held before the session (a remote, or a file as of the last
+  commit dated before the first session of the tree, or the session a fork or a plan came from, began), one the
+  model's own call named first, or one the owner allowed on a card is not held; a push to a remote the repository holds is not held
   even when a page named its forge's host. A session on another machine reads no repository there: a remote
   it names by name (`git push origin`) is no target, a URL it spells is held as any other. In an unbounded
   session a branch no sighting names is not held when it goes to a remote the repository holds, or when the
