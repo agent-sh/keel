@@ -23,7 +23,7 @@ export type TermJob = {
 export const TAIL = 8 * 1024;
 // What one log read returns at most.
 export const LOG_READ = 64 * 1024;
-// The newest this many jobs of a session are listed.
+// The newest this many jobs of a session are listed, and every older one that still runs.
 const LISTED = 300;
 
 const jobsDir = (spillRoot: string, sessionId: string) => join(spillRoot, sessionId, "jobs");
@@ -118,10 +118,12 @@ export function jobOfCall(spillRoot: string, sessionId: string, callId: string):
   return found?.id;
 }
 
-export function listJobs(spillRoot: string, sessionId: string): TermJob[] {
-  // Every job without its output first: the records the jobs left, then the
-  // ones in memory (a job of this daemon is in both; memory is the newer).
-  type Bare = Omit<TermJob, "bytes" | "last" | "tail" | "tail_from" | "log_missing" | "log_removed"> & { log: string; open: boolean };
+// A job without its output.
+type Bare = Omit<TermJob, "bytes" | "last" | "tail" | "tail_from" | "log_missing" | "log_removed"> & { log: string; open: boolean };
+
+// Every job without its output: the records the jobs left, then the ones in
+// memory (a job of this daemon is in both; memory is the newer).
+function bareJobs(spillRoot: string, sessionId: string): { c: Seen; out: Map<string, Bare> } {
   const out = new Map<string, Bare>();
   const { c, dir } = recordsOf(spillRoot, sessionId);
   for (const { m } of c.metas.values()) {
@@ -139,17 +141,30 @@ export function listJobs(spillRoot: string, sessionId: string): TermJob[] {
       running: running(j), pty: j.pty, log: j.log, open: false,
     });
   }
+  return { c, out };
+}
+
+// The whole record as the routes send it, its output read: secrets as placeholders.
+function withOutput(spillRoot: string, sessionId: string, c: Seen, { log, open, ...j }: Bare): TermJob {
+  const t = tailOf(c, log);
+  return concealDeep({ ...j, exit_code: open ? exitOf(c, log) : j.exit_code, bytes: t?.size ?? 0, last: t?.last, tail: t?.text ?? "", tail_from: t?.from ?? 0, log_missing: t ? undefined : true, log_removed: !t && removedNote(log, join(spillRoot, sessionId)) ? true : undefined }, sessionId);
+}
+
+// One job by its id, wherever it stands among the session's (undefined: none).
+function oneJob(spillRoot: string, sessionId: string, jobId: string): TermJob | undefined {
+  const { c, out } = bareJobs(spillRoot, sessionId);
+  const j = out.get(jobId);
+  return j && withOutput(spillRoot, sessionId, c, j);
+}
+
+export function listJobs(spillRoot: string, sessionId: string): TermJob[] {
+  const { c, out } = bareJobs(spillRoot, sessionId);
   // Only the jobs that are listed have their output read.
-  const listed = [...out.values()].sort((a, b) => a.started - b.started).slice(-LISTED);
+  const listed = [...out.values()].sort((a, b) => a.started - b.started).filter((j, i, all) => j.running || i >= all.length - LISTED);
   const logs = new Set(listed.map((j) => j.log));
   for (const log of c.tails.keys()) if (!logs.has(log)) c.tails.delete(log);
   for (const log of c.exits.keys()) if (!logs.has(log)) c.exits.delete(log);
-  const jobs = listed.map(({ log, open, ...j }): TermJob => {
-    const t = tailOf(c, log);
-    return { ...j, exit_code: open ? exitOf(c, log) : j.exit_code, bytes: t?.size ?? 0, last: t?.last, tail: t?.text ?? "", tail_from: t?.from ?? 0, log_missing: t ? undefined : true, log_removed: !t && removedNote(log, join(spillRoot, sessionId)) ? true : undefined };
-  });
-  // The whole record as the routes send it: secrets as placeholders.
-  return concealDeep(jobs, sessionId);
+  return listed.map((j) => withOutput(spillRoot, sessionId, c, j));
 }
 
 // The log from `from` on, at most LOG_READ bytes of it, ending on a whole
@@ -198,7 +213,10 @@ function range(path: string, from: number, max: number, before?: number): { text
 export function ownerRun(spillRoot: string, sessionId: string, command: string, cwd: string, done?: (j: TermJob) => void) {
   // It never waits for a heavy-command slot: it takes one, over the pool when none is free.
   const job = startHeld({ sessionId, command, cwd, logDir: jobsDir(spillRoot, sessionId), argv: ["bash", "-c", `exec 2>&1\n${command}`], env: toolEnv(sessionId), by: "owner" }, pool.count({ session: sessionId, command }, "owner"));
-  if (done) job.exited.then(() => done(listJobs(spillRoot, sessionId).find((j) => j.id === job.id)!));
+  if (done) job.exited.then(() => {
+    const j = oneJob(spillRoot, sessionId, job.id);
+    if (j) done(j); // none: its session was deleted meanwhile
+  });
   return job;
 }
 
@@ -215,7 +233,7 @@ export const moveOne = (sessionId: string, which: { job?: string; call?: string 
 export async function waitOne(spillRoot: string, sessionId: string, jobId: string, ms: number, signal?: AbortSignal): Promise<TermJob | undefined> {
   const j = findJob(sessionId, jobId);
   if (j) await waitJob(j, ms, signal);
-  return listJobs(spillRoot, sessionId).find((x) => x.id === jobId);
+  return oneJob(spillRoot, sessionId, jobId);
 }
 
 // The note the model gets after the owner ran a command: what and how it ended,
