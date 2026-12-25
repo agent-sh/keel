@@ -114,3 +114,14 @@ test.skipIf(!rgHere)("a glob narrows a search and brings in no ignored file and 
   expect(await of({ glob: "**/*", noIgnore: true })).toEqual([".env.sample", "gen.ts", "node_modules/dep/y.ts", "pkg/a.ts", "pkg/node_modules/dep/y.ts", "x.ts"]);
   expect(await of({ path: join(repo, "node_modules/dep"), glob: "*.ts" })).toEqual(["node_modules/dep/y.ts"]);
 });
+
+test.skipIf(!rgHere)("a log with a NUL byte some way in is counted whole, and a search says it was read only up to the byte", async () => {
+  const lines = Array.from({ length: 30_000 }, (_, i) => (i % 10_000 === 5 ? "hit" : `line ${i} filler filler`));
+  lines[12_000] = "cut\0short";
+  put("nul/big.log", lines.join("\n") + "\n"); put("nul/k.env", lines.join("\n") + "\n"); put("nul/a", "hit\n");
+  const c = () => ctx({ credential: (p: string) => (p.endsWith(".env") ? { what: "x" } : null) });
+  const path = join(root, "nul");
+  const text = (await search({ path, mode: "content" }, c())).text;
+  expect(text).toStartWith("nul/a:1:hit\nnul/big.log:6:hit\nnul/big.log:10006:hit\n[1 file has a NUL byte and was searched only up to it, so matches after it are missing: nul/big.log. ");
+  expect((await search({ path, mode: "count" }, c())).text).toStartWith("nul/a:1\nnul/big.log:3\nTotal: 4 matches in 2 files");
+});

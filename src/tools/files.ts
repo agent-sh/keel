@@ -986,6 +986,9 @@ export const leftOut = (names: string[]) => names.length ? `\n[Left out ${names.
 
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+// What ripgrep prints after the last match it shows of a folder's file that has a NUL byte further on.
+const STOPPED = /^(.+): WARNING: stopped searching binary file after match \(/;
+
 // What a search prints, taken as it comes: a pattern that matches most lines of a big log prints far more than the
 // page the call answers with, and all of it held and gone through at the end stopped the daemon. A folder's lines each
 // have a NUL after their path (a list of files: only that). The files are in path order, a file's own lines and
@@ -1009,7 +1012,12 @@ function pageLines(mode: "content" | "files_with_matches" | "count", folder: boo
     if (!folder) { if (l) { push(fileAt("")!, rel(l)); matches += Number(l) || 0; } return; }
     if (list) { const path = l.replace(/^\n/, ""), f = path && fileAt(path); if (f) push(f, rel(path)); return; }
     const cut = l.indexOf("\0");
-    if (cut < 0) { if (l === "--") gap = gaps = true; return; }
+    if (cut < 0) {
+      if (l === "--") gap = gaps = true;
+      const at = STOPPED.exec(l)?.[1];
+      if (at && fileAt(at)) halted.push(at);
+      return;
+    }
     const path = l.slice(0, cut), rest = l.slice(cut + 1), f = fileAt(path);
     if (f) {
       if (gap && last === f) push(f, "--");
@@ -1020,7 +1028,9 @@ function pageLines(mode: "content" | "files_with_matches" | "count", folder: boo
     gap = false; last = f;
   };
   let tail = "", any = false;
+  const halted: string[] = []; // the files ripgrep stopped reading at a NUL byte, after a match
   return {
+    halted,
     add(text: string) {
       any ||= !!text;
       const rows = (tail + text).split(list ? "\0" : "\n");
@@ -1084,11 +1094,14 @@ const unreadNote = (names: string[], other: boolean) =>
   (names.length ? `\n[${names.length} path${names.length === 1 ? "" : "s"} could not be read, so matches there are missing: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}]` : "") +
   (other ? "\n[ripgrep reported an error part-way, so matches may be missing.]" : "");
 
+const haltedNote = (names: string[]) => names.length ? `\n[${names.length} file${names.length === 1 ? " has" : "s have"} a NUL byte and ${names.length === 1 ? "was" : "were"} searched only up to it, so matches after it are missing: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}. grep -a in the shell shows them.]` : "";
+
 export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: string; error?: boolean }> {
   const args = ["rg", "--color=never", "--max-columns=500", "--max-columns-preview", "--hidden"];
   const mode = o.mode ?? "files_with_matches";
   if (mode === "files_with_matches") args.push("-l");
-  else if (mode === "count") args.push("-c");
+  // (Without --text a file with a NUL byte anywhere in it is left out of the counts, its matches before the byte too.)
+  else if (mode === "count") args.push("-c", "--text");
   else {
     args.push(o.lineNumbers === false ? "-N" : "-n");
     if (o.context) args.push("-C", String(o.context));
@@ -1144,7 +1157,7 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   const ran = code === 0 || (code === 1 && (!err.trim() || fromRg(err))) || (code === 2 && !!(page.any() || (err.trim() && !other)));
   if (!ran) return { text: `ripgrep refused the search: ${err.trim() || `exit ${code}`}`, error: true };
   const { lines, total: found, matches } = page.end();
-  const note = unreadNote(unread.filter(clear).map(rel), other) + leftOut([...skipped].sort(byText));
+  const note = haltedNote(page.halted.map(rel).sort(byText)) + unreadNote(unread.filter(clear).map(rel), other) + leftOut([...skipped].sort(byText));
   if (!found) return { text: (mode === "count" ? "No matches. Total: 0" : "No matches found.") + note };
   let total = "";
   if (mode === "count") total = `\nTotal: ${matches} matches in ${found} files`;
