@@ -961,6 +961,8 @@ Settings, Hooks. The pin holds the file and every script under `.keel/` its
 commands run, up to 500 files; with more the file is not pinned and says so. A
 command that works from inside `.keel/` (`cd .keel && ./check.sh`) or writes a
 path Keel does not read to its end (a space, a pattern) has the whole folder held.
+Name the folder plainly: a command that builds the name `.keel` itself from a
+variable, an escape or a bare `.*` shows no script in the list you pin.
 A changed file or script runs nothing until you pin it again.
 
 ### Events

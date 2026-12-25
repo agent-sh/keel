@@ -192,8 +192,8 @@ const unquoted = (command: string) => command
 // The files under <root>/.keel/ that hook commands name (a script, or a folder
 // of them): each named file, the rest of the folder it sits in when that is a
 // folder of .keel/ (what it sources), and every file under a named folder. A
-// command that names .keel/ itself, or a path not read to its end, covers the
-// folder it was read to.
+// command that names .keel/ itself (in a pattern too), or a path not read to its
+// end, covers the folder it was read to.
 // A walk enters a folder once, by its device and inode, so links to a folder above them end; a link to one
 // it was in already is covered as itself (where it points). Names are taken in order, so every checkout of
 // the same tree lists the same files. `over`: there is more than a pin covers, so nothing the commands name runs.
@@ -230,6 +230,11 @@ export function coveredFiles(root: string, groups: Partial<Record<HookEvent, Gro
   // (A program run without a shell names its script in its arguments.)
   for (const list of Object.values(groups)) for (const g of list ?? []) for (const h of g.hooks) if (h.type === "command") {
     const text = h.args ? [h.command, ...h.args].map((a) => a.replace(/[\s;|&<>()]/g, "\u0001")).join(" ") : unquoted(h.command);
+    // The folder's own name written as a pattern (.k*, .ke{el,}). One of no letter (.*) is far more often a regex, and is not read.
+    for (const w of text.split(/[\s;|&<>()`\/=\u0001]+/)) if (/^[.{].*[*?[{]/.test(w) && /[a-z]/i.test(w)) {
+      const name = new Bun.Glob(w);
+      for (const d of [".keel", ".claude"]) if (name.match(d)) walk(join(root, d));
+    }
     const up = [...text.matchAll(/(?<![\w.@+-])\.\.(?![\w.@+-])/g)].at(-1)?.index ?? -1; // the last way up (..)
     for (const m of text.matchAll(/(~\/|\$\{?HOME\}?\/)?(\.keel|\.claude)(?:\/+([\w./@+-]*))?(?![\w.@+-])/g)) {
       const base = join(root, m[2]!), named = m[3] ?? "", next = text[m.index + m[0].length] ?? " ";

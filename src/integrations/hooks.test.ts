@@ -438,13 +438,16 @@ test("a script is held by the pin however the command spells its path", async ()
     ["bash -c 'sh \".keel/my check.sh\"'", ".keel/my check.sh", [".keel/my"]],
     ["sh .keel/h*/x.sh", ".keel/hooks/x.sh", [".keel/h"]],
     ["X=x; sh .keel/$X.sh", ".keel/x.sh"],
+    ["sh .k*/x.sh", ".keel/x.sh"],
+    ["bash -c 'sh ./.ke{el,}/x.sh' 2>/dev/null", ".keel/x.sh"],
+    ["cd .[k]eel && sh x.sh", ".keel/x.sh"],
     [{ command: "sh", args: [".keel/my check.sh"] }, ".keel/my check.sh", [".keel/my"]],
   ] as [string, string, string[]?][]) {
     const r = await run(command, script, others);
     expect([command, r.before, r.after, r.active]).toEqual([command, ["one"], [], false]);
   }
   // A path read whole covers its own script, not the rest of .keel/.
-  for (const command of ['"$KEEL_PROJECT_DIR"/.keel/x.sh', '"$KEEL_PROJECT_DIR/.keel/x.sh" "two words"', "sh .keel/x.sh; ls ~/.keel ~/.claude/none.sh | wc -l >/dev/null"]) {
+  for (const command of ['"$KEEL_PROJECT_DIR"/.keel/x.sh', '"$KEEL_PROJECT_DIR/.keel/x.sh" "two words"', "sh .keel/x.sh; ls ~/.keel ~/.claude/none.sh | wc -l >/dev/null", "sh .keel/x.sh | sed 's/.*x/&/;s/.*//' | grep -v '.keep*'"]) {
     expect((await run(command, ".keel/x.sh", [".keel/other.sh"])).covers.filter((f) => f.startsWith(".keel"))).toEqual([".keel/x.sh"]);
   }
 });
