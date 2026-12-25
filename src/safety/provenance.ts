@@ -127,10 +127,20 @@ const validHost = (h: string, loose = false): boolean => {
   const labels = h.split(".");
   return labels.length >= 2 && labels.every((l) => /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/.test(l)) && (loose ? ANY_TLD.test(labels.at(-1)!) : TLD.has(labels.at(-1)!));
 };
+// A closing bracket is the text's when the address opens none for it. (One walk back over the end with the counts kept:
+// a page can end an address with thousands of them.)
+const PUNCT = new Set(".,;:!?*_~'\"");
 const trim = (u: string): string => {
-  let s = u.replace(/[.,;:!?*_~'"]+$/, "");
-  for (const [o, c] of [["(", ")"], ["{", "}"]] as const) while (s.endsWith(c) && s.split(o).length <= s.split(c).length - 1) s = s.slice(0, -1).replace(/[.,;:!?*_~'"]+$/, "");
-  return s;
+  let end = u.length;
+  const punct = () => { while (end && PUNCT.has(u[end - 1]!)) end--; };
+  punct();
+  for (const [o, c] of [["(", ")"], ["{", "}"]] as const) {
+    if (u[end - 1] !== c) continue;
+    let over = 0;
+    for (let i = 0; i < end; i++) if (u[i] === c) over++; else if (u[i] === o) over--;
+    while (over > 0 && u[end - 1] === c) { end--; over--; punct(); }
+  }
+  return u.slice(0, end);
 };
 
 export const hostTarget = (h: string, pathq?: string): Target => ({ kind: "host", key: `host:${h}`, shown: h, ...(pathq !== undefined ? { pathq } : {}) });
@@ -144,7 +154,7 @@ export const emailTarget = (e: string): Target => ({ kind: "email", key: `email:
 export const branchTarget = (b: string): Target => ({ kind: "branch", key: `branch:${b}`, shown: b });
 // A remote by where it lives: host and path, with no `.git`, no trailing slash, the host in lower case.
 export function remoteTarget(host: string, path: string, pathq?: string): Target | null {
-  const p = path.replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/i, "");
+  const p = path.replace(/^\/+/, "").replace(/(?<!\/)\/+$/, "").replace(/\.git$/i, "");
   if (!p || p.includes("?") || p.includes("#")) return null;
   const h = host.toLowerCase();
   return { kind: "remote", key: `remote:${h}/${p}`, shown: `${h}/${p}`, ...(pathq !== undefined ? { pathq } : {}) };
