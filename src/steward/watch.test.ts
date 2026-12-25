@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
@@ -12,7 +12,13 @@ const root = tempTree("keel-steward-");
 // A gh that answers as `mode` (a file) says: the permission lookup is the call under test.
 const bin = join(root, "gh");
 writeFileSync(bin, `#!/bin/sh\nm=$(cat "${root}/mode")\ncase "$m" in\n  write) echo write ;;\n  none) echo none ;;\n  limited) echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1 ;;\n  missing) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;\nesac\n`);
+// A pull request, for the cases that look at one: $root/pr answers `gh pr view` (after $root/slow, while it is there), and
+// `gh api user` waits while $root/who-slow is there.
+writeFileSync(bin, readFileSync(bin, "utf8").replace("\n", `\nhold() { while [ -e "$1" ]; do sleep 0.02; done; }\ncase "$1 $2" in\n  "pr view") if [ "$3" = feat ]; then hold "${root}/slow"; fi; cat "${root}/pr"; exit ;;\n  "api user") touch "${root}/who-asked"; hold "${root}/who-slow"; echo boss; exit ;;\n  "api repos/"*comments*) echo "[]"; exit ;;\nesac\n`));
 chmodSync(bin, 0o755);
+const pr = (o: Record<string, unknown> = {}) => writeFileSync(join(root, "pr"), JSON.stringify({ number: 3, url: "https://github.com/o/r/pull/3", state: "OPEN", headRefName: "feat", headRefOid: "h", baseRefName: "main", mergeable: "MERGEABLE", statusCheckRollup: [], comments: [], reviews: [], ...o }));
+const FAILED = [{ name: "build", status: "COMPLETED", conclusion: "FAILURE" }];
+const flag = (name: string, on: boolean) => (on ? writeFileSync(join(root, name), "") : rmSync(join(root, name), { force: true }));
 ownEnv({ KEEL_GH_BIN: bin });
 const mode = (m: string) => writeFileSync(join(root, "mode"), m);
 
@@ -118,4 +124,17 @@ test("a watch the owner turned off while its words waited does not hold the sess
     st.onEvent(ev(s.id, 12, "turn_end", { reason: "end_turn" }));
     expect(st.guardOf(s.id)).toBeUndefined();
   }
+});
+
+test("a green look while GitHub has not said whether it conflicts keeps the count of fixes", async () => {
+  const { s, make, watch } = world();
+  const st = make();
+  (st as any).save(watch({ state: "watching", fixing: undefined, tries: 2 }));
+  const green = [{ name: "build", status: "COMPLETED", conclusion: "SUCCESS" }];
+  pr({ mergeable: "UNKNOWN", statusCheckRollup: green });
+  await st.look(s.id);
+  expect(st.get(s.id)).toMatchObject({ state: "watching", tries: 2 });
+  pr({ statusCheckRollup: green });
+  await st.look(s.id);
+  expect(st.get(s.id)).toMatchObject({ state: "ended", end: "green", tries: 0 });
 });

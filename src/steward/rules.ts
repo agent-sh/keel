@@ -82,6 +82,8 @@ export type Facts = {
   branch: string;
   base: string;
   conflict: boolean;
+  // GitHub has not said yet whether it conflicts (it works that out after the base or the head moved).
+  unsure?: boolean;
   checks: ReturnType<typeof summarizeChecks>;
   said: Said[];
 };
@@ -170,6 +172,7 @@ export function readFacts(v: any, inline: any[] = []): Facts {
     branch: String(v?.headRefName ?? ""),
     base: String(v?.baseRefName ?? ""),
     conflict: v?.mergeable === "CONFLICTING",
+    unsure: v?.mergeable === "UNKNOWN",
     checks: summarizeChecks(Array.isArray(v?.statusCheckRollup) ? v.statusCheckRollup : []),
     said,
   };
@@ -231,7 +234,7 @@ export function decide(w: Watch, f: Facts, now: number): Step {
   if (said.length) why.push("comments");
   if (!why.length) {
     const quiet = f.checks.summary === "passing" || (f.checks.summary === "none" && now - (w.head_at ?? w.started) >= NO_CHECKS_MS);
-    if (quiet && !f.conflict && !failed.length && !w.stay) return end("green", f.checks.summary === "none" ? "The pull request has no checks. Nothing is left to watch." : `All ${f.checks.passed} check${f.checks.passed === 1 ? "" : "s"} passed.`);
+    if (quiet && !f.conflict && !f.unsure && !failed.length && !w.stay) return end("green", f.checks.summary === "none" ? "The pull request has no checks. Nothing is left to watch." : `All ${f.checks.passed} check${f.checks.passed === 1 ? "" : "s"} passed.`);
     return { do: "wait", ignore };
   }
 

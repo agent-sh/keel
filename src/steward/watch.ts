@@ -198,7 +198,7 @@ export class Steward {
     if (facts.head && facts.head !== w.head) { w.head = facts.head; w.head_at = now; }
     w.checks = { summary: facts.checks.summary, passed: facts.checks.passed, failed: facts.checks.failed, pending: facts.checks.pending };
     // A conflict or a green end clears the failures that were tried.
-    if (facts.checks.summary === "passing" && !facts.conflict) w.tries = 0;
+    if (facts.checks.summary === "passing" && !facts.conflict && !facts.unsure) w.tries = 0;
     await this.believe(w, facts);
     // What is dealt with is old: the list stays short and the cut cannot bring an old comment back.
     Object.assign(w, settle(w, facts));
