@@ -4000,7 +4000,10 @@ export class Engine {
   // What a hook says of the steps the turn just took (the looping hook), asked with whether an input joined since their results.
   private repeating(s: Session): ReturnType<NonNullable<TurnHooks["looping"]>> {
     const line = this.lineage(s.id);
-    const since = line.slice(line.findLastIndex((e) => e.kind === "tool_result") + 1);
+    // (Only as far back as this turn: a body from before it may not be in memory.)
+    const last = line.findLastIndex((e) => e.kind === "tool_result" || e.kind === "turn_start");
+    if (line[last]?.kind !== "tool_result") return undefined;
+    const since = line.slice(last + 1);
     const news = since.some((e) => e.kind === "user" && e.data.origin !== "harness");
     let said: ReturnType<NonNullable<TurnHooks["looping"]>>;
     for (const h of allHooks()) try { said ??= h.looping?.(s, news); } catch (e) { this.errors.capture("server", e, { hook: "looping", session: s.id }); }
