@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ownEnv } from "../../../test/env.ts";
 import { Store } from "../../core/store.ts";
 import { personTyped } from "../../safety/imported.ts";
 import { accessToken, addAllowedHosts, admit, initAccess } from "../admission.ts";
@@ -80,7 +81,10 @@ test("a run that needs a worktree or another machine works for a caller under a 
       return Response.json({ handoff: { state: "done" } });
     },
   });
-  const run = (headers: Record<string, string>) => fetch(`http://127.0.0.1:${srv.port}/api/run`, { method: "POST", headers: { host: "keel.example.com", ...headers }, body: JSON.stringify({ text: "go", model: "p:m", worktree: "x", peer: "far" }) });
+  // The proxy the environment names gets none of them.
+  const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => { seen.push("proxy"); return new Response(null, { status: 502 }); } });
+  ownEnv({ HTTP_PROXY: proxy.url.href, http_proxy: proxy.url.href, NO_PROXY: undefined, no_proxy: undefined });
+  const run = (headers: Record<string, string>) => fetch(`http://127.0.0.1:${srv.port}/api/run`, { proxy: false, method: "POST", headers: { host: "keel.example.com", ...headers }, body: JSON.stringify({ text: "go", model: "p:m", worktree: "x", peer: "far" }) });
   try {
     expect((await run({})).status).toBe(403);
     expect(seen).toEqual([]);
@@ -88,6 +92,7 @@ test("a run that needs a worktree or another machine works for a caller under a 
     expect([r.status, seen]).toEqual([201, ["POST /api/worktrees", "GET /api/fleet/machines", "POST /api/sessions/ID/handoff", "GET /api/sessions/ID/handoff"]]);
   } finally {
     srv.stop(true);
+    proxy.stop(true);
     store.db.close();
     rmSync(dir, { recursive: true, force: true });
   }

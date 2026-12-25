@@ -153,8 +153,9 @@ export const runRoutes: RouteModule = (deps) => {
     },
     "/api/run": {
       POST: async (req: Request, srv: Bun.Server<unknown>) => {
-        // The daemon's own routes, for a caller it let in already.
+        // The daemon's own routes, for a caller it let in already. Never through a proxy the environment names: the token goes along.
         const call = (path: string, body?: unknown) => fetch(new URL(path, ownUrl(srv)), {
+          proxy: false,
           headers: { authorization: `Bearer ${accessToken()}`, ...(body ? { "content-type": "application/json" } : {}) },
           ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
         });
