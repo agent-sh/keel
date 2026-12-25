@@ -31,7 +31,7 @@ import { registerPrivateSettings } from "./private-settings.ts";
 import { reboundBy } from "./policy.ts";
 import { laid } from "./risk.ts";
 import { follow, makerOf, type Over } from "./line-makes.ts";
-import { scriptsOf, shellGiven } from "./risk-words.ts";
+import { scriptsOf, shellGiven, type Run } from "./risk-words.ts";
 import { narrow, untilde } from "./line-vars.ts";
 import { resolvedLine } from "./resolved-line.ts";
 import { splitCommand, type Simple } from "./shell.ts";
@@ -85,9 +85,9 @@ type Same = { messages: Msg[]; trees: Tree[]; moves: Move[] };
 // What an earlier part of the same command line writes to a file: its text, or null when it cannot be known.
 type Written = Map<string, Maybe>;
 // The part of the line that first writes each, how much of its text was there before, the part that wrote it last, and the
-// `mv` it went through last, as its source or its target. `gone`: that one moved it away, for sure or if it ran.
+// first `mv`, `cp` or `rm` it went through since, as its source or its target. `gone`: those that took it away, for sure or if they ran.
 // `said`: what is known of its text, where that is not known whole. `loose`: the shell makes its name, so where it is is not known.
-type When = Map<string, { at: number; had: number; last: number; said: string; loose?: true; moved?: number; gone?: "sure" | "perhaps" }>;
+type When = Map<string, { at: number; had: number; last: number; said: string; loose?: true; moved?: number; gone?: { at: number; sure: boolean }[] }>;
 // `loose`: the line makes a repository the folder a push or a commit runs in would be in, before it; `over`: where
 // (line-makes.ts). Such a repository is not on the disk when the line is read.
 // `added`: the remotes the line gave an address before the push, in the folder the push runs in. `rewired`: the line
@@ -400,9 +400,9 @@ async function fedBy(parts: Simple[], k: number, dir: string | null, docAt: (str
   return await produced(parts, b, dir, docAt, written);
 }
 
-// The files the line writes before it sends: `> f`, `>> f` and `tee f`, with their text where it can be known, and where
-// `mv` puts one of them.
-async function writtenIn(parts: Simple[], dirs: (string | null)[], cwd: string, docAt: (string | undefined)[], when: When): Promise<Written> {
+// The files the line writes before it sends: `> f`, `>> f` and `tee f`, with their text where it can be known, where
+// `mv` and `cp` put one of them, and the ones `rm` takes away.
+async function writtenIn(parts: Simple[], runs: Run[], dirs: (string | null)[], cwd: string, docAt: (string | undefined)[], when: When): Promise<Written> {
   const out: Written = new Map(), folders: string[] = [];
   let prev = -1;
   for (let k = 0; k < parts.length; k++) {
@@ -417,22 +417,29 @@ async function writtenIn(parts: Simple[], dirs: (string | null)[], cwd: string, 
     if (p.redirects) for (const m of p.text.matchAll(/(?:^|[\s;&|])\d?(>>?)\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)/g)) if (!/^\/dev\//.test(m[2]!.replace(/^["']|["']$/g, ""))) targets.push({ path: at(m[2]!), append: m[1] === ">>", loose: loose(m[2]!) });
     if (basename(p.words[0] ?? "") === "tee") for (const [n, w] of p.words.entries()) if (n && !w.startsWith("-")) targets.push({ path: at(w), append: p.words.includes("-a"), loose: !!p.dyn?.includes(n) && loose(w) });
     if (p.words[0] === "mkdir") folders.push(...p.words.slice(1).filter((w) => !w.startsWith("-")).map(at));
-    const mv = p.words[0] === "mv" ? p.words.slice(1).filter((w) => !/^(-[fv]+|--force|--verbose|--)$/.test(w)) : [];
-    if (mv.length > 1 && !mv.some((w) => w.startsWith("-") || /[$`*?]/.test(w))) {
+    // (One that may not run leaves the file where it is, but for what runs only after it.)
+    const leaves = (was: { last: number; moved?: number; gone?: { at: number; sure: boolean }[] }) => {
+      was.moved ??= k;
+      if (p.led === undefined) (was.gone ??= []).push({ at: k, sure: !p.flow && (parts[before]?.sep !== "&&" || was.last === before) });
+    };
+    // (A name the shell makes is the same file where it is spelled the same.)
+    const words = runs[k]!.words, prog = basename(words[0] ?? "");
+    const mv = prog === "mv" || prog === "cp" ? words.slice(1).filter((w) => !/^(-[abdfinpruvLPRT]+|--(force|verbose|interactive|no-clobber|recursive|archive)?)$/.test(w)) : [];
+    if (mv.length > 1 && !mv.some((w) => w.startsWith("-"))) {
       const last = mv.pop()!, to = at(last);
       const folder = mv.length > 1 || last.endsWith("/") || folders.some((f) => f === to || f.startsWith(`${to}/`)) || await stat(to).then((s) => s.isDirectory(), () => false);
       for (const from of mv.map(at)) {
         const was = when.get(from), path = folder ? resolve(to, basename(from)) : to;
         if (!was || path === from) continue;
-        const there = when.get(path), text = out.get(from)!, other = there?.moved === undefined ? null : out.get(path)!;
+        const there = when.get(path), text = out.get(from)!, other = there?.moved === undefined || there.gone?.some((g) => g.sure) ? null : out.get(path)!;
         when.set(path, { at: there?.at ?? k, had: 0, last: k, said: was.said, moved: k });
         // (Two moved to one name may be two files of a folder that is not known: both are read.)
         out.set(path, text === null || other === null ? text ?? other : `${other}\n${text}`);
-        was.moved = k;
-        // (One that may not run leaves the file where it is, but for what runs only after it.)
-        if (p.led === undefined) was.gone = !p.flow && (parts[before]?.sep !== "&&" || was.last === before) ? "sure" : "perhaps";
+        if (prog === "mv") leaves(was);
       }
     }
+    // (One that asks first may leave them.)
+    if (prog === "rm" && !words.some((w) => /^(-[a-zA-Z]*[iI]|--interactive)/.test(w))) for (const f of words.slice(1).filter((w) => !w.startsWith("-")).map(at)) for (const [path, was] of when) if (path === f || path.startsWith(`${f}/`)) leaves(was);
     if (!targets.length) continue;
     const some = { said: "" }, text = await produced(parts, k, dir, docAt, out, some);
     for (const t of targets) {
@@ -540,11 +547,11 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
   if (!parts) return { acts: [], same, rewired: !!from?.rewired };
   const pre = laid(parts, cwd, home);
   const docAt = docsAt(parts, command);
-  const when: When = new Map(), written = await writtenIn(parts, pre.dirs, cwd, docAt, when);
+  const when: When = new Map(), written = await writtenIn(parts, pre.runs, pre.dirs, cwd, docAt, when);
   // The files the line has written when part i runs.
   const wroteBy = (i: number) => [...written].flatMap(([path, text]) => {
     const w = when.get(path)!, moved = w.moved !== undefined && w.moved < i;
-    const left = moved && !!w.gone && (w.gone === "sure" || parts.slice(w.moved, i).every((p) => p.heredoc || p.sep === "&&"));
+    const left = w.gone?.some((g) => g.at < i && (g.sure || parts.slice(g.at, i).every((p) => p.heredoc || p.sep === "&&")));
     // (One a program wrote through a temporary file is not said to be unread: what is known of it is read. Nor is one
     // whose name the shell makes, which is most often outside the repository.)
     return w.at < i && !left && !(w.loose && text === null) ? [{ path, text: text ?? (moved ? w.said : null), had: w.had }] : [];

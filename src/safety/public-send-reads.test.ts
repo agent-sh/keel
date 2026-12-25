@@ -697,6 +697,31 @@ test("a file whose name the shell makes is not held as unread, and what is known
   ] as const) expect([c, await at(c)]).toEqual([c, where]);
 });
 
+test("a file the line moves to a name the shell makes, or removes, is not part of the commit, and a copy of it is", async () => {
+  const dir = await repo("Fix", "n.md", "old buildbox\n");
+  await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  const at = async (c: string) => { const h = await held(c, dir, deps(), "s"); return h && (h.found.map((f) => `${f.where}:${f.line}`)[0] ?? h.unread[0] ?? ""); };
+  const push = "git add -A && git commit -m x && git push", loop = (body: string) => `for f in *.md; do ${body}; done`;
+  for (const c of [`${loop(`sed 's/a/b/' "$f" > tmp && mv tmp "$f"`)} && ${push}`, `${loop(`sed 's/a/b/' $f > tmp; mv tmp $f`)}; ${push}`, `for d in a b; do jq . $d/p.json > t && mv t $d/p.json; done && ${push}`,
+    ...["/bin/mv", "sudo mv", "command mv", "mv -i"].map((mv) => `sed s/x/y/ n.md > n.md.new && ${mv} n.md.new n.md && ${push}`),
+    `tmp=$(mktemp); { echo hi; cat n.md; } > "$tmp" && mv "$tmp" n.md && ${push}`,
+    `npm test > out.txt 2>&1; tail -5 out.txt; rm -f out.txt; ${push}`, `curl -s https://x.org/a.json > x.json && node gen.js x.json && rm x.json && ${push}`, `sed s/x/y/ n.md > t && cp t n.md && rm t && ${push}`,
+    `echo "on buildbox" > t && ssh h < t && rm t && ${push}`, `mkdir out; echo "on buildbox" > out/t; ssh h < out/t; /bin/rm -rf out; ${push}`, `tmp=$(mktemp); echo "on buildbox" > "$tmp"; ssh h < "$tmp"; rm "$tmp"; ${push}`,
+    `echo "on buildbox" > t; rm t; echo ok > u; mv u t; ${push}`, `jq . n.md > t && mv t n.md && ${push} && rm -f t`]) expect([c, await at(c)]).toEqual([c, null]);
+  const lost = (f: string) => `the commit made on this line: ${f} is written by an earlier command of the line, and its text could not be read`;
+  for (const [c, where] of [
+    [`echo "on buildbox" > tmp && mv tmp "$f" && ${push}`, "working tree:$f:1"],
+    [`{ echo "on buildbox"; date; } > t && mv t "$f" && ${push}`, "working tree:$f:1"],
+    [`echo "on buildbox" > t && cp t c.md && rm t && ${push}`, "working tree:c.md:1"],
+    // Added before it is removed, removed only perhaps, or written again after.
+    [`echo "on buildbox" > t && git add t && rm t && git commit -m x && git push`, "working tree:t:1"],
+    [`echo "on buildbox" > t; test -f no && rm t; ${push}`, "working tree:t:1"],
+    [`echo "on buildbox" > t; rm -i t; ${push}`, "working tree:t:1"],
+    [`echo "on buildbox" > t; ssh h 'rm t'; ${push}`, "working tree:t:1"],
+    [`echo hi > t && rm t && jq . n.md > t && ${push}`, lost("t")],
+  ] as const) expect([c, await at(c)]).toEqual([c, where]);
+});
+
 test("a push of a branch or a tag the same line makes is read by what it starts from", async () => {
   const dir = await repo();
   const why = async (c: string, d = deps()) => { const h = await held(c, dir, d, "s"); return h && (h.found[0]?.word ?? h.unread[0] ?? ""); };
