@@ -84,8 +84,8 @@ type Move = { dir: string | null; said: string; revs?: string[]; path?: true; pi
 type Same = { messages: Msg[]; trees: Tree[]; moves: Move[] };
 // What an earlier part of the same command line writes to a file: its text, or null when it cannot be known.
 type Written = Map<string, Maybe>;
-// The part of the line that first writes each, and how much of its text was there before.
-type When = Map<string, { at: number; had: number }>;
+// The part of the line that first writes each, how much of its text was there before, and the part that moves it away.
+type When = Map<string, { at: number; had: number; gone?: number }>;
 // `loose`: the line makes a repository the folder a push or a commit runs in would be in, before it; `over`: where
 // (line-makes.ts). Such a repository is not on the disk when the line is read.
 // `added`: the remotes the line gave an address before the push, in the folder the push runs in. `rewired`: the line
@@ -353,33 +353,37 @@ function docsAt(parts: Simple[], cmd: string): (string | undefined)[] {
   });
 }
 
-// The text a part of a command line prints or feeds to what follows it: `echo`, `printf`, `cat <<EOF`, `cat FILE`.
-async function produced(parts: Simple[], k: number, dir: string | null, docAt: (string | undefined)[]): Promise<Maybe> {
+// The text a part of a command line prints or feeds to what follows it: `echo`, `printf`, `cat <<EOF`, `cat - FILE`.
+async function produced(parts: Simple[], k: number, dir: string | null, docAt: (string | undefined)[], written: Written): Promise<Maybe> {
   const p = parts[k];
   if (!p || p.heredoc) return null;
   const prog = basename(p.words[0] ?? "");
   const rest = p.words.slice(1);
   const doc = docAt[k] ?? (parts[k + 1]?.heredoc ? parts[k + 1]!.doc ?? null : undefined);
   if (prog === "echo") return rest.filter((w, n) => !(n === 0 && /^-[neE]+$/.test(w))).join(" ") + "\n";
-  if (prog === "printf") return rest.join(" ");
-  if (prog === "cat" || prog === "tee") {
-    if (doc !== undefined) return doc;
-    if (prog === "tee") return await fedBy(parts, k, dir, docAt);
-    const files = rest.filter((w) => !w.startsWith("-"));
-    if (files.length !== 1) return null;
-    return await textOf(place(dir, files[0]!));
+  // (Its format, then its values: a line the format ends is ended after them too.)
+  if (prog === "printf") return rest.join(" ").replace(/\\n/g, "\n") + (rest[0]?.endsWith("\\n") ? "\n" : "");
+  if (prog !== "cat" && prog !== "tee") return null;
+  const file = async (f: string) => { const path = place(dir, f); return written.has(path) ? written.get(path)! : await textOf(path); };
+  const files = prog === "cat" ? rest.filter((w) => w === "-" || !w.startsWith("-")) : [];
+  let text = "";
+  for (const f of files.length ? files : ["-"]) {
+    const t = f !== "-" ? await file(f) : doc !== undefined ? doc : p.inputs?.length ? await file(p.inputs.at(-1)!) : await fedBy(parts, k, dir, docAt, written);
+    if (t === null) return null;
+    text += t;
   }
-  return null;
+  return text;
 }
 // What is piped into part k, when its stage before it is known.
-async function fedBy(parts: Simple[], k: number, dir: string | null, docAt: (string | undefined)[]): Promise<Maybe> {
+async function fedBy(parts: Simple[], k: number, dir: string | null, docAt: (string | undefined)[], written: Written): Promise<Maybe> {
   let b = k - 1;
   while (b >= 0 && parts[b]!.heredoc) b--;
   if (b < 0 || (parts[b]!.sep !== "|" && parts[b]!.sep !== "|&")) return null;
-  return await produced(parts, b, dir, docAt);
+  return await produced(parts, b, dir, docAt, written);
 }
 
-// The files the line writes before it sends: `> f`, `>> f` and `tee f`, with their text where it can be known.
+// The files the line writes before it sends: `> f`, `>> f` and `tee f`, with their text where it can be known, and where
+// `mv` puts one of them.
 async function writtenIn(parts: Simple[], dirs: (string | null)[], cwd: string, docAt: (string | undefined)[], when: When): Promise<Written> {
   const out: Written = new Map();
   for (let k = 0; k < parts.length; k++) {
@@ -390,8 +394,20 @@ async function writtenIn(parts: Simple[], dirs: (string | null)[], cwd: string, 
     const targets: { path: string; append: boolean }[] = [];
     if (p.redirects) for (const m of p.text.matchAll(/(?:^|[\s;&|])\d?(>>?)\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)/g)) if (!/^\/dev\//.test(m[2]!.replace(/^["']|["']$/g, ""))) targets.push({ path: at(m[2]!), append: m[1] === ">>" });
     if (basename(p.words[0] ?? "") === "tee") for (const w of p.words.slice(1)) if (!w.startsWith("-")) targets.push({ path: at(w), append: p.words.includes("-a") });
+    const mv = p.words[0] === "mv" ? p.words.slice(1).filter((w) => !/^(-[fv]+|--force|--verbose|--)$/.test(w)) : [];
+    if (mv.length > 1 && !mv.some((w) => w.startsWith("-") || /[$`*?]/.test(w))) {
+      const to = at(mv.pop()!), folder = await stat(to).then((s) => s.isDirectory(), () => false);
+      for (const from of mv.map(at)) {
+        const was = when.get(from), path = folder ? resolve(to, basename(from)) : to;
+        if (!was || path === from) continue;
+        when.set(path, { at: when.get(path)?.at ?? k, had: 0 });
+        out.set(path, out.get(from)!);
+        // (One that may not run leaves the file where it is.)
+        if (!p.flow && p.led === undefined) was.gone = k;
+      }
+    }
     if (!targets.length) continue;
-    const text = await produced(parts, k, dir, docAt);
+    const text = await produced(parts, k, dir, docAt, out);
     for (const t of targets) {
       const old = t.append ? (out.has(t.path) ? out.get(t.path)! : await textOf(t.path)) : "", was = when.get(t.path);
       when.set(t.path, { at: was?.at ?? k, had: !t.append ? 0 : was ? was.had : old?.length ?? 0 });
@@ -449,6 +465,27 @@ async function madeInto(text: string, where: string, parts: Simple[], k: number,
     }
   }
   return out;
+}
+
+// The revisions a word of part k is, where a variable or a substitution alone makes it and what gives it is
+// `git rev-parse REV` or `git log -1 --format=%h [REV]` in the same folder; null when that is not known.
+function revsIn(text: string, parts: Simple[], k: number, dirs: (string | null)[]): string[] | null {
+  if (!/[$`]/.test(text)) return [text];
+  const p = parts[k]!, name = /^\$(?:(\w+)|\{(\w+)\})$/.exec(text);
+  if (name) {
+    const n = name[1] ?? name[2]!, all: (string[] | null)[] = [];
+    for (let j = 0; j <= k; j++) {
+      if (parts[j]!.loop?.name === n) all.push(...parts[j]!.loop!.items.map((v) => (/[$`]/.test(v) ? null : [v])));
+      if (j < k) for (const w of parts[j]!.words) if (w.startsWith(`${n}=`)) all.push(dirs[j] === dirs[k] ? revsIn(w.slice(n.length + 1), parts, j, dirs) : null); else if (w.startsWith(`${n}+=`)) all.push(null);
+    }
+    return all.length && all.every((x) => x) ? all.flat() as string[] : null;
+  }
+  const at = p.dyn?.findIndex((n) => p.words[n]!.endsWith(text)) ?? -1, m = p.how?.[at];
+  if (text !== "$(...)" || !m || m.rest || m.vars.length || m.subs.length !== 1 || m.subs[0]!.length !== 1) return null;
+  const [git, sub, ...rest] = m.subs[0]![0]!.words, opts = rest.filter((w) => w.startsWith("-")), pos = rest.filter((w) => !w.startsWith("-"));
+  if (git !== "git" || pos.length > 1 || /[$`]/.test(pos[0] ?? "")) return null;
+  if (sub === "rev-parse") return pos.length && opts.every((o) => /^(--short(=\d+)?|--verify|-q|--quiet)$/.test(o)) ? pos : null;
+  return sub === "log" && opts.length === 2 && opts.some((o) => /^-(n?1)$/.test(o)) && opts.some((o) => /^--(format|pretty)=(format:)?%[hH]$/.test(o)) ? [pos[0] ?? "HEAD"] : null;
 }
 
 // The sends of a command line: each `git push` and `gh` write, what a commit made on the same line will hold, found
@@ -554,7 +591,7 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
         const files = args.filter((a) => !a.startsWith("-") || a === "-");
         for (const f of files.length ? files : ["-"]) {
           const path = place(where ?? cwd, f) || resolve(cwd, f);
-          const text = f === "-" ? docAt[i] ?? (parts[i + 1]?.heredoc ? parts[i + 1]!.doc ?? null : await fedBy(parts, i, dir ?? cwd, docAt)) : written.has(path) ? written.get(path)! : await textOf(path);
+          const text = f === "-" ? docAt[i] ?? (parts[i + 1]?.heredoc ? parts[i + 1]!.doc ?? null : await fedBy(parts, i, dir ?? cwd, docAt, written)) : written.has(path) ? written.get(path)! : await textOf(path);
           same.messages.push({ where: f === "-" ? `git ${at} patch` : f, text: text === null ? null : patchText(text), why: f === "-" ? "the patch is read from the standard input" : `${f} could not be read` });
         }
       }
@@ -563,18 +600,19 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
         same.messages.push(...m.texts);
         for (const t of m.texts) same.messages.push(...await madeInto(t.text!, t.where, parts, i, dir, written));
         for (const f of m.files) {
-          if (f === "-") { same.messages.push({ where: `git ${at} message`, text: docAt[i] ?? (parts[i + 1]?.heredoc ? parts[i + 1]!.doc ?? null : await fedBy(parts, i, dir ?? cwd, docAt)), why: "its message is read from the standard input" }); continue; }
+          if (f === "-") { same.messages.push({ where: `git ${at} message`, text: docAt[i] ?? (parts[i + 1]?.heredoc ? parts[i + 1]!.doc ?? null : await fedBy(parts, i, dir ?? cwd, docAt, written)), why: "its message is read from the standard input" }); continue; }
           const path = place(where ?? cwd, f) || resolve(cwd, f);
           same.messages.push({ where: f, text: written.has(path) ? written.get(path)! : await textOf(path), why: `${f} could not be read` });
         }
         for (const v of words.filter((w) => /^user\.(name|email)=|^GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)=/.test(w))) same.messages.push({ where: `git ${at} author`, text: v.slice(v.indexOf("=") + 1) });
       }
       const move = moveOf(at, args, where);
+      if (move?.says && where === dir) move.says = move.says.flatMap((r) => revsIn(r, parts, i, pre.dirs) ?? [r]);
       if (move) same.moves.push(move);
       if (TREE_SUBS.has(at)) {
         const has = same.trees.find((t) => t.dir === where);
         const adds = at === "add" ? addsOf(args) : [];
-        const wrote = where && (at === "add" || at === "commit") ? wroteFor(at, args, where, [...written].flatMap(([path, text]) => (when.get(path)!.at < i ? [{ path, text, had: when.get(path)!.had }] : []))) : [];
+        const wrote = where && (at === "add" || at === "commit") ? wroteFor(at, args, where, [...written].flatMap(([path, text]) => { const w = when.get(path)!; return w.at < i && !(w.gone! < i) ? [{ path, text, had: w.had }] : []; })) : [];
         if (has) { has.adds.push(...adds); has.wrote.push(...wrote); Object.assign(has, moved()); } else same.trees.push({ dir: where, adds, wrote, ...moved(), ...madeAt(where) });
       }
     } else if (prog === "gh") {
@@ -587,7 +625,7 @@ async function actsOf(command: string, cwd: string, home: string, depth = 0, fro
         const from = place(dir, valuesOf(send.opts, ["-s", "--source"])[0] ?? ".") || null;
         out.push({ is: "push", dir: from, args: [], moves: [...same.moves], fills: { repo: slug(send.pos[0] ?? "", host) }, ...madeAt(from) });
       }
-      out.push({ is: "gh", dir, ...(repo ? { repo } : {}), host, send, part, made, doc: docAt[i] ?? (next?.heredoc ? next.doc : undefined), feed: () => fedBy(parts, i, dir ?? cwd, docAt), written });
+      out.push({ is: "gh", dir, ...(repo ? { repo } : {}), host, send, part, made, doc: docAt[i] ?? (next?.heredoc ? next.doc : undefined), feed: () => fedBy(parts, i, dir ?? cwd, docAt, written), written });
     }
   }
   return { acts: out, same, rewired: rewired || added.size > 0 };
@@ -844,14 +882,16 @@ const notRepo = (r: { err: string }) => /not a git repository/i.test(r.err);
 const why = (what: string, r: { code: number; err: string }) => (r.code === -1 ? `${what} was cut off (timed out)` : `${what} failed${r.err.trim() ? `: ${r.err.trim().split("\n")[0]!.slice(0, 160)}` : ""}`);
 
 // What the line's own commands put on the branches before a push from `dir`: the revisions to read with those the push
-// names, the commits copied alone, those whose message is taken, the branch HEAD is left on, the refs it makes, and what is not on the disk to read.
+// names, the commits copied alone, those whose message is taken (`--branches`: one that is not known), the branch HEAD is
+// left on, the refs it makes, what each of them is read by (`starts`, by its bare name: HEAD, or nothing more than
+// `revs`), and what is not on the disk to read.
 // `open`: whether a repository is known to be public: what comes from one says nothing new.
-async function movedInto(dir: string, moves: readonly Move[], t: Sent, open: (repo: Repo | null) => Promise<boolean>): Promise<{ revs: string[]; pick: string[]; says: string[]; on?: string; names: string[]; unread: string[] }> {
-  const revs: string[] = [], pick: string[] = [], says: string[] = [], names: string[] = [], unread: string[] = [], made = new Set<string>(), away: string[] = [], shown: string[] = [];
+async function movedInto(dir: string, moves: readonly Move[], t: Sent, open: (repo: Repo | null) => Promise<boolean>): Promise<{ revs: string[]; pick: string[]; says: string[]; on?: string; names: string[]; starts: Map<string, string[]>; unread: string[] }> {
+  const revs: string[] = [], pick: string[] = [], took: string[] = [], names: string[] = [], unread: string[] = [], made = new Set<string>(), starts = new Map<string, string[]>(), away: string[] = [], shown: string[] = [];
   let on: string | undefined;
   const common = (d: string) => { try { return locate(d)?.common; } catch { return undefined; } }; // (not there, or not ours to read)
   const here = common(dir);
-  const sha = async (r: string) => { const g = await git(dir, ["rev-parse", "--verify", "-q", "--end-of-options", `${r}^{commit}`], { mode: "plain", read: true, timeout: 10_000 }); return g.code === 0 ? g.out.trim() : ""; };
+  const sha = async (r: string) => { const g = await git(dir, ["rev-parse", "--verify", "-q", "--end-of-options", r.startsWith(":/") ? r : `${r}^{commit}`], { mode: "plain", read: true, timeout: 10_000 }); return g.code === 0 ? g.out.trim() : ""; };
   const bare = (n: string) => n.replace(/^refs\/(heads|tags)\//, "");
   for (const m of moves) {
     if (m.dir && m.dir !== dir && common(m.dir) !== here) continue;
@@ -871,7 +911,8 @@ async function movedInto(dir: string, moves: readonly Move[], t: Sent, open: (re
       }
     }
     for (const r of [...(m.revs ?? []), ...(m.pick ?? []), ...(m.says ?? [])]) {
-      if (/[$`*\s(]/.test(r)) { revs.push("--branches"); continue; }
+      const says = !!m.says?.includes(r);
+      if (says ? /[$`]/.test(r) : /[$`*\s(]/.test(r)) { (says ? took : revs).push("--branches"); continue; }
       const name = r === "-" ? "@{-1}" : r;
       const of = (l: string[]) => l.some((a) => (a.endsWith("/") ? name.replace(/^refs\/remotes\//, "").startsWith(a) : bare(name) === a));
       if (of(away)) { lost(); continue; }
@@ -882,14 +923,19 @@ async function movedInto(dir: string, moves: readonly Move[], t: Sent, open: (re
         if (g.code === 0 && g.out.trim()) pick.push(name); else if (!made.has(bare(name))) lost();
         continue;
       }
+      // (`:/text` is the newest commit that says so: one a fetch may have brought, or one the line made and that is read.)
+      const newest = says && name.startsWith(":/");
+      if (newest && away.length) { lost(); continue; }
       const at = await sha(name);
-      if (at) { (m.says?.includes(r) ? says : revs).push(at); continue; }
+      if (!at && newest && moves.slice(0, moves.indexOf(m)).some((x) => x.says)) continue;
+      if (at) { (says ? took : revs).push(at); continue; }
       if (made.has(bare(name))) continue; // (made by the line, from a revision read here)
       if (m.path) {
         // A file's name, or a branch only a remote has, which git makes here.
         const l = existsSync(resolve(m.dir ?? dir, name)) ? null : await git(dir, ["for-each-ref", "--format=%(objectname)", `refs/remotes/*/${name}`], { mode: "plain", read: true, timeout: 10_000 });
         const tips = l?.out.split("\n").filter(Boolean) ?? [];
         revs.push(...tips);
+        if (tips.length) starts.set(bare(name), []);
         if (!l || tips.length) continue;
         if ((await git(dir, ["ls-files", "--", name], { mode: "plain", read: true, timeout: 10_000 })).out.trim()) continue;
       }
@@ -897,9 +943,14 @@ async function movedInto(dir: string, moves: readonly Move[], t: Sent, open: (re
     }
     for (const r of m.maybe ?? []) { const at = await sha(r); if (at) revs.push(at); }
     for (const n of m.names ?? []) { made.add(bare(n)); names.push(n.startsWith("refs/") ? n : `refs/${m.said.startsWith("git tag") ? "tags" : "heads"}/${n}`); }
+    // (One a fetch makes from a place not known to be public is not read.)
+    for (const n of (m.names ?? []).map(bare)) {
+      if (m.from !== undefined && away.includes(n)) starts.delete(n);
+      else starts.set(n, [...starts.get(n) ?? [], ...(m.from === undefined && !m.revs?.length ? ["HEAD"] : [])]);
+    }
     if (m.on && m.on !== "-") on = m.on;
   }
-  return { revs, pick, says, ...(on ? { on } : {}), names, unread };
+  return { revs, pick, says: took, ...(on ? { on } : {}), names, starts, unread };
 }
 
 // The commits a push would send: those the remote's tracking refs lack, from the revisions it names.
@@ -927,6 +978,12 @@ async function pushUnits(dir: string, t: Sent, budget: Budget, base: Base, moves
   if (!revs.length && deletes && deletes === t.refs.length) return { units: [], unread: [] };
   if (!revs.length) revs.push("HEAD");
   const moved = await movedInto(dir, moves, t, open);
+  // (A branch or a tag the line makes is not there to read yet: it is read by what it starts from.)
+  for (const r of [...revs]) {
+    const from = moved.starts.get(r.replace(/^refs\/(heads|tags)\//, ""));
+    if (from && (await git(dir, ["rev-parse", "--verify", "-q", "--end-of-options", r], { mode: "plain", read: true, timeout: 10_000 })).code === 1) revs.splice(revs.indexOf(r), 1);
+    if (from) revs.push(...from);
+  }
   revs.push(...moved.revs);
   const units: Unit[] = [], unread: string[] = [...moved.unread];
   // The branch and tag names it sends (HEAD is the branch it is on).
@@ -965,11 +1022,12 @@ async function pushUnits(dir: string, t: Sent, budget: Budget, base: Base, moves
   const has = t.fresh ? [] : ["--not", t.remote ? `--remotes=${t.remote}` : "--remotes"];
   // (A commit whose message a new one takes says only that: the message, and who wrote it.)
   for (const c of moved.says) {
-    const r = await git(dir, ["log", "-1", "--no-color", "--format=%B%n%an <%ae>", c, ...has, "--"], { read: true, timeout: 10_000 });
-    if (r.code !== 0) unread.push(`git commit: ${why("reading the message it takes", r)}`);
-    else if (r.out.trim()) units.push({ where: `commit ${c.slice(0, 7)} message`, first: 1, text: r.out });
+    const r = await git(dir, ["log", ...(c === "--branches" ? [] : ["-1"]), "--no-color", "--format=%h%x00%B%n%an <%ae>%x00", c, ...has, "--"], { read: true, timeout: 10_000 });
+    if (r.code !== 0) { unread.push(`git commit: ${why("reading the message it takes", r)}`); continue; }
+    const l = r.out.split("\0");
+    for (let i = 0; i + 1 < l.length; i += 2) { units.push({ where: `commit ${l[i]!.trim()} message`, first: 1, text: l[i + 1]! }); budget.left -= l[i + 1]!.length; }
   }
-  for (const args of [["--cc", ...revs, ...has], ...(moved.pick.length ? [["--no-walk", "--diff-merges=first-parent", ...moved.pick]] : [])]) {
+  for (const args of [...(revs.length ? [["--cc", ...revs, ...has]] : []), ...(moved.pick.length ? [["--no-walk", "--diff-merges=first-parent", ...moved.pick]] : [])]) {
     if (budget.cut) break;
     stage = "head";
     const r = await gitEach(dir, [...log, ...args, "--"], { read: true, timeout: LOG_MS }, (entries) => {

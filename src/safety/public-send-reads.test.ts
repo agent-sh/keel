@@ -594,3 +594,58 @@ test("a commit's trailers, and a message it takes from another commit, are read"
   await sh(dir, "update-ref", "refs/remotes/origin/topic", "topic");
   expect(await why("git commit --allow-empty -C topic")).toBeNull();
 });
+
+test("a commit whose reused message is named by a variable or a text is read for that message alone", async () => {
+  const dir = await repo("Fix it");
+  await sh(dir, "checkout", "-q", "-b", "other");
+  await sh(dir, "commit", "-q", "--allow-empty", "-m", "wip buildbox");
+  await sh(dir, "checkout", "-q", "main");
+  const why = async (c: string) => { const h = await held(`${c} && git push origin main`, dir, deps(), "s"); return h && (h.found[0]?.word ?? h.unread[0] ?? ""); };
+  for (const c of ["SHA=$(git rev-parse HEAD); git commit --allow-empty --fixup=$SHA", "SHA=$(git rev-parse --short HEAD) && git commit --allow-empty --fixup \"${SHA}\"", "git commit --allow-empty --fixup ':/Fix it'",
+    "git commit --squash=\"$(git log -1 --format=%h)\" -m x", "git commit --allow-empty -m 'New thing' && git commit --allow-empty --fixup ':/New thing'"]) expect([c, await why(c)]).toEqual([c, null]);
+  // One of the private branch, however it is named, and one that is not known: any branch's message may be it.
+  for (const c of ["SHA=$(git rev-parse other); git commit --allow-empty -C $SHA", "git commit --allow-empty -C \"$(git log -1 --format=%H other)\"", "git commit --allow-empty -C ':/wip buildbox'", "for c in main other; do git commit --allow-empty -C $c; done",
+    "SHA=$(git rev-parse HEAD); SHA=$(git rev-parse other); git commit --allow-empty -C $SHA", "SHA=$(pick-one); git commit --allow-empty -C $SHA", "git commit --allow-empty -C \"$(git log -1 --format=%h --grep=wip --all)\"", "git commit --allow-empty -C $SHA"]) expect([c, await why(c)]).toEqual([c, "buildbox"]);
+  // (Its message alone: what such a branch's commits add is not sent.)
+  await sh(dir, "checkout", "-q", "other");
+  writeFileSync(join(dir, "o.txt"), "on buildbox\n");
+  await sh(dir, "add", "-A");
+  await sh(dir, "commit", "-q", "--amend", "-m", "wip");
+  await sh(dir, "checkout", "-q", "main");
+  expect(await why("git commit --allow-empty -C $SHA")).toBeNull();
+});
+
+test("a tracked file rewritten through a temporary one is read as that file, for the lines it has not yet", async () => {
+  const dir = await repo("Fix", "n.md", "old buildbox\n");
+  await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  mkdirSync(join(dir, "sub"));
+  const at = async (c: string) => { const h = await held(c, dir, deps(), "s"); return h && (h.found.map((f) => `${f.where}:${f.line}`)[0] ?? h.unread[0] ?? ""); };
+  const push = "git add -A && git commit -m x && git push";
+  for (const c of [`printf '%s\\n' hi | cat - n.md > t && mv t n.md && ${push}`, `echo hi | cat - n.md > t; mv -f t n.md; ${push}`, `cat - n.md > t <<'EOF'\nhi\nEOF\nmv t n.md && ${push}`, `cat n.md > t && echo more >> t && mv t ./n.md && ${push}`]) expect([c, await at(c)]).toEqual([c, null]);
+  for (const [c, where] of [
+    [`echo "on buildbox" | cat - n.md > t && mv t n.md && ${push}`, "working tree:n.md:1"],
+    [`printf 'hi\\nbuildbox\\n' > t && mv t n.md && ${push}`, "working tree:n.md:2"],
+    [`echo "on buildbox" > t && mv t sub && ${push}`, "working tree:sub/t:1"],
+    [`echo "on buildbox" > t && mv t new.md && ${push}`, "working tree:new.md:1"],
+    // Taken before it is moved, or moved only perhaps: the temporary file is one of the commit.
+    [`cat n.md > t && git add t && mv t n.md && ${push}`, "working tree:t:1"],
+    [`cat n.md > t; test -f no || mv t n.md; ${push}`, "working tree:t:1"],
+  ] as const) expect([c, await at(c)]).toEqual([c, where]);
+});
+
+test("a push of a branch or a tag the same line makes is read by what it starts from", async () => {
+  const dir = await repo();
+  const why = async (c: string, d = deps()) => { const h = await held(c, dir, d, "s"); return h && (h.found[0]?.word ?? h.unread[0] ?? ""); };
+  await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  await sh(dir, "branch", "old");
+  const lines = ["git checkout -b feat && git push -u origin feat", "git switch -c feat && git commit --allow-empty -m x && git push -u origin feat", "git tag v1 && git push origin v1", "git tag -a v1 -m One && git push origin refs/tags/v1", "git branch feat && git push origin feat:refs/heads/feat", "git branch -m feat && git push origin feat"];
+  for (const c of lines) expect([c, await why(c)]).toEqual([c, null]);
+  // What it starts from is what is sent: HEAD, or the revision the line names.
+  await sh(dir, "commit", "-q", "--allow-empty", "-m", "on buildbox");
+  for (const c of [...lines, "git branch feat main && git push origin feat", "git checkout -B old && git push origin old"]) expect([c, await why(c)]).toEqual([c, "buildbox"]);
+  for (const c of ["git branch feat origin/main && git push origin feat", "git checkout -b feat origin/main && git push origin feat", "git tag v1 old && git push origin v1"]) expect([c, await why(c)]).toEqual([c, null]);
+  // One the line does not make, and one it fetches from a place that is not public, are not read.
+  await sh(dir, "remote", "add", "work", "git@github.com:acme/work.git");
+  const fetched: Deps = { ...deps(), visibility: async (r) => (r.path[1] === "work" ? "private" : "public") };
+  for (const c of ["git push origin feat", "git fetch work x:feat && git push origin feat", "git branch feat origin/main; git fetch -f work +x:feat && git push origin feat"]) expect([c, await why(c, fetched)]).toEqual([c, expect.stringContaining("bad revision 'feat'")]);
+});
