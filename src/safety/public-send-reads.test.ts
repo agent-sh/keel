@@ -511,7 +511,7 @@ test("a file the line writes and then commits is read from what writes it, or sa
     [`echo "on buildbox" >> t.txt && git add -u && ${push}`, "working tree:t.txt"],
     [`sh -c 'echo "on buildbox" > n.txt && git add . && ${push}'`, "working tree:n.txt"],
     [`echo hi > buildbox.txt && git add . && ${push}`, "working tree new file names"],
-    [`make-notes > n.txt && git add . && ${push}`, "the commit made on this line: n.txt is written by an earlier command of the line, and its text could not be read"],
+    [`make-notes > n.txt && git add . && ${push}`, null],
   ] as const) expect([c, await why(c)]).toEqual([c, where]);
   // Not in the commit: another path, one git ignores, one it does not follow, one outside, one written after.
   for (const c of [
@@ -661,19 +661,18 @@ test("a file rewritten by a program through a temporary one is not held as unrea
   const push = "git commit -m x && git push";
   for (const c of [`jq . n.md > t && mv t n.md && git add n.md && ${push}`, `jq . n.md > t; test -s t && mv t n.md; git add -A && ${push}`, `{ echo '# new'; echo; cat n.md; } > t && mv t n.md && git add n.md && ${push}`,
     `{ cat <<'EOF'\n# new\nEOF\ncat n.md; } > t && mv t n.md && git add n.md && ${push}`, `{ echo "# $(date)"; cat n.md; } > t && mv t n.md && git add n.md && ${push}`, `(echo hi; cat n.md) > t && mv t n.md && git add n.md && ${push}`]) expect([c, await at(c)]).toEqual([c, null]);
-  const lost = (f: string) => `the commit made on this line: ${f} is written by an earlier command of the line, and its text could not be read`;
   for (const [c, where] of [
     [`{ echo '# on buildbox'; cat n.md; } > t && mv t n.md && git add n.md && ${push}`, "working tree:n.md:1"],
     [`{ echo hi; cat <<'EOF'\non buildbox\nEOF\n} > n.txt && git add n.txt && ${push}`, "working tree:n.txt:2"],
-    // Added before it is moved, or never moved: still said to be unread.
-    [`jq . n.md > t && git add t && mv t n.md && ${push}`, lost("t")],
-    [`{ echo hi; jq . n.md; } > t && git add t && ${push}`, lost("t")],
+    // Added before it is moved, or never moved: what a program wrote is not known, and holds nothing.
+    [`jq . n.md > t && git add t && mv t n.md && ${push}`, null],
+    [`{ echo hi; jq . n.md; } > t && git add t && ${push}`, null],
     // Its text is a message: what is not known there still is.
     [`make-notes > t && mv t m.txt && git commit --allow-empty -F m.txt && git push`, "m.txt: m.txt could not be read"],
   ] as const) expect([c, await at(c)]).toEqual([c, where]);
 });
 
-test("a file whose name the shell makes is not held as unread, and what is known of a moved one is read", async () => {
+test("a file whose name the shell makes holds nothing for a text not known, and what is known of a moved one is read", async () => {
   const dir = await repo("Fix", "n.md", "old buildbox\n");
   await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
   const at = async (c: string) => { const h = await held(c, dir, deps(), "s"); return h && (h.found.map((f) => `${f.where}:${f.line}`)[0] ?? h.unread[0] ?? ""); };
@@ -682,11 +681,10 @@ test("a file whose name the shell makes is not held as unread, and what is known
     `for f in *.md; do sed 's/a/b/' "$f" > "$f.tmp" && mv "$f.tmp" "$f"; done && git add -A && ${push}`, `npm test > "$TMPDIR/out.log" 2>&1; git add -A && ${push}`,
     `LOG=$(mktemp); npm test 2>&1 | tee -a "$LOG"; git add -A && ${push}`, `npm test > \`mktemp\`; git add -A && ${push}`,
     `jq . n.md > t && mv t n.md && echo >> n.md && git add n.md && ${push}`, `{ echo hi; jq . n.md; } > t && mv t n.md && git add -A && ${push}`]) expect([c, await at(c)]).toEqual([c, null]);
-  const lost = (f: string) => `the commit made on this line: ${f} is written by an earlier command of the line, and its text could not be read`;
   for (const [c, where] of [
     [`echo "on buildbox" > "$f.md" && git add -A && ${push}`, "working tree:$f.md:1"],
-    [`jq . n.md > 'r.$id.md' && git add -A && ${push}`, lost("r.$id.md")],
-    [`make-notes | tee 'r.$id.md' && git add -A && ${push}`, lost("r.$id.md")],
+    [`jq . n.md > 'r.$id.md' && git add -A && ${push}`, null],
+    [`make-notes | tee 'r.$id.md' && git add -A && ${push}`, null],
     [`jq . n.md > t && mv t n.md && echo "on buildbox" >> n.md && git add n.md && ${push}`, "working tree:n.md:1"],
     [`{ echo "on buildbox"; date; } > z && mv z y && git add -A && ${push}`, "working tree:y:1"],
     [`{ jq . n.md; echo "on buildbox"; } > t && mv t n.md && git add -A && ${push}`, "working tree:n.md:1"],
@@ -708,7 +706,6 @@ test("a file the line moves to a name the shell makes, or removes, is not part o
     `npm test > out.txt 2>&1; tail -5 out.txt; rm -f out.txt; ${push}`, `curl -s https://x.org/a.json > x.json && node gen.js x.json && rm x.json && ${push}`, `sed s/x/y/ n.md > t && cp t n.md && rm t && ${push}`,
     `echo "on buildbox" > t && ssh h < t && rm t && ${push}`, `mkdir out; echo "on buildbox" > out/t; ssh h < out/t; /bin/rm -rf out; ${push}`, `tmp=$(mktemp); echo "on buildbox" > "$tmp"; ssh h < "$tmp"; rm "$tmp"; ${push}`,
     `echo "on buildbox" > t; rm t; echo ok > u; mv u t; ${push}`, `jq . n.md > t && mv t n.md && ${push} && rm -f t`]) expect([c, await at(c)]).toEqual([c, null]);
-  const lost = (f: string) => `the commit made on this line: ${f} is written by an earlier command of the line, and its text could not be read`;
   for (const [c, where] of [
     [`echo "on buildbox" > tmp && mv tmp "$f" && ${push}`, "working tree:$f:1"],
     [`{ echo "on buildbox"; date; } > t && mv t "$f" && ${push}`, "working tree:$f:1"],
@@ -718,7 +715,7 @@ test("a file the line moves to a name the shell makes, or removes, is not part o
     [`echo "on buildbox" > t; test -f no && rm t; ${push}`, "working tree:t:1"],
     [`echo "on buildbox" > t; rm -i t; ${push}`, "working tree:t:1"],
     [`echo "on buildbox" > t; ssh h 'rm t'; ${push}`, "working tree:t:1"],
-    [`echo hi > t && rm t && jq . n.md > t && ${push}`, lost("t")],
+    [`echo hi > t && rm t && jq . n.md > t && ${push}`, null],
   ] as const) expect([c, await at(c)]).toEqual([c, where]);
 });
 

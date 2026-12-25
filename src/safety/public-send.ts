@@ -1146,8 +1146,8 @@ async function treeUnits(dir: string, { adds, wrote, moved }: Tree, budget: Budg
     if (!l.out && (f.tracked || (!f.forced && (await ask("check-ignore", "-q", "--", name)).code === 0))) continue;
     taken.add(f.path);
     if (!l.out) made.push(name);
-    if (f.text === null) unread.push(`the commit made on this line: ${name} is written by an earlier command of the line, and its text could not be read`);
-    else {
+    // (What a program writes is not known here, and is no reason to hold: a log beside the work is the usual case.)
+    if (f.text !== null) {
       // (A line the file has in HEAD is not added. Where the line moves HEAD first, only what it left of the file counts so.)
       const old = new Set(l.out ? (await ask("cat-file", "-p", `HEAD:./${name}`)).out.split("\n") : []);
       let at = 0;

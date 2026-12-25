@@ -511,7 +511,7 @@ under `~/.cache/keel-work/bun/research/`.
   make it send, `bySettings`), what a commit made on the same command line will hold (its `-m`/`-F`/`--trailer`
   messages, the message `-C` or `--fixup` takes of another commit, the index and working tree against HEAD,
   the ignored files a `git add -f` names,
-  the lines the files it writes and adds have over HEAD, one it moves or copies (`mv`, `cp`) under its new name and one it removes (`rm`) not at all, where a text a program made says nothing but what the line shows of it, `wroteFor`; one written to a name the shell makes is not held as unread), the
+  the lines the files it writes and adds have over HEAD, one it moves or copies (`mv`, `cp`) under its new name and one it removes (`rm`) not at all, where a text a program made is not known and holds nothing, but for what the line shows of it, `wroteFor`), the
   commits the line merges, checks out, rebases or picks before the push (`moveOf`, `movedInto`; a branch or tag it
   makes is read by what it starts from; a pull from elsewhere than the push goes is not read, and says nothing new when that repository is public itself), and the text of the `gh` writes that publish
   (pr, issue, release, gist when public, repo create when public,
