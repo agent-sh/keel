@@ -14,7 +14,7 @@ import { memoryLimits } from "./cgroup.ts";
 import { forgetSession } from "./session-map.ts";
 import { asker, asking } from "./asker.ts";
 import { labelled } from "./statement-label.ts";
-import { encodeOwed, OWED_FILE, OWED_FILE_MAX, OWED_V, owedLineKey, owedRefusal, owedSql, readOwed, type OwedLine, type OwedRecord, type OwedSql } from "./owed.ts";
+import { encodeOwed, OWED_FILE, OWED_FILE_MAX, OWED_V, owedLineKey, owedRefusal, owedSql, readOwed, type OwedLine, type OwedRead, type OwedRecord, type OwedSql } from "./owed.ts";
 import { fileFacts, openedLog, restLog, sealLog } from "./log-pages.ts";
 import { logHolders, logStartLine } from "./log-holders.ts";
 import { holdStore, logBytes, logPaths, storePath } from "./store-files.ts";
@@ -483,7 +483,9 @@ export class Store {
   // (the thread that does not return may hold it), and leaves the rest in
   // the file. The next start makes them before it reads anything else
   // (`applyOwed`), each once: an event is known by its id, a statement is
-  // one that can be made twice. Then the file is removed.
+  // one that can be made twice. Then the file is removed. A start that
+  // could not make them (its disk is still full) owes them itself, and
+  // goes on with the same file (`oweAgain`).
   refusing = false;
   // Set by the checkpoint thread's owner: a write of this connection waited for the write lock
   // and did not get it. True: the store takes no writes from here (the holder stands still).
@@ -513,7 +515,9 @@ export class Store {
   private notes: OwedLine[] = [];
   // The key the file's lines are marked with, and this daemon's name in them.
   private owedKey!: Uint8Array;
-  private readonly life = Bun.randomUUIDv7();
+  private life = Bun.randomUUIDv7();
+  // Put before the next text of the file: a line's end, when the file was found with its last line cut.
+  private journalLead = "";
   // Records that were not kept in memory (over OWED_MAX) or not filed (the file is full), since it was last said.
   private unkept = { memory: 0, file: 0, said: false };
   private madeAtStop = 0;
@@ -601,6 +605,8 @@ export class Store {
   // (A disk with no room can take a part of a text and say no error: the rest is asked for, and a text that
   // does not fit is taken back whole, so the next one starts on a line of its own.)
   private journalAppend(text: string, replace = false, lost?: () => void) {
+    if (!replace) text = this.journalLead + text;
+    this.journalLead = "";
     this.journalBytes = (replace ? 0 : this.journalBytes) + text.length;
     const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | (replace ? constants.O_TRUNC : constants.O_APPEND);
     this.journalled = this.journalled.then(async () => {
@@ -768,42 +774,71 @@ export class Store {
     const records = read.lines.filter((r) => r.op !== "note");
     for (const r of read.lines) if (r.op === "note" && typeof r.text === "string") done.notes.push({ text: r.text.slice(0, 2000), at: Number(r.at) || 0 });
     if (records.length) console.log(`[store] applying ${records.length} write${records.length === 1 ? "" : "s"} the daemon before this one owed (${Math.round(read.bytes / 1024)} KB)`);
-    const known = this.db.query<{ n: number }, [string]>("SELECT 1 AS n FROM events WHERE id = ?");
-    // (A card's table is a module's: one that is not there yet has no card.)
-    const facts = {
-      session: (id: string) => !!this.db.query("SELECT 1 FROM sessions WHERE id = ?").get(id),
-      card: (id: string) => { try { return this.db.query<{ state: string; session_id: string; data: string }, [string]>("SELECT state, session_id, data FROM approvals WHERE id = ?").get(id) ?? undefined; } catch { return undefined; } },
-    };
     // (No checkpoint in this commit: a daemon that stopped with its disk not answering may have left
     // a long log, and copying it is the checkpoint thread's work once the daemon answers, not the start's.)
+    const ofFile = done.failed.length;
     const auto = this.db.query<{ wal_autocheckpoint: number }, []>("PRAGMA wal_autocheckpoint").get()?.wal_autocheckpoint ?? 1000;
     this.db.exec("PRAGMA wal_autocheckpoint = 0");
     try { this.db.transaction(() => {
       for (const r of records) {
         try {
-          const why = owedRefusal(r, facts);
-          if (why === "made") continue;
-          if (why) throw new Error(why);
-          // (A part of the whole: one that fails leaves the others made.)
-          this.db.transaction(() => {
-            if (r.op === "event") {
-              if (known.get(r.id)) return;
-              this.append(r.session, r.kind, r.data, undefined, r.at, r.id);
-            } else if (r.op === "sql") {
-              this.db.query(owedSql(r.name, r.v)!).run(...r.params);
-              if (r.name === "approval") this.sealCard(String(r.params[1]), String(r.params[3]));
-            }
-            done.made++;
-          })();
+          if (this.makeOwed(r)) done.made++;
         } catch (e) {
+          if (diskFull(e)) throw e; // none of them is made
           done.failed.push(`${typeof r.what === "string" ? r.what.slice(0, 80) : r.op}: ${(e as Error).message}`);
         }
       }
       // With them, in the one commit: this file is done with.
       this.nextOwedFile();
-    })(); } finally { this.db.exec(`PRAGMA wal_autocheckpoint = ${auto}`); this.readOwedKey(); }
+    })(); } catch (e) {
+      this.oweAgain(records, read);
+      done.made = 0;
+      done.failed.splice(ofFile, Infinity, `the file of owed writes could not be applied: ${(e as Error).message} (what it holds is still owed)`);
+      this.owedAtStart = done;
+      return;
+    } finally { this.db.exec(`PRAGMA wal_autocheckpoint = ${auto}`); this.readOwedKey(); }
     rmSync(path, { force: true });
     this.owedAtStart = done;
+  }
+  // One write of the file, checked and made. False: it stands already.
+  private makeOwed(r: OwedLine): boolean {
+    // (A card's table is a module's: one that is not there yet has no card.)
+    const why = owedRefusal(r, {
+      session: (id) => !!this.db.query("SELECT 1 FROM sessions WHERE id = ?").get(id),
+      card: (id) => { try { return this.db.query<{ state: string; session_id: string; data: string }, [string]>("SELECT state, session_id, data FROM approvals WHERE id = ?").get(id) ?? undefined; } catch { return undefined; } },
+    });
+    if (why === "made") return false;
+    if (why) throw new Error(why);
+    // (A part of the whole: one that fails leaves the others made.)
+    return this.db.transaction(() => {
+      if (r.op === "event") {
+        if (this.db.query("SELECT 1 FROM events WHERE id = ?").get(r.id)) return false;
+        this.append(r.session, r.kind, r.data, undefined, r.at, r.id);
+      } else if (r.op === "sql") {
+        this.db.query(owedSql(r.name, r.v)!).run(...r.params);
+        if (r.name === "approval") this.sealCard(String(r.params[1]), String(r.params[3]));
+      }
+      return true;
+    })();
+  }
+  // The writes of a file this start could not apply, owed by this daemon from here: made before its own
+  // (`refuse(false)`), and kept in the file they are in, which its own lines join under the same name.
+  // By then a session may have gone on (its cut turn closed by this start, a prompt sent): a turn's
+  // events are not stored behind what followed them, and a stop does not hold a queue the owner has sent to since.
+  private oweAgain(records: OwedLine[], read: OwedRead) {
+    this.life = read.lines[0]?.life ?? this.life;
+    this.journalBytes = read.bytes;
+    if (read.torn) this.journalLead = "\n";
+    const from = this.db.query<{ n: number }, []>("SELECT COALESCE(MAX(rowid), 0) AS n FROM events").get()!.n;
+    const own = JSON.stringify(records.flatMap((r) => (r.op === "event" ? [r.id] : [])));
+    const since = (session: string, kind: string) =>
+      !!this.db.query("SELECT 1 FROM events WHERE session_id = ? AND rowid > ? AND kind GLOB ? AND id NOT IN (SELECT value FROM json_each(?))").get(session, from, kind, own);
+    for (const r of records) {
+      this.later.push({ what: typeof r.what === "string" ? r.what.slice(0, 80) : r.op, records: [r as OwedRecord], filed: true, write: () => {
+        if (r.op === "event" ? since(r.session, "*") : r.op === "sql" && (r.name === "hold" || r.name === "unsteer") && since(String(r.params[0]), "user")) throw new Error("its session went on before the store took writes again");
+        this.makeOwed(r);
+      } });
+    }
   }
 
   constructor(readonly stateDir: string) {

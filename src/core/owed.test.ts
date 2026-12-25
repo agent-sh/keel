@@ -257,3 +257,57 @@ test("a line of a file that was made, put back, is not made again: after a start
   expect([existsSync(w.file), store.owedAtStart, w.facts(store).holds()]).toEqual([false, { made: 0, failed: [], notes: [] }, []]);
   store.db.close();
 });
+
+// A start whose disk has too little room for the file's writes: the commit that would make them fails.
+function fullStart(dir: string) {
+  const proto = Store.prototype as any, next = proto.nextOwedFile;
+  proto.nextOwedFile = () => { throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }); };
+  try { return new Store(dir); } finally { proto.nextOwedFile = next; }
+}
+
+test("a file a start could not apply is still owed: it is made when there is room, and removed only then", async () => {
+  const w = left();
+  const end = Bun.randomUUIDv7();
+  writeFileSync(w.file, w.line({ ...w.event(w.a, "turn_end", { reason: "interrupted" }, end), what: "a turn's end" }) + w.line({ op: "sql", name: "hold", params: [w.a, "owner"], what: "a hold" }));
+  const store = fullStart(w.dir);
+  expect(store.owedAtStart).toEqual({ made: 0, notes: [], failed: ["the file of owed writes could not be applied: database or disk is full (what it holds is still owed)"] });
+  expect([store.owes, w.facts(store).kinds(w.a), existsSync(w.file)]).toEqual([2, ["user", "turn_start"], true]);
+  // The disk is found full, and there is room again.
+  store.refuse(true);
+  store.appendOrLater(w.a, "error", { message: "later" });
+  store.refuse(false);
+  await store.closeOwed(2_000);
+  expect([store.owes, w.facts(store).kinds(w.a), store.event(end)?.ts, w.facts(store).holds(), existsSync(w.file)]).toEqual([0, ["user", "turn_start", "turn_end", "error"], 1_700_000_000_000, [w.a], false]);
+  store.db.close();
+});
+
+test("a file a start could not apply holds what that daemon owes too, and the next start makes both", async () => {
+  const w = left();
+  // (Its last line is one a kill cut.)
+  writeFileSync(w.file, w.line({ ...w.event(w.a, "turn_end", { reason: "interrupted" }), what: "a turn's end" }) + w.line({ op: "sql", name: "hold", params: [w.a, "owner"] }).slice(0, 40));
+  const store = fullStart(w.dir);
+  store.refuse(true);
+  store.appendOrLater(w.b, "turn_end", { reason: "interrupted" });
+  expect(await store.closeOwed(2_000)).toEqual({ made: 0, owed: 2, synced: true, lost: [] });
+  store.db.close();
+  const next = new Store(w.dir);
+  expect(next.owedAtStart).toEqual({ made: 2, notes: [], failed: ["1 line of the file of owed writes was cut or not a record, and was passed over"] });
+  expect([w.facts(next).kinds(w.a), w.facts(next).kinds(w.b), existsSync(w.file)]).toEqual([["user", "turn_start", "turn_end"], ["user", "turn_start", "turn_end"], false]);
+  next.db.close();
+});
+
+test("what an earlier daemon owed a session is not stored behind what the session did since", () => {
+  const w = left();
+  writeFileSync(w.file, [w.a, w.b].flatMap((s) => [w.line({ ...w.event(s, "turn_end", { reason: "interrupted" }), what: "a turn's end" }), w.line({ op: "sql", name: "hold", params: [s, "owner"], what: "a hold" })]).join(""));
+  const store = fullStart(w.dir);
+  // The start closed one session's cut turn; in the other the owner sent a prompt after that.
+  for (const s of [w.a, w.b]) store.append(s, "turn_end", { reason: "restart" });
+  store.append(w.b, "user", { text: "go on" });
+  store.refuse(true);
+  const not: string[] = [];
+  store.refuse(false, (e, what) => not.push(`${what}: ${(e as Error).message}`));
+  const why = "its session went on before the store took writes again";
+  expect(not).toEqual([`a turn's end: ${why}`, `a turn's end: ${why}`, `a hold: ${why}`]);
+  expect([w.facts(store).kinds(w.a), w.facts(store).kinds(w.b), w.facts(store).holds()]).toEqual([["user", "turn_start", "turn_end"], ["user", "turn_start", "turn_end", "user"], [w.a]]);
+  store.db.close();
+});
