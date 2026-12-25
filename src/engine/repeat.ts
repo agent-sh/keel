@@ -45,11 +45,14 @@ function savedDigest(dir: string, name: string, read?: (text: string) => string)
 function resultOf(r: ToolResultBlock, spillDir: string) {
   // (A GPT shell sets no error flag: its text says the exit.)
   const failed = r.is_error || !!(typeof r.content === "string" && gptShellStatus(r.content)?.exit);
+  const held = new Map<string, string>(); // each file is read once
   // A saved result is itself a result, and can name the run's log where it was cut (takeUnread). A log is the program's own.
   const own = (text: string, saved = false): string => withoutRunLines(text).replace(SAVED_NAME, (all, before: string, name: string) => {
     const log = name.startsWith("jobs/");
     if (saved && !log) return all;
-    return before + (savedDigest(spillDir, name, log ? undefined : (t) => own(t, true)) ?? (failed ? "<file>" : name));
+    let is = held.get(name);
+    if (is === undefined) held.set(name, (is = savedDigest(spillDir, name, log ? undefined : (t) => own(t, true)) ?? (failed ? "<file>" : name)));
+    return before + is;
   });
   return digest([r.is_error ?? false, typeof r.content === "string" ? own(r.content) : r.content.map((b) => (b.type === "text" ? { ...b, text: own(b.text) } : b))]);
 }

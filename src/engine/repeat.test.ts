@@ -1,6 +1,7 @@
 // What makes two results of one call the same (the note and the refusal themselves: test/e2e/repeat-guard.spec.ts).
-import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ToolResultBlock } from "../core/types.ts";
 import { claudeTools } from "../tools/claude.ts";
@@ -72,6 +73,17 @@ test("a saved output that cannot be compared: a failure counts by what it shows,
     expect(seen(gpt(1), undefined, dir)).toEqual(SAME);
     expect(seen(gpt(0), undefined, dir)).toEqual(DIFFERENT);
   }
+});
+
+test("a saved file is read once for a result, however often the result names it", () => {
+  const dir = join(root, "often"), log = join(dir, "jobs", "b1.log");
+  mkdirSync(join(dir, "jobs"), { recursive: true });
+  writeFileSync(log, "held");
+  const read = spyOn(fs, "readFileSync");
+  try {
+    seen([`Full output saved to: ${log}\n`.repeat(50)], false, dir);
+    expect(read.mock.calls.filter(([p]) => p === log)).toHaveLength(1);
+  } finally { read.mockRestore(); }
 });
 
 test("the wait for a slot is no change, wherever a family's result has it", () => {
