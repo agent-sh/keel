@@ -7,41 +7,61 @@ import { name as baseName, unwrap } from "./risk-words.ts";
 
 // `values`: what the line writes out for a name (an assignment, export, a loop's items). `loose`: the text of the parts
 // that give a name something else (a substitution, `read`, the arguments of a function or a script, under `@`; what the
-// call of a function hands it to read, under `<`).
+// call of a function hands it to read, under `<` and the place of the call among the line's parts).
 export type Given = { values: Map<string, string[]>; loose: Map<string, string> };
 // (An element of an array is given by its index or its key: `H[1]=x`.)
 const ASSIGNED = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/;
 const DECLARES = /^(?:export|declare|typeset|local|readonly)$/;
 const READS = /^(?:read|mapfile|readarray|printf|getopts)$/;
+// The name each of them fills when it is given none.
+const UNNAMED: Record<string, string> = { read: "REPLY", mapfile: "MAPFILE", readarray: "MAPFILE" };
 // The most values of one name that are tried. Past it the name is loose: its text is looked through whole.
 const MOST = 32;
 // The longest value written out, and the most text kept of what a name is made from.
 const LONGEST = 4096;
 const LOOSE = 16_384;
+// The most text looked through for the names of a line. Past it a name made from others holds every word of the line.
+const BUDGET = 4_000_000;
 
 // A function's body stands before the call that gives it its arguments and its input: the line is read again with what the
 // calls give.
 const PASSES = 3;
-const CALLS = ["@", "<"];
+const opensBody = (p: Simple): string | undefined => (p.def ? p.words.at(-1) : p.words[0] === "function" ? p.words[1] : undefined);
 export function givenBy(parts: Simple[], from?: Given): Given {
-  const defs = new Set(parts.flatMap((p) => p.def ? [p.words.at(-1)!] : p.words[0] === "function" && p.words[1] ? [p.words[1]] : []));
-  let g = pass(parts, defs, from);
-  for (let n = 1; n < PASSES && defs.size && CALLS.some((k) => g.loose.has(k)); n++) g = pass(parts, defs, { values: from?.values ?? new Map(), loose: new Map([...(from?.loose ?? []), ...CALLS.flatMap((k) => { const t = g.loose.get(k); return t ? [[k, t] as const] : []; })]) });
+  const bodies = new Map(parts.flatMap((p, at) => { const n = opensBody(p); return n ? [[at, n] as const] : []; }));
+  // (What the line around this one hands its functions has no place among these parts: it counts for each read.)
+  const base: Given = { values: from?.values ?? new Map(), loose: new Map([...(from?.loose ?? [])].filter(([k]) => !/^<\d/.test(k))) };
+  const outer = [...(from?.loose ?? [])].filter(([k]) => /^<\d/.test(k)).map(([, t]) => t);
+  if (outer.length) base.loose.set("<", [base.loose.get("<") ?? "", ...outer].join(" ").slice(0, LOOSE));
+  let g = pass(parts, bodies, base);
+  for (let n = 1; n < PASSES && bodies.size; n++) {
+    const calls = [...g.loose].filter(([k]) => k === "@" || /^<\d/.test(k));
+    if (!calls.length) break;
+    g = pass(parts, bodies, { values: base.values, loose: new Map([...base.loose, ...calls]) });
+  }
   return g;
 }
 
-function pass(parts: Simple[], defs: Set<string>, from?: Given): Given {
-  const g: Given = { values: new Map(from?.values), loose: new Map(from?.loose) };
+function pass(parts: Simple[], bodies: Map<number, string>, from: Given): Given {
+  const g: Given = { values: new Map(from.values), loose: new Map(from.loose) };
+  const defs = new Set(bodies.values()), opened = [...bodies.keys()];
+  const feeds = [...from.loose].flatMap(([k, text]) => (/^<\d/.test(k) ? [{ at: Number(k.slice(1)), text }] : []));
+  let spent = 0, every: string | undefined;
+  const over = (n: number) => (spent += n) > BUDGET;
+  const whole = () => (every ??= [...new Set([...parts.flatMap((p) => [p.text, ...p.words, p.doc ?? "", p.here ?? "", p.after ?? ""]), ...from.loose.values(), ...[...from.values.values()].flat()].join(" ").split(/\s+/))].join(" "));
+  const says = (text: string) => (!text.includes("$") ? "" : over(text.length) ? whole() : named(text, g));
   // (A long text keeps each of its words once: names made from one another would double it at each step.)
-  const loose = (n: string, text: string) => { const was = g.loose.get(n) ?? ""; if (was.length < LOOSE) g.loose.set(n, `${was} ${text.length > LOOSE ? [...new Set(text.split(/\s+/))].join(" ") : text}`); };
+  const loose = (n: string, text: string) => { const was = g.loose.get(n) ?? ""; if (was.length >= LOOSE) return; const long = text.length > LOOSE; g.loose.set(n, long && over(text.length) ? whole() : `${was} ${long ? [...new Set(text.split(/\s+/))].join(" ") : text}`); };
   const value = (n: string, v: string) => {
     const has = g.values.get(n) ?? [];
     if (/[$`]/.test(v) || has.length >= MOST || v.length > LONGEST) loose(n, v.slice(0, LONGEST)); else if (!has.includes(v)) g.values.set(n, [...has, v]);
   };
   // What a name is made from, with the text of the names in it.
-  const madeFrom = (n: string, text: string) => loose(n, `${text} ${named(text, g)}`);
+  const madeFrom = (n: string, text: string) => loose(n, `${text} ${says(text)}`);
   let ends: string | undefined;
-  const fed = () => { if (ends === undefined) { const t = loopFeeds(parts).slice(0, LOOSE); ends = `${t} ${named(t, g)}`; } return ends; };
+  const fed = () => { if (ends === undefined) { const t = loopFeeds(parts).slice(0, LOOSE); ends = `${t} ${says(t)}`; } return ends; };
+  // What the calls of the line's functions hand a `read` at a place: a call that stands behind it, or before the body it is in.
+  const called = (at: number) => over(feeds.length) ? whole() : [g.loose.get("<") ?? "", ...feeds.filter((c) => c.at > at || opened.some((b) => b > c.at && b <= at)).map((c) => c.text)].join(" ");
   for (const [at, p] of parts.entries()) {
     // (A part the parser could not account for, as one with `$((n + 1))` in it, still gives its names what it says.)
     if (p.heredoc) continue;
@@ -61,24 +81,30 @@ function pass(parts: Simple[], defs: Set<string>, from?: Given): Given {
       // (An assignment stands in front of a command, or after export and its kind.)
       const array = p.text.indexOf(`${n[0]}(`);
       if (array >= 0 && !made.has(i)) {
-        const body = p.text.slice(array + n[0].length + 1).split(")")[0]!;
+        const open = array + n[0].length + 1, end = p.text.indexOf(")", open);
+        const body = p.text.slice(open, end < 0 ? undefined : end);
         const items = literalElements(body);
         if (items) for (const x of items) value(n[1]!, x); else madeFrom(n[1]!, body);
       } else if (n[0].endsWith("+=") && !made.has(i)) for (const v of g.values.get(n[1]!) ?? [""]) value(n[1]!, v + w.slice(n[0].length));
       else if (!made.has(i)) value(n[1]!, w.slice(n[0].length));
       else {
         const all = filled(p.words[i]!, made.get(i), g);
-        if (all) for (const m of all) value(n[1]!, m.slice(n[0].length)); else loose(n[1]!, `${p.text} ${sources(p, i, g)} ${array >= 0 ? named(p.text.slice(array), g) : ""}`);
+        if (all) for (const m of all) value(n[1]!, m.slice(n[0].length)); else loose(n[1]!, `${p.text} ${sources(p, i, g)} ${array >= 0 ? says(p.text.slice(array)) : ""}`);
       }
     }
-    const handed = () => `${p.here ?? ""} ${/^\|&?$/.test(p.led ?? "") || p.inputs?.length ? printedBefore(parts, at) : ""}`;
-    if (READS.test(prog)) for (const w of p.words.slice(first + 1)) if (/^[A-Za-z_]\w*$/.test(w)) {
-      madeFrom(w, `${p.text} ${handed()}`);
-      if (p.flow) loose(w, `${fed()} ${g.loose.get("<") ?? ""}`);
+    const piped = /^\|&?$/.test(p.led ?? "");
+    const handed = () => `${p.here ?? ""} ${piped || p.inputs?.length ? printedBefore(parts, at, piped) : ""}`;
+    if (READS.test(prog)) {
+      // (One with a here-string or an echo of its own reads that, not what its loop or its function is handed.)
+      const own = p.here !== undefined || (piped && /^\|&?$/.test(parts[at - 1]?.sep ?? "") && ECHO.test(parts[at - 1]!.words[0] ?? ""));
+      for (const w of [...p.words.slice(first + 1), UNNAMED[prog] ?? ""]) if (/^[A-Za-z_]\w*$/.test(w)) {
+        madeFrom(w, `${p.text} ${handed()}`);
+        if (!own && (p.flow || p.nested)) loose(w, `${fed()} ${called(at)}`);
+      }
     }
     const calls = defs.has(prog) && !p.def;
     if (prog === "set" || calls) madeFrom("@", p.words.slice(first + 1).join(" "));
-    if (calls && handed().trim()) madeFrom("<", handed());
+    if (calls && handed().trim()) madeFrom(`<${at}`, handed());
   }
   return g;
 }
@@ -86,14 +112,17 @@ function pass(parts: Simple[], defs: Set<string>, from?: Given): Given {
 // A loop's item that is one variable, or every element of one.
 const WHOLE = /^\$(?:\{(?=\w+(?:\[[@*]\])?\}$))?([A-Za-z_]\w*)(?:\[[@*]\])?\}?$/;
 // The words of the echo or printf, and the here-documents, that a part is handed: through the pipe before it, or by the
-// substitution in front of it. What another program prints there is not known.
+// substitution in front of it. What another program prints there is not known. `piped`: the part stands behind a pipe, so
+// one before it with no operator of its own ends a group or a loop, whose start is not known: the parts of the line's
+// groups are read back to the last function's name.
 const PIPE_BACK = 16;
 const ECHO = /^(?:echo|printf)$/;
-function printedBefore(parts: Simple[], at: number): string {
+function printedBefore(parts: Simple[], at: number, piped = false): string {
   const out: string[] = [];
+  const last = parts[at - 1], group = piped && !!last && !last.sep && !last.heredoc;
   for (let k = at - 1; k >= 0 && k >= at - PIPE_BACK; k--) {
     const q = parts[k]!;
-    if (!q.heredoc && !q.nested && !/^\|&?$/.test(q.sep ?? "")) break;
+    if (group ? q.def || !(q.flow || q.nested || q.heredoc) : !q.heredoc && !q.nested && !/^\|&?$/.test(q.sep ?? "")) break;
     if (q.doc !== undefined) out.push(q.doc); else if (ECHO.test(q.words[0] ?? "")) out.push(q.text);
   }
   return out.join(" ");

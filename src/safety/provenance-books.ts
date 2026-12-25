@@ -3,7 +3,7 @@
 // workspace held it before.
 import type { Store } from "../core/store.ts";
 import type { Session } from "../core/types.ts";
-import { git } from "../core/git.ts";
+import { git, gitNames } from "../core/git.ts";
 import { groupOf } from "./addresses.ts";
 import { importOf } from "./imported.ts";
 import {
@@ -15,10 +15,21 @@ const MAX_BOOKS = 1024;
 // The most sightings a plan carries to a fresh session; past it the fresh session's book is unbounded.
 const MAX_CARRIED = 5000;
 const SHORT_SCRIPT = 16_384;
-// What may stand right before a name a file writes whole (git grep -E): the start of the line or a character no name holds, and
-// behind that a dot (`.acme.com`), emphasis (`_acme.com_`) or a short option (`-hacme.com`); a wildcard, a shell's default
-// (`${API:-acme.com}`), an escape in a string (`\nacme.com`, but not the share `\\nacme.com`), an escaped mark of a URL (`%2F`).
-const BEFORE = String.raw`(^|[^[:alnum:]_.+-])(\.|_+|-[[:alpha:]]?)?|[*]\.|\$\{[[:alnum:]_]+:?-|(^|[^\])\\[nrt]|%(0[aA]|2[0278cCfF]|3[aAc-eC-E]|40)`;
+// The files of the repository looked into for a name, and how many of them at once.
+const NAMING = 2_000;
+const NAMING_STEP = 200;
+const GIT_MS = 3_000;
+// What may stand right before a name a file writes whole: the start of the line or a character no name holds, and behind
+// that a dot (`.acme.com`), emphasis (`_acme.com_`), dashes (`<!--acme.com-->`) or a short option (`-hacme.com`); a
+// wildcard, a shell's default (`${API:-acme.com}`), an escape in a string (`\nacme.com`, but not the share `\\nacme.com`), an
+// escaped mark of a URL (`%2F`, `\u002F`). A letter of a script other than a host's is no part of it: Chinese and
+// Japanese put no blank around a name.
+const PART = String.raw`\p{Script=Latin}0-9_.\-`;
+const BEFORE = new RegExp(String.raw`(?:(?:^|[^${PART}+])(?:\.|_+|-+|-[a-z])?|[*]\.|\$\{\w+:?-|(?:^|[^\\])\\[nrt]|(?:%|\\u00|\\x)(?:0a|2[0278cf]|3[ac-e]|40))$`, "iu");
+// And right after it: a dot that ends a sentence, emphasis, dashes with no name behind them (`acme.com--the best`).
+const AFTER = new RegExp(String.raw`^(?:\.?_*(?:$|[^${PART}])|\.\.|--+(?![\w-]*\.\w))`, "u");
+// (Enough of the text at each side of a name to tell.)
+const EDGE = 256;
 
 export class Provenance {
   private books = new Map<string, ProvenanceBook>();
@@ -214,6 +225,14 @@ export class Provenance {
   }
 }
 
+function wholeIn(lines: string, text: string, under: boolean): boolean {
+  for (let k = lines.indexOf(text); k >= 0; k = lines.indexOf(text, k + 1)) {
+    const before = lines.slice(Math.max(0, k - EDGE), k), after = lines.slice(k + text.length, k + text.length + EDGE);
+    if (((under && before.endsWith(".")) || BEFORE.test(before.slice(before.lastIndexOf("\n") + 1))) && AFTER.test(after.split("\n", 1)[0]!)) return true;
+  }
+  return false;
+}
+
 // What the repository at a folder holds, read when first asked (local git only, bounded, off the loop).
 class Repo {
   private remotes?: Map<string, string[]>; // host -> remote keys
@@ -226,12 +245,19 @@ class Repo {
     return (this.base ??= this.redated ? Promise.resolve(null) : this.git("rev-list", "-1", `--before=${Math.floor(this.began / 1000)}`, "HEAD").then((x) => x?.trim() || null));
   }
   // Whether a file names `text` whole: a longer name that holds it (`github.com` for `hub.com`) is another's. `under`: a
-  // name under it counts too. (The plain search goes first: it is quick, and most names are nowhere in the files.)
+  // name under it counts too. The plain search says which files hold it (most names are nowhere), and only their lines are
+  // looked at. A repository too big to look through in time names what the plain search did find there.
   private async names(text: string, under = false): Promise<boolean> {
     const at = await this.before();
-    const find = async (...how: string[]) => (await this.git("grep", "-q", "-I", ...how, at!, "--")) !== null;
-    const whole = `(${BEFORE}${under ? "|[.]" : ""})${text.replace(/[\\^$.*+?()[{|]/g, "\\$&")}(\\.?_*($|[^[:alnum:]_.-])|\\.\\.)`;
-    return !!at && (await find("-F", "-e", text)) && (await find("-E", "-e", whole));
+    if (!at) return false;
+    // (With threads git prints a file as it finds it, also on one core: a search cut short has said what it found.)
+    const found = await gitNames(this.dir, ["grep", "-l", "-z", "-I", "--no-full-name", "--threads=8", "-F", "-e", text, at, "--"], NAMING, GIT_MS);
+    const files = found.names.map((f) => `:(literal)${f.slice(at.length + 1)}`);
+    for (let i = 0; i < files.length; i += NAMING_STEP) {
+      const r = await git(this.dir, ["grep", "-h", "-I", "--no-color", "-F", "-e", text, at, "--", ...files.slice(i, i + NAMING_STEP)], { read: true, timeout: GIT_MS }).catch(() => null);
+      if (r?.code === -1 || (r?.code === 0 && wholeIn(r.out, text, under))) return true; // -1: no answer in time
+    }
+    return !!found.late && files.length > 0;
   }
   // Whether the project works with a domain: a remote on one of its hosts, or a file that names one.
   async holdsDomain(domain: string, book: ProvenanceBook): Promise<boolean> {
@@ -240,7 +266,7 @@ class Repo {
     return this.names(domain, true);
   }
   private async git(...args: string[]) {
-    const r = await git(this.dir, args, { read: true, timeout: 3_000 }).catch(() => null);
+    const r = await git(this.dir, args, { read: true, timeout: GIT_MS }).catch(() => null);
     return r && r.code === 0 ? r.out : null;
   }
   private async readRemotes() {
