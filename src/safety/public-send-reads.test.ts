@@ -324,3 +324,20 @@ test("a push to a remote with several push addresses is read when any of them is
   await sh(dir, "remote", "set-url", "--add", "--push", "origin", "git@github.com:acme/open.git");
   for (const c of ["git push origin main", "git push"]) expect(await held(c, dir, openOnly(), "s")).toMatchObject({ acts: ["git push to github.com/acme/open"], to: ["github.com/acme/open"], found: [{ word: "buildbox" }] });
 });
+
+test("a push address of another repository than the fetch address counts what that repository has, not what the fetched one has", async () => {
+  const dir = await repo("ran on buildbox", "a.txt", "plain\n", "git@github.com:acme/closed.git");
+  await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+  await sh(dir, "config", "remote.origin.pushurl", "git@github.com:acme/open.git");
+  const where = async (c: string, d = openOnly()) => (await held(c, dir, d, "s"))?.found[0]?.where ?? null;
+  for (const c of ["git push origin main", "git push", "git remote set-url --push origin https://github.com/acme/open.git && git push origin main"]) expect([c, await where(c)]).toEqual([c, expect.stringMatching(/^commit \w+ message$/)]);
+  // The same repository by another address, one that is public to fetch from, or one another remote tracks.
+  await sh(dir, "config", "remote.origin.url", "https://github.com/acme/open.git");
+  expect(await where("git push origin main")).toBeNull();
+  await sh(dir, "config", "remote.origin.url", "https://github.com/up/tool.git");
+  expect(await where("git push origin main", deps())).toBeNull();
+  expect(await where("git push origin main")).not.toBeNull();
+  await sh(dir, "remote", "add", "pub", "https://github.com/acme/open.git");
+  await sh(dir, "update-ref", "refs/remotes/pub/main", "main");
+  expect(await where("git push origin main")).toBeNull();
+});
