@@ -18,6 +18,7 @@ const REFUSED = [
   "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
   "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
   "gh api graphql -f query='mutation { addPullRequestReview(input: {pullRequestId: \"x\", event: APPROVE}) { clientMutationId } }'",
+  ...["/graphql", "https://api.github.com/graphql", "https://git.example.com/api/graphql"].flatMap((at) => [`gh api ${at} -f query='mutation{mergePullRequest(input:{pullRequestId:"x"}){clientMutationId}}'`, `gh api ${at} -f query='mutation{addPullRequestReview(input:{pullRequestId:"x",event:APPROVE}){clientMutationId}}'`, `gh api ${at} --input q.json`]),
   "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc -F force=true",
   "git push --force", "git push -f origin main", "git push origin main --force-with-lease", "git push --force-with-lease=main:abc origin main", "git push origin +main", "git push origin +HEAD:main", "git push -fu origin x",
   "git -C /w/other push --force", "git -c push.default=simple push -f", "git push --mirror", "git push --force-if-includes origin x",
@@ -39,6 +40,7 @@ const REFUSED = [
   "caffeinate gh pr merge 5", "xvfb-run -a gh pr merge 5", "gtimeout 5 git push -f origin main",
 ];
 const ALLOWED = [
+  "gh api /graphql -f query='query { viewer { login } }'",
   "gh pr view 12", "gh pr list", "gh pr create --fill", "gh pr comment 12 -b merge", "gh pr review 12 --comment -b ok", "gh pr review 12 -r -b no", "gh pr checks 12", "gh pr diff 12",
   "gh api repos/o/r/pulls/12/merge", "gh api repos/o/r/pulls/12", "gh api repos/o/r/pulls/12/reviews", "gh api repos/o/r/pulls/12/reviews -f event=COMMENT -f body=x", "gh api graphql -f query='query { viewer { login } }'",
   "gh alias list", "gh alias delete m", "git config alias.p", "git config --get alias.p", "git config user.name x", "git -c user.name=x commit -m y", "git config --list",

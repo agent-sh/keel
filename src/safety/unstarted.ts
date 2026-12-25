@@ -51,7 +51,8 @@ function ghApi(args: string[]): string | null {
   }
   if (path === undefined) return null;
   const all = text.join("\n");
-  if (path === "graphql") {
+  const route = path.replace(API_HOST, "").replace(/^\/+/, "").split("?")[0]!;
+  if (/^(api\/)?graphql$/.test(route)) {
     if (file) return "sends a GraphQL request it reads from a file (gh api graphql), which may merge or approve";
     if (MERGE_QUERY.test(all)) return "merges a pull request or turns on auto-merge (gh api graphql)";
     if (APPROVE_QUERY.test(all)) return "approves a pull request (gh api graphql)";
@@ -59,7 +60,6 @@ function ghApi(args: string[]): string | null {
   }
   const writes = method ? !/^(GET|HEAD)$/.test(method) : fields;
   if (!writes) return null;
-  const route = path.replace(API_HOST, "").replace(/^\/+/, "").split("?")[0]!;
   if (/(^|\/)pulls\/[^/]+\/merge$/.test(route) || /(^|\/)merges$/.test(route)) return `merges (gh api ${route})`;
   if (/(^|\/)(pulls\/[^/]+\/reviews|reviews\/[^/]+\/events)$/.test(route) && file) return `sends a review it reads from a file (gh api ${route}), which may approve`;
   if (/(^|\/)(pulls\/[^/]+\/reviews|reviews\/[^/]+\/events)$/.test(route) && /\bAPPROVE\b/i.test(all)) return `approves a pull request (gh api ${route})`;
