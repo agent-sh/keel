@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GitHubStandin, TOKEN } from "../../test/e2e/fixtures/github-standin.ts";
 import { ownEnv, tempTree } from "../../test/env.ts";
+import { alertHook } from "../automation/core.ts";
 import { Bus } from "../core/bus.ts";
 import { ErrorTracker } from "../core/errors.ts";
 import { Store } from "../core/store.ts";
@@ -21,7 +22,11 @@ import { PrWatcher, type Auto } from "./watch.ts";
 
 setDefaultTimeout(30_000);
 const hooksBefore = new Set(allHooks());
+// The alerts module sets this hook when an earlier test file imported it, and no automation runs here.
+const raiseBefore = alertHook.raise;
+alertHook.raise = undefined;
 afterAll(() => {
+  alertHook.raise = raiseBefore;
   for (const h of [...allHooks()]) if (!hooksBefore.has(h)) allHooks().splice(allHooks().indexOf(h), 1);
   instructionFilter.file = undefined; headHold.of = undefined; headHeld.of = undefined; setupHook.headTrusted = undefined; for (const k of Object.keys(skillFilter)) delete (skillFilter as any)[k];
 });
