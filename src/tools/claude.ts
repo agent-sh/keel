@@ -2,7 +2,7 @@
 // argument shapes and result wording (code.claude.com/docs/en/tools-reference).
 import { shellPreview } from "../core/shell-preview.ts";
 import { heldWrite } from "../core/store-files.ts";
-import { abs, changing, editFile, editShown, fileOf, globCall, guardOverwrite, hold, mtime, mtimeOf, readFile, ripgrep, stillUnseen, writeFile } from "./files.ts";
+import { abs, changing, editFile, editShown, fileOf, globCall, guardOverwrite, hold, mtime, mtimeOf, readFile, ripgrep, secretFile, stillUnseen, UNSHOWN, writeFile } from "./files.ts";
 import { CLAUDE_RAW } from "./reading.ts";
 import { answerText, ask, ruledText, shownOf, type Question } from "./interact.ts";
 import { findJob, jobsOf, running, stopJob } from "./jobs.ts";
@@ -234,7 +234,7 @@ async function editNotebook(p: string, input: any, ctx: ToolContext): Promise<To
   const h = await hold(p, ctx, "read");
   if ("refused" in h) return fail(h.refused);
   if (!h.existed) { h.close(); return fail(`${p} does not exist.`); }
-  try { nb = JSON.parse(await Bun.file(h.io).text()); } catch (e) { return fail(`Cannot parse the notebook: ${(e as Error).message}`); } finally { h.close(); }
+  try { nb = JSON.parse(await Bun.file(h.io).text()); } catch (e) { return fail(`Cannot parse the notebook: ${secretFile(ctx, p) ? UNSHOWN : (e as Error).message}`); } finally { h.close(); }
   const seen = ctx.seen.get(p), m = await mtimeOf(p);
   const cells: any[] = nb.cells ?? [];
   const mode = input.edit_mode ?? "replace";
