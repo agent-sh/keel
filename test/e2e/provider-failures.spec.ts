@@ -20,22 +20,29 @@ const RETRY_MAX = 10;
 // An overloaded model (a 529, a 503, a stream's serviceUnavailable) is at capacity, not down and not
 // broken: the turn keeps trying past the counted retries until it has room, and the burst is one
 // Errors row for its cause, whichever form each answer took.
-test("a burst of overloaded answers longer than the retries is waited out and is one row", async ({ request }) => {
-  const models = (await (await request.get("/api/models")).json()).models.map((m: any) => m.id);
-  test.skip(!models.includes(STAND_IN), "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");
-  const { session } = await (await request.post("/api/sessions", { data: { model: STAND_IN, title: "Overloaded burst" } })).json();
+test("a burst of overloaded answers longer than the retries is waited out and is one row", async () => {
+  test.setTimeout(90_000);
+  // (On a daemon whose longest wait is short: a wait the provider asks for that is shorter than the growing one does not replace it.)
+  const state = join(process.env.HOME!, ".cache/keel-work/bun/e2e-state", `overloaded-burst-${Date.now()}`);
+  mkdirSync(state, { recursive: true });
+  const d = await ownDaemon(state, 0, { KEEL_RETRY_WAIT_MAX_MS: "1000" });
+  const api = (path: string, body?: unknown) =>
+    fetch(d.url + path, { method: body === undefined ? "GET" : "POST", headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }).then((r) => r.json() as any);
   try {
-    await request.post(`/api/sessions/${session.id}/messages`, { data: { text: "script:overloaded-burst" } });
-    const ended = async () => ((await (await request.get(`/api/sessions/${session.id}`)).json()).events as any[]).find((e) => e.kind === "turn_end");
-    await expect.poll(ended, { timeout: 30_000 }).toBeTruthy();
-    const events = (await (await request.get(`/api/sessions/${session.id}`)).json()).events as any[];
-    expect(events.filter((e) => e.kind === "error").map((e) => e.data.message)).toEqual([]);
-    expect(events.filter((e) => e.kind === "assistant").at(-1)?.data.blocks.find((b: any) => b.type === "text")?.text).toBe("Answered after the burst passed.");
-    const rows = ((await (await request.get(`/api/errors?session=${session.id}`)).json()).errors as any[]).filter((r) => /unable to process/.test(r.message));
-    // One row for the cause; another spec of the run may have added to its total, so the burst is read at its site.
-    expect(rows.map((r) => r.sites.filter((x: any) => x.session_id === session.id).map((x: any) => x.count))).toEqual([[12]]);
+    const { session } = await api("/api/sessions", { model: STAND_IN, title: "Overloaded burst" });
+    await api(`/api/sessions/${session.id}/messages`, { text: "script:overloaded-burst" });
+    const events = async () => (await api(`/api/sessions/${session.id}`)).events as any[];
+    await expect.poll(async () => (await events()).some((e) => e.kind === "turn_end"), { timeout: 60_000 }).toBe(true);
+    const evs = await events();
+    expect(evs.filter((e) => e.kind === "error").map((e) => e.data.message)).toEqual([]);
+    expect(evs.filter((e) => e.kind === "assistant").at(-1)?.data.blocks.find((b: any) => b.type === "text")?.text).toBe("Answered after the burst passed.");
+    const rows = ((await api(`/api/errors?session=${session.id}`)).errors as any[]).filter((r) => /unable to process/.test(r.message));
+    // One row for the cause, whichever form each answer took.
+    expect(rows.map((r) => r.count)).toEqual([12]);
   } finally {
-    await request.delete(`/api/sessions/${session.id}`);
+    d.proc.kill("SIGKILL");
+    await exited(d.proc);
+    rmSync(state, { recursive: true, force: true });
   }
 });
 

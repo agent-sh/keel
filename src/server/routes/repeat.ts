@@ -47,14 +47,15 @@ export const repeatRoutes: RouteModule = ({ providers, engine }) => {
     },
     beforeTool(s, call) {
       const open = call.ctx.nestedIn ? undefined : tracks.get(s.id)?.open;
-      const why = refuse(s.id, call.tool.name, call.input);
+      // (A call a program makes is not the model asking again: what it picks out of the same answer is not in the input.)
+      const why = call.ctx.nestedIn ? null : refuse(s.id, call.tool.name, call.input);
       if (why) open?.single.add(call.id);
       if (why) return { deny: why };
       return open?.refuse && open.calls.has(call.id) ? { deny: refusalText(open.refuse.period) } : undefined;
     },
     afterTool(s, call, result) {
       record(s.id, call, result);
-      const repeated = observe(s.id, call.tool.name, call.input, result, waitTools(s.model), call.ctx.spillDir);
+      const repeated = call.ctx.nestedIn ? null : observe(s.id, call.tool.name, call.input, result, waitTools(s.model), call.ctx.spillDir);
       const open = tracks.get(s.id)?.open;
       if (repeated && open) open.noted = true;
       // The wait tool by the name this session's tool set has it, if it has one.

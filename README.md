@@ -1806,7 +1806,8 @@ turn follows the usual restart behavior.
 
 When one call returns the same result three times in a row within a turn, the
 third result says so and names the wait tool. The sixth such call is refused
-before it runs. Another call or a changed result starts the count again. What
+before it runs. Another call or a changed result starts the count again. A call
+that a `run_code` program makes is not counted: a program may loop. What
 Keel itself writes anew each time does not count as a change: the run id and
 time of a GPT shell result, the wait for a heavy-command slot, and the name of
 the file that holds a cut output. So the rule covers GPT sessions and long

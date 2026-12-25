@@ -315,7 +315,9 @@ test("a sandboxed command with the network on cannot reach the daemon's API", as
     }
     await endsAre(page, n, 60_000);
     const out = (await results()).at(-1)!;
-    for (const [name] of acts) {
+    // (Auto has a line that sends data out reviewed first, and the stand-in's judge gives no verdict: it does not run.)
+    if (mode === "auto") expect(out).toContain("needs the judge's review");
+    else for (const [name] of acts) {
       expect([mode, out]).toEqual([mode, expect.stringContaining(`${name} straight: 000`)]);
       expect([mode, out]).toEqual([mode, expect.stringContaining(`${name} by proxy: 403`)]);
     }
