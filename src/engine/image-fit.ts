@@ -12,8 +12,8 @@
 // Bun.Image decodes and encodes (libjpeg-turbo, libspng, libwebp built into
 // Bun): no dependency.
 import { during } from "../admin/activity.ts";
-import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { keptFolder, savePlain } from "../core/plain-file.ts";
 import type { ImageBlock, Message, TextBlock, ToolRefBlock } from "../core/types.ts";
 import { DECODE_PIXELS, fitSize, type ImageLimits, STORE, within } from "../providers/image-limits.ts";
 import { hasAttachmentsRoot, saveAttachment } from "./attachments.ts";
@@ -115,10 +115,8 @@ const changed = (f: Extract<Fitted, { block: ImageBlock }>) =>
 // The bytes of an image that has no file of its own (an MCP capture), kept
 // beside the session's spilled outputs so the model can open them with a tool.
 async function keep(b: ImageBlock, dir: string): Promise<string> {
-  const at = join(dir, "images");
-  mkdirSync(at, { recursive: true });
-  const path = join(at, `${Bun.hash(b.data).toString(36)}.${EXT[b.media_type] ?? "bin"}`);
-  await Bun.write(path, Buffer.from(b.data, "base64"));
+  const path = join(keptFolder(dir, "images"), `${Bun.hash(b.data).toString(36)}.${EXT[b.media_type] ?? "bin"}`);
+  await savePlain(path, Buffer.from(b.data, "base64"));
   return path;
 }
 

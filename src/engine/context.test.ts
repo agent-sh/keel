@@ -5,7 +5,7 @@
 // place: it counts each request it is sent (system and messages at 2.5 bytes
 // a token) and refuses one over its window.
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
 import { Store } from "../core/store.ts";
@@ -695,6 +695,16 @@ test("a lapsed cache clears old results once; a warm one and a tree that does no
     await r.idle(far);
     expect(notes(far)).toEqual([]);
     expect(wholeRead(r.sent.at(-1))).toBe(14);
+
+    // A link in the place of the folder the results go to: nothing is written where it leads, and they stay.
+    const linked = history(true), theirs = join(r.dir, "theirs");
+    mkdirSync(theirs);
+    mkdirSync(join(r.dir, "spill", linked), { recursive: true });
+    symlinkSync(theirs, join(r.dir, "spill", linked, "cleared"));
+    setSystemTime(new Date(T0 + 70 * MIN));
+    r.engine.send(linked, "and the tests?");
+    await r.idle(linked);
+    expect([notes(linked), readdirSync(theirs)]).toEqual([[], []]);
 
     // The same lapse, a tree that does not run it (nothing set, or switched off): whole.
     for (const setting of [undefined, false]) {

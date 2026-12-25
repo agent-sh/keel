@@ -425,7 +425,7 @@ the judge are what hold a command the reading misses. Known gaps:
 With a session's sandbox on (workspace-write), a command runs in
 [bubblewrap](https://github.com/containers/bubblewrap): it writes only in the
 session's folder, its own temporary folder and the session's own scratch (not
-the logs and records Keel keeps there of the session's commands), it
+the logs, records, pages and files Keel keeps there itself), it
 reads the system and your toolchains but not the rest of your home folder,
 and it has a network of its own (below).
 

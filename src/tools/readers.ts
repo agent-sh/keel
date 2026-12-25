@@ -4,7 +4,7 @@
 // answer comes back compiled, with exact quotes and path:line references and
 // what was not covered (src/engine/readers.ts). Claude gets a Claude Code
 // style name, the other families a snake_case one.
-import { lstatSync, mkdirSync, statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { atCwd, canonical, realOf } from "../core/paths.ts";
@@ -14,6 +14,7 @@ import { coverageNote } from "../engine/readers.ts";
 import { isClaimFile } from "../core/claim.ts";
 import { isStoreFile } from "../core/store-files.ts";
 import { conceal } from "../core/conceal.ts";
+import { keptFolder, savePlain } from "../core/plain-file.ts";
 import { git } from "../core/git.ts";
 import { spill } from "./spill.ts";
 import { fail, ok, type Tool, type ToolContext, type ToolOutput } from "./types.ts";
@@ -162,8 +163,7 @@ export async function gather(input: { paths?: unknown; urls?: unknown }, ctx: To
   let saved: string | undefined;
   const urls = list(input.urls);
   if (urls.length) {
-    saved = join(ctx.spillDir, "readers");
-    mkdirSync(saved, { recursive: true });
+    saved = keptFolder(ctx.spillDir, "readers");
     const fetchPage = o.fetch ?? webFetch;
     const got: (Fetched | undefined)[] = [];
     const notes: (string | undefined)[] = [];
@@ -209,7 +209,7 @@ export async function gather(input: { paths?: unknown; urls?: unknown }, ctx: To
         skipped.push(`${url} after ${w.after} (${markup ? `past the ${MARKUP_MAX / 1024 / 1024} MB of markup read for one page` : past})`);
       }
       const path = join(saved, `${Date.now()}-${i}-${Bun.hash(url).toString(36)}.md`);
-      await Bun.write(path, text);
+      await savePlain(path, text);
       items.push({ source: path, label: url, text });
     }
   }
@@ -248,9 +248,8 @@ async function unreadLines(list: string[], spillDir: string, callId?: string): P
     const rest = folders.slice(FOLDERS);
     if (rest.length) top.push(`${rest.reduce((n, f) => n + f[1], 0)} in ${rest.length} other folder${rest.length === 1 ? "" : "s"}`);
     // Named by its call, so two calls in one millisecond write two files; a secret in a name stays out of it.
-    const path = join(spillDir, "readers", `${Date.now()}-${(callId ?? Bun.randomUUIDv7()).replace(/[^\w.-]/g, "_").slice(-40)}-not-read-${lines.length}.txt`);
-    mkdirSync(join(spillDir, "readers"), { recursive: true });
-    await Bun.write(path, conceal(names.join("\n") + "\n"));
+    const path = join(keptFolder(spillDir, "readers"), `${Date.now()}-${(callId ?? Bun.randomUUIDv7()).replace(/[^\w.-]/g, "_").slice(-40)}-not-read-${lines.length}.txt`);
+    await savePlain(path, conceal(names.join("\n") + "\n"));
     lines.push(`${names.length} sources (${x.why}): ${top.join(", ")}. All of them are listed in ${path}`);
   }
   return lines;
@@ -265,9 +264,7 @@ const sourcesIn = (line: string) => {
 // Findings no reader could compile: save every part as it is produced by
 // the spool, rather than joining the entire job into another string.
 async function saveFindings(ctx: ToolContext, blocks: AsyncIterable<string>) {
-  const dir = join(ctx.spillDir, "readers");
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, `${Date.now()}-${Bun.randomUUIDv7()}-findings.md`);
+  const path = join(keptFolder(ctx.spillDir, "readers"), `${Date.now()}-${Bun.randomUUIDv7()}-findings.md`);
   const f = await open(path, "wx", 0o600);
   try {
     try { for await (const block of blocks) await f.writeFile(conceal(block, ctx.sessionId)); }

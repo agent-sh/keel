@@ -4,7 +4,8 @@ import { outward } from "../safety/egress.ts";
 import { timed } from "../admin/stall.ts";
 import { pace, yieldLoop } from "./pace.ts";
 import { heldFile } from "../core/store-files.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { keptFolder, savePlain } from "../core/plain-file.ts";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { rootOf } from "../safety/trust.ts";
 import { crossing, crossingIn, routeOf, RouteRefused, sayCrossing } from "../safety/content-routes.ts";
@@ -4386,9 +4387,9 @@ export class Engine {
     if (!pick) return false;
     const dir = join(this.spillRoot, id);
     const kept = new Set<string>();
-    try { mkdirSync(join(dir, "cleared"), { recursive: true }); } catch { return false; }
+    try { keptFolder(dir, "cleared"); } catch { return false; }
     for (const f of pick.files) {
-      try { await Bun.write(clearedFile(dir, f.id), f.text); } catch { kept.add(f.id); }
+      try { await savePlain(clearedFile(dir, f.id), f.text); } catch { kept.add(f.id); }
     }
     const ids = pick.ids.filter((x) => !kept.has(x));
     const chars = pick.chars - pick.files.filter((f) => kept.has(f.id)).reduce((n, f) => n + f.text.length, 0);

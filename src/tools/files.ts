@@ -2,9 +2,10 @@
 // PDFs and notebooks; exact-string edits with the quote and line-ending
 // tolerance models need; the read-before-overwrite guard; glob and ripgrep.
 import { closeSync, constants, existsSync, fstat as fstatCb, lstatSync, open as openCb, readlinkSync, statSync, type Stats } from "node:fs";
-import { lstat, mkdir, open, readdir, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { atCwd, canonical, canonicalOf, contains, realOf } from "../core/paths.ts";
+import { keptFolder } from "../core/plain-file.ts";
 import { heldFile, heldFileOf, heldWrite, heldWriteOf } from "../core/store-files.ts";
 import type { ImageBlock, TextBlock } from "../core/types.ts";
 import { notFound } from "./missing.ts";
@@ -531,18 +532,20 @@ async function readPdf(p: string, ctx: ToolContext, pages?: string, format?: "te
     return { content: t.out.trim() ? numbered(t.out, { form: { ...CLAUDE_RAW, numbered: false } }).body : "These pages contain no extractable text." };
   }
   if (!Bun.which("pdftoppm")) return { content: "pdftoppm is not installed (poppler-utils).", error: true };
-  const dir = join(ctx.spillDir, "pdf", `${Bun.hash(p + mtime(p)).toString(36)}`);
-  await mkdir(dir, { recursive: true });
-  const t = await run(["pdftoppm", "-png", "-r", "100", "-f", String(r[0]), "-l", String(r[1]), at, join(dir, "p")]);
-  if (t.code !== 0) return { content: `pdftoppm failed: ${t.err.trim()}`, error: true };
-  const files = (await readdir(dir)).filter((f) => f.endsWith(".png")).sort();
-  const blocks: (TextBlock | ImageBlock)[] = [{ type: "text", text: `PDF ${p}, pages ${r[0]}-${r[1]} of ${count}:` }];
-  for (const f of files) {
-    const n = Number(/(\d+)\.png$/.exec(f)?.[1]);
-    if (n < r[0] || n > r[1]) continue;
-    blocks.push({ type: "image", media_type: "image/png", data: Buffer.from(await Bun.file(join(dir, f)).arrayBuffer()).toString("base64") });
-  }
-  return { content: blocks };
+  // (A folder of this call's own: its pages go into the result, and the program that draws them writes by name.)
+  const dir = await mkdtemp(join(keptFolder(ctx.spillDir, "pdf"), "pages-"));
+  try {
+    const t = await run(["pdftoppm", "-png", "-r", "100", "-f", String(r[0]), "-l", String(r[1]), at, join(dir, "p")]);
+    if (t.code !== 0) return { content: `pdftoppm failed: ${t.err.trim()}`, error: true };
+    const files = (await readdir(dir)).filter((f) => f.endsWith(".png")).sort();
+    const blocks: (TextBlock | ImageBlock)[] = [{ type: "text", text: `PDF ${p}, pages ${r[0]}-${r[1]} of ${count}:` }];
+    for (const f of files) {
+      const n = Number(/(\d+)\.png$/.exec(f)?.[1]);
+      if (n < r[0] || n > r[1]) continue;
+      blocks.push({ type: "image", media_type: "image/png", data: Buffer.from(await Bun.file(join(dir, f)).arrayBuffer()).toString("base64") });
+    }
+    return { content: blocks };
+  } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
 const srcText = (s: unknown) => (Array.isArray(s) ? s.join("") : String(s ?? ""));

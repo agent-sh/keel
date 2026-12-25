@@ -5,7 +5,7 @@
 // reached from the page.
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import dns from "node:dns/promises";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bus } from "../core/bus.ts";
@@ -14,6 +14,7 @@ import { dropPending, flush, setDeps } from "./core.ts";
 import * as activity from "./activity.ts";
 import { limit } from "./line-match.ts";
 import * as waits from "./waits.ts";
+import { bindMcpCalls } from "./mcp-calls.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "keel-waits-"));
 const sent: string[] = [];
@@ -498,6 +499,37 @@ test("a monitor that times out with no event says why: what it wrote, that part 
   expect(file).toBeTruthy();
   expect(existsSync(file!)).toBe(true);
   expect(readFileSync(file!, "utf8")).toContain("boom");
+});
+
+// A session's command can write in the spill folder, and knows the names: the wait's id is given to the model.
+test("a monitor's last lines and a background call's result are never written through a link of the file's name", async () => {
+  const spill = join(dir, "state", "spill", s.id), mine = join(dir, "owners");
+  writeFileSync(mine, "OWNERS\n");
+  const marker = join(dir, "monitor-linked");
+  const w = waits.create(s.id, waits.normalize({ kind: "monitor", command: `echo chosen; touch ${marker}; sleep 20`, match: "NEVER" }, dir), { timeout_seconds: 30 });
+  mkdirSync(join(spill, "monitors"), { recursive: true });
+  symlinkSync(mine, join(spill, "monitors", `${w.id}.log`));
+  await until(() => existsSync(marker));
+  await Bun.sleep(200);
+  try {
+    setSystemTime(new Date(w.deadline + 1));
+    await waits.tick();
+  } finally {
+    setSystemTime();
+  }
+  expect(waits.get(w.id)).toMatchObject({ status: "timeout" });
+  expect(waits.get(w.id)!.outcome).not.toContain("saved to");
+
+  const m: any = {};
+  bindMcpCalls(m);
+  const call = Promise.withResolvers<any>();
+  m.background.move({ ctx: { sessionId: s.id, callId: "c1", spillDir: spill }, shown: "srv", tool: "slow", entry: "srv", maxMs: 60_000, started: Date.now(), finished: call.promise, stop() {} });
+  const going = waits.list(s.id).find((x) => x.spec.kind === "mcp_call")!;
+  symlinkSync(mine, (going.spec as { file: string }).file);
+  call.resolve({ content: "chosen by the server" });
+  await until(() => { void waits.tick(); return status(going.id) !== "active"; });
+  expect(waits.get(going.id)!.outcome).toContain("its result could not be kept");
+  expect(readFileSync(mine, "utf8")).toBe("OWNERS\n");
 });
 
 test("a wake says the whole outcome, and a cut one says it was cut", async () => {

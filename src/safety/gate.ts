@@ -9,6 +9,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { lstat, readdir } from "node:fs/promises";
 import type { Bus } from "../core/bus.ts";
+import { KEPT, keptFolder } from "../core/plain-file.ts";
 import { locate } from "../core/git.ts";
 import type { Store } from "../core/store.ts";
 import type { Session } from "../core/types.ts";
@@ -749,14 +750,12 @@ export class Gate {
     const tmp = this.tmpOf(session.id);
     return { ...readOptsFor(sandboxScope(session.workspace)), own: [...attachmentsGiven(session.id), ...(profile === "workspace-write" ? [] : artifacts), ...more], ...(worktrees.length ? { worktrees } : {}), ...(root ? { root } : {}), ...(tmp ? { tmp } : {}), ...(profile === "workspace-write" ? this.held(session) : {}) };
   }
-  // The logs and records of the session's commands (jobs/ in its tool folder) are the daemon's to write: read-only to
-  // the commands. The folder is made first (a bind needs one), and a name that is no folder, a link among them, holds
-  // the command: the daemon would keep its records wherever that leads.
-  private recordsShut(read: ReadOpts, spillDir: string | undefined): ReadOpts {
+  // The folders of the session's tool folder that the daemon writes, outside any sandbox (its commands' logs and records,
+  // a monitor's last lines, kept pages and files): read-only to the commands. Each is made first (a bind needs one), and
+  // a name that is no folder, a link among them, holds the command: the daemon would write wherever that leads.
+  private keptShut(read: ReadOpts, spillDir: string | undefined): ReadOpts {
     if (!spillDir || !existsSync(spillDir)) return read;
-    const records = join(spillDir, "jobs");
-    if (!realFolder(records)) throw new Error(`${records} is not a folder, and the records of this session's commands are kept there: nothing ran. Remove it and run the command again.`);
-    return { ...read, held: { ...read.held, records } };
+    return { ...read, held: { ...read.held, kept: KEPT.map((name) => keptFolder(spillDir, name)) } };
   }
   // The session's own temp folder (bound at /tmp in its sandbox): under its spill folder, which goes with the session.
   // None when it cannot be made: the command then has an empty /tmp in memory. A link in its place is taken away, never
@@ -806,7 +805,8 @@ export class Gate {
   // How the command runs: wrapped as a Bash call of the session is (its write scope, the branches it holds read-only,
   // its folder's pin, the credential folders its sandbox hides), with the hook that keeps an agent off the branches
   // its worktree shares. Refused when the session's folder is not the one it was made in. No wrap for a session
-  // whose commands run unconfined. `spill`: the session's spill folder, writable in every profile but for its records.
+  // whose commands run unconfined. `spill`: the session's spill folder, writable in every profile but for
+  // the folders the daemon keeps there.
   async commandOf(sessionId: string, command: string, spill: string): Promise<{ deny: string } | { wrap: (argv: string[]) => string[]; env: Record<string, string> }> {
     const session = this.store.session(sessionId);
     if (!session) return { deny: "the session is gone" };
@@ -819,7 +819,7 @@ export class Gate {
     const p = this.perm(session.id);
     if (p.sandbox === "off" || !this.sandboxed(session, p)) return { wrap: (argv) => argv, env };
     try { mkdirSync(spill, { recursive: true }); } catch {} // not writable here: the command is told when it tries
-    return { wrap: (argv) => confine(argv, p, session.workspace, this.writable(session, spill, p.sandbox), this.recordsShut(this.readOpts(session, p.sandbox), spill)), env };
+    return { wrap: (argv) => confine(argv, p, session.workspace, this.writable(session, spill, p.sandbox), this.keptShut(this.readOpts(session, p.sandbox), spill)), env };
   }
 
   // (Read from the store at most every two seconds per session: a turn asks for it at every call.)
@@ -1748,7 +1748,7 @@ export class Gate {
     const p = this.perm(session.id);
     let ctx: Partial<ToolCall["ctx"]> | undefined =
       !(r.cls.kind === "shell" && (r.cls.escalate || r.cls.unconfined)) && this.sandboxed(session, p) && p.sandbox !== "off"
-        ? { wrapSpawn: (argv) => confine(argv, p, session.workspace, this.writable(session, call.ctx.spillDir, p.sandbox), this.recordsShut(this.readOpts(session, p.sandbox), call.ctx.spillDir)), confined: { sandbox: p.sandbox, network: p.network, since: Date.now() } }
+        ? { wrapSpawn: (argv) => confine(argv, p, session.workspace, this.writable(session, call.ctx.spillDir, p.sandbox), this.keptShut(this.readOpts(session, p.sandbox), call.ctx.spillDir)), confined: { sandbox: p.sandbox, network: p.network, since: Date.now() } }
         : undefined;
     // A confined command in a linked worktree can write the refs it shares
     // with the other checkouts: they are read now and compared after it

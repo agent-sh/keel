@@ -28,6 +28,7 @@ import { geminiTools } from "../tools/gemini.ts";
 import { gptTools } from "../tools/gpt.ts";
 import { Gate } from "./gate.ts";
 import { sandboxStatus } from "./sandbox.ts";
+import { KEPT } from "../core/plain-file.ts";
 import { classOf } from "../acp/external.ts";
 import type { Mode } from "./policy.ts";
 
@@ -571,6 +572,20 @@ test.skipIf(!sandboxStatus().available)("a sandboxed command cannot change the f
   expect(await run("cd deeper && pwd")).toContain(join(ws, "deeper"));
   expect(await run("pwd")).toContain(join(ws, "deeper"));
   await run(`cd ${ws}`);
+}, 30_000);
+
+// So it does the pages, files and lines it keeps for the session.
+test.skipIf(!sandboxStatus().available)("a sandboxed command cannot put a link in, or in the place of, any folder the daemon keeps for its session", async () => {
+  const spill = join(state, "spill", session.id), theirs = join(root, "theirs-kept");
+  mkdirSync(theirs);
+  for (const sandbox of ["workspace-write", "read-only"] as const) {
+    gate.setPerm(session.id, { mode: "full-auto", sandbox });
+    const command = `cd ${spill}; for d in ${KEPT.join(" ")}; do rm -rf $d; mv $d $d.old; ln -sT ${theirs} $d; ln -s ${theirs}/x $d/planted; done; echo said`;
+    const how = await gate.commandOf(session.id, command, spill);
+    if ("deny" in how) throw new Error(how.deny);
+    expect(Bun.spawnSync(how.wrap(["bash", "-c", command]), { cwd: ws }).stdout.toString()).toBe("said\n");
+    expect([sandbox, KEPT.filter((d) => !lstatSync(join(spill, d)).isDirectory() || existsSync(join(spill, `${d}.old`)) || readdirSync(join(spill, d)).includes("planted"))]).toEqual([sandbox, []]);
+  }
 }, 30_000);
 
 // The next sandbox binds the temp folder by its name.

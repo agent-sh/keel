@@ -1,4 +1,4 @@
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs";
 import { gitEnv } from "../core/git.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { D, attr, capture, deliver, emit, familyOf, inert, isPending, withdraw } from "./core.ts";
@@ -14,6 +14,7 @@ import { localTime, zonedClock } from "../core/clock.ts";
 import { waitsFor } from "../core/state-words.ts";
 import { addressBytes, carried as mappedV4, privateHost } from "../core/hosts.ts";
 import { conceal } from "../core/conceal.ts";
+import { keptFolder, writePlain } from "../core/plain-file.ts";
 import { endNoticeOwed, findJob, jobHasProcesses, jobLive, jobPidsOf, jobsOf, running, sessionScope, sessionVars, takeCallEnv, toolEnv, type Job } from "../tools/jobs.ts";
 import { CARRY_MAX, carryText, HELD_ON_FILE, jobLine, opensForWrite, othersText, spentAtTurnEnd, stalled, waitingProc, WRITER_GRACE_MS, writerGone, writesPath, type ProcLook, type ThreadLook } from "./wait-carry.ts";
 import type { Session } from "../core/types.ts";
@@ -1265,10 +1266,8 @@ function monitorTimeout(w: WaitRecord): string {
   if (errs.length) text += `\nLast stderr lines:\n${errs.map((l) => l.slice("[stderr] ".length)).join("\n")}`;
   if (st.recent?.length) {
     try {
-      const dir = join(D().store.stateDir, "spill", w.session_id, "monitors");
-      mkdirSync(dir, { recursive: true });
-      const file = join(dir, `${w.id}.log`);
-      writeFileSync(file, conceal(`${st.recent.join("\n")}\n`), { mode: 0o600 });
+      const file = join(keptFolder(join(D().store.stateDir, "spill", w.session_id), "monitors"), `${w.id}.log`);
+      writePlain(file, conceal(`${st.recent.join("\n")}\n`), 0o600);
       text += `\nThe last ${st.recent.length} lines are saved to ${file}.`;
     } catch (e) { capture(e, { at: "monitor log", wait: w.id }); }
   }

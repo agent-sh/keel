@@ -3,7 +3,7 @@
 // do the work: readability extraction, SSRF guard, a keyless engine chain led
 // by the hosted AI indexes, spill of long pages. Without them a small built-in
 // path fetches the page itself and searches through Exa's keyless MCP index.
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerCatalog, type CatalogTool } from "./catalog.ts";
 import { sendShown } from "../safety/addresses.ts";
@@ -14,6 +14,7 @@ import { bodyKind, plain, saveBlob, sizeWords, type BodyKind, type SavedFile } f
 import { READ_WHOLE_CHARS } from "../engine/reader.ts";
 import { chunks, readText, outputOf } from "../core/proc.ts";
 import { privateHost } from "../core/hosts.ts";
+import { keptFolder, savePlain } from "../core/plain-file.ts";
 import { noteOutward } from "../safety/egress.ts";
 import { vettedFetch, viaProxy } from "./pinned.ts";
 import { endpointOf, requestBytes } from "../safety/egress-count.ts";
@@ -165,7 +166,7 @@ export async function webFetch(url: string, o: FetchOpts, signal?: AbortSignal):
     if (o.method) params.method = o.method;
     if (o.body) params.body = o.body;
     if (o.headers) params.headers = o.headers;
-    const r = await rpc(bin, "webfetch", params, { unsafe_allow_fetch_without_hook: true, spill_dir: join(o.spillDir, "web") }, signal);
+    const r = await rpc(bin, "webfetch", params, { unsafe_allow_fetch_without_hook: true, spill_dir: keptFolder(o.spillDir, "web") }, signal);
     // The helper program connects by itself: the ledger's row is the address it was given, and where it ended when that is another host.
     const end = endpointOf(u.href)!;
     noteOutward({ via: "fetch helper", host: end.host, port: end.port, bytes: requestBytes({ method: o.method, url: u.href, headers: o.headers, body: o.body }), outcome: r.kind === "error" && !r.meta?.status ? "failed" : "sent", ...(typeof r.meta?.status === "number" ? { status: r.meta.status } : {}) });
@@ -304,9 +305,8 @@ export async function fetchFor(url: string, prompt: string, ctx: Pick<ToolContex
   if (!ask || !ctx.read) return fetch(url, { spillDir: ctx.spillDir }, ctx.signal);
   const r = await fetch(url, { spillDir: ctx.spillDir, whole: true }, ctx.signal);
   if (r.error || r.text.length <= READ_WHOLE_CHARS) return { ...r, text: await spill(r.text, ctx.spillDir, "webfetch") };
-  mkdirSync(join(ctx.spillDir, "web"), { recursive: true });
-  const path = join(ctx.spillDir, "web", `${Date.now()}-${Bun.hash(url).toString(36)}.md`);
-  await Bun.write(path, r.text);
+  const path = join(keptFolder(ctx.spillDir, "web"), `${Date.now()}-${Bun.hash(url).toString(36)}.md`);
+  await savePlain(path, r.text);
   try {
     const a = await ctx.read(url, r.text, ask);
     // Findings no reader could compile come back as they are, spilled when long.

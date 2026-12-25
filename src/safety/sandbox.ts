@@ -485,7 +485,7 @@ export function gitShut(workspace: string): string | undefined {
 // The argv that runs `argv` confined by the session's profile.
 // `scratch` is the session's own tool folder (a command's working-directory
 // file, spilled output), or several (an ACP agent's own folders): writable in
-// every profile, but for the folder of its commands' records (`read.held.records`).
+// every profile, but for the folders the daemon keeps there (`read.held.kept`).
 export function confine(argv: string[], perm: Pick<SessionPerm, "sandbox" | "network">, workspace: string, scratch?: string | string[], read: ReadOpts = {}): string[] {
   const st = sandboxStatus();
   if (perm.sandbox === "off" || !st.available) return argv;
@@ -644,7 +644,7 @@ function compose(bwrap: string, perm: Perm, workspace: string, scratch: string[]
   // and what Keel gives the session from its own folders comes after.
   b.push(...own, ...view.masks, ...(view.again ? own : []), ...view.after);
   for (const p of scratch) b.push("--bind", p, p);
-  if (held?.records) b.push(...ro(held.records));
+  for (const p of held?.kept ?? []) b.push(...ro(p));
   // The temp folder is a mount at its own place too, so no command moves it and puts a link there for the next one's /tmp.
   if (tmp && scratch.some((p) => contains(p, tmp))) b.push("--bind", tmp, tmp);
   b.push(...view.last);

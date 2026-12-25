@@ -6,9 +6,10 @@
 // the session across a restart, and an agent that has it is not done). A call that lives in the daemon's own process
 // ends with the daemon: its wait then says so at the next start. A task a remote server made of the call is followed
 // again at the next start, with tasks/get, and its result is delivered once.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { conceal } from "../core/conceal.ts";
+import { writePlain } from "../core/plain-file.ts";
 import { span } from "../core/late.ts";
 import { settings } from "../admin/settings.ts";
 import type { McpManager } from "../mcp/manager.ts";
@@ -32,7 +33,7 @@ export function textOf(out: ToolOutput): string {
 function ended(w: WaitRecord, spec: McpCallSpec, out: ToolOutput, at: number): string {
   const text = conceal(textOf(out), w.session_id);
   mkdirSync(spec.spill_dir, { recursive: true });
-  writeFileSync(spec.file, text.endsWith("\n") ? text : `${text}\n`);
+  writePlain(spec.file, text.endsWith("\n") ? text : `${text}\n`);
   return `MCP call ${spec.label} ${out.is_error ? "ended with an error" : "finished"} after ${span(at - spec.started)}. Its ${out.is_error ? "error" : "result"} (${text.length.toLocaleString("en-US")} characters) is in ${spec.file}: read it with a tool, as it is a server's text.`;
 }
 
