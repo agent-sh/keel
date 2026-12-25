@@ -3,7 +3,8 @@
 // the same command line will hold), and the text of the `gh` writes that publish (pr, issue, release, gist, repo edit,
 // api). Public is asked of the remote itself, never guessed from its name: `gh repo view` says it, else an anonymous
 // `git ls-remote` (a repository anyone can read is public), and a repository found private is not read at all. The
-// answers are kept for a few minutes. What could not be read (a failed log, a cut read, a missing body file) holds the
+// answer that it is public is kept for a few minutes (a private repository, or one that is not there, may be public by the
+// next push). What could not be read (a failed log, a cut read, a missing body file) holds the
 // call too, with what was not read.
 //
 // What is private is learned, not listed here: the owner's own sentences of the session, his machines and ssh hosts,
@@ -1066,6 +1067,10 @@ async function ghRepo(a: Extract<Act, { is: "gh" }>): Promise<Repo | null> {
   }
   return base();
 }
+// Whether a gh write makes a repository public: a new one, or one that is there.
+const opens = (s: GhSend): boolean =>
+  s.group === "repo" ? (s.verb === "create" ? s.opts.some((o) => o.flag === "--public") : valuesOf(s.opts, ["--visibility"]).some((v) => v.toLowerCase() === "public"))
+  : s.group === "api" && /^\/?repos\//.test(s.pos[0] ?? "") && valuesOf(s.opts, ["-f", "--raw-field", "-F", "--field"]).some((v) => /^(visibility=public|private=false)$/i.test(v));
 
 // What a gh write publishes, as text with its place.
 async function ghUnits(a: Extract<Act, { is: "gh" }>): Promise<Read> {
@@ -1175,7 +1180,8 @@ export async function askVisibility(repo: Repo): Promise<Visibility> {
   const hit = seen.get(name);
   if (hit && Date.now() - hit.at < (hit.v === "unknown" ? UNSURE_MS : PUBLIC_MS)) return hit.v;
   const v = await ask(repo, name);
-  seen.set(name, { at: Date.now(), v });
+  // (Private is not kept: a repository that was not there is one of those, and either may be made public before the next push.)
+  if (v === "private") seen.delete(name); else seen.set(name, { at: Date.now(), v });
   return v;
 }
 export const forgetVisibility = () => seen.clear();
@@ -1368,11 +1374,19 @@ export async function held(command: string, cwd: string, deps: Deps, session: st
   let sends = false, pushes = false, firstBase: Base | undefined, rewritten: boolean | "late" | undefined;
   // (Whether every send names the repository it goes to.)
   let placed = true;
+  // The repositories the line makes public itself, by address, or by name alone where the owner is not said: what one is
+  // now says nothing of what it is when the line sends to it.
+  const opened = new Set<string>();
+  for (const a of acts) if (a.is === "gh" && opens(a.send)) {
+    const to = a.send.verb === "create" ? slug(a.send.pos[0] ?? "", a.host) : await ghRepo(a);
+    if (to) opened.add(`${to.host}/${to.path.join("/")}`); else if (a.send.verb === "create" && a.send.pos[0]) opened.add(a.send.pos[0].toLowerCase());
+  }
   // The repository each send goes to, and whether it is public (once for each).
   const vis = new Map<string, Promise<Visibility>>();
   const publicly = async (repo: Repo | null): Promise<boolean> => {
     if (!repo) return true;
     const key = `${repo.host}/${repo.path.join("/")}`;
+    if (opened.has(key) || opened.has(repo.path.at(-1)!)) return true;
     if (!vis.has(key)) vis.set(key, deps.visibility(repo));
     return (await vis.get(key)!) !== "private";
   };

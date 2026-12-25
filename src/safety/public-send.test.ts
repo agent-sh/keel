@@ -288,6 +288,15 @@ test("a gh write goes where gh sends it: the address of the pull request, then G
   expect(await held('GH_REPO="acme/$(cat name)" gh pr comment 5 -b buildbox', dir, deps("private"), "s")).not.toBeNull();
 });
 
+test("a push to a repository the same line makes public is read, whatever the repository is now", async () => {
+  const dir = await repo("Deploy from buildbox");
+  for (const line of [
+    "gh repo create acme/open --public && git push origin main", "gh repo create open --public; git push origin main", "gh repo edit acme/open --visibility public --accept-visibility-change-consequences && git push",
+    "gh api -X PATCH repos/acme/open -f visibility=public && git push", "gh api -X PATCH repos/acme/open -F private=false && git push",
+  ]) expect([line, (await held(line, dir, deps("private"), "s"))?.found[0]?.word]).toEqual([line, "buildbox"]);
+  for (const line of ["gh repo create acme/open --private && git push origin main", "gh repo create acme/other --public && git push origin main"]) expect([line, await held(line, dir, deps("private"), "s")]).toEqual([line, null]);
+});
+
 test("a command that is not a push or a gh write is not read", async () => {
   const dir = await repo("Deploy from buildbox");
   const d = deps();
@@ -412,6 +421,17 @@ const probes = async (said: { gh?: string; git: string }, run: (ask: typeof impo
     forgetVisibility();
   }
 };
+
+test("a repository that was private or not there is asked about again at the next push", async () => {
+  const x = { host: "github.com", path: ["acme", "new"] };
+  await probes({ git: "remote: Repository not found." }, async (ask, say) => {
+    expect(await ask(x)).toBe("private");
+    say("PRIVATE");
+    expect(await ask(x)).toBe("private");
+    say("PUBLIC");
+    expect(await ask(x)).toBe("public");
+  });
+});
 
 test("only a repository that is not there or asks for a sign-in is private: a rate limit, a server's or a proxy's error says nothing", async () => {
   const url = "https://github.com/acme/x/", failed = (n: number) => `fatal: unable to access '${url}': The requested URL returned error: ${n}`;
