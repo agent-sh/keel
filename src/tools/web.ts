@@ -146,7 +146,11 @@ async function bodyText(body: ReadableStream<Uint8Array> | null | undefined, poo
 // wait and the daemon's own git fetches share it.)
 export { privateHost };
 
-export async function webFetch(url: string, o: FetchOpts, signal?: AbortSignal): Promise<Fetched> {
+// The redirects followed for one page, on the same host.
+const HOPS_MAX = 10;
+
+// `hops`: the redirects that led here.
+export async function webFetch(url: string, o: FetchOpts, signal?: AbortSignal, hops = 0): Promise<Fetched> {
   let u: URL;
   try { u = new URL(url.trim()); } catch { return { text: `Not a URL: ${url}`, error: true }; }
   if (u.protocol === "http:") u.protocol = "https:";
@@ -173,7 +177,7 @@ export async function webFetch(url: string, o: FetchOpts, signal?: AbortSignal):
     if (last && last.host !== end.host) noteOutward({ via: "fetch helper (redirected)", host: last.host, port: last.port, bytes: null });
     // The program reads pages, not files: what it refuses by type is read here, by its type and bytes.
     // Only a read: a request that sends something or changes something is not made a second time by another path.
-    if (r.kind === "error" && r.error?.code === "UNSUPPORTED_CONTENT_TYPE" && /^(GET|HEAD)$/i.test(o.method ?? "GET") && !o.body) return plainFetch(u, o, signal, true);
+    if (r.kind === "error" && r.error?.code === "UNSUPPORTED_CONTENT_TYPE" && /^(GET|HEAD)$/i.test(o.method ?? "GET") && !o.body) return plainFetch(u, o, signal, true, hops);
     if (r.kind === "error") return { text: String(r.error?.message ?? JSON.stringify(r.error)), error: true };
     // The page itself, without the request echo: the model knows the URL. A
     // page with an error status comes as the echo and the raw markup: it gets
@@ -186,14 +190,14 @@ export async function webFetch(url: string, o: FetchOpts, signal?: AbortSignal):
     const final = r.meta?.final_url && r.meta.final_url !== u.href ? `Final URL: ${r.meta.final_url}\n\n` : "";
     return { text: o.whole ? final + body : await spill(final + body, o.spillDir, "webfetch"), error: r.kind !== "ok" };
   }
-  return plainFetch(u, o, signal);
+  return plainFetch(u, o, signal, false, hops);
 }
 
 // The built-in fetch of a page webFetch has let through. The name is resolved
 // here and the request goes to an address that is on the public internet
 // (src/tools/pinned.ts), at every hop. `refused`: the fetch program refused
 // the page by its type, so this is the second request for it.
-export async function plainFetch(u: URL, o: FetchOpts, signal?: AbortSignal, refused = false): Promise<Fetched> {
+export async function plainFetch(u: URL, o: FetchOpts, signal?: AbortSignal, refused = false, hops = 0): Promise<Fetched> {
   // A request ends by time also when the caller can stop it.
   const late = AbortSignal.timeout(60_000);
   signal = signal ? AbortSignal.any([signal, late]) : late;
@@ -203,8 +207,10 @@ export async function plainFetch(u: URL, o: FetchOpts, signal?: AbortSignal, ref
   });
   if ("refused" in got) return { text: got.refused, error: true };
   const res = got.res;
-  if (res.status >= 300 && res.status < 400) {
-    const to = new URL(res.headers.get("location") ?? "", u).href;
+  // (A 300 or a 304, or no location: nowhere to go on to, so the answer is what came.)
+  const location = [301, 302, 303, 307, 308].includes(res.status) ? res.headers.get("location") : null;
+  if (location) {
+    const to = new URL(location, u).href;
     if (new URL(to).host !== u.host) {
       void res.body?.cancel().catch(() => {});
       return { text: refused
@@ -212,8 +218,9 @@ export async function plainFetch(u: URL, o: FetchOpts, signal?: AbortSignal, ref
         : `${u.href} redirects to another host: ${to}\nFetch that URL in a call of its own if it is needed.` };
     }
     void res.body?.cancel().catch(() => {});
+    if (hops >= HOPS_MAX) return { text: `Too many redirects: ${HOPS_MAX} were followed, and the last page redirects again to ${to}`, error: true };
     // Where it ended is said, as the fetch CLI says it: the page there is the page fetched.
-    const r = await webFetch(to, o, signal);
+    const r = await webFetch(to, o, signal, hops + 1);
     return /^Final URL: /.test(r.text) ? r : { ...r, text: `Final URL: ${to}\n\n${r.text}` };
   }
   const type = res.headers.get("content-type") ?? "";

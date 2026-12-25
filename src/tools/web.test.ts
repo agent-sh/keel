@@ -273,6 +273,23 @@ test("a redirect on the same host is vetted as a request of its own", () => scen
   void answers;
 }));
 
+test("a page that redirects to itself ends after ten redirects, and a 3xx with nowhere to go is the answer", () => scene(async ({ dir }) => {
+  let status = 302, asked = 0;
+  // (The stand-in gives up by itself: a tool that would ask for ever fails here and does not hang.)
+  const restore = answering(() => { if (++asked > 50) throw new Error("asked without an end"); return new Response(null, { status, headers: status === 302 ? { location: "/loop" } : status === 304 ? { location: "/elsewhere" } : {} }); });
+  try {
+    const r = await webFetch(`https://${HOST}/loop`, { spillDir: dir });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain(`Too many redirects: 10 were followed, and the last page redirects again to https://${HOST}/loop`);
+    expect(asked).toBe(11);
+    for (status of [300, 301, 304]) {
+      asked = 0;
+      expect((await webFetch(`https://${HOST}/x`, { spillDir: dir })).text).toStartWith(`HTTP ${status}\n`);
+      expect(asked).toBe(1);
+    }
+  } finally { restore(); }
+}));
+
 test("the second request is made only for a read: a request with a method or a body is answered with the program's refusal", () => scene(async ({ dir }) => {
   for (const o of [{ method: "POST", body: "a=1" }, { method: "PUT" }, { method: "DELETE" }, { body: "a=1" }]) {
     const r = await webFetch(`https://${HOST}/img`, { spillDir: dir, ...o });
