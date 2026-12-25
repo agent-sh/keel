@@ -63,13 +63,13 @@ export function rootOf(dir: string): string | null {
 // Why an instruction file, or a file one imports, is not loaded, judged by where its path lands; undefined: it
 // may be. A repository's file is the repository's: a link out of it is not followed (as for a skill), so what a
 // clone holds never names a file of this machine for the prompt. No file that holds the owner's credentials, and
-// nothing the kernel makes up (/proc, /dev), is loaded from anywhere. `own`: a file of the owner's own config
+// nothing the kernel makes up (/proc, /dev, but for the shared memory folder /dev/shm), is loaded from anywhere. `own`: a file of the owner's own config
 // folders, which he may link to where he keeps it (a repository of dotfiles).
 export function unloadable(path: string, own = false): string | undefined {
   const landed = realOf(path);
   const root = own ? null : rootOf(dirname(path));
   if (root && !contains(realOf(root), landed)) return "it is a link to a file outside its repository";
-  if (/^\/(?:proc|dev|sys)\//.test(landed)) return "it is not a file on a disk";
+  if (/^\/(?:proc|sys|dev(?!\/shm\/))\//.test(landed)) return "it is not a file on a disk";
   const places = (openStores().length ? openStores() : [undefined]).map((state) => realPlaces(homeOf(), { state, config: configDir() }));
   if (places.some((at) => credentialAt(path, at) ?? credentialAt(landed, at) ?? linkedCredential(landed, at))) return "it is a file that holds credentials, or a link to one";
   return heldFile(path);

@@ -1,11 +1,11 @@
 // What a repository or a downloaded folder may bring into the prompt by its instruction files: never a file of
 // the machine by a link, or by an import (unloadable in src/safety/trust.ts).
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownEnv, tempTree } from "../../test/env.ts";
 import { Store } from "../core/store.ts";
-import { Trust } from "../safety/trust.ts";
+import { Trust, unloadable } from "../safety/trust.ts";
 import { block } from "./nested.ts";
 import { instructionFilter, instructionsMade } from "./turn.ts";
 
@@ -49,6 +49,16 @@ test("a link inside the repository still loads", () => {
   writeFileSync(join(repo, "ok/rules.md"), "RULES-INSIDE\n");
   symlinkSync("rules.md", join(repo, "ok/AGENTS.md"));
   expect(block(join(repo, "ok/AGENTS.md"))).toContain("RULES-INSIDE");
+});
+
+test.skipIf(!existsSync("/dev/shm"))("a checkout in the shared memory folder loads its instruction files, and a device is still refused", () => {
+  const shm = mkdtempSync("/dev/shm/instruction-links-");
+  try {
+    mkdirSync(join(shm, ".git"));
+    writeFileSync(join(shm, "AGENTS.md"), "RULES-IN-SHM\n");
+    expect(instructionsMade(shm).text).toContain("RULES-IN-SHM");
+    expect(unloadable("/dev/null")).toBe("it is not a file on a disk");
+  } finally { rmSync(shm, { recursive: true, force: true }); }
 });
 
 test("outside a repository a file that holds credentials is neither imported nor loaded by a link", () => {
