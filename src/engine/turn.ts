@@ -70,7 +70,7 @@ import { askedLife, cacheLives } from "../providers/wires/common.ts";
 import { CachePlans, cacheOf, marginOf } from "./cache-plans.ts";
 import { cacheState, capsuleText, decideFollowUp, freshStartText, isWay, missingFrom, rereadBytes, storyOf, taskShape, type FollowUpPlan, type Way } from "./follow-up.ts";
 import { anchorsOf, TRAIL_BYTES } from "./trail.ts";
-import { cachePlanOn, compactLimit, readThrough, readerTierModel } from "./agent-defaults.ts";
+import { askAgain, cachePlanOn, compactLimit, readThrough, readerTierModel } from "./agent-defaults.ts";
 import { readAim, readNamed } from "./read-aim.ts";
 import { priceCompaction, residual, type PriceAsk, type PriceVerdict, type Residual } from "./price-compact.ts";
 import { meaningHeld, openedByRestart, swapAt } from "./owner-compact.ts";
@@ -82,6 +82,7 @@ import { oldestResultsForSize, shortenResults } from "./size-fit.ts";
 import { imageLimits, imageRefusal, requestTooLarge } from "../providers/image-limits.ts";
 import { resolveAttachments } from "./attachments.ts";
 import { GATHER_MAX_MS, gatherWait } from "./steer-gather.ts";
+import { MAX_RECOVERIES, endWords, missedInRow, missedReply, nudge, owesAnswer } from "./no-answer.ts";
 import { RETRY, RETRY_WAIT_MAX_MS, RetryTooLong, backoffMs, errorText, movesToFallback, overloaded, overloadedGroup, retriesLeft, retryAfterMs, retryable, sleep, type MoveWhy } from "./retry.ts";
 import { OUTAGE } from "../providers/outage.ts";
 import { settings as ownerSettings } from "../admin/settings.ts";
@@ -1970,9 +1971,10 @@ export class Engine {
     this.release(id);
     // A turn that sent nothing has nothing to continue from: its prompt is asked again as it stands.
     // Otherwise said as what happened: a turn that failed was not stopped.
-    const failed = this.lineage(id).findLast((e) => e.kind === "turn_end")?.data.reason === "error";
+    const was = this.lineage(id).findLast((e) => e.kind === "turn_end")?.data.reason;
+    const said = was === "error" ? "failed before it finished. Try again, and continue where it left off." : was === "no_answer" ? "ended with no answer. Continue where it left off, and give your answer in words." : "was stopped before it finished. Continue where it left off.";
     // Pressed before a cut turn was continued: the restart message is what continues it.
-    if (!this.acceptRestart(id) && !this.unanswered(id)) this.accept(id, { text: failed ? "[harness] The previous turn failed before it finished. Try again, and continue where it left off." : "[harness] The previous turn was stopped before it finished. Continue where it left off.", origin: "harness" });
+    if (!this.acceptRestart(id) && !this.unanswered(id)) this.accept(id, { text: `[harness] The previous turn ${said}`, origin: "harness" });
     this.start(id);
     this.emitQueue(id);
   }
@@ -3876,10 +3878,14 @@ export class Engine {
         // At the output limit the last tool call may be cut, even when its input
         // parses: it is kept (its id stays paired) but never run.
         const cut = res.stop === "max_tokens" && blocks.at(-1)?.type === "tool_use" ? (blocks.at(-1) as ToolUseBlock) : undefined;
+        // A reply that ends the turn and answers nothing (src/engine/no-answer.ts), kept with it. Not where the owner's
+        // steer is the next input, and not where silence is right: nothing is owed, or what is out starts the next turn.
+        let missed = closing ? undefined : missedReply(res, st.tools);
+        if (missed && (this.liveSteers(id).length || (missed.kind !== "text_call" && (!owesAnswer(this.lineage(id)) || this.goesOn(session))))) missed = undefined;
         // One commit for the step: what the reply cost and the reply. The frames go out once it is stored, in the order they did.
         const stored = this.store.atomic(id, () => {
           this.store.addUsage(id, u);
-          return this.store.append(id, "assistant", { blocks, model: st.info.id, usage: u, stop: res.stop });
+          return this.store.append(id, "assistant", { blocks, model: st.info.id, usage: u, stop: res.stop, ...(missed ? { missed } : {}) });
         });
         this.emitSession(id);
         this.emitEvent(stored);
@@ -3927,6 +3933,16 @@ export class Engine {
         // The model is done, but a steer arrived during its last reply: go on
         // (in the next turn when the step budget is spent).
         if (this.liveSteers(id).length && (budget <= 0 || steps < budget)) continue;
+        if (missed) {
+          const tries = missedInRow(this.lineage(id));
+          if (askAgain() && tries <= MAX_RECOVERIES && (budget <= 0 || steps < budget)) {
+            this.append(id, "user", { text: nudge(missed), origin: "harness", system: true, nudge: missed.kind });
+            continue;
+          }
+          this.append(id, "note", { kind: "no_answer", text: endWords(missed, st.info.name, st.info.provider, tries) });
+          reason = "no_answer";
+          break;
+        }
         reason = res.stop;
         break;
         } catch (e) {
@@ -3967,6 +3983,11 @@ export class Engine {
       if (!this.parking.has(id)) try { this.retitle(id); } catch (e) { this.errors.capture("server", e, { session: id, at: "title" }); }
       for (const h of allHooks()) await (async () => h.turnEnd?.(session, reason))().catch((e) => this.errors.capture("server", e, { hook: "turnEnd", session: id }));
     }
+  }
+
+  // Whether a hook knows of something that starts the session's next turn by itself.
+  private goesOn(s: Session): boolean {
+    return allHooks().some((h) => { try { return h.goesOn?.(s) === true; } catch (e) { this.errors.capture("server", e, { hook: "goesOn", session: s.id }); return false; } });
   }
 
   // The calls of a turn whose results were owed when the store took no writes: what each was, and whether it was stopped.

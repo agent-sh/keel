@@ -280,7 +280,7 @@ const STOPPED: Record<string, string> = {
   owner: "the owner stopped it", parent: "its parent stopped it", ancestor: "an agent above it was stopped", parent_turn: "it stopped with its parent's turn",
   time_limit: "its time limit passed", parent_archived: "its parent session was archived",
 };
-const AGENT_END: Record<string, string> = { refusal: "the model declined", max_tokens: "it hit the output limit", max_steps: "it ran out of its step budget", budget: "it ran out of its budget" };
+const AGENT_END: Record<string, string> = { refusal: "the model declined", max_tokens: "it hit the output limit", no_answer: "the model gave no answer", max_steps: "it ran out of its step budget", budget: "it ran out of its budget" };
 const CHOICE: Record<string, string> = { once: " once", session: " for the session", always: " from now on" };
 const toolOf = (text: string) => { const t = text.split(":")[0] ?? ""; return /^[\w.-]{1,80}$/.test(t) ? t : "a tool"; };
 

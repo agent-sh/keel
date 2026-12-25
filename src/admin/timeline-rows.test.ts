@@ -255,7 +255,7 @@ test("the text form: a line a row, with the ids that open its detail or that a c
 });
 
 test("a turn's outcome class is the one its telemetry row records", () => {
-  for (const reason of ["end_turn", "stop", "stop_sequence", "error", "interrupted", "restart", "max_steps", "max_tokens", "refusal", "tool_use", "pause_turn", "model_context_window_exceeded", "anything"]) {
+  for (const reason of ["end_turn", "stop", "stop_sequence", "error", "interrupted", "restart", "max_steps", "max_tokens", "no_answer", "refusal", "tool_use", "pause_turn", "model_context_window_exceeded", "anything"]) {
     for (const by of [undefined, null, "owner", "parent", "time_limit"]) expect(outcomeOf(reason, by)).toBe(recorded(reason, by));
   }
 });

@@ -13,6 +13,7 @@ import { proofFor } from "../checks/proof.ts";
 import { beforeLine } from "../checks/before.ts";
 import * as beforeRun from "../checks/before-run.ts";
 import { awaited, beingStopped, listens, sampleServing, unfinished } from "../tools/jobs.ts";
+import { isNotice } from "../core/notice.ts";
 import { ownerPrompt } from "../core/owner.ts";
 import { ownerStop } from "../core/stoppers.ts";
 import type { Session, StoredEvent } from "../core/types.ts";
@@ -46,6 +47,7 @@ import { valuesOf } from "../plugins/settings.ts";
 import { checkpointAt, contextTokens } from "../engine/compact.ts";
 import { forkPriceLine, startTokens } from "../engine/fork-price.ts";
 import { isWay, WAY_WORDS, type Way } from "../engine/follow-up.ts";
+import { wordsBefore } from "../engine/no-answer.ts";
 import { readerFor, readRunsOf } from "../engine/read-run.ts";
 import { smallModels } from "../engine/readers.ts";
 import { trialModel } from "../engine/model-trial.ts";
@@ -117,6 +119,7 @@ export const END_TEXT: Record<string, string> = {
   max_tokens: "its reply hit the output limit",
   max_steps: "it ran out of its step budget",
   budget: "it ran out of its budget",
+  no_answer: "its model gave no answer, or wrote its tool call as text",
   parent_ended: "its agent ended the turn that started it without saying how it ended",
   disconnected: "the connection to the agent that runs it ended, so what it did next is not known",
 };
@@ -1611,7 +1614,10 @@ function roundsOf(evs: readonly StoredEvent[]): { rounds: Round[]; failure: stri
       // provider's check flagged: they stay out of the report, as out of the
       // history (toMessages), so the parent's context does not carry them.
       if (e.data.stop === "refusal") { carry = ""; continue; }
-      const whole = carry + (e.data.blocks as any[]).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+      const text = (e.data.blocks as any[]).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+      // Nor is one with no answer in it (src/engine/no-answer.ts): of a call written as text, only the words before it.
+      if (e.data.missed) { before = (e.data.missed.kind === "text_call" && wordsBefore(text)) || before; continue; }
+      const whole = carry + text;
       const t = whole.trim();
       const usesTools = (e.data.blocks as any[]).some((b) => b.type === "tool_use");
       carry = e.data.stop === "max_tokens" && !usesTools ? whole : "";
@@ -1633,16 +1639,6 @@ function roundsOf(evs: readonly StoredEvent[]): { rounds: Round[]; failure: stri
   }
   close();
   return { rounds, failure, err };
-}
-// Input of the harness's own that is not the agent's work going on: a
-// continue after a restart or a cut is (it follows a turn that did not end
-// as it should, see roundsOf), and so is a wake the agent asked for (a wait
-// that fired or timed out). A monitor's batch, a failure notice or any other
-// notice is not.
-function isNotice(e: StoredEvent): boolean {
-  const d = e.data;
-  if (d.kind === "wait") return d.outcome === "event";
-  return d.kind === "harness" || d.kind === "failures" || d.origin === "harness" || /^\[harness\]/.test(String(d.text ?? ""));
 }
 // The rounds as one report: the newest whole, the earlier ones after it.
 // An earlier round a later one repeats is left out.
@@ -1986,6 +1982,16 @@ const commandsOf = (a: AgentRecord, o: { own?: boolean; marked?: boolean } = {})
   ...(o.own === false ? [] : unfinished(a.session_id, taskStart(a)).map((j) => `background command ${j.id}${j.description ? described(attr(j.description).slice(0, 80), o.marked) : ""}`)),
 ];
 
+// Whether something starts the session's next turn by itself. An agent is asked as the end of its turn parks it
+// (onTurnEnd); of any other session's background commands, only the ones of the turn that runs.
+export function goesOn(sessionId: string): boolean {
+  if (hasPending(sessionId) || ownAtWork(sessionId)) return true;
+  const a = byChild(sessionId);
+  if (a && !isEnded(a)) return (isSilent(a.id) ? waits.describeActive(sessionId) : waitsOn(a)) !== "";
+  const since = D().store.lineage(sessionId).findLast((e) => e.kind === "turn_start")?.ts ?? 0;
+  return waits.activeFor(sessionId) > 0 || awaited(sessionId).length > 0 || unfinished(sessionId, since).length > 0;
+}
+
 // The park as it stands when it is sent: the latest thing the agent waits on,
 // or nothing once it went on or ended.
 function parkNow(a: AgentRecord): { text: string; meta: Record<string, unknown> } | undefined {
@@ -2105,7 +2111,7 @@ async function lookAtParks(ids = [...onCommand.keys()]) {
 }
 
 const stopping = new Map<string, StopBy>();
-const INCOMPLETE = new Set(["refusal", "max_tokens", "max_steps", "budget"]);
+const INCOMPLETE = new Set(["refusal", "max_tokens", "max_steps", "budget", "no_answer"]);
 
 // --- budgets -------------------------------------------------------------------
 

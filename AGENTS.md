@@ -127,6 +127,12 @@ under `~/.cache/keel-work/bun/research/`.
   a server fault with the bounded retries, never an unreachable provider. Readers, side
   answers and summaries made ahead do not join the wait. The policy judge still
   fails closed when it cannot give a verdict.
+- A reply that ends a turn and answers nothing (empty, thinking alone, a tool call the server left as text) is
+  asked again, twice in a row at most, then the turn ends `no_answer` and reads Failed
+  (`src/engine/no-answer.ts`; `sessions.ask_again`, on by default). The call in the text is never run. An empty
+  reply or thinking alone is accepted where nothing is owed or something else starts the next turn (the
+  `goesOn` hook). The count is read from the branch, so a restart does not start it again. A new `turn_end`
+  reason goes to every reader of one in the same change (grep `no_answer`): one a reader does not know reads as Done.
 - Every model request passes its account's line for its model
   (`src/providers/admission.ts`, in the registry's wrap): limits are counted per
   model, so a 429 holds that model's line, and the whole account only when the

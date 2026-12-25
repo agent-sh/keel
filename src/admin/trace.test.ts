@@ -180,6 +180,9 @@ test("a turn the model declined is a failed turn in the list of traces, with the
     expect(out.attributes).toContainEqual({ key: "error.type", value: { stringValue: "refusal" } });
     // The refusal's words stay on the local span.
     expect(JSON.stringify(out)).not.toContain("Declined for the test.");
+    // So is one whose model gave no answer.
+    turn("no_answer");
+    expect(x.t.traces(s.id)[0]).toMatchObject({ kind: "turn", status: "error", error: "no_answer", error_type: "no_answer" });
   } finally {
     x.close();
   }

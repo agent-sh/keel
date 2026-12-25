@@ -131,6 +131,9 @@ export type TurnHooks = {
   // A provider refused one tool's input schema: the request was sent again
   // with that tool declared without its parameters, as it is from here.
   toolSchemaRefused?: (s: Session, tool: string, message: string) => void;
+  // Whether something starts the session's next turn by itself (a wait, an agent, a command left running, an input
+  // on its way). Asked only of a reply that is empty or thinking alone: that turn is where the answer comes.
+  goesOn?: (s: Session) => boolean;
   // Each streamed piece of the answer, side answers too (they never reach the bus).
   requestDelta?: (s: Session, req: ProviderRequest, d: { kind: string; text: string }) => void;
   afterResponse?: (s: Session, res: ProviderResult, messages: Message[]) => void | Promise<void>;

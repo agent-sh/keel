@@ -1384,6 +1384,43 @@ test("a final answer is kept when the turn goes on with a message that arrived a
   expect(await result(f)).toBe("The first part of the answer, cut right here, and its end.");
 });
 
+// A reply with no answer in it is no report: a call written as text leaves only the words before it, and the
+// harness's word that asks again splits no round.
+test("an agent whose model gave no answer ends incomplete, with none of the call it wrote as text in its report", async () => {
+  const a = await spawn();
+  const missed = (kind: string, text = "") => {
+    store.append(a.session_id, "assistant", { blocks: text ? [{ type: "text", text }] : [], stop: "end_turn", missed: { kind } });
+    store.append(a.session_id, "user", { text: "[harness] Your last reply ...", origin: "harness", nudge: kind });
+  };
+  const call = "I will read the parser.\n<tool_call>\n<function=Read>\n</function>\n</tool_call>";
+  missed("text_call", call);
+  missed("empty");
+  store.append(a.session_id, "assistant", { blocks: [{ type: "text", text: call }], stop: "end_turn", missed: { kind: "text_call" } });
+  store.append(a.session_id, "turn_end", { reason: "no_answer" });
+  agents.onTurnEnd(a.session_id, "no_answer");
+  await settled();
+  const r = agents.get(a.id)!;
+  expect([r.status, r.end_reason]).toEqual(["incomplete", "no_answer"]);
+  expect(r.result).toContain("I will read the parser.");
+  expect(r.result).toContain("It did not finish: its model gave no answer, or wrote its tool call as text.");
+  expect(r.result).not.toContain("<function");
+  expect(r.result).not.toContain("Earlier reports");
+});
+
+// What starts the next turn by itself makes a silent reply right: it is asked by the engine's goesOn.
+test("a session goes on by itself while an agent or a wait of it is out", async () => {
+  const p = store.createSession({ model: "m", workspace: "/tmp" });
+  store.append(p.id, "assistant", { blocks: [] });
+  expect(agents.goesOn(p.id)).toBe(false);
+  const w = waits.create(p.id, waits.normalize({ kind: "timer", seconds: 600 }, dir));
+  expect(agents.goesOn(p.id)).toBe(true);
+  waits.cancel(w.id);
+  expect(agents.goesOn(p.id)).toBe(false);
+  const a = await agents.spawn(p.id, { prompt: "do it", isolation: "none", background: true });
+  expect([agents.goesOn(p.id), agents.goesOn(a.session_id)]).toEqual([true, false]);
+  end(a, "end_turn");
+});
+
 // Several answers joined in one report stay within the cap. What does not fit
 // goes from the oldest first (the first that does not fit keeps its start and
 // its end, the ones older than it go whole), the newest is whole, and each

@@ -1477,6 +1477,10 @@ export function onTurnEnd(sessionId: string, reason: string, opts: { subagent: b
     return;
   }
   if (reason === "max_tokens") { raise("failed", sessionId, `Cut off: ${title}`, "The reply reached the model's output limit."); return; }
+  if (reason === "no_answer") {
+    if (!opts.loopRun) raise("failed", sessionId, `No answer: ${title}`, String(evs.findLast((e) => e.kind === "note" && e.data.kind === "no_answer")?.data.text ?? "The model gave no answer."), { cls: "no_answer" });
+    return;
+  }
   // The model declined the turn: it did not finish, and it is not filed as finished. What it said, when it said anything.
   if (reason === "refusal") {
     if (opts.loopRun) return;

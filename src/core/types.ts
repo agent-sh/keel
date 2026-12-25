@@ -98,8 +98,8 @@ export function addUsage(a: Usage, b: Partial<Usage>): Usage {
 // prompt is a new sibling, a compaction is a checkpoint event.
 export type UserOrigin = "owner" | "steer" | "queued" | "harness";
 export type EventKind =
-  | "user"          // a prompt: { text, images?, origin? } (origin absent = owner)
-  | "assistant"     // one model response: { blocks, model, usage, stop, stop_details? }
+  | "user"          // a prompt: { text, images?, origin?, nudge? } (origin absent = owner; nudge: the harness asks again after a reply with no answer)
+  | "assistant"     // one model response: { blocks, model, usage, stop, stop_details?, missed? } (missed: it held no answer, src/engine/no-answer.ts)
   | "tool_result"   // results of one round of tool calls: { results: ToolResultBlock[] }
   | "turn_start"    // { model }
   // tool_result also carries `verdict` for an error result: "failed" (the call ran), "denied" (a gate refused it), "none" (not run otherwise).

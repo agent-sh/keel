@@ -49,10 +49,10 @@ export const LIST_TIER: Record<Watch, number> = { need: 0, fail: 1, declined: 1,
 export const AT_REST: readonly Watch[] = ["done", "idle", "stop"];
 
 // How a turn's end reads. A turn the model declined, one cut at the output
-// limit and one stopped at its step budget did not do the work: not done.
-const ENDED: Record<string, Watch> = { error: "fail", max_tokens: "fail", refusal: "declined", max_steps: "stop", budget: "stop", interrupted: "stop", restart: "resume" };
+// limit, one that got no answer and one stopped at its step budget did not do the work: not done.
+const ENDED: Record<string, Watch> = { error: "fail", max_tokens: "fail", no_answer: "fail", refusal: "declined", max_steps: "stop", budget: "stop", interrupted: "stop", restart: "resume" };
 const END_TEXT: Record<string, string> = {
-  refusal: "The model declined the turn", max_tokens: "Cut at the output limit", max_steps: "The step budget ran out",
+  refusal: "The model declined the turn", max_tokens: "Cut at the output limit", no_answer: "The model gave no answer", max_steps: "The step budget ran out",
   budget: "The agent's budget ran out",
 };
 
@@ -90,7 +90,7 @@ export type SessionState = {
   // work: also command (its turn ended and a command it left in the background still runs);
   // wait: timer, wait, agent, resume (the turn continues by itself), send (a message waits for the daemon),
   // unreachable (its turn, or every agent it still has out, waits for a provider that cannot be reached);
-  // fail: the failure's class, or max_tokens; declined: refusal; stop: max_steps, held.
+  // fail: the failure's class, or max_tokens or no_answer; declined: refusal; stop: max_steps, held.
   why?: string;
   on?: string;      // wait: the kind of the thing waited for (file, log, http, process, session, ...), when `why` is wait
   parked?: number;  // how many of `agents` wait on something they set up: the rest work
@@ -443,7 +443,7 @@ export function stateOf(s: Session, events: StoredEvent[] | undefined, f: WatchF
   // Agents that run keep it working, whatever its own last turn came to.
   if (agents - (f.parked ?? 0) > 0) return { watch: "work", agents, ...parked, ...(f.running ? { why: "agents", text: f.running } : {}) };
   // A failure says what kind it was and what the provider said.
-  const cls = f.failure?.cls ?? (end === "max_tokens" ? "max_tokens" : undefined);
+  const cls = f.failure?.cls ?? (end === "max_tokens" || end === "no_answer" ? end : undefined);
   const failed = { ...(cls ? { why: cls, cls } : {}), ...(f.failure?.text ? { text: oneLine(f.failure.text, 200) } : END_TEXT[end ?? ""] ? { text: END_TEXT[end!] } : {}), ...(f.failure?.at ? { since: f.failure.at } : {}) };
   // The provider asked for a wait longer than a turn waits, and the session resumes by itself then
   // (settings.continue_at, kept while that failure is the last thing in it): waiting, until that time.

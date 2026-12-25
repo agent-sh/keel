@@ -298,6 +298,20 @@ test("an approval the owner looked at, told of again while it waits, is one row"
   expect(alerts.unreadCounts().sessions[s]).toBe(1);
 });
 
+// A turn with no answer is a failure like any other. A loop run reports its own end.
+test("a turn with no answer is told as failed, with the reason", () => {
+  const { store, session } = scratch();
+  const s = session("Read the logs");
+  store.append(s, "turn_start", {});
+  store.append(s, "note", { kind: "no_answer", text: "M gave no answer in 3 tries." });
+  const before = alerts.list({}).length;
+  alerts.onTurnEnd(s, "no_answer", { subagent: false, loopRun: true, more: false });
+  expect(alerts.list({}).length).toBe(before);
+  alerts.onTurnEnd(s, "no_answer", { subagent: false, loopRun: false, more: false });
+  const a = alerts.list({})[0]!;
+  expect([a.kind, a.title, a.body]).toEqual(["failed", "No answer: Read the logs", "M gave no answer in 3 tries."]);
+});
+
 // A declined turn has an alert kind of its own, and every channel reads its title.
 test("a turn the model declined is told as Declined, on every channel", () => {
   const { store, session } = scratch();

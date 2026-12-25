@@ -201,7 +201,7 @@ export function nudgeOutcomes(acts: readonly Act[], delivered: readonly Delivere
   for (const e of turns.values()) {
     out.turns.push(e.id);
     if (e.reason === "interrupted") out.interrupted++;
-    else if (e.reason === "error" || e.reason === "failed") out.failed++;
+    else if (e.reason === "error" || e.reason === "failed" || e.reason === "no_answer") out.failed++;
     else out.ended++;
   }
   return out;

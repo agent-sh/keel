@@ -122,7 +122,7 @@ const END_ALERTS = "'finished', 'failed', 'limit', 'declined'";
 const NOT_ENDS = "'goal', 'mcp', 'mcp-failed'";
 // What went wrong, by kind: a turn that failed, was cut off or declined, a failed alert, agent, loop or wait, a
 // tool call refused, a daemon that went down by itself, a memory correction that did not arrive.
-const FAILED = `((kind = 'turn' AND sub IN ('error', 'max_tokens', 'refusal', 'mcp-failed')) OR (kind = 'alert' AND sub IN ('failed', 'limit', 'loop_failed', 'refused', 'regression', 'declined'))
+const FAILED = `((kind = 'turn' AND sub IN ('error', 'max_tokens', 'no_answer', 'refusal', 'mcp-failed')) OR (kind = 'alert' AND sub IN ('failed', 'limit', 'loop_failed', 'refused', 'regression', 'declined'))
   OR (kind IN ('agent', 'loop', 'wait') AND sub IN ('failed', 'incomplete')) OR (kind = 'approval' AND (sub LIKE 'refused%' OR sub = 'denied'))
   OR (kind = 'daemon' AND sub IN ('killed', 'crash')) OR (kind = 'memory' AND sub LIKE '%failed'))`;
 

@@ -60,8 +60,8 @@ function addInput(r: RunFacts, f: InputFacts | undefined) {
   r.left += f.left ?? 0;
 }
 
-// A turn that went wrong: it failed, or the model declined. A stop, a restart or a budget is not a failure.
-const failedEnd = (f: EndFacts | undefined) => f?.reason === "error" || f?.reason === "refusal";
+// A turn that went wrong: it failed, got no answer, or the model declined. A stop, a restart or a budget is not a failure.
+const failedEnd = (f: EndFacts | undefined) => f?.reason === "error" || f?.reason === "no_answer" || f?.reason === "refusal";
 
 // The items of a part of a branch, in its order. `line`: its events. `input` and
 // `end`: the facts of an input and of a turn's end (only those are asked).

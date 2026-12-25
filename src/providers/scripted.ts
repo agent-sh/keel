@@ -841,6 +841,12 @@ export class ScriptedProvider implements Provider {
         this.paused.set(req.sessionKey ?? "", JSON.stringify(msgs));
         return reply("Paused at a server tool.", "pause_turn");
       }
+      case "no-answer":
+        // An empty reply, then the answer once the harness asks again.
+        return textOf(last!).includes("[harness] Your last reply was empty") ? reply("Answered when asked again.") : { ...(await reply("")), blocks: [] };
+      case "text-call":
+        // The call of a server whose parser left it in the text, every time.
+        return reply(`I will look first.\n<tool_call>\n<function=${req.tools[0]?.name}>\n<parameter=command>\nls\n</parameter>\n</function>\n</tool_call>`);
       case "refuse-unless-fresh":
         if (msgs.some((m) => textOf(m).includes("The current loop run is being retried from a capsule"))) {
           return reply(msgs.some((m) => textOf(m).includes("Scripted refusal text.")) ? "The declined reply was carried." : "Finished the loop in a fresh context.");

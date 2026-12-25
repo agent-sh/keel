@@ -253,14 +253,14 @@ export function joinHooks(deps: Deps, gate: Gate | undefined): ReturnType<RouteM
         if (!s.parent_id && (ownerStop(by) || replaced(by))) tell("Interrupt", s, () => ({}));
         return;
       }
-      if (reason === "error" || reason === "max_tokens") {
+      if (reason === "error" || reason === "max_tokens" || reason === "no_answer") {
         // The error is stored once the turn has closed, after these hooks: its event is waited for, briefly.
-        const failure = () => { const evs = events(s.id); return evs.slice(evs.findLastIndex((e) => e.kind === "turn_start") + 1).findLast((e) => e.kind === "error"); };
+        const failure = () => { const evs = events(s.id); return evs.slice(evs.findLastIndex((e) => e.kind === "turn_start") + 1).findLast((e) => e.kind === "error" || (e.kind === "note" && e.data.kind === "no_answer")); };
         return void (async () => {
           let err = failure();
           for (let i = 0; reason === "error" && !err && i < 40; i++) { await Bun.sleep(25); err = failure(); }
           const type = reason === "max_tokens" ? "max_output_tokens" : ERROR_TYPES[String(err?.data.kind ?? "")] ?? "unknown";
-          await fire("StopFailure", s, () => ({ error: type, error_details: err ? String(err.data.message ?? "") : undefined, last_assistant_message: lastReply(s.id) }), [type]);
+          await fire("StopFailure", s, () => ({ error: type, error_details: err ? String(err.data.message ?? err.data.text ?? "") : undefined, last_assistant_message: lastReply(s.id) }), [type]);
         })().catch((e) => errors.capture("server", e, { at: "hook StopFailure", session: s.id }));
       }
       if (reason !== "end_turn") return;

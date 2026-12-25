@@ -223,6 +223,16 @@ test("overlapping prompts each end once, at the end of the turn that took them",
   stored[3]!({ queued: { id: "q2" }, steer: true });
   await four;
   expect(answers(4)).toEqual(["fixture provider unavailable"]);
+  // A turn with no answer has no stop reason of its own there: its words are sent, and it ends.
+  const five = prompt(5, "fifth");
+  await Bun.sleep(0);
+  stored[4]!({ event: { id: "u5", seq: 30 } });
+  await Bun.sleep(0);
+  event(31, "note", { kind: "no_answer", text: "M gave no answer in 3 tries." });
+  event(32, "turn_end", { reason: "no_answer" });
+  await five;
+  expect(answers(5)).toEqual(["end_turn"]);
+  expect(JSON.stringify(f.out)).toContain("M gave no answer in 3 tries.");
 });
 
 test("a queued prompt the editor cancels or the workbench removes ends as cancelled", async () => {

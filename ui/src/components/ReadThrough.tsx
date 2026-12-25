@@ -40,3 +40,19 @@ export function ReadThrough() {
     </>
   );
 }
+
+// Whether a reply with no answer in it is asked again (`sessions.ask_again`, src/engine/no-answer.ts), in agents too.
+export function AskAgain() {
+  const [settings, patch] = useSettings();
+  if (!settings) return null;
+  return (
+    <SettingRow
+      label="Ask again when a reply has no answer"
+      hint="For a reply that is empty, only thinking, or a tool call written as text."
+      help="The model is asked again, twice at most, and the turn reads Failed when it still gives no answer. A call written as text is never run. Off, no request is added and the first such reply ends the turn as Failed, which can mark finished work so when the model had nothing left to say."
+      testid="ask-again-row"
+    >
+      <Toggle on={settings.sessions?.ask_again !== false} label="Ask again when a reply has no answer" testid="ask-again" onChange={(on) => patch({ sessions: { ask_again: on } }).catch(reportError)} />
+    </SettingRow>
+  );
+}

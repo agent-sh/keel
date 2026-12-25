@@ -40,7 +40,7 @@ export type Io = {
 export type View = { watch: Watch | null; limits: { tries: number; pushes: number; turns: number; days: number } };
 
 const SCHEMA = "CREATE TABLE IF NOT EXISTS pr_watches (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, data TEXT NOT NULL)";
-const REASONS_FAILED = new Set(["error", "refusal", "max_steps", "max_tokens", "budget", "model_context_window_exceeded"]);
+const REASONS_FAILED = new Set(["error", "refusal", "max_steps", "max_tokens", "no_answer", "budget", "model_context_window_exceeded"]);
 
 // The pace of the looks. A spec shortens it; read when used.
 const pace = (w: Watch): number => {

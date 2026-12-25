@@ -143,6 +143,45 @@ async function send(page: Page, text: string, ends: number) {
   await expect(page.getByTestId("turn-end").last()).toBeVisible();
 }
 
+// A reply with no answer in it is asked again; a model that never answers ends the turn as Failed, with the
+// reason, an alert and a Resume. The switch in Settings > Models leaves the extra requests out.
+test("a reply with no answer is asked again, and a turn that gets none reads Failed", async ({ page, request }) => {
+  const models = (await (await request.get("/api/models")).json()).models.map((m: any) => m.id);
+  test.skip(!models.includes(STAND_IN), "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");
+  const { session } = await (await request.post("/api/sessions", { data: { model: STAND_IN, title: "Silent model" } })).json();
+  const events = async () => (await (await request.get(`/api/sessions/${session.id}`)).json()).events as any[];
+  try {
+    await page.goto(`/s/${session.id}`);
+    await send(page, "script:no-answer", 1);
+    await expect(page.getByTestId("harness-note").last()).toContainText("Your last reply was empty");
+    await expect(page.getByTestId("assistant-text")).toHaveText(["Answered when asked again."]);
+    await expect(page.getByTestId("turn-reason")).toHaveCount(0);
+    await shoot(page, "failures-no-answer-recovered");
+
+    await send(page, "script:text-call", 2);
+    await expect(page.getByTestId("turn-reason").last()).toHaveText("Failed: no answer");
+    await expect(page.getByTestId("note").last()).toContainText(/gave no answer in 3 tries: its last reply wrote a tool call as text, so the call did not run/);
+    await expect(page.getByTestId("resume")).toBeVisible();
+    expect((await events()).filter((e) => e.kind === "tool_result")).toEqual([]);
+    await expect.poll(async () => ((await (await request.get("/api/alerts")).json()).alerts as any[]).filter((a) => a.session_id === session.id).map((a) => a.title)).toContain("No answer: Silent model");
+    await shoot(page, "failures-no-answer");
+    await page.getByTestId("resume").click();
+    await expect.poll(async () => (await events()).filter((e) => e.kind === "turn_end").map((e) => e.data.reason)).toEqual(["end_turn", "no_answer", "no_answer"]);
+
+    await page.goto("/settings/models");
+    await page.getByTestId("ask-again").click();
+    await expect.poll(async () => (await (await request.get("/api/settings")).json()).settings.sessions.ask_again).toBe(false);
+    await shoot(page, "settings-ask-again");
+    await page.goto(`/s/${session.id}`);
+    const before = (await events()).filter((e) => e.kind === "assistant").length;
+    await send(page, "script:text-call", 4);
+    expect((await events()).filter((e) => e.kind === "assistant").length).toBe(before + 1);
+  } finally {
+    await request.patch("/api/settings", { data: { sessions: { ask_again: true } } });
+    await request.delete(`/api/sessions/${session.id}`);
+  }
+});
+
 test("retries, continuation, refusal and compaction as the owner sees them", async ({ page, request }) => {
   const models = (await (await request.get("/api/models")).json()).models.map((m: any) => m.id);
   test.skip(!models.includes(STAND_IN), "the daemon runs without KEEL_SCRIPTED_PROVIDER=1");

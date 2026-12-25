@@ -107,6 +107,7 @@ test("an agent's word is its session's, so every surface agrees", () => {
   // One that did not finish reads as its session does: declined, failed at the output limit, stopped at its budget.
   expect(stateWords(agentState({ status: "incomplete", end_reason: "refusal" }, undefined)).word).toBe("Declined");
   expect(stateWords(agentState({ status: "incomplete", end_reason: "max_tokens" }, undefined)).phrase).toBe("Failed: output limit");
+  expect(stateWords(agentState({ status: "incomplete", end_reason: "no_answer" }, undefined)).phrase).toBe("Failed: no answer");
   expect(stateWords(agentState({ status: "incomplete", end_reason: "max_steps" }, undefined)).phrase).toBe("Stopped at the step budget");
 });
 

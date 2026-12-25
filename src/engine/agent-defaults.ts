@@ -27,8 +27,10 @@ const check = (v: any) =>
   : tiersProblem(v.tiers);
 registerSettings("agents", DEFAULTS, check);
 // What a session the owner talks to does by default: its long file reads come back as a reader's compiled reading.
-export const SESSION_DEFAULTS = { read_through: true };
-registerSettings("sessions", SESSION_DEFAULTS, (v) => (typeof v.read_through !== "boolean" ? "read_through is true or false" : undefined));
+// `ask_again`: a reply with no answer in it is asked again (src/engine/no-answer.ts), in agents too.
+export const SESSION_DEFAULTS = { read_through: true, ask_again: true };
+registerSettings("sessions", SESSION_DEFAULTS, (v) => (typeof v.read_through !== "boolean" ? "read_through is true or false" : typeof v.ask_again !== "boolean" ? "ask_again is true or false" : undefined));
+export const askAgain = (): boolean => settings().sessions.ask_again;
 
 const agents = (): typeof DEFAULTS => settings().agents;
 // The owner's agent tiers now.

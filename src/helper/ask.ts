@@ -109,6 +109,6 @@ export function answerOf(line: readonly StoredEvent[], askId: string, sessions: 
       } else if (LOOKED[b.name] && !looked.includes(LOOKED[b.name]!)) looked.push(LOOKED[b.name]!);
     }
   }
-  const state: AskState = end ? (end.data?.reason === "error" ? "failed" : end.data?.reason === "interrupted" ? "stopped" : "done") : running ? "working" : "waiting";
+  const state: AskState = end ? (end.data?.reason === "error" || end.data?.reason === "no_answer" ? "failed" : end.data?.reason === "interrupted" ? "stopped" : "done") : running ? "working" : "waiting";
   return { state, question: String(ask.data?.text ?? ""), text, read, looked, ts: end?.ts ?? ask.ts };
 }
