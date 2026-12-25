@@ -12,7 +12,8 @@
 // A request continues the previous one only when every field but `input` is
 // unchanged and its input starts with the previous input; the items between
 // that prefix and the new ones are the previous answer's own output (the
-// server already holds them). Anything else is sent whole on the same socket.
+// server already holds them). Anything else is sent whole on the same socket,
+// a request that lacks the previous answer or adds nothing to it included.
 import type { SseEvent } from "./sse.ts";
 import { idleGuard, ProviderError, scrub, streamIdleMs } from "./http.ts";
 import type { ProviderRequest } from "./types.ts";
@@ -47,7 +48,7 @@ type Chan = {
   code?: number;
   // The outward ledger's rows of this socket (src/safety/egress.ts).
   rows: SocketRows;
-  last?: { rest: string; input: any[]; id: string };
+  last?: { rest: string; input: any[]; id: string; answered?: boolean }; // answered: the response had output items
   listener?: (m: any) => void;
   onClose?: () => void;
 };
@@ -60,6 +61,7 @@ export function continuation(prev: Chan["last"], body: Record<string, any>): { i
   for (let i = 0; i < prev.input.length; i++) if (JSON.stringify(input[i]) !== JSON.stringify(prev.input[i])) return null;
   let k = prev.input.length;
   while (k < input.length && OUTPUT(input[k])) k++;
+  if (k === input.length || (prev.answered && k === prev.input.length)) return null;
   return { id: prev.id, input: input.slice(k) };
 }
 
@@ -170,6 +172,7 @@ export class ResponsesSockets {
           c.rows.sent(bytes);
           let received = 0;
           let retry = false;
+          let answered = false;
           try {
             for (;;) {
               while (!queue.length && !gone) await new Promise<void>((r) => (wake = r));
@@ -198,10 +201,11 @@ export class ResponsesSockets {
                   throw new ProviderError("network", `${self.label}: the server ended the socket's use: ${scrub(String(m.error?.message ?? code))}`);
                 }
               }
+              if (m.type === "response.output_item.done" || m.response?.output?.length) answered = true;
               yield { event: m.type, data: JSON.stringify(m) } as SseEvent;
               if (m.type === "response.completed" || m.type === "response.incomplete" || m.type === "response.failed" || m.type === "error") {
                 const id = m.response?.id;
-                c.last = m.type === "response.completed" && id ? { rest: JSON.stringify((({ input: _, ...r }) => r)(whole)), input: whole.input, id } : undefined;
+                c.last = m.type === "response.completed" && id ? { rest: JSON.stringify((({ input: _, ...r }) => r)(whole)), input: whole.input, id, answered } : undefined;
                 return;
               }
             }

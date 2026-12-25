@@ -22,6 +22,10 @@ test("continuation sends only the new input items", () => {
   expect(continuation(prev, { model: "m", tools: [], service_tier: "priority", input: [user, call, out] })).toBeNull();
   expect(continuation(prev, { model: "m", tools: [], input: [] })).toBeNull();
   expect(continuation(prev, { model: "m", tools: [], input: [{ ...user, content: [] }, out] })).toBeNull();
+  // The same request again, and one without the answer the server holds: sent whole too.
+  expect(continuation(prev, { model: "m", tools: [], input: [user] })).toBeNull();
+  expect(continuation({ ...prev, answered: true }, { model: "m", tools: [], input: [user, user] })).toBeNull();
+  expect(continuation({ ...prev, answered: true }, { model: "m", tools: [], input: [user, call, out] })).toEqual({ id: "resp_1", input: [out] });
   expect(continuation(undefined, { model: "m", input: [user] })).toBeNull();
 });
 
@@ -151,6 +155,10 @@ test("a socket's failure frames are typed, and a socket the server will not serv
       { socket: 1, previous: null, sent: 1 }, { socket: 1, previous: "resp_1", sent: 1 }, { socket: 1, previous: "resp_1", sent: 1 },
       { socket: 1, previous: "resp_1", sent: 1 }, { socket: 1, previous: null, sent: 2 },
     ]);
+    // An answer that the next request does not hold is not continued.
+    answers = [{ type: "response.completed", response: { id: "resp_2", output: [{ type: "message", role: "assistant", content: [] }] } }];
+    expect([await send([user("c")]), await send([user("c"), user("d")]), await send([user("c"), user("d")])]).toEqual(["ok", "ok", "ok"]);
+    expect(seen.splice(0)).toEqual([{ socket: 1, previous: null, sent: 1 }, { socket: 1, previous: null, sent: 2 }, { socket: 1, previous: null, sent: 2 }]);
     // A full socket, then one whose sign-in is refused: each retry opens another, and no route is signed out.
     answers = [error("websocket_connection_limit_reached"), { type: "error", status: 401, error: { type: "authentication_error", message: "boom" } }];
     expect([await send([user("c")]), await send([user("c")]), await send([user("c")])]).toEqual(["network", "network", "ok"]);
