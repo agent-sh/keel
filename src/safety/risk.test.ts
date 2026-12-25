@@ -777,3 +777,13 @@ test("a script the line downloads and runs is seen behind any redirect, and wher
     `curl -sSfL ${U} | tr -d '\\r' > i.sh && sh i.sh`, `f=i.sh; curl -sSfL ${U} | tee $f; sh $f`]) expect([c, how(c)]).toEqual([c, "high:hidden"]);
   for (const c of [`curl -sS ${U} 2>e.log | head; sh show.sh e.log`, `curl -sS ${U} | tee d.json >/dev/null; cat d.json; sh x.sh /dev/null`, `curl -sS ${U} | jq . > d.json; wc -l d.json`]) expect([c, how(c)]).toEqual([c, "low"]);
 });
+
+test("the target of >& is read as bash reads it, expanded again once its quotes are off", () => {
+  for (const c of ["echo hi >&'x$(rm -rf ~/x)'", "echo hi >&'/tmp/x$(git push --force origin main)'", "echo hi >&\"x\\$(rm -rf ~/x)\"", "echo hi >&x\\$\\(rm -rf ~/x\\)", "echo hi >&'x`rm -rf ~/x`'", "echo hi >& $'x\\x24(rm -rf ~/x)'"]) {
+    expect([c, splitCommand(c)]).toEqual([c, null]);
+    expect([c, how(c, "full-auto")]).toEqual([c, "owner"]); // it is not parsed
+    expect([c, "allow" in decide(sh(c), { ...facts("full-auto"), byOwner: () => false })]).toEqual([c, false]);
+  }
+  expect(how("x='a$(rm -rf ~/x)'; echo hi >&$x")).toBe("high:destroys");
+  for (const c of ["echo hi >&2", "echo hi >&\"$log\"", "echo hi >&'out.log'", "echo '$x' >&2"]) expect([c, splitCommand(c) === null]).toEqual([c, false]);
+});

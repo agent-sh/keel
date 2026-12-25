@@ -1047,6 +1047,8 @@ export function analyse(parts: Simple[], w: Where, depth = 0, pre?: Laid): { per
     // The old arithmetic form, and an indirect expansion: the name's value is the name expanded.
     for (const m of s.text.matchAll(/\$\[([^\][]*)\]/g)) regions.push(m[1]!);
     for (const m of s.text.matchAll(/\$\{!([A-Za-z_][A-Za-z0-9_]*)\}/g)) regions.push(m[1]!);
+    // The target of `>&`: bash expands what a name in it holds.
+    if (s.text.includes(">&")) for (const v of s.targets ?? []) regions.push(v.name);
     if (regions.length) {
       // Text in quotes inside the arithmetic is the name it evaluates (`$(( $(echo 'a[$(CMD)]') ))`).
       for (const r of regions) for (const m of r.matchAll(/'([^']*)'|"([^"]*)"/g)) { const t = m[1] ?? m[2]!; if (SUBSTITUTION.test(t) && !evaluated.has(t)) { evaluated.add(t); script(`: ${t}`, dirs[i] ?? null, at(i), w, firm[i] === true); } }

@@ -184,6 +184,8 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
   let before: string | undefined; // the operator the command before this one ended in
   let closed = false; // a `)` stands since that operator: a newline after it ends a command
 
+  // bash expands the target of `>&` again once its quotes are off: a quoted `$` or backquote there runs what it opens.
+  const literal = (s: string) => { if (want === ">&" && /[$`]/.test(s)) bad = true; };
   const target = (kind: Redirect, w: string) => {
     if (kind === ">" || kind === ">&" || kind === "<") targets.push(...cur.vars);
     if (kind === ">") redirects ||= made || !SINK.test(w); // >, >>, >|, &>, &>> and <> (opened for writing too)
@@ -455,7 +457,7 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
         if (i > 0 && "$<>&(".includes(cmd[i - 1]!)) return null;
         i++; continue;
       }
-      put(cmd[i + 1]); inWord = true; quoted = true; text += c + cmd[i + 1]; i++;
+      literal(cmd[i + 1]!); put(cmd[i + 1]); inWord = true; quoted = true; text += c + cmd[i + 1]; i++;
       continue;
     }
     if (c === "'" || (c === "$" && cmd[i + 1] === "'")) {
@@ -471,7 +473,8 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
         lit += cmd[j];
       }
       if (j >= cmd.length) return null;
-      put(escaped ? ansiC(lit) : lit); inWord = true; quoted = true; text += cmd.slice(i, j + 1); i = j;
+      const said = escaped ? ansiC(lit) : lit;
+      literal(said); put(said); inWord = true; quoted = true; text += cmd.slice(i, j + 1); i = j;
       continue;
     }
     if (c === '"') {
@@ -485,7 +488,7 @@ function scanIn(cmd: string, start: number, inner: boolean, flow: boolean, bare:
             if (j > i + 1 && cmd[j - 1] === "$") return null;
             j++;
           }
-          else if (/[$`"\\]/.test(cmd[j + 1]!)) lit += cmd[++j];
+          else if (/[$`"\\]/.test(cmd[j + 1]!)) { literal(cmd[j + 1]!); lit += cmd[++j]; }
           else lit += cmd[j];
           continue;
         }
