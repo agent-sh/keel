@@ -299,8 +299,8 @@ export class LanePlans {
         const waits = u.after.flatMap((x) => proposal.units[x]?.lanes ?? []);
         if (u.wave === 0 || !waits.length) await this.launch(p, ls, out, tell);
         else {
-          for (const r of ls) this.store.db.query("UPDATE plan_lanes SET state = 'waiting', waits_on = ?, why = NULL, blocked = NULL WHERE plan_id = ? AND idx = ?").run(JSON.stringify(waits), id, r.idx);
-          out.waiting.push(...ls.map((r) => r.idx));
+          // (A lane started while an earlier unit's start awaited keeps its agent.)
+          for (const r of ls) if (this.store.db.query("UPDATE plan_lanes SET state = 'waiting', waits_on = ?, why = NULL, blocked = NULL WHERE plan_id = ? AND idx = ? AND state IN ('planned', 'failed')").run(JSON.stringify(waits), id, r.idx).changes) out.waiting.push(r.idx);
         }
       }
     } else {
@@ -316,12 +316,13 @@ export class LanePlans {
   // One agent for the lanes of a unit (one lane, or lanes proposed as one).
   // A start that fails is captured, the lanes marked failed with its reason, and (`tell`) the plan's
   // session told once.
-  private async launch(p: PlanRow, ls: LaneRow[], out: { started: number[]; failed: { idx: number; why: string }[] }, tell: boolean) {
+  private async launch(p: PlanRow, asked: LaneRow[], out: { started: number[]; failed: { idx: number; why: string }[] }, tell: boolean) {
     const all = this.lanes(p.id);
-    const first = ls[0]!;
-    // (Claimed before the spawn awaits: a second press does not start it twice.)
-    const claimed = this.store.db.query("UPDATE plan_lanes SET state = 'started', started = ?, why = NULL, blocked = NULL WHERE plan_id = ? AND idx IN (SELECT value FROM json_each(?)) AND state != 'started'").run(Date.now(), p.id, JSON.stringify(ls.map((r) => r.idx)));
-    if (!claimed.changes) return;
+    // (Claimed before the spawn awaits: a second press does not start it twice. Of a unit, the lanes no other press has.)
+    const claimed = this.store.db.query<{ idx: number }, [number, string, string]>("UPDATE plan_lanes SET state = 'started', started = ?, why = NULL, blocked = NULL WHERE plan_id = ? AND idx IN (SELECT value FROM json_each(?)) AND state != 'started' RETURNING idx").all(Date.now(), p.id, JSON.stringify(asked.map((r) => r.idx)));
+    const ls = asked.filter((r) => claimed.some((c) => c.idx === r.idx));
+    const first = ls[0];
+    if (!first) return;
     let done!: () => void;
     const known = new Promise<void>((r) => (done = r));
     this.inflight.add(known);

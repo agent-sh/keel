@@ -61,9 +61,15 @@ function bench() {
   const made = new Map<string, { id: string; title: string; status: string; session_id: string; branch?: string }>();
   const parents = new Map<string, string>(); // an agent: the session it was started for
   const refuse = new Map<string, string>(); // a title: why its spawn fails
+  const inputs: { title: string; type?: string; base?: string }[] = []; // what each spawn was asked for
   let n = 0;
+  let slow: Promise<void> | undefined; // the next spawn waits for it, as for a worktree to be made
   const agents = {
-    spawn: async (parent: string, input: { title: string }) => {
+    spawn: async (parent: string, input: { title: string; type?: string; base?: string }) => {
+      inputs.push(input);
+      const wait = slow;
+      slow = undefined;
+      await wait;
       const why = refuse.get(input.title);
       if (why) throw new Error(why);
       const a = { id: `a${++n}`, title: input.title, status: "running", session_id: `s${n}` };
@@ -88,7 +94,7 @@ function bench() {
   // Two lanes that meet in src/z.ts (one file of four: not proposed as one): lane 2 after lane 1.
   const plan = () => lp.make(session.id, [{ title: "a", brief: "Edit src/z.ts.", files: ["src/z.ts", "src/x.ts", "src/a1.ts", "src/a2.ts"] }, { title: "b", brief: "Edit src/z.ts too.", files: ["src/z.ts", "src/y.ts", "src/b1.ts", "src/b2.ts"] }], "session");
   const byTitle = (t: string) => [...made.values()].find((a) => a.title === t);
-  return { store, repo, lp, deps, made, parents, session, refuse, told, errors, plan, byTitle, setHeld: (w: string | undefined) => void (held = w), holdAfter: (n: number) => { asks = 0; holdAfter = n; } };
+  return { inputs, slowNext: (p: Promise<void>) => void (slow = p), store, repo, lp, deps, made, parents, session, refuse, told, errors, plan, byTitle, setHeld: (w: string | undefined) => void (held = w), holdAfter: (n: number) => { asks = 0; holdAfter = n; } };
 }
 
 test("a plan starts nothing while its session is held, and goes on when the hold ends", async () => {
@@ -240,4 +246,32 @@ test("a restart between the claim and the agent of a merged unit gives every lan
   expect(lanes.map((l) => [l.state, l.agent?.id])).toEqual([["started", agent.id], ["started", agent.id]]);
   await again.look();
   expect(b.made.size).toBe(1);
+});
+
+test("a lane started while the order's first start is under way keeps its one agent", async () => {
+  const b = bench();
+  const v = await b.plan();
+  const gate = Promise.withResolvers<void>();
+  b.slowNext(gate.promise);
+  const order = b.lp.start(v.id, "order");
+  expect((await b.lp.start(v.id, [1], "owner")).started).toEqual([1]);
+  gate.resolve();
+  expect(await order).toMatchObject({ started: [0], waiting: [] });
+  expect((await b.lp.view(v.id))!.lanes[1]!.state).toBe("started");
+  b.byTitle("a")!.status = "completed";
+  await b.lp.look();
+  expect(b.inputs.map((i) => i.title)).toEqual(["a", "b"]);
+});
+
+test("a merged unit starts without the lane another press started meanwhile", async () => {
+  const b = bench();
+  const v = await b.lp.make(b.session.id, [{ title: "one", brief: "Edit src/y.ts.", files: ["src/y.ts"] }, { title: "a", brief: "Edit src/z.ts.", files: ["src/z.ts"] }, { title: "b", brief: "Edit src/z.ts too.", files: ["src/z.ts"] }], "session");
+  expect(v.proposal.units.map((u) => u.lanes)).toEqual([[0], [1, 2]]);
+  const gate = Promise.withResolvers<void>();
+  b.slowNext(gate.promise);
+  const order = b.lp.start(v.id, "order");
+  await b.lp.start(v.id, [2], "owner");
+  gate.resolve();
+  expect((await order).started).toEqual([0, 1]);
+  expect(b.inputs.map((i) => i.title)).toEqual(["one", "b", "a"]);
 });
