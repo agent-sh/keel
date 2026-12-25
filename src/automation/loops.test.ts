@@ -895,3 +895,28 @@ test("a signed delivery refused while the loop is paused runs when it is sent ag
   post("d2");
   expect(started(loop.id)).toHaveLength(2);
 });
+
+// --- a request that comes while the run before it waits for the session
+
+for (const kind of ["webhook", "mcp"] as const) {
+  test(`a newer ${kind} event runs after the earlier run that still waits for the session's turn`, () => {
+    const t0 = Date.now();
+    at(t0);
+    const web = kind === "webhook" ? hook() : undefined;
+    const { s, loop } = web ?? eventLoop("on orders acme/tick");
+    const event = (body: string) => web ? void loops.webhook(web.key, body) : loops.mcpEvent(from, "acme/tick", { body });
+    running.add(s.id); // the owner's long turn
+    event("first");
+    at(t0 + 3600_000);
+    event("second");
+    expect(sent).toHaveLength(0);
+    running.delete(s.id);
+    flush(s.id);
+    step(s.id, 5);
+    end(s.id);
+    step(s.id, 5);
+    end(s.id);
+    expect(sent.map((x) => x.text)).toEqual([expect.stringContaining("first"), expect.stringContaining("second")]);
+    expect(skipped(loop.id)).toEqual([]);
+  });
+}

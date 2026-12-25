@@ -1003,7 +1003,7 @@ export function webhook(key: string, body: string, headers: Headers = new Header
     return { status: 200 };
   }
   if (l.push) return { status: 200, pushed: pushEvent(l, body, delivery ?? deliveryId(headers)) };
-  const open = !!openRunOf(l.id);
+  const open = !!openRunOf(l.id) || !!queuedRun(l.id); // (one that waits for the session is a run before it too)
   const free = (r.last_hook_ms ?? 0) + gapOf(r);
   if (open || now < free) {
     // The request waits, kept with the loop: for the run before it (whose end
@@ -1178,7 +1178,7 @@ function admitEvent(id: string, server: string, method: string, params: unknown)
   if (l.max_runs && l.runs >= l.max_runs) return skip(l, now, "the loop had run its runs");
   const blocked = gateBlocked(l);
   if (blocked) return skip(l, now, `its ${method} event from ${server} was not run: ${blocked}`);
-  const open = !!openRunOf(l.id);
+  const open = !!openRunOf(l.id) || !!queuedRun(l.id); // (one that waits for the session is a run before it too)
   const free = (r.last_hook_ms ?? 0) + gapOf(r);
   if (open || now < free) {
     // Kept with the loop, the newest only, and counted: it is the run's when the one before it ends or the interval has passed.
