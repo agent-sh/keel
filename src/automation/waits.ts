@@ -794,15 +794,23 @@ export function lateOf(w: Pick<WaitRecord, "kind" | "spec" | "created" | "deadli
   return {};
 }
 
+// A monitor's process group ends: SIGTERM, then SIGKILL for what of it is left after the grace.
+const KILL_GRACE = 3_000;
+const ending = new Set<number>(); // groups inside their grace
+function endGroup(pgid: number) {
+  try { process.kill(-pgid, "SIGTERM"); } catch { return; } // (already gone)
+  ending.add(pgid);
+  setTimeout(() => { ending.delete(pgid); killGroup(pgid); }, KILL_GRACE).unref?.();
+}
+const killGroup = (pgid: number) => { try { process.kill(-pgid, "SIGKILL"); } catch {} };
+
 function settle(id: string, status: WaitRecord["status"], outcome: string, wake = true, boot = false, carry = ""): boolean {
   const w = get(id);
   if (!w || w.status !== "active") return false;
   const lateness = lateOf(w, status, Date.now());
   if (lateness.note) outcome = `${outcome} ${lateness.note}`;
   const st = live.get(id);
-  if (st?.proc) {
-    try { process.kill(-st.proc.pid, "SIGTERM"); } catch {}
-  }
+  if (st?.proc) endGroup(st.proc.pid);
   if (st?.ws) try { st.ws.close(1000); } catch {}
   st?.probing?.abort.abort(); // a probe still out is stopped; what it says later is not used
   live.delete(id);
@@ -1475,14 +1483,13 @@ export function recover() {
     if (!isMonitor(w.kind)) continue;
     const row = D().store.db.query<{ state: string | null }, [string]>("SELECT state FROM waits WHERE id = ?").get(w.id);
     const st = row?.state ? JSON.parse(row.state) : {};
-    if (st.pgid && st.start && startTime(st.pgid) === st.start) {
-      try { process.kill(-st.pgid, "SIGTERM"); } catch {}
-    }
+    if (st.pgid && st.start && startTime(st.pgid) === st.start) endGroup(st.pgid);
     settle(w.id, "ended", "The daemon restarted and stopped this monitor. Start it again if it is still needed.", true, true);
   }
 }
 
 export function stopAll() {
+  for (const pgid of ending) killGroup(pgid); // their waits are settled: no later start looks for them
   for (const [, st] of live) {
     st.probing?.abort.abort(); // gh has a process group of its own: nothing else stops it with the daemon
     if (st.proc) try { process.kill(-st.proc.pid, "SIGTERM"); } catch {}

@@ -499,6 +499,37 @@ test("a daemon that stops also stops the probe that is out", async () => {
   }
 });
 
+// A command may trap or ignore the first signal: its wait is settled, so nothing would look for it again.
+test("a monitor whose command ignores SIGTERM is gone soon after its cancel, a restart or the daemon's exit", async () => {
+  const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+  const stubborn = async (name: string) => {
+    const file = join(dir, `${name}.pid`);
+    const w = waits.create(s.id, waits.normalize({ kind: "monitor", command: `trap '' TERM; echo $$ > ${file}; while :; do sleep 0.2; done`, match: "never-there" }, dir), { timeout_seconds: 60 });
+    await until(() => existsSync(file) && !!readFileSync(file, "utf8").trim());
+    return { w, pid: Number(readFileSync(file, "utf8")) };
+  };
+  const [cancelled, cut, exiting] = [await stubborn("cancelled"), await stubborn("cut"), await stubborn("exiting")];
+  try {
+    waits.cancel(cancelled.w.id);
+    expect(status(cancelled.w.id)).toBe("cancelled");
+    await until(() => gone(cancelled.pid), 8000);
+    expect(gone(cancelled.pid)).toBe(true);
+    // The daemon exits inside the grace of a cancelled one: no later start looks for it.
+    waits.cancel(exiting.w.id);
+    waits.stopAll();
+    await until(() => gone(exiting.pid), 1000);
+    expect(gone(exiting.pid)).toBe(true);
+    // A monitor the last daemon left running.
+    expect(gone(cut.pid)).toBe(false);
+    waits.recover();
+    expect(status(cut.w.id)).toBe("ended");
+    await until(() => gone(cut.pid), 8000);
+    expect(gone(cut.pid)).toBe(true);
+  } finally {
+    for (const { pid } of [cancelled, cut, exiting]) try { process.kill(-pid, "SIGKILL"); } catch {}
+  }
+}, 20_000);
+
 // A monitor's batches for a session that is busy are kept in the table until
 // their prompt is stored: a restart in that time loses none and sends none
 // twice. Only the newest EVENTS_KEPT are kept, and the event says how many
