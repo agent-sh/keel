@@ -743,3 +743,9 @@ test("every action of a find is read, not its first command alone", () => {
     ["a", undefined, "|", undefined, undefined], ["find . -exec b $x ;", "|", "&&", [4], [5]], ["find . -exec c $y ;", undefined, "|", [4], [3, 5]], ["d", "|", undefined, undefined, undefined]]);
   expect(splitCommand(`find . ${"-exec true \\; ".repeat(65)}`)).toBeNull();
 });
+
+test("a forced checkout, switch, worktree remove, submodule deinit or branch delete is high risk however its short options are written", () => {
+  for (const c of ["git checkout -qf main", "git checkout -fq main", "git switch -qf main", "git checkout -fbnew", "git worktree remove -ff ../wt", "git submodule deinit -qf --all", "git branch -df main", "git branch -qd -f main"])
+    expect([c, how(c), how(c, "full-auto")]).toEqual([c, "high:destroys", "high:destroys"]);
+  for (const c of ["git checkout -bfix", "git checkout -qbfix", "git switch -cfix", "git switch -q main", "git worktree remove ../wt", "git branch -d main", "git branch -df feature"]) expect([c, how(c)]).toEqual([c, "low"]);
+});

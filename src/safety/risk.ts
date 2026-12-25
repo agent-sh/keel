@@ -39,7 +39,7 @@ export { RULE_WORDS } from "./risk-words.ts";
 import { protectedBranch } from "./autonomy.ts";
 import { CONTAINERS, ENVIRONMENT, LOCAL_HOST, REACHES, REMOTE_SPEC, RUN_VALUED, containerArgs, deployNamed, elsewhere, envIn, exposes, remote, secretFile, sender, sqlClient, type Part } from "./risk-reach.ts";
 import { awkReads, harmless, runsProgram, sedReads } from "./closed-code.ts";
-import { ASSIGN, DEPTH, GLOB, INTERPRETERS, LEAVES, LOST, SCRIPT_MAX, SHELLS, WORDS_MAX, confined, firmOf, cluster, copyPaths, dirsOf, evalGiven, lineHanded, untrailed, literal, madeName, name, printsHeld, redirected, rootOf, scriptsOf, shellGiven, substituted, target, under, unwrap, valuesOf, written, type Risk, type RiskRule, type Run, type Values, type Where } from "./risk-words.ts";
+import { ASSIGN, DEPTH, GLOB, INTERPRETERS, LEAVES, LOST, SCRIPT_MAX, SHELLS, WORDS_MAX, confined, firmOf, cluster, copyPaths, dirsOf, evalGiven, lineHanded, untrailed, literal, madeName, name, printsHeld, redirected, rootOf, scriptsOf, shellGiven, substituted, switchForced, target, under, unwrap, valuesOf, written, type Risk, type RiskRule, type Run, type Values, type Where } from "./risk-words.ts";
 import { outputsOf } from "./outputs.ts";
 import { docOf, docsRun, highRisk, isReadOnly, lineRisk, splitCommand, type Made, type Simple } from "./shell.ts";
 
@@ -309,11 +309,12 @@ function gitRisks(words: string[]): Risk[] {
   }
   const { sub, args } = g;
   const has = (re: RegExp) => args.some((a) => re.test(a));
+  const forced = args.some((a) => a === "--force" || cluster(a, "f"));
   const dd = args.indexOf("--");
   if (sub === "filter-branch" || sub === "filter-repo") out.push({ rule: "destroys", why: "rewrites the repository's history" });
   else if (sub === "stash" && (args[0] === "drop" || args[0] === "clear")) out.push({ rule: "destroys", why: "deletes stashed work" });
   else if (sub === "reflog" && (args[0] === "expire" || args[0] === "delete")) out.push({ rule: "destroys", why: "removes what git keeps to bring lost commits back" });
-  else if (sub === "worktree" && args[0] === "remove" && has(/^(-f|--force)$/)) out.push({ rule: "destroys", why: "removes a worktree with whatever is uncommitted in it" });
+  else if (sub === "worktree" && args[0] === "remove" && forced) out.push({ rule: "destroys", why: "removes a worktree with whatever is uncommitted in it" });
   else if (sub === "update-ref" && has(/^(-d|--delete)$/)) {
     // A branch's ref is the branch, and deleting it is `git branch -D`: high risk for one a release or deploy line
     // is named by. Any other ref (HEAD, the stash, a tag, a remote's), and one the command does not spell out, is.
@@ -321,20 +322,20 @@ function gitRisks(words: string[]): Risk[] {
     const branch = ref?.startsWith("refs/heads/") ? ref.slice(11) : null;
     if (!ref || branch === null || /[$`*?]/.test(ref) || protectedBranch(branch, null)) out.push({ rule: "destroys", why: "deletes a ref, and with it the way to the commits only it reaches" });
   }
-  else if (sub === "submodule" && args[0] === "deinit" && has(/^(-f|--force)$/)) out.push({ rule: "destroys", why: "removes the submodules' files with whatever is uncommitted in them" });
+  else if (sub === "submodule" && args[0] === "deinit" && forced) out.push({ rule: "destroys", why: "removes the submodules' files with whatever is uncommitted in them" });
   else if (sub === "remote" && args[0] === "set-url") out.push({ rule: "remote", why: "points a remote at another address: what is pushed and fetched next goes there" });
   else if (sub === "checkout" || sub === "switch") {
     // A forced switch, or a checkout of paths that are not one file, puts the committed files over the ones there.
     const named = args.filter((a, k) => (dd < 0 || k < dd) && !a.startsWith("-") && !/^(-b|-B|-c|-C|--orphan|-t|--track|--conflict|--pathspec-from-file)$/.test(args[k - 1] ?? ""));
     const paths = dd >= 0 ? args.slice(dd + 1) : sub === "switch" ? [] : named.length >= 2 ? named.slice(1) : named.filter(wide);
-    if (has(/^(-f|--force|--discard-changes)$/) || (paths.length && !oneFile(paths))) out.push({ rule: "destroys", why: DISCARDS });
+    if (switchForced(args) || (paths.length && !oneFile(paths))) out.push({ rule: "destroys", why: DISCARDS });
   } else if (sub === "restore") {
     // --staged alone only takes a change back out of the index.
     const paths = args.filter((a, k) => k !== dd && !a.startsWith("-") && !/^(-s|--source|--pathspec-from-file)$/.test(args[k - 1] ?? ""));
     if ((!has(/^(-S|--staged)$/) || has(/^(-W|--worktree)$/)) && paths.length && !oneFile(paths)) out.push({ rule: "destroys", why: DISCARDS });
   } else if (sub === "clean" && args.some((a) => a === "--force" || cluster(a, "f")) && !args.some((a) => a === "--dry-run" || cluster(a, "n")) && !(args.some((a) => cluster(a, "X")) && !args.some((a) => cluster(a, "x")))) out.push({ rule: "destroys", why: "deletes untracked files" });
   else if (sub === "rm" && has(/^-[a-zA-Z]*r/) && !has(/^--cached$/)) out.push({ rule: "destroys", why: "deletes tracked files recursively" });
-  else if (sub === "branch" && (has(/^-[a-zA-Z]*D/) || (has(/^(-d|--delete)$/) && has(/^(-f|--force)$/)))) {
+  else if (sub === "branch" && (has(/^-[a-zA-Z]*D/) || (args.some((a) => a === "--delete" || cluster(a, "d")) && forced))) {
     // A branch a release or deploy line is named by, or one the command does not spell out.
     const hit = args.filter((a) => !a.startsWith("-")).find((b) => /[$`*?]/.test(b) || protectedBranch(b, null));
     if (hit) out.push({ rule: "destroys", why: `deletes the branch ${hit} whether or not it is merged` });

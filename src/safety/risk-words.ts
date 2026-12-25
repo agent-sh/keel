@@ -250,6 +250,9 @@ export function untrailed(p: string): string {
 // An option cluster (-fd) that holds the letter. (One pattern for it, -[a-z]*f[a-z]*, reads a long word that
 // ends in something else once for each of its letters.)
 export const cluster = (a: string, letter: string) => a[0] === "-" && a[1] !== "-" && a.includes(letter) && /^-[a-zA-Z]+$/.test(a);
+// A git checkout or switch told to put its files over uncommitted changes. (What stands after a letter that names a branch is the
+// name: -bfix.)
+export const switchForced = (args: string[]) => args.some((a) => /^(-[^-bBcC]*f|--force$|--discard-changes$)/.test(a));
 // The options of rsync and scp that take the next word as their value, alone or last in a cluster (rsync -avze ssh).
 export const COPY_TAKES: Record<"rsync" | "scp", RegExp> = {
   rsync: /^(-[^-efTBM@]*[efTBM@]|--(rsh|rsync-path|exclude|include|filter|exclude-from|include-from|files-from|log-file|log-file-format|out-format|password-file|early-input|temp-dir|partial-dir|backup-dir|suffix|chown|chmod|usermap|groupmap|copy-as|bwlimit|port|address|sockopts|timeout|contimeout|compare-dest|copy-dest|link-dest|max-delete|max-size|min-size|max-alloc|block-size|compress-level|compress-choice|zc|zl|skip-compress|checksum-choice|cc|checksum-seed|modify-window|iconv|info|debug|stderr|outbuf|remote-option|stop-after|time-limit|stop-at|write-batch|only-write-batch|read-batch|protocol))$/,
