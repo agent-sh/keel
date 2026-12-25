@@ -31,7 +31,7 @@ export type Worktree = {
 };
 // `head_from`: the held pull request head it was made from (headHeld.from) and the commit it starts at; not kept in the row. The
 // folder is held as soon as it is made, under the key it was made with, and `adopt` puts its session's id there.
-type Made = Omit<Worktree, "session_id"> & { head_from?: { path: string; commit: string } };
+type Made = Omit<Worktree, "session_id"> & { head_from?: { path: string; apart?: string; commit: string } };
 // exists: the folder is on disk; branch_missing: the branch ref is gone;
 // unknown: git could not say what the branch holds (then nothing is removed);
 // inner: the repositories inside it (a submodule, a nested clone) that hold
@@ -265,7 +265,7 @@ export class Worktrees {
       : await runSetup({ path, dir: setupDir(this.root, path), madeFor, pins: this.pins }).catch((e): SetupOutcome => ({ state: "failed", ms: 0, steps: 0, note: `the setup could not start: ${(e as Error).message}` }));
     const now = Date.now();
     return {
-      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(setup ? { setup } : {}), ...(left.length ? { not_copied: left } : {}), ...(from ? { head_from: { path: from, commit: baseCommit } } : {}) },
+      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(setup ? { setup } : {}), ...(left.length ? { not_copied: left } : {}), ...(from ? { head_from: { ...from, commit: baseCommit } } : {}) },
       cwd: join(path, relative(repo.top, workspace)),
     };
   }
@@ -364,7 +364,7 @@ export class Worktrees {
     if (from) headHeld.carry?.(from, { path, sessionId: sessionKey, commit: tip });
     const now = Date.now();
     return {
-      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(from ? { head_from: { path: from, commit: tip } } : {}) },
+      wt: { repo_root: repo.root, path, branch, base: ref === "HEAD" ? baseCommit : ref, base_commit: baseCommit, state: "active", snapshot_ref: null, created: now, updated: now, ...(from ? { head_from: { ...from, commit: tip } } : {}) },
       cwd: join(path, relative(repo.top, workspace)),
     };
   }
@@ -372,7 +372,7 @@ export class Worktrees {
   adopt(sessionId: string, { head_from, ...wt }: Made) {
     this.put({ ...wt, session_id: sessionId });
     if (wt.not_copied?.length) try { setupHook.notCopied?.(sessionId, wt.not_copied); } catch {}
-    if (head_from) headHeld.carry?.(head_from.path, { path: wt.path, sessionId, commit: head_from.commit });
+    if (head_from) headHeld.carry?.(head_from, { path: wt.path, sessionId, commit: head_from.commit });
     // A setup that did not run well is told on the session (what the owner and its model need to know first).
     if (wt.setup && wt.setup.state !== "ok" && !wt.setup.pending) try { setupHook.told?.(sessionId, wt.setup, wt.branch); } catch {}
   }

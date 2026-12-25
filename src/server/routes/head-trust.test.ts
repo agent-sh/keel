@@ -384,7 +384,7 @@ test("a held head's branch stays held after its session was deleted and the daem
     const s = await t.start(), main = { id: s.id, workspace: t.repo }, branch = branchOf(s.workspace);
     change(s.workspace, "--amend");
     // A table an earlier build made, whose rows went with their session (and, in a later one, named the tree they were made from).
-    t.store.migrate(`ALTER TABLE head_trust DROP COLUMN origin_had;
+    t.store.migrate(`ALTER TABLE head_trust DROP COLUMN origin_had; ALTER TABLE head_trust DROP COLUMN apart;
       ALTER TABLE head_trust RENAME TO was;
       CREATE TABLE head_trust (path TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, number INTEGER NOT NULL, host TEXT NOT NULL,
         author TEXT, fork INTEGER, state TEXT NOT NULL, why TEXT NOT NULL, base_ref TEXT, merge_base TEXT, head_commit TEXT NOT NULL, base_files TEXT NOT NULL DEFAULT '{}', decided INTEGER NOT NULL);
@@ -596,6 +596,56 @@ test("a branch made on top of a held head is held, its folder gone or not, and o
     run(t.repo, "worktree", "remove", "--force", at);
     const h = await t.head((await t.copy("start", main, name)).id);
     expect([name, h?.held]).toEqual([name, name === "held" ? true : undefined]);
+  }
+});
+
+test("origin's default branch is not held once it took a held head whose own base branch was merged and deleted", async () => {
+  say({ pr: { ...pr("stranger", true), baseRefName: "feat" }, perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  for (const how of ["merge", "more", "fast-forward", "no origin/HEAD"]) {
+    const t = scenario();
+    run(t.repo, "push", "-q", "origin", "main:feat");
+    const s = await t.start(), main = { id: s.id, workspace: t.repo };
+    expect(await t.head(s.id)).toMatchObject({ held: true, base_ref: "origin/feat" });
+    run(t.repo, "merge", "-q", ...(how === "fast-forward" ? ["--ff-only"] : ["--no-ff", "-m", "take it"]), branchOf(s.workspace));
+    if (how === "more") change(t.repo, "--allow-empty");
+    // Not before origin has it.
+    expect([how, await t.head((await t.copy("start", main, "main")).id)]).toMatchObject([how, { held: true }]);
+    run(t.repo, "push", "-q", "origin", "main", ":feat");
+    run(t.repo, "fetch", "-q", "--prune");
+    run(t.repo, "remote", "set-head", "origin", ...(how === "no origin/HEAD" ? ["--delete"] : ["main"]));
+    run(t.repo, "worktree", "remove", "--force", s.workspace);
+    t.restart();
+    const c = await t.copy("start", main, "main");
+    expect([how, await t.head(c.id)]).toEqual([how, null]);
+    expect(loaded(c.workspace, t.store).hookEvents).toEqual(["SessionStart"]);
+  }
+});
+
+test("a branch of the owner's that a worktree was started from inside a held folder is not held for its later work", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  const t = scenario();
+  const s = await t.start(), main = { id: s.id, workspace: t.repo };
+  run(t.repo, "checkout", "-q", "-b", "mine");
+  change(t.repo);
+  const mine = await t.copy("start", s, "mine"), again = await t.copy("fork", s, "mine"), inner = await t.copy("start", mine, "mine");
+  for (const c of [mine, again, inner]) expect(await t.head(c.id)).toMatchObject({ held: true, number: 7 });
+  // A copy made from inside another at the head as amended, whose own folder and branch are gone below.
+  change(s.workspace, "--amend");
+  const amended = await t.copy("start", mine, branchOf(s.workspace));
+  change(t.repo, "--allow-empty", "-m", "later");
+  t.restart();
+  expect(await t.head((await t.copy("start", main, "mine")).id)).toBeNull();
+  // What was committed in a copy is still held, and so is what is built on it or on the head.
+  change(mine.workspace, "-m", "there");
+  for (const [name, at] of [["on-copy", mine.workspace], ["on-head", amended.workspace]] as const) {
+    run(t.repo, "checkout", "-q", "-b", name, branchOf(at));
+    if (name === "on-head") {
+      run(t.repo, "worktree", "remove", "--force", s.workspace);
+      run(t.repo, "branch", "-q", "-D", t.store.db.query<{ branch: string }, [string]>("SELECT branch FROM worktrees WHERE path = ?").get(s.workspace)!.branch);
+    }
+    change(t.repo, "--allow-empty", "-m", "on top");
+    run(t.repo, "checkout", "-q", "main");
+    expect([name, await t.head((await t.copy("start", main, name)).id)]).toMatchObject([name, { held: true, number: 7 }]);
   }
 });
 

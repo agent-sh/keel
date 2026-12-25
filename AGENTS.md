@@ -834,7 +834,7 @@ under `~/.cache/keel-work/bun/research/`.
   `settleSetup` after the head's trust is decided; `headHeld` and `setupHook.headTrusted` are what the head-trust
   code fills). A worktree made from a held head, by any caller of `create`, is held as that one is, from when it is made, until the owner
   trusts it (`headHeld.from` and `carry`); one started from a held tree's branch too, by name or as
-  what the folder has or had out (its reflog and its branch's), its session deleted, its folder gone or its head amended, or from a branch built on those commits before the base took them, unless a tree whose head is trusted
+  what the folder has or had out (its reflog and its branch's), its session deleted, its folder gone or its head amended, or from a branch built on those commits before the base or origin's default branch took them, unless a tree whose head is trusted
   holds the commit or a branch of origin held it at the start (the one the request is built on, `origin_had`). Any session
   working in the held folder shows the head and takes the trust, which is of the folder; a checkout made to review a request (`HeadTrust.hold`), and what is made from it, is held whoever wrote the head, is not
   shown and takes no trust. Work handed to a new worktree moves first and the setup runs after (the same `settleSetup`). One the
