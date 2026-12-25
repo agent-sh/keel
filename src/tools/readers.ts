@@ -210,7 +210,9 @@ export async function gather(input: { paths?: unknown; urls?: unknown }, ctx: To
         const markup = r.cut && r.took === undefined && keep === r.text.length;
         skipped.push(`${url} after ${w.after} (${markup ? `past the ${MARKUP_MAX / 1024 / 1024} MB of markup read for one page` : past})`);
       }
-      const path = join(saved, `${Date.now()}-${i}-${Bun.hash(url).toString(36)}.md`);
+      // Named by what it is: the name is in the readers' request, and the same reading sent again finds the answers
+      // kept for it (src/engine/reader-kept.ts).
+      const path = join(saved, `${Bun.hash(url).toString(36)}-${Bun.hash(text).toString(36)}.md`);
       await Bun.write(path, text);
       items.push({ source: path, label: url, text });
     }

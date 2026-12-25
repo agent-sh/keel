@@ -375,3 +375,29 @@ test("a folder that gives no file is named as not read, with the reason", async 
     expect((await gather({ paths: ["ignoring/dist/*"] }, ctxOf(), { budget: 1_000 })).items.map((m) => m.text)).toEqual(["built\n"]);
   } finally { rmSync(bare, { recursive: true, force: true }); }
 });
+
+test("the same reading of a page sent again asks a reader nothing: the answers kept for it are found", async () => {
+  const kept = new Map<string, any>();
+  let asked = 0;
+  const reader: ReaderHost = {
+    ...noCompile, kept: { get: (p, m) => kept.get(m + p), put: (p, m, a) => { kept.set(m + p, a); } },
+    ask: async () => { asked++; return { text: "Nothing stands out.", usage: { input: 1000, output: 20, cache_read: 0, cache_write: 0 } }; },
+  };
+  let body = rows(3_000, "page");
+  const read = async () => {
+    const { items } = await gather({ urls: ["https://pages.example/long"] }, ctxOf(), { budget: 1_000_000, fetch: async () => ({ text: body }) });
+    expect(readFileSync(items[0]!.source, "utf8")).toBe(body);
+    await readMaterial(reader, items, "what stands out?", new AbortController().signal);
+    return items[0]!.source;
+  };
+  const first = await read(), once = asked;
+  expect(once).toBeGreaterThan(0);
+  await Bun.sleep(5);
+  expect(await read()).toBe(first);
+  expect(asked).toBe(once);
+  // A page that changed is another page, and the first one's file stays as it was.
+  body = rows(3_000, "changed");
+  expect(await read()).not.toBe(first);
+  expect(asked).toBeGreaterThan(once);
+  expect(readFileSync(first, "utf8")).toBe(rows(3_000, "page"));
+});
