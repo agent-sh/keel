@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { notFound } from "./missing.ts";
 import { abs, changing, editFile, editShown, fileOf, globCall, guardOverwrite, hold, lineRange, mtime, mtimeOf, numbered, readFile, ripgrep, textPage, WHOLE_FILE_BYTES, withoutLines, writeFile, type ReadResult } from "./files.ts";
 import { GEMINI_RAW } from "./reading.ts";
+import { sizeWords } from "./blob.ts";
 import { answerText, ask, ruledText, shownOf, type Question } from "./interact.ts";
 import { jobsOf, running, waitJob } from "./jobs.ts";
 import { memoryWords } from "./job-slice.ts";
@@ -358,6 +359,8 @@ const list_background_processes: Tool = {
   },
 };
 
+// How much of a log's end is read for its last lines: a log can grow to gigabytes.
+const LOG_TAIL = 1 << 20;
 const read_background_output: Tool = {
   name: "read_background_output",
   readOnly: true,
@@ -371,11 +374,20 @@ const read_background_output: Tool = {
     const j = jobsOf(ctx.sessionId).find((x) => x.pid === Number(input.pid));
     if (!j) return fail(`Access denied. Background process ID ${input.pid} not found in this session's history.`);
     if (Number(input.delay_ms) > 0) await waitJob(j, Number(input.delay_ms), ctx.signal);
-    let text: string;
-    try { text = await Bun.file(j.log).text(); } catch { return ok(`No output log found for process ID ${j.pid}. It might not have produced output or was cleaned up.`); }
+    let text: string, size: number;
+    try {
+      const f = Bun.file(j.log);
+      size = (await f.stat()).size;
+      text = await f.slice(Math.max(0, size - LOG_TAIL), size).text();
+    } catch { return ok(`No output log found for process ID ${j.pid}. It might not have produced output or was cleaned up.`); }
     if (!text) return ok("Log is empty.");
     const all = text.replace(/\n$/, "").split("\n");
     const n = Math.max(1, Number(input.lines) || 100);
+    if (size > LOG_TAIL) {
+      // (The first line is the rest of one the cut went through, unless it is all there is.)
+      const last = (all.length > 1 ? all.slice(1) : [all[0]!.replace(/^\uFFFD+/, "")]).slice(-n);
+      return ok(`Showing last ${last.length} lines of a log of ${sizeWords(size)}, all of it in ${j.log}:\n${last.join("\n")}`);
+    }
     return ok(`${n < all.length ? `Showing last ${n} of ${all.length} lines:` : "Full Log Output:"}\n${all.slice(-n).join("\n")}`);
   },
 };

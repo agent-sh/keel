@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { dlopen, ptr } from "bun:ffi";
 import { darwinMarkName, darwinProcess } from "./darwin-jobs.ts";
-import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stopKind } from "../core/stops.ts";
 import { ackNotices, adoptJobs, adoptStats, awaited, cutCommand, drainNotices, endKey, hasNotice, jobEnded, findJob, jobsOf, procfs, running, startJob, stateIdFrom, stateIdOf, stopJob, takeUnread, toolEnv, UNREAD_CAP, waitJob, registerEnvDrop } from "./jobs.ts";
+import { geminiTools } from "./gemini.ts";
 import { sandboxStatus } from "../safety/sandbox.ts";
 import { ownEnv } from "../../test/env.ts";
 import { zombie } from "../../test/zombie.ts";
@@ -1111,4 +1112,24 @@ test.skipIf(!sandboxStatus().scope)("a job's scope ends by itself after the long
     if (keep === undefined) delete process.env.KEEL_JOB_MAX_SEC; else process.env.KEEL_JOB_MAX_SEC = keep;
     if (j && running(j)) await stopJob(j);
   }
+});
+
+test("read_background_output reads only the end of a long log", async () => {
+  const root = mkdtempSync(join(RUN, "tail-"));
+  const j = startJob({ sessionId: "tail", command: "true", cwd: root, logDir: join(root, "jobs"), background: true });
+  await waitJob(j, 5000);
+  const read = async (lines?: number) => String((await geminiTools.find((t) => t.name === "read_background_output")!.run({ pid: j.pid, lines }, { sessionId: "tail", signal: new AbortController().signal } as any)).content);
+  writeFileSync(j.log, "one\ntwo\nthree\n");
+  expect(await read()).toBe("Full Log Output:\none\ntwo\nthree");
+  expect(await read(2)).toBe("Showing last 2 of 3 lines:\ntwo\nthree");
+  // 200 MB with nothing in them, then the lines.
+  truncateSync(j.log, 200 << 20);
+  appendFileSync(j.log, "\n" + Array.from({ length: 50_000 }, (_, i) => `the line numbered ${i}\n`).join(""));
+  const before = process.memoryUsage().rss;
+  expect(await read(2)).toBe(`Showing last 2 lines of a log of 201.1 MB, all of it in ${j.log}:\nthe line numbered 49998\nthe line numbered 49999`);
+  expect(process.memoryUsage().rss - before).toBeLessThan(50 << 20);
+  // More lines than its end holds: whole ones, and as many as it says.
+  const [head, ...rest] = (await read(1e6)).split("\n");
+  expect(head).toContain(`Showing last ${rest.length} lines`);
+  for (const l of rest) expect(l).toMatch(/^the line numbered \d+$/);
 });
