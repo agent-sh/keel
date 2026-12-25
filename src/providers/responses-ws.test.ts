@@ -165,3 +165,29 @@ test("a socket's failure frames are typed, and a socket the server will not serv
     expect(seen.map((s) => s.socket)).toEqual([1, 2, 3]);
   } finally { srv.stop(true); }
 });
+
+// A turn stopped before its request went out sends nothing: while the socket opens, and before it asks for one.
+test("a request stopped while its socket opens ends at once and is never sent", async () => {
+  let messages = 0;
+  const srv = Bun.serve({
+    port: 0,
+    async fetch(req, s) { await Bun.sleep(400); return s.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+    websocket: { message(ws) { messages++; ws.send(JSON.stringify({ type: "response.completed", response: { id: "resp_1" } })); } },
+  });
+  const socks = new ResponsesSockets("test", () => `ws://127.0.0.1:${srv.port}`);
+  const send = async (signal: AbortSignal) => { for await (const _ of socks.events("k", {}, { signal } as any)({ model: "m", input: [] })); return "ok"; };
+  try {
+    const stop = new AbortController();
+    const at = Date.now();
+    setTimeout(() => stop.abort(), 50);
+    expect(await send(stop.signal).catch((e) => e.kind)).toBe("cancelled");
+    expect(Date.now() - at).toBeLessThan(350);
+    await Bun.sleep(600);
+    expect(await send(stop.signal).catch((e) => e.kind)).toBe("cancelled");
+    expect(messages).toBe(0);
+    // The key keeps its transport: the next request opens a socket.
+    expect(socks.usable("k")).toBe(true);
+    expect(await send(new AbortController().signal)).toBe("ok");
+    expect(messages).toBe(1);
+  } finally { srv.stop(true); }
+});

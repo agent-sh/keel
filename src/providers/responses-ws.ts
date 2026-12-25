@@ -111,30 +111,34 @@ export class ResponsesSockets {
 
   // A free socket of the key, taken (busy) for one request: the one whose last
   // response this request continues, else the one used last, else a new one.
-  private async take(key: string, headers: Record<string, string>, body: Record<string, any>): Promise<Chan> {
+  private async take(key: string, headers: Record<string, string>, body: Record<string, any>, signal: AbortSignal): Promise<Chan> {
     const free: Chan[] = [];
     for (const c of [...(this.chans.get(key) ?? [])]) {
       if (c.busy) continue;
       if (c.closed || Date.now() - c.opened >= MAX_AGE) this.drop(key, c);
       else free.push(c);
     }
-    const c = free.find((x) => continuation(x.last, body)) ?? free.sort((a, b) => b.used - a.used)[0] ?? await this.open(key, headers);
+    const c = free.find((x) => continuation(x.last, body)) ?? free.sort((a, b) => b.used - a.used)[0] ?? await this.open(key, headers, signal);
     c.busy = true;
     c.used = Date.now();
     return c;
   }
 
-  private open(key: string, headers: Record<string, string>): Promise<Chan> {
+  private open(key: string, headers: Record<string, string>, signal: AbortSignal): Promise<Chan> {
     return new Promise((resolve, reject) => {
       // Bun's WebSocket takes request headers (the sign-in and the beta header).
       const url = this.url();
       const ws = new WebSocket(url, { headers } as any);
       // Busy from the start: it belongs to the request that opened it.
       const c: Chan = { ws, opened: Date.now(), used: Date.now(), busy: true, closed: false, rows: socketRows(url, headers) };
-      const t = setTimeout(() => { try { ws.close(); } catch {} c.rows.failed("the socket did not open in time"); reject(new WsUnavailable("the socket did not open")); }, OPEN_MS);
-      ws.onopen = () => { clearTimeout(t); c.rows.opened(); const list = this.chans.get(key); list ? list.push(c) : this.chans.set(key, [c]); resolve(c); };
-      ws.onerror = () => { clearTimeout(t); c.closed = true; c.rows.failed("the handshake was refused"); reject(new WsUnavailable("the handshake was refused")); };
-      ws.onclose = (e) => { c.closed = true; c.code = e?.code; clearTimeout(t); c.onClose?.(); this.drop(key, c); };
+      const giveUp = (why: string, e: Error) => { settled(); c.closed = true; try { ws.close(); } catch {} c.rows.failed(why); reject(e); };
+      const stop = () => giveUp("the request was stopped before the socket opened", new ProviderError("cancelled", "cancelled"));
+      const t = setTimeout(() => giveUp("the socket did not open in time", new WsUnavailable("the socket did not open")), OPEN_MS);
+      const settled = () => { clearTimeout(t); signal.removeEventListener("abort", stop); };
+      signal.addEventListener("abort", stop, { once: true });
+      ws.onopen = () => { settled(); if (c.closed) return; c.rows.opened(); const list = this.chans.get(key); list ? list.push(c) : this.chans.set(key, [c]); resolve(c); };
+      ws.onerror = () => { settled(); c.closed = true; c.rows.failed("the handshake was refused"); reject(new WsUnavailable("the handshake was refused")); };
+      ws.onclose = (e) => { c.closed = true; c.code = e?.code; settled(); c.onClose?.(); this.drop(key, c); };
       ws.onmessage = (e) => {
         let m: any;
         try { m = JSON.parse(String(e.data)); } catch { return; }
@@ -149,9 +153,12 @@ export class ResponsesSockets {
     const self = this;
     return async function* (body: Record<string, any>): AsyncGenerator<SseEvent> {
       const { stream: _s, background: _b, ...whole } = body;
-      const c = await self.take(key, headers, whole);
+      const cancelled = () => new ProviderError("cancelled", "cancelled");
+      if (req.signal.aborted) throw cancelled();
+      const c = await self.take(key, headers, whole, req.signal);
       const guard = idleGuard(req.signal, streamIdleMs(), self.label);
       try {
+        if (req.signal.aborted) throw cancelled();
         let cont = continuation(c.last, whole);
         for (let attempt = 0; attempt < 2; attempt++) {
           const queue: any[] = [];
@@ -184,7 +191,7 @@ export class ResponsesSockets {
                   if (!self.refusedSize || bytes < self.refusedSize.bytes || Date.now() - self.refusedSize.at >= LIMIT_KEPT) self.refusedSize = { bytes, at: Date.now() };
                   throw new WsTooLarge(`${self.label}: the request is over the socket's message limit`);
                 }
-                if (req.signal.aborted) throw new ProviderError("cancelled", "cancelled");
+                if (req.signal.aborted) throw cancelled();
                 throw new ProviderError("network", `${self.label}: the socket closed during the answer`);
               }
               const m = queue.shift();
