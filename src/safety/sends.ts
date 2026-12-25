@@ -10,10 +10,11 @@
 // script file, a make target or a test is not seen, nor one whose program or address is made as it runs: a check on
 // the plain case, not a wall.
 import { gitAt, ghWrites } from "./accounts.ts";
+import { loopbackHost } from "./egress-count.ts";
 import { familyOf, readCode } from "./interp-code.ts";
 import { CURL_VALUED, longOf } from "./outputs.ts";
 import { codeGiven, laid, type Laid } from "./risk.ts";
-import { LOCAL_HOST, RSYNC_VALUED, SOCAT_NET, SSH_VALUED } from "./risk-reach.ts";
+import { RSYNC_VALUED, SOCAT_NET, SSH_VALUED } from "./risk-reach.ts";
 import { INTERPRETERS, name, valuesOf, type Values } from "./risk-words.ts";
 import { docOf, splitCommand, type Simple } from "./shell.ts";
 
@@ -26,12 +27,17 @@ const RCLONE_SENDS = /^(copy|sync|move|copyto|moveto|bisync|rcat)$/;
 const REMOTE = /^[^/:]+:(?!\/\/)|^(?:scp|rsync|sftp|ssh):\/\//;
 // curl's long flags with no value that stand before an address; the word after any other long option may be its value.
 const CURL_FLAG = /^--(url|silent|show-error|location|fail|fail-with-body|compressed|insecure|include|verbose|get|head|globoff|remote-name|no-progress-meter)$/;
-// What posts in the code of python, node, perl, ruby and php, where the code also opens a connection.
-const POSTS = /\.(?:post|put|patch|sendall|sendmail|send_message|storbinary|sendBeacon)\b|(?:->|::)(?:post|put|patch)\b|\bmethod\b["']?\s*(?:[:=]|=>)\s*["'`](?:POST|PUT|PATCH|DELETE)\b|\(\s*["'`](?:POST|PUT|PATCH|DELETE)["'`]|\bdata\s*=|\bCURLOPT_(?:POST|UPLOAD)|\bNet::HTTP::(?:Post|Put|Patch)\b|\bpost_form\b/i;
+// What posts in the code of python, node, perl, ruby and php, where the code also opens a connection. (`data` is a body
+// as an argument or on a request; a variable of that name holds what was fetched.)
+const POSTS = /\.(?:post|put|patch|sendall|sendmail|send_message|storbinary|sendBeacon)\b|(?:->|::)(?:post|put|patch)\b|\bmethod\b["']?\s*(?:[:=]|=>)\s*["'`](?:POST|PUT|PATCH|DELETE)\b|\(\s*["'`](?:POST|PUT|PATCH|DELETE)["'`]|[(,]\s*data\s*=(?![=>])|\breq(?:uest)?\.data\s*=(?!=)|\bCURLOPT_(?:POST|UPLOAD)|\bNet::HTTP::(?:Post|Put|Patch)\b|\bpost_form\b/i;
 
 // The host of an address: no scheme, user, port or path.
 const hostOf = (a: string) => a.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[/?#\\]/)[0]!.replace(/^.*@/, "");
-const local = (a: string) => LOCAL_HOST.test(hostOf(a));
+// This machine, also as a short address (127.1); a host with an expansion in it is not known.
+const local = (a: string) => {
+  const at = hostOf(a), h = URL.canParse(`http://${at}`) ? new URL(`http://${at}`).hostname : at;
+  return /^[\w.:[\]-]+$/.test(at) && (loopbackHost(h) || h === "0.0.0.0");
+};
 // (httpie writes this machine as :3000/path.)
 const localHttpie = (a: string) => /^:\d*(\/|$)/.test(a) || local(a);
 
@@ -80,7 +86,7 @@ function fetcherSends(p: string, args: string[], made: (k: number) => boolean): 
 // httpie (http, https, xh): [METHOD] ADDRESS [ITEM...], where name=value, name:=json and name@file are the body.
 function httpieSends(args: string[], made: (k: number) => boolean, fed: boolean): boolean {
   const words = args.map((a, k) => ({ a, k })).filter(({ a }) => !a.startsWith("-"));
-  const method = /^[A-Za-z]+$/.test(words[0]?.a ?? "") && words.length > 1 && !LOCAL_HOST.test(words[0]!.a) ? words.shift()!.a : undefined;
+  const method = /^[A-Za-z]+$/.test(words[0]?.a ?? "") && words.length > 1 && !local(words[0]!.a) ? words.shift()!.a : undefined;
   const address = words.shift();
   if (!address || localHttpie(address.a)) return false;
   return (method !== undefined && WRITING.test(method)) || fed || made(address.k) || args.some((a) => /^--raw(=|$)/.test(a)) || words.some(({ a }) => /^[^=:@]+(:?=(?!=)|@)/.test(a));
@@ -116,7 +122,7 @@ export function sendsAt(parts: Simple[], pre: Laid, home: string, depth = 0): Se
       if (p === "curl" || p === "wget") return fetcherSends(p, args, made);
       if (/^(https?|xhs?)$/.test(p)) return httpieSends(args, made, fed);
       if (/^(nc|ncat|netcat)$/.test(p)) { const to = operands(args, NC_VALUED)[0]; return !!to && !local(to) && !args.some((a) => /^-[a-zA-Z]*[lzU]|^--listen$/.test(a)); }
-      if (p === "socat") return args.some((a) => SOCAT_NET.test(a) && !LOCAL_HOST.test(/^[^:]*:(\[[^\]]*\]|[^:,]*)/.exec(a)![1]!));
+      if (p === "socat") return args.some((a) => SOCAT_NET.test(a) && !local(/^[^:]*:(\[[^\]]*\]|[^:,]*)/.exec(a)![1]!));
       if (p === "scp" || p === "rsync") { const to = operands(args, p === "scp" ? SCP_VALUED : RSYNC_VALUED).at(-1) ?? ""; return REMOTE.test(to) && !local(to.replace(/^([^/:]+):(?!\/\/).*$/, "$1")); }
       if (p === "sftp") { const to = operands(args, SFTP_VALUED)[0]; return !!to && !local(to.replace(/^([^/:]+):(?!\/\/).*$/, "$1")); }
       if (p === "rclone") { const at = args.findIndex((a) => RCLONE_SENDS.test(a)); return at >= 0 && args.slice(at + (/^(rcat|bisync)$/.test(args[at]!) ? 1 : 2)).some((a) => REMOTE.test(a)); }

