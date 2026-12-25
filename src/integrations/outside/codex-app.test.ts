@@ -16,6 +16,8 @@ import { Outside } from "./service.ts";
 import { OUTSIDE_DEFAULTS } from "./settings.ts";
 import { Gate } from "../../safety/gate.ts";
 import { homeDir } from "../../core/paths.ts";
+import { cardForm } from "../../safety/card.ts";
+import { editBody } from "../../../ui/src/lib/edit-body.ts";
 import { descendants, lockHolder, readLocks, statFields } from "./writer.ts";
 import { CodexApp, commandWords, holdsMessage, lastRecord, permissionLines, recordsFrom, threadFacts, turnEnded, type CardGate } from "./codex-app.ts";
 
@@ -190,8 +192,10 @@ describe("a Codex session answered in place", () => {
       const a = await until(() => r.gate()!.approvals({ session: s.id, pending: true })[0], 15_000);
       // A change in the thread's own folder is no high risk: judged as Keel's own edit there would be.
       expect(a).toMatchObject({ tool: "Codex file change", kind: "edit", once: true, risk: "low", facts: { held: "harness" }, why: "Codex writes these changes if you allow them", notice: "Codex says: It fixes the constant" });
-      expect(a.summary).toContain("+const a = 2;");
-      expect(a.summary).toContain(join(r.cwd, "a.ts"));
+      // The change is on the card once: its paths, then the patch, in the page's form and in the phone's.
+      expect(a.summary).toBe(join(r.cwd, "a.ts"));
+      const page = `${a.summary}\n${editBody(a.input)!.lines.map((l) => l.text).join("\n")}`, phone = cardForm(a).text;
+      expect([page, phone].map((t) => t.split("+const a = 2;").length - 1)).toEqual([1, 1]);
       expect(r.gate()!.resolve(a.id, s.id, { choice: "deny" })).toEqual({ ok: true });
       await until(() => readFileSync(r.rollout, "utf8").includes("The change was declined: edit the constant"), 15_000);
       // The answer is kept by the call's item, for its line in the mirror (the rollout says only what it returned).
