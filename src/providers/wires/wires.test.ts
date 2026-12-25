@@ -427,6 +427,21 @@ test("a failure inside a chat or Responses stream is thrown, typed, with the usa
   expect(got).toEqual(want);
 });
 
+// A stream that closes before its final event: the text it brought is the reply, and one that brought none is sent again.
+test("a stream cut mid-message keeps its text, and one with nothing to keep is a dropped connection", async () => {
+  const run = (codec: WireCodec, ...events: object[]) => runEvents(codec, req, ctx, () => {}, async function* () { for (const e of events) yield { data: JSON.stringify(e) } as any; });
+  const text = (output_index: number, delta: string) => ({ type: "response.output_text.delta", output_index, delta });
+  const done = { type: "response.output_item.done", output_index: 0, item: { type: "message", content: [{ type: "output_text", text: "first" }] } };
+  const r = await run(responsesWire("openai"), text(0, "fir"), text(0, "st"), done, text(1, "half an "), text(1, "ans"));
+  expect([r.stop, r.blocks]).toEqual(["incomplete", [{ type: "text", text: "first" }, { type: "text", text: "half an ans" }]]);
+  const nothing: [WireCodec, object[]][] = [
+    [responsesWire("openai"), [{ type: "response.reasoning_summary_text.delta", output_index: 0, delta: "thinking" }]],
+    [responsesWire("openai"), [{ type: "response.output_item.added", output_index: 0, item: { type: "function_call", name: "Bash" } }, { type: "response.function_call_arguments.delta", output_index: 0, delta: '{"comm' }]],
+    [anthropicWire, [{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }]],
+  ];
+  for (const [codec, events] of nothing) expect(await run(codec, ...events).catch((e) => e)).toMatchObject({ kind: "network", retryable: true });
+});
+
 test("every other end of a chat stream is an answer, as before", async () => {
   const stop = async (finish_reason: string) => (await runEvents(chatWire(), req, ctx, () => {}, async function* () {
     yield { data: JSON.stringify({ choices: [{ delta: { content: "hi" }, finish_reason }] }) } as any;

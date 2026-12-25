@@ -248,6 +248,7 @@ export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, 
     body: (req, ctx) => responsesBody(req, ctx, dialect, systemPrefix, place),
     parser(req, ctx, onDelta): WireParser {
       const items: any[] = [];
+      const texts = new Map<number, string>(); // what a message streamed, for one whose done event never came
       const names = new Map<number, string>();
       const usage = emptyUsage();
       let stop = "end_turn";
@@ -296,6 +297,7 @@ export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, 
               }
               break;
             case "response.output_text.delta":
+              texts.set(i, (texts.get(i) ?? "") + (ev.delta ?? ""));
               onDelta({ kind: "text", index: i, text: ev.delta ?? "" });
               break;
             case "response.reasoning_summary_text.delta":
@@ -334,6 +336,7 @@ export function responsesWire(dialect: ResponsesDialect, systemPrefix?: string, 
           }
         },
         result() {
+          if (!finished) for (const [i, text] of texts) items[i] ??= { type: "message", content: [{ type: "output_text", text }] };
           const blocks: AssistantBlock[] = [];
           for (const it of items) {
             if (!it) continue;
