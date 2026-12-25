@@ -5488,8 +5488,11 @@ export class Engine {
   // stores is not mistaken for one the last daemon owed a turn. `openAtBoot`
   // are the sessions that carried the working mark when the store was opened;
   // one that no longer does (closed already, or its turn was parked since) or
-  // that runs a turn now is left alone. Safe to call again.
-  closeCut(openAtBoot: string[]): Promise<void> {
+  // that runs a turn now is left alone. Safe to call again. While the store
+  // takes no writes (a disk with no room) this waits, and what the start does
+  // after it waits with it.
+  async closeCut(openAtBoot: string[]): Promise<void> {
+    await this.store.taken();
     return during("start", () => this.closeCuts(openAtBoot), "the start's recovery: closing the turns the last daemon left open");
   }
 
@@ -5498,7 +5501,9 @@ export class Engine {
     try {
       timed(() => "pruning old reader answers at startup", () => this.readerKept.start(), false, "startup recovery");
     } catch (e) { this.errors.capture("server", e, { at: "pruning readers' answers" }); }
-    for (const id of openAtBoot) {
+    const left = [...openAtBoot];
+    for (const id of left) {
+      await this.store.taken();
       const session = this.store.session(id);
       if (!session || session.phase !== "working" || this.running.has(id)) continue;
       const release = this.store.hold(id);
@@ -5518,6 +5523,8 @@ export class Engine {
         if (now?.phase !== "working" || this.running.has(id)) continue;
         timed(() => "closing a crash-cut turn at startup", () => this.closeOne(id, now), false, "startup closing turns");
       } catch (e) {
+        // (The store stopped taking writes: the session keeps its mark, and is closed when it takes them again.)
+        if (this.store.refusing) { left.push(id); continue; }
         // One session that cannot be read must not stop the others: its mark
         // is taken off without acting, and it is left as it was found.
         this.errors.capture("server", e, { at: "recover", session: id });

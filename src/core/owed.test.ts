@@ -377,7 +377,9 @@ test("a first line the disk refuses after a cut one leaves the next line whole",
   next.db.close();
 });
 
-test("a daemon that starts with no room for what the one before it owed still listens, and holds the stopped session once there is room", async () => {
+// A daemon started with no room for what the one before it owed: `room()` gives it some. The first session's turn was
+// stopped (its end and its hold are owed), the second's was cut, and both carry the working mark.
+async function fullDaemon(body: string) {
   const dir = mkdtempSync(join(tmpdir(), "keel-owed-"));
   dirs.push(dir);
   const state = join(dir, "state");
@@ -387,23 +389,69 @@ test("a daemon that starts with no room for what the one before it owed still li
     import { Store } from "./src/core/store.ts";
     import { startDaemon } from "./src/server/start.ts";
     const state = ${JSON.stringify(state)}, before = new Store(state);
-    const id = before.createSession({ model: "p:m", workspace: state }).id;
-    before.append(id, "user", { text: "work" }); before.append(id, "turn_start", { model: "p:m" });
+    const [id, cut] = [1, 2].map(() => {
+      const { id } = before.createSession({ model: "p:m", workspace: state });
+      before.append(id, "user", { text: "work" }); before.append(id, "turn_start", { model: "p:m" });
+      before.updateSession(id, { phase: "working" });
+      return id;
+    });
     const line = (r) => encodeOwed(before.owedKey, { v: 1, life: "life-1", ...r });
     writeFileSync(state + "/${OWED_FILE}", line({ op: "event", id: Bun.randomUUIDv7(), session: id, kind: "turn_end", data: { reason: "interrupted" }, at: 1 }) + line({ op: "sql", name: "hold", params: [id, "owner"] }));
     before.db.close();
     const { makeOwed, nextOwedFile } = Store.prototype;
     Store.prototype.makeOwed = Store.prototype.nextOwedFile = () => { throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }); };
-    const { engine } = await startDaemon({ stateDir: state, bind: "127.0.0.1:0", workspace: state });
-    const say = () => console.log("SAYS " + JSON.stringify([engine.store.refusing, engine.store.owes, engine.isHeld(id), engine.store.events(id).map((e) => e.kind)]));
-    say();
-    Object.assign(Store.prototype, { makeOwed, nextOwedFile });
-    for (let i = 0; i < 200 && engine.store.refusing; i++) await Bun.sleep(50);
-    say();
+    const { engine, stop } = await startDaemon({ stateDir: state, bind: "127.0.0.1:0", workspace: state });
+    const store = engine.store;
+    const room = () => Object.assign(Store.prototype, { makeOwed, nextOwedFile });
+    const ends = (s) => [store.session(s).phase, ...store.events(s).filter((e) => e.kind === "turn_end").map((e) => e.data.reason)];
+    const say = (...said) => console.log("SAYS " + JSON.stringify(said));
+    const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await Bun.sleep(50); };
+    ${body}
     process.exit(0);`;
   const p = Bun.spawn(["bun", "-e", program], { cwd: join(import.meta.dir, "../.."), env: { ...process.env, HOME: dir, KEEL_STATE_DIR: state }, stdout: "pipe", stderr: "ignore" });
   const ended = setTimeout(() => p.kill("SIGKILL"), 40_000);
   const said = (await new Response(p.stdout).text()).split("\n").filter((l) => l.startsWith("SAYS ")).map((l) => JSON.parse(l.slice(5)));
   clearTimeout(ended);
-  expect(said).toEqual([[true, 2, false, ["user", "turn_start"]], [false, 0, true, ["user", "turn_start", "turn_end"]]]);
+  return { said, state };
+}
+
+test("a daemon that starts with no room for what the one before it owed still listens, and holds the stopped session and closes the cut ones once there is room", async () => {
+  const { said } = await fullDaemon(`
+    const now = () => say(store.refusing, store.owes, engine.isHeld(id), ends(id), ends(cut));
+    await Bun.sleep(500);
+    now();
+    room();
+    await until(() => !store.refusing && [id, cut].every((s) => store.session(s).phase === "idle"));
+    now();`);
+  expect(said).toEqual([[true, 2, false, ["working"], ["working"]], [false, 0, true, ["idle", "interrupted"], ["idle", "restart"]]]);
 }, 60_000);
+
+test("a daemon whose recovery waits for room stops all the same, and the next start recovers", async () => {
+  const { said, state } = await fullDaemon(`
+    await Bun.sleep(500);
+    await stop();
+    say("stopped", ends(cut));`);
+  expect(said).toEqual([["stopped", ["working"]]]);
+  const next = new Store(state);
+  expect([next.owedAtStart?.made, next.bootWorking.length]).toEqual([2, 2]);
+  next.db.close();
+}, 60_000);
+
+test("a session whose cut turn the store refuses to close is closed when it takes writes again", async () => {
+  const w = left();
+  const { Engine } = await import("../engine/turn.ts");
+  const { Bus } = await import("./bus.ts");
+  const store = new Store(w.dir);
+  for (const s of [w.a, w.b]) store.updateSession(s, { phase: "working" });
+  const engine = new Engine(store, new Bus(), { models: async () => [], current: () => [] } as any, { capture: (_s: string, e: unknown) => ({ message: String(e) }) } as any, join(w.dir, "spill"));
+  // The disk is found full by the write that closes the first turn.
+  const append = store.append;
+  store.append = () => { store.append = append; store.db.exec("PRAGMA query_only = ON"); store.refuse(true); throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }); };
+  const closed = engine.closeCut([w.a, w.b]);
+  expect(await Promise.race([closed.then(() => "closed"), Bun.sleep(200).then(() => "waits")])).toBe("waits");
+  store.db.exec("PRAGMA query_only = OFF");
+  store.refuse(false);
+  await closed;
+  expect([w.a, w.b].map((s) => [store.session(s)!.phase, w.facts(store).kinds(s)])).toEqual([1, 2].map(() => ["idle", ["user", "turn_start", "turn_end"]]));
+  store.db.close();
+});

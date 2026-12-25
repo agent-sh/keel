@@ -683,6 +683,7 @@ export class Store {
       }
       return;
     }
+    for (const go of this.waiting.splice(0)) go();
     this.phases.clear();
     this.unkept = { memory: 0, file: 0, said: false };
     // Nothing is owed any more: the file goes, or holds only the words for the next start.
@@ -696,6 +697,11 @@ export class Store {
       this.journalled = this.journalled.then(() => unlink(path)).catch(() => {});
     }
   }
+  // Resolves when the store takes writes and what was owed is made: at once, or after `refuse(false)`.
+  async taken(): Promise<void> {
+    while (this.refusing) await new Promise<void>((r) => this.waiting.push(r));
+  }
+  private waiting: (() => void)[] = [];
   get owes(): number { return this.later.length; }
   // `f` with no wait for a lock at all: what it cannot have at once it does not get.
   // The last thing the daemon does with its store, as its process exits: the log is read to its end
