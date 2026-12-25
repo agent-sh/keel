@@ -46,7 +46,7 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { gitSync, gitViewsDir, locate } from "../core/git.ts";
+import { entries as gitEntries, gitSync, gitViewsDir, locate, quoted } from "../core/git.ts";
 import { contains, realOf, homeDir } from "../core/paths.ts";
 import { outputOf } from "../core/proc.ts";
 import { configDir } from "../providers/config.ts";
@@ -109,7 +109,8 @@ const TOOLCHAINS = [
   ".conda/envs", "miniconda3", "anaconda3", "miniforge3", "mambaforge", "micromamba", ".virtualenvs", ".jdks", ".gradle/wrapper", ".gradle/jdks",
   "Android/Sdk", "go/bin", ".yarn/bin", ".config/yarn/global", ".npm-global", ".terminfo",
 ];
-// Plain settings a build reads: none of them holds a credential by its purpose.
+// Plain settings a build reads: none of them holds a credential by its purpose. (git's config may hold one all the
+// same: such a file is passed on without it, gitSettings.)
 const SETTINGS = [
   ".gitconfig", ".config/git/config", ".config/git/ignore", ".config/git/attributes", ".editorconfig",
   ".tool-versions", ".asdfrc", ".python-version", ".node-version", ".nvmrc", ".ruby-version", ".mise.toml", ".config/mise/config.toml", ".config/go/env",
@@ -627,6 +628,49 @@ export function registrySettings(home = ownerHome()): [string, string][] {
   }
   return out;
 }
+// git's global config, when it holds a sign-in: a user or a token in a URL, a header git sends, a password or a token
+// under a name that says so. The sandbox gets a copy with every other setting, a URL without its sign-in (an ssh
+// address's user is none).
+const GIT_CONFIGS = [".gitconfig", ".config/git/config"];
+const GIT_USER = /((?<![a-z0-9+-])(?!ssh:|git\+ssh:|ssh\+git:)[a-z][a-z0-9+-]*:\/\/)[^/\s"']*@/gi;
+const GIT_NAME_SECRET = /extraheader|pass(wd|word)?$|token|secret|api-?key/i;
+const gitPlain = (v: string) => v.replace(GIT_USER, "$1");
+const gitHeld = new Map<string, { mark: string; copy: string | null }>();
+// As [file on disk, the path it is found at], for each of the two that holds one.
+export function gitSettings(home = ownerHome()): [string, string][] {
+  const out: [string, string][] = [];
+  for (const rel of GIT_CONFIGS) {
+    const src = join(home, rel), name = rel.replaceAll("/", "__"), copy = join(filesDir(), `git__${name}`);
+    let mark: string;
+    try { const st = statSync(src); if (!st.isFile()) continue; mark = `${st.ino}:${st.size}:${st.mtimeMs}`; } catch { continue; } // the owner has none
+    let have = gitHeld.get(src);
+    if (have?.mark !== mark || (have.copy !== null && (have.copy !== copy || !existsSync(copy)))) {
+      const pairs = gitEntries(src), lines: string[] = [];
+      let secret = false;
+      for (const [key, value] of pairs) {
+        const k = gitPlain(key), v = gitPlain(value), first = k.indexOf("."), last = k.lastIndexOf(".");
+        if (k !== key || v !== value) secret = true;
+        if (GIT_NAME_SECRET.test(k.slice(last + 1)) || VALUE_SECRET.test(v)) { secret = true; continue; }
+        lines.push(`[${k.slice(0, first)}${first === last ? "" : ` ${quoted(k.slice(first + 1, last))}`}]\n\t${k.slice(last + 1)} = ${quoted(v)}\n`);
+      }
+      // (A line that was commented out is in the file all the same, and so is one of a file git cannot parse.)
+      let text = "";
+      try { text = readFileSync(src, "utf8"); } catch {} // unreadable: to a command too
+      if (text.split("\n").some((l) => (!pairs.length || /^\s*[#;]/.test(l)) && (gitPlain(l) !== l || VALUE_SECRET.test(l)))) secret = true;
+      if (secret) {
+        mkdirSync(filesDir(), { recursive: true, mode: 0o700 });
+        const made = `${copy}.${crypto.randomUUID()}`; // (the sandboxes' thread makes it too)
+        writeFileSync(made, lines.join(""), { mode: 0o644 });
+        renameSync(made, copy);
+        // (The copy made of it as it is, before it held one, is in the folder every sandbox sees.)
+        rmSync(join(filesDir(), `home__${name}`), { force: true });
+      }
+      gitHeld.set(src, (have = { mark, copy: secret ? copy : null }));
+    }
+    if (have.copy) out.push([copy, src]);
+  }
+  return out;
+}
 // The settings files of a home that are hidden from every sandbox and change what tools do there: named to the owner
 // (Settings) and to a command that ran into one.
 const SETTINGS_HIDDEN = [".npmrc", ".yarnrc.yml", ".pypirc", ".config/pip/pip.conf", ".pip/pip.conf", ".bunfig.toml", ".config/uv/uv.toml", ".gemrc", ".m2/settings.xml",
@@ -637,6 +681,7 @@ export function hiddenSettings(home = ownerHome()): { path: string; note?: strin
   const passed = new Set(REGISTRY_FILES.map((f) => f.rel));
   const list: { path: string; note?: string }[] = SETTINGS_HIDDEN.filter((rel) => kind(join(home, rel)) !== "none")
     .map((rel) => ({ path: `~/${rel}`, ...(passed.has(rel) ? { note: "its registry lines are passed on without tokens" } : {}) }));
+  for (const [, at] of gitSettings(home)) list.push({ path: tilde(at, home), note: "it is passed on without the sign-ins in it" });
   // What git's global config includes from a file the sandbox does not show: git reads past a missing include in silence.
   const inc = gitSync("/", ["config", "--global", "--type=path", "--get-all", "include.path"], { mode: "plain", timeout: 3_000 });
   if (inc.code === 0) for (const p of inc.out.split("\n").map((l) => l.trim()).filter(Boolean)) {
@@ -737,7 +782,9 @@ function listsOf(workspace: string, o: ReadOpts, env: Record<string, string | un
   // (An entry that is a link is there under its own name too, as a link to what it points at.)
   const links = entries.filter((p) => ok(p) && kind(p) === "link" && !listed.some((l) => contains(l, p)));
   // The toolchains: nothing in or followed from what the sandbox writes.
-  const tools = toolchainPaths(home, env, [ws]).filter((p) => !listed.some((l) => contains(l, p)));
+  // (Nor a git config with a sign-in in it, by its own name or where a link of that name ends: gitSettings.)
+  const held = gitSettings(home).flatMap(([, at]) => [at, real(at)]);
+  const tools = toolchainPaths(home, env, [ws]).filter((p) => !listed.some((l) => contains(l, p)) && !held.includes(p));
   // The repository's other checkouts: not one inside a credential store.
   const beside = siblings(workspace, o.worktrees).filter((p) => { const s = storeOf(p, home); return !s || s.own; });
   const mine = (o.own ?? []).filter(isDir).map(real);
@@ -794,8 +841,8 @@ export function readView(workspace: string, profile: "workspace-write" | "read-o
     else if (small.has(p) && linkable(p) && copied(p, name)) files.push([name, p]);
     else before.push("--ro-bind", p, p);
   }
-  // The package managers' registry settings, without their tokens.
-  for (const [copy, at] of registrySettings(home)) {
+  // The package managers' registry settings and git's config, without their tokens.
+  for (const [copy, at] of [...registrySettings(home), ...gitSettings(home)]) {
     if (listed.some((l) => contains(l, at))) continue;
     if (linkable(at)) files.push([basename(copy), at]);
     else before.push("--ro-bind", copy, at);

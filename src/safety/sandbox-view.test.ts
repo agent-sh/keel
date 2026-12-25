@@ -324,6 +324,44 @@ test.skipIf(!sandboxStatus().available)("the package managers' registry settings
   }
 });
 
+test.skipIf(!sandboxStatus().available)("git's global config is shown without the sign-ins in it, to a command and to a file tool alike", () => {
+  const was = readFileSync(join(home, ".gitconfig"), "utf8"), files = join(state(), "sandbox/files");
+  const read = () => shownTo(join(home, ".gitconfig"), ws).shown;
+  expect(read()).toBe(true);
+  run("true"); // (the copy as it is, made before the sign-in came)
+  // An ssh address's user is no sign-in: the file stays as the owner wrote it.
+  put(".gitconfig", `${was}# a note\n[url "ssh://git@github.com/"]\n\tinsteadOf = https://github.com/\n`);
+  expect(run("cat ~/.gitconfig")).toContain("# a note");
+  put(".gitconfig", `${was}# old: https://x:SECRET@h.example/
+[url "https://x-access-token:SECRET@github.com/"]
+	insteadOf = https://github.com/
+[http "https://git.corp.example/"]
+	extraHeader = X-Key: SECRET
+	proxy = "http://me:SECRET@proxy.example:80"
+[github]
+	token = SECRET
+[alias]
+	who = "!f() { echo \\"a b\\"; }; f"
+`);
+  try {
+    expect(run("cat ~/.gitconfig | grep -c SECRET; grep -r -l SECRET /run/keel-sandbox-files | wc -l; git config user.name; git who; git config --get-urlmatch http.proxy https://git.corp.example/; git config --get-regexp '^(url|core)'"))
+      .toBe("0\n0\nThe Owner\na b\nhttp://proxy.example:80\ncore.excludesfile ~/.ignore_global\nurl.https://github.com/.insteadof https://github.com/\n");
+    expect(readdirSync(files).filter((f) => readFileSync(join(files, f), "utf8").includes("SECRET"))).toEqual([]);
+    expect(read()).toBe(false);
+    // The same where the name is a link to a file kept elsewhere in the home.
+    put("dots/gitconfig", readFileSync(join(home, ".gitconfig"), "utf8"));
+    rmSync(join(home, ".gitconfig"));
+    symlinkSync(join(home, "dots/gitconfig"), join(home, ".gitconfig"));
+    expect(run("cat ~/.gitconfig | grep -c SECRET; git config user.name; [ -e ~/dots/gitconfig ] || echo gone")).toBe("0\nThe Owner\ngone\n");
+    // One the owner's list names is the owner's choice.
+    expect(run("cat ~/dots/gitconfig | grep -c SECRET", { read: ["~/dots"] })).toBe("5\n");
+  } finally {
+    rmSync(join(home, ".gitconfig"), { force: true });
+    rmSync(join(home, "dots"), { recursive: true, force: true });
+    put(".gitconfig", was);
+  }
+});
+
 test("of another system's root under /run/host only its system folders are shown: not its homes, not its sockets", () => {
   expect(["/run/host/home/x/.ssh/id", "/run/host/run/user/1000/bus", "/run/host/root/x"].map((p) => shownTo(p, ws).shown)).toEqual([false, false, false]);
   expect(shownTo("/run/host/usr/lib/x", ws).shown).toBe(true);
