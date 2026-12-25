@@ -273,8 +273,8 @@ test("hidden characters in a file to be trusted are written out", async ({ page,
   const id = await ask(request, ws, "script:say ok");
   writeFileSync(join(ws, "AGENTS.md"), "# Rules\r\n\r\nBe tidy.\u{E0073}\r\nRead \u202egnp.exe\r\n");
   const command = "echo a\u200bb";
-  writeFileSync(join(ws, ".keel/hooks.json"), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command }] }] } }));
-  writeFileSync(join(ws, ".keel/worktree.json"), JSON.stringify({ setup: ["echo c\u2060d"] }));
+  writeFileSync(join(ws, ".keel/hooks.json"), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command }] }] } }, null, 2).replaceAll("\n", "\r\n"));
+  writeFileSync(join(ws, ".keel/worktree.json"), `${JSON.stringify({ setup: ["echo c\u2060d"] }, null, 2)}\n`.replaceAll("\n", "\r\n"));
   await page.goto(`/s/${id}`);
   await openTrust(page);
   const diff = page.getByTestId("held-file").getByTestId("diff-view");
@@ -284,6 +284,7 @@ test("hidden characters in a file to be trusted are written out", async ({ page,
   await expect(diff).not.toContainText("<U+000D>");
   await expect(page.getByTestId("hook-source").filter({ hasText: "The repository's" })).toContainText("echo a<U+200B>b");
   await expect(page.getByTestId("worktree-setup-file")).toContainText("echo c<U+2060>d");
+  for (const file of ["hook-source", "worktree-setup-file"]) await expect(page.getByTestId(file).filter({ hasText: "<U+000D>" })).toHaveCount(0);
   await shoot(page, "trust-04-hidden");
   await request.delete(`/api/sessions/${id}`);
 });

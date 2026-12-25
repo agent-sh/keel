@@ -108,7 +108,7 @@ export function TrustPanel({ session }: { session: Session }) {
                 {h.scope === "project" && !h.active && h.sha256 && (
                   <>
                     <HookReach s={h} />
-                    <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap"><Spelled text={h.text ?? ""} /></pre>
+                    <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap"><Spelled file text={h.text ?? ""} /></pre>
                     {h.whole !== false && <button data-testid="trust-hooks"
                       onClick={() => api(on("/api/hooks/trust"), { method: "POST", body: JSON.stringify({ cwd: session.workspace, sha256: h.sha256 }) }).then(load).catch((e) => setHookErr(failed(e, { at: "TrustPanel" })))}
                       className="mt-2 h-7 rounded-lg bg-accent px-2.5 text-caption font-medium text-accent-fg hover:opacity-90">Trust this version</button>}
@@ -158,7 +158,7 @@ function WorktreeSetupFile({ session }: { session: Session }) {
         {v.problems.map((p, i) => <p key={i} className="mt-0.5 text-warn">{p}</p>)}
         {v.state !== "pinned" && v.sha256 && v.state !== "refused" && (
           <>
-            <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap"><Spelled text={v.text ?? ""} /></pre>
+            <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap"><Spelled file text={v.text ?? ""} /></pre>
             <button data-testid="trust-worktree-setup" className="mt-2 h-7 rounded-lg bg-accent px-2.5 text-caption font-medium text-accent-fg hover:opacity-90"
               onClick={() => api(on("/api/worktree-setup/trust"), { method: "POST", body: JSON.stringify({ cwd: session.workspace, sha256: v.sha256 }) }).then(() => { setErr(""); load(); }).catch((e) => setErr(failed(e, { at: "TrustPanel" })))}>Trust this version</button>
             {err && <p className="mt-1 text-danger">{err}</p>}
@@ -202,7 +202,7 @@ function LandAfterStep({ session }: { session: Session }) {
             {(v.texts ?? []).map((t) => (
               <div key={t.path} className="mt-2">
                 <div className="font-mono text-micro text-faint">{t.path}</div>
-                <pre className="mt-0.5 max-h-64 overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap"><Spelled text={t.text} /></pre>
+                <pre className="mt-0.5 max-h-64 overflow-auto rounded-lg bg-code px-2.5 py-1.5 font-mono text-micro whitespace-pre-wrap"><Spelled file text={t.text} /></pre>
               </div>
             ))}
             <button type="button" data-testid="trust-land-after" data-ink="" className="k-btn k-btn-lg mt-2"

@@ -203,7 +203,7 @@ function OneFile({ file, name, text, onSave, readOnly, note, testid = "file-edit
           </>
         )}
       </div>
-      {ro ? <pre className="k-editor-pre" data-testid="editor-text"><Spelled text={draft} /></pre> : <textarea
+      {ro ? <pre className="k-editor-pre" data-testid="editor-text"><Spelled file text={draft} /></pre> : <textarea
         aria-label={name}
         data-testid="editor-text"
         value={draft}
