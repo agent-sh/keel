@@ -753,6 +753,20 @@ test("a run whose prompt could not be stored is sent again with what rode beside
   } finally { engine.send = send; }
 });
 
+test("an input after a failed send that went with a later one waits its own moment, not the retry's", async () => {
+  fresh();
+  const s = session();
+  const send = engine.send;
+  engine.send = () => { throw new Error("database or disk is full"); };
+  try { deliver(s.id, "one", { kind: "harness" }); } finally { engine.send = send; }
+  const before = sent.length;
+  deliver(s.id, "two", { kind: "harness" });
+  end(s.id);
+  deliver(s.id, "three", { kind: "harness" }, { coalesceMs: 20 });
+  await Bun.sleep(100);
+  expect(sent.slice(before).map((x) => x.text)).toEqual(["one\n\ntwo", "three"]);
+});
+
 test("a scheduled run that waited for the session's pace when the daemon stopped goes after the restart, not skipped", () => {
   fresh();
   const s = session();

@@ -244,8 +244,10 @@ export function flush(sessionId: string) {
   // Nor does one whose unattended turns keep a pace: what came within it waits for it, as one input.
   if (paceGate.held?.(sessionId, list)) return;
   pending.delete(sessionId);
-  // What waited to settle goes now, with the rest.
-  if (settling.delete(sessionId)) { clearTimeout(timers.get(sessionId)); timers.delete(sessionId); }
+  // What waited to settle, or to be sent again, goes now, with the rest: its timer holds back nothing that comes later.
+  settling.delete(sessionId);
+  clearTimeout(timers.get(sessionId));
+  timers.delete(sessionId);
   const s = D().store.session(sessionId);
   if (!s || s.archived) return void riding.delete(sessionId);
   let rest: Pending[] = [];
