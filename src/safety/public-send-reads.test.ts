@@ -341,3 +341,19 @@ test("a push address of another repository than the fetch address counts what th
   await sh(dir, "update-ref", "refs/remotes/pub/main", "main");
   expect(await where("git push origin main")).toBeNull();
 });
+
+test("the name of a file with no lines to show is read: a binary one, an empty one, a change of mode", async () => {
+  const p = { projects: ["buildbox"], terms: [], folders: [["buildbox", [mkdtempSync(join(tmp(), "pub-box-"))]]] as [string, string[]][] };
+  for (const [name, body] of [["buildbox.png", "\x89PNG\0\x01"], ["buildbox.txt", ""], ["on buildbox", ""]] as const) {
+    const dir = await repo("Fix", name, body);
+    expect([name, await held("git push origin main", dir, deps(), "s")]).toEqual([name, expect.objectContaining({ found: [expect.objectContaining({ word: "buildbox", where: expect.stringMatching(/file names$/), text: name })] })]);
+    // (A project's name in a file the repository has already says nothing new.)
+    await sh(dir, "update-ref", "refs/remotes/origin/main", "main");
+    await sh(dir, "update-index", "--chmod=+x", name);
+    await sh(dir, "commit", "-q", "-m", "Mode");
+    expect((await held("git push origin main", dir, deps(), "s"))?.found[0]?.text).toBe(name);
+    expect(await held("git push origin main", dir, deps(p), "s")).toBeNull();
+    await sh(dir, "rm", "-q", "--cached", name);
+    expect((await held("git commit -m x && git push", dir, deps({ terms: ["none"] }), "s"))).toBeNull();
+  }
+});

@@ -659,15 +659,16 @@ async function pushTarget(dir: string, args: string[], added?: ReadonlyMap<strin
 type Budget = { left: number; cut: boolean };
 type Read = { units: Unit[]; unread: string[] };
 
+// The file a diff's `diff --git a/F b/F` line names: both sides are one name, as renames are off. (The one place that names
+// a file with no lines to show: an empty one, a binary one, a change of mode.)
+const headed = (line: string) => { const n = line.slice(11 + (line.length - 10) / 2); return (n.startsWith('"') ? n.slice(1, -1) : n).replace(/^b\//, ""); };
 // The added lines of a diff, each run with the line it starts at, and the names of the files it touches.
 function diffUnits(d: string, label: string, units: Unit[], base?: Base) {
   let file = "", at = 0, buf: string[] = [], first = 0;
   const names: string[] = [];
   const flush = () => { if (buf.length && file) units.push({ where: `${label}:${file}`, first, text: buf.join("\n") }); buf = []; };
   for (const line of d.split("\n")) {
-    if (line.startsWith("diff --git ")) { flush(); file = ""; at = 0; continue; }
-    if (at === 0 && line.startsWith("--- ")) { const f = line.slice(4).replace(/^"|"$/g, ""); if (f !== "/dev/null") names.push(f.replace(/^a\//, "")); continue; }
-    if (at === 0 && line.startsWith("+++ ")) { const f = line.slice(4).replace(/^"|"$/g, ""); file = f === "/dev/null" ? "" : f.replace(/^b\//, ""); if (file && !names.includes(file)) names.push(file); continue; }
+    if (line.startsWith("diff --git ")) { flush(); names.push((file = headed(line))); at = 0; continue; }
     if (line.startsWith("@@")) { flush(); const m = /^@@ -\S+ \+(\d+)/.exec(line); at = m ? Number(m[1]) : 1; first = at; continue; }
     if (at > 0 && line.startsWith("+")) buf.push(line.slice(1));
   }
