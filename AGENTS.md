@@ -512,7 +512,8 @@ under `~/.cache/keel-work/bun/research/`.
   (`src/safety/public-send.ts`, the words in `private-words.ts`): the commits a `git push` sends (messages, authors,
   file names, branch and tag names, added lines), what a commit made on the same command line will hold (its `-m`/`-F`
   messages, the index and working tree against HEAD), and the text of the `gh` writes that publish (pr, issue, release,
-  gist when public, repo edit, api, with a body file the line writes itself). Public is asked of the remote (`gh repo
+  gist when public, repo edit, api, with a body file the line writes itself). A pull request review Keel posts by itself
+  is read the same (`heldText`): a hit keeps it a draft with the words, for the owner to post or not. Public is asked of the remote (`gh repo
   view`, else an anonymous `git ls-remote`, kept ten minutes, each probe cut at its end with its process group); a
   private repository is not read. A push after the same line changes where a remote leads in a way that is not
   followed (a second address, a rename, a setting or a config of the line's own) is read as going to a public place,

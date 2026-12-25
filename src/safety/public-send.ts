@@ -1006,6 +1006,22 @@ export async function held(command: string, cwd: string, deps: Deps, session: st
   }
   if (!sends && !unread.length) return null;
   if (!units.length && !unread.length) return null;
+  const keep = await privateIn(units, targets, deps, session, unread);
+  return keep.length || unread.length ? { found: keep, acts: said, unread, ...(placed && targets.length ? { to: [...new Set(targets.map((t) => `${t.host}/${t.path.join("/")}`))] } : {}) } : null;
+}
+
+// The same reading of a text Keel itself sends to a repository (a pull request review, src/prreview/watch.ts): `act` says
+// what sends it.
+export async function heldText(units: Unit[], repo: Repo, act: string, deps: Deps, session: string): Promise<Held | null> {
+  if ((await deps.visibility(repo)) === "private") return null;
+  const unread: string[] = [];
+  const found = await privateIn(units, [repo], deps, session, unread);
+  const to = `${repo.host}/${repo.path.join("/")}`;
+  return found.length || unread.length ? { found, acts: [`${act} on ${to}`], unread, to: [to] } : null;
+}
+
+// The private words of some text that goes to `targets`; what of it was not read is added to `unread`.
+async function privateIn(units: Unit[], targets: readonly Repo[], deps: Deps, session: string, unread: string[]): Promise<Finding[]> {
   const learned = await deps.words(session);
   // What is his own, and the repository the text goes to, is no private word.
   const drop = new Set<string>([...(learned.mine ?? []), ...targets.flatMap((t) => [t.path[0]!, t.path[t.path.length - 1]!])].map((x) => x.toLowerCase()));
@@ -1034,7 +1050,7 @@ export async function held(command: string, cwd: string, deps: Deps, session: st
     }
     if (!settled.get(name)) keep.push(plain);
   }
-  return keep.length || unread.length ? { found: keep, acts: said, unread, ...(placed && targets.length ? { to: [...new Set(targets.map((t) => `${t.host}/${t.path.join("/")}`))] } : {}) } : null;
+  return keep;
 }
 
 // The words of a hold, for the card and for an agent: what was found, quoted with its place, and what was not read.

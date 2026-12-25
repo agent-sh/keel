@@ -12,7 +12,7 @@ import { allHooks } from "../engine/hooks.ts";
 import { instructionFiles, instructionFilter } from "../engine/turn.ts";
 import { headHold } from "../safety/head-trust.ts";
 import { sandboxStatus } from "../safety/sandbox.ts";
-import { permissionRoutes } from "../server/routes/permissions.ts";
+import { gate, permissionRoutes } from "../server/routes/permissions.ts";
 import { headsRef, trustRoutes } from "../server/routes/trust.ts";
 import { skillFilter } from "../tools/skills.ts";
 import { headHeld, setupHook } from "../worktree/setup.ts";
@@ -170,4 +170,41 @@ test("a running review keeps its checkout when a newer head's begins, its pull r
   expect(existsSync(newer.wt)).toBe(true);
   await w.turnEnded(newer.s, "interrupted");
   expect(await gone(newer.wt)).toBe(true);
+});
+
+test("a review posted by itself is read for private words first: a hit keeps the draft with the words, and the owner may post it", async () => {
+  const { w, gh, store, poll, pull, list } = await polled();
+  if (!gate) permissionRoutes({ store, bus: new Bus(), errors: new ErrorTracker(store, new Bus()), engine: { isRunning: () => false } } as any);
+  const before = gate!.publicSend;
+  let seen = "public" as "public" | "private" | "unknown", asked = "";
+  gate!.publicSend = { visibility: async (r) => { asked = `${r.host}/${r.path.join("/")}`; return seen; }, words: async () => ({ words: { terms: ["buildbox"], projects: [], homes: [], sentences: [] }, folders: new Map() }) };
+  try {
+    w.update("acme/widgets", { post: true });
+    const review = async (number: number, h: string, title: string) => {
+      list(...[...gh.pulls.get("acme/widgets")!, pull(number, h)] as any);
+      await poll();
+      const r = w.reviews().find((x) => x.number === number)!;
+      const s = store.createSession({ model: "m", workspace: "/", title: "r" });
+      (w as any).save({ ...r, state: "running", session_id: s.id }, { "a.py": [[1, 9]] });
+      store.append(s.id, "assistant", { blocks: [{ type: "text", text: JSON.stringify({ findings: [{ file: "a.py", line: 2, title }], overall_explanation: "x", overall_correctness: "patch is incorrect" }) }] });
+      await w.turnEnded(s.id, "end_turn");
+      for (let i = 0; i < 200 && !(w.review(r.id)!.state === "posted" || w.review(r.id)!.post_error); i++) await Bun.sleep(10);
+      return w.review(r.id)!;
+    };
+    await poll();
+    const held = await review(1, "a", "Breaks on buildbox");
+    expect(asked).toBe("127.0.0.1/acme/widgets");
+    expect(held.state).toBe("draft");
+    expect(held.post_error).toContain("the comment on a.py:1: a private host name or word (buildbox)");
+    expect(gh.posted).toEqual([]);
+    seen = "unknown";
+    expect((await review(2, "b", "Breaks on buildbox")).state).toBe("draft");
+    expect((await review(3, "c", "Divides by zero")).state).toBe("posted");
+    seen = "private";
+    expect((await review(4, "d", "Breaks on buildbox")).state).toBe("posted");
+    // The owner read the draft and posts it.
+    seen = "public";
+    expect(await w.post(held.id, "owner")).toMatchObject({ state: "posted", posted_by: "owner" });
+    expect(gh.posted.map((p) => p.number)).toEqual([3, 4, 1]);
+  } finally { gate!.publicSend = before; }
 });

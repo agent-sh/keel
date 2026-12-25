@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { bareBy } from "../core/bare-index.ts";
 import { FETCH_KEYS, git } from "../core/git.ts";
 import { alertHook } from "../automation/core.ts";
+import { askVisibility, heldText, heldWhy, learner, type Deps as PublicDeps } from "../safety/public-send.ts";
 import { parseAnswer, reviewTask, type Finding, type Review } from "../safety/review.ts";
 import { sandboxStatus } from "../safety/sandbox.ts";
 import type { Deps } from "../server/app.ts";
@@ -23,7 +24,7 @@ import {
   asksReview, commentable, DEFAULT_TRIGGER, freshComments, newHeads, nextLink, pace, readComment, readPull, reviewBody, TRUSTED,
   type Lines, type Pull,
 } from "./decide.ts";
-import { fetchKeys, localApi, request, token } from "./github.ts";
+import { apiBase, fetchKeys, localApi, request, token } from "./github.ts";
 
 export type Auto = "push" | "open" | "comment";
 export type Watched = {
@@ -550,7 +551,18 @@ export class PrWatcher {
     }
   }
 
-  // Posts the draft as a COMMENT review on its head. Claimed first (state
+  // The private words of a review nobody read yet, as a card would name them, or nothing. A reading that fails holds it too.
+  private publicDeps?: PublicDeps;
+  private async heldWords(r: PrReview, p: ReturnType<typeof reviewBody>): Promise<string | undefined> {
+    const deps = gate?.publicSend ?? (this.publicDeps ??= { visibility: askVisibility, words: learner(this.d.store) });
+    const repo = { host: new URL(apiBase()).hostname.replace(/^api\./, ""), path: r.repo.toLowerCase().split("/") };
+    const units = [{ where: "the review's text", first: 1, text: p.body }, ...p.comments.map((c) => ({ where: `the comment on ${c.path}`, first: 1, text: c.body }))];
+    try { const h = await heldText(units, repo, "a pull request review", deps, r.session_id ?? r.id); return h ? heldWhy(h) : undefined; }
+    catch (e) { return `The review could not be read for private words (${(e as Error).message})`; }
+  }
+
+  // Posts the draft as a COMMENT review on its head. One posted by itself is read for private words first: a hit keeps
+  // the draft, and the owner who reads it decides. Claimed first (state
   // "posting"), so two clicks post once.
   async post(id: string, by: "owner" | "auto"): Promise<PrReview> {
     const r = this.review(id);
@@ -564,13 +576,15 @@ export class PrWatcher {
     const path = `/repos/${encodeURIComponent(owner!)}/${encodeURIComponent(name!)}/pulls/${r.number}/reviews`;
     try {
       const payload = reviewBody(r, lines, r.head);
+      const held = by === "auto" ? await this.heldWords(r, payload) : undefined;
+      if (held) throw Object.assign(new Error(`${held}\nThe draft is kept: post it yourself if it should go as it is.`), { status: 409 });
       let a = await request("POST", path, { body: payload });
       // A line GitHub cannot place ("could not be resolved"): the same review with every finding in its body.
       if (a.status === 422 && payload.comments.length) a = await request("POST", path, { body: reviewBody(r, {}, r.head) });
       if (a.status !== 200 && a.status !== 201) throw new Error(`GitHub refused the review (${a.status}): ${String(a.body?.message ?? "").slice(0, 200)}`);
       return this.save({ ...r, state: "posted", posted_url: String(a.body?.html_url ?? r.url), posted_at: Date.now(), posted_by: by, post_error: undefined });
     } catch (e) {
-      this.save({ ...r, state: "draft", post_error: (e as Error).message.slice(0, 300) });
+      this.save({ ...r, state: "draft", post_error: (e as Error).message.slice(0, 2000) });
       throw Object.assign(e as Error, { status: (e as any).status ?? 502 });
     }
   }

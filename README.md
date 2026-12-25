@@ -1817,7 +1817,10 @@ skills and hooks are read as code under review, never loaded. Its findings
 are a draft you read in the session's Pull request
 panel and post with one button. Turn on Post by itself for a repository and
 each review is posted as a comment review: findings on changed lines inline,
-the rest in its body. It never approves or requests changes. The Inbox
+the rest in its body. One for a repository that is not known to be private is
+read for private words first (your machines, home path, secrets, the words
+under Settings > private): a hit keeps the draft and names them, and you
+decide. It never approves or requests changes. The Inbox
 tells you each draft, post and failure.
 
 Credentials: a token saved in Settings > Pull requests (kept in the system
