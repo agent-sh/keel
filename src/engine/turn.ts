@@ -914,6 +914,13 @@ export class Engine {
     store.migrate("CREATE TABLE IF NOT EXISTS queue_holds (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE)");
     if (!store.columnExists("queue_holds", "by")) store.migrate("ALTER TABLE queue_holds ADD COLUMN by TEXT");
     this.held = new Map(store.db.query<{ session_id: string; by: string | null }, []>("SELECT session_id, by FROM queue_holds").all().map((r) => [r.session_id, r.by]));
+    // (A stop the daemon before this one owed, made once the disk has room.)
+    store.heldLate = (id, by) => {
+      if (this.held.has(id)) return;
+      this.held.set(id, by);
+      this.cachePlans.end(id, "held");
+      this.emitQueue(id);
+    };
     store.migrate("CREATE TABLE IF NOT EXISTS queue_owed (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE)");
     this.owed = new Set(store.db.query<{ session_id: string }, []>("SELECT session_id FROM queue_owed").all().map((r) => r.session_id));
     // The inputs a sender named with a key of its own: each is stored once (claim).

@@ -316,5 +316,7 @@ export async function startDaemon(opts: { stateDir?: string; bind: string; works
     endLife("signal");
     server.stop(true);
   };
+  // (Last: with still no room for what the daemon before this one owed, the store takes no writes from here, and a start cut by that would not run.)
+  store.makeEarlier();
   return { url, stateDir, engine, stop };
 }

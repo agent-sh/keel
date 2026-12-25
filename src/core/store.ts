@@ -485,8 +485,9 @@ export class Store {
   // the file. The next start makes them before it reads anything else
   // (`applyOwed`), each once: an event is known by its id, a statement is
   // one that can be made twice. Then the file is removed. A start that
-  // could not make them (its disk is still full) owes them itself, and
-  // goes on with the same file (`oweAgain`).
+  // could not make them (its disk is still full) owes them itself, goes on
+  // with the same file (`oweAgain`), and stores no event before they are
+  // made (`makeEarlier`).
   refusing = false;
   // Set by the checkpoint thread's owner: a write of this connection waited for the write lock
   // and did not get it. True: the store takes no writes from here (the holder stands still).
@@ -606,15 +607,16 @@ export class Store {
   // (A disk with no room can take a part of a text and say no error: the rest is asked for, and a text that
   // does not fit is taken back whole, so the next one starts on a line of its own.)
   private journalAppend(text: string, replace = false, lost?: () => void) {
-    if (!replace) text = this.journalLead + text;
-    this.journalLead = "";
     this.journalBytes = (replace ? 0 : this.journalBytes) + text.length;
     const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | (replace ? constants.O_TRUNC : constants.O_APPEND);
     this.journalled = this.journalled.then(async () => {
       const f = await open(join(this.stateDir, OWED_FILE), flags, 0o600);
       try {
-        const { size } = await f.stat(), bytes = Buffer.from(text);
-        try { for (let at = 0; at < bytes.length;) at += (await f.write(bytes, at)).bytesWritten; } catch (e) { await f.truncate(size); throw e; }
+        const { size } = await f.stat(), lead = replace ? "" : this.journalLead, bytes = Buffer.from(lead + text);
+        // (Until all of it is written the file's last line is a cut one, and stays that when the part cannot be taken back.)
+        this.journalLead = "\n";
+        try { for (let at = 0; at < bytes.length;) at += (await f.write(bytes, at)).bytesWritten; } catch (e) { await f.truncate(size); this.journalLead = lead; throw e; }
+        this.journalLead = "";
       } finally { await f.close(); }
       this.journalSync();
     }).catch(() => { this.journalBytes -= text.length; lost?.(); });
@@ -648,6 +650,7 @@ export class Store {
   refuse(on: boolean, failed: (e: unknown, what: string) => void = () => {}, budgetMs?: number) {
     this.refusing = on;
     if (on) return;
+    this.earlier = false;
     const until = budgetMs === undefined ? Infinity : Date.now() + budgetMs;
     let full = false;
     this.flushing = budgetMs !== undefined;
@@ -824,23 +827,28 @@ export class Store {
   }
   // The writes of a file this start could not apply, owed by this daemon from here: made before its own
   // (`refuse(false)`), and kept in the file they are in, which its own lines join under the same name.
-  // By then a session may have gone on (its cut turn closed by this start, a prompt sent): a turn's
-  // events are not stored behind what followed them, and a stop does not hold a queue the owner has sent to since.
   private oweAgain(records: OwedLine[], read: OwedRead) {
     this.life = read.lines[0]?.life ?? this.life;
     this.journalBytes = read.bytes;
     if (read.torn) this.journalLead = "\n";
-    const from = this.db.query<{ n: number }, []>("SELECT COALESCE(MAX(rowid), 0) AS n FROM events").get()!.n;
-    const own = JSON.stringify(records.flatMap((r) => (r.op === "event" ? [r.id] : [])));
-    const since = (session: string, kind: string) =>
-      !!this.db.query("SELECT 1 FROM events WHERE session_id = ? AND rowid > ? AND kind GLOB ? AND id NOT IN (SELECT value FROM json_each(?))").get(session, from, kind, own);
+    this.earlier = records.length > 0;
     for (const r of records) {
       this.later.push({ what: typeof r.what === "string" ? r.what.slice(0, 80) : r.op, records: [r as OwedRecord], filed: true, write: () => {
-        if (r.op === "event" ? since(r.session, "*") : r.op === "sql" && (r.name === "hold" || r.name === "unsteer") && since(String(r.params[0]), "user")) throw new Error("its session went on before the store took writes again");
         this.makeOwed(r);
+        if (r.op === "sql" && r.name === "hold") this.heldLate?.(String(r.params[0]), r.params[1] as string | null);
       } });
     }
   }
+  // What an earlier daemon owed is made before the first event of this one, so a turn's end is not stored
+  // behind the turns after it, nor a stop's hold after what the owner sent since. With still no room for it
+  // the store takes no writes (`refuse`), so no event passes it by, in this process or for the next start.
+  private earlier = false;
+  makeEarlier() {
+    if (!this.earlier || this.refusing || this.db.inTransaction) return;
+    this.refuse(false, (e, what) => this.owedSaid?.(new Error(`A write the daemon before this one owed could not be made (${what}): ${(e as Error)?.message ?? e}`)));
+  }
+  // Set by the engine, which reads the holds once at its start: told of one that is made after that.
+  heldLate?: (session: string, by: string | null) => void;
 
   constructor(readonly stateDir: string) {
     ownStateDir(stateDir);
@@ -979,6 +987,7 @@ export class Store {
   // also when the daemon is killed in between. A throw undoes them, and the
   // session's parsed events are read from the table again.
   atomic<T>(session_id: string, fn: () => T): T {
+    this.makeEarlier();
     try {
       return this.db.transaction(fn)();
     } catch (e) {
@@ -1127,6 +1136,7 @@ export class Store {
   // session's last activity is still now.
   // (`at`, `as`: the time and the id of an event that was owed: Store.orLater.)
   append(session_id: string, kind: EventKind, data: unknown, parent?: string | null, at?: number, as?: string): StoredEvent {
+    this.makeEarlier();
     data = this.redact(session_id, kind, data);
     const id = as ?? Bun.randomUUIDv7();
     const text = JSON.stringify(data);
