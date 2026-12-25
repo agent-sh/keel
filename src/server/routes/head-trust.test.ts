@@ -391,6 +391,39 @@ test("a head the owner trusted is not held again under its branch's name for a c
   expect(await t.head((await t.copy("start", main, branchOf(before.workspace))).id)).toMatchObject({ held: true });
 });
 
+test("the owner's branch a stranger's request is built on is the repository's own, and a branch or ref with the head is not", async () => {
+  say({ pr: pr("stranger", true), perm: { role_name: "read", permission: "read" }, user: { login: "owner" } });
+  const t = scenario(), main = { id: "", workspace: t.repo };
+  // `develop` with its own instructions, and the request against main cut from it.
+  run(t.repo, "checkout", "-q", "-b", "develop");
+  writeFileSync(join(t.repo, "AGENTS.md"), "The owner says OWNER-DEV.\n");
+  run(t.repo, "commit", "-qam", "develop");
+  run(t.repo, "push", "-q", "origin", "develop");
+  run(t.repo, "checkout", "-q", "-b", "theirs");
+  writeFileSync(join(t.repo, "AGENTS.md"), "The head says HEAD-RULE.\n");
+  run(t.repo, "commit", "-qam", "first of theirs");
+  const first = run(t.repo, "rev-parse", "HEAD");
+  change(t.repo);
+  run(t.repo, "push", "-q", "-f", "origin", "HEAD:refs/pull/7/head");
+  run(t.repo, "checkout", "-q", "develop");
+  run(t.repo, "branch", "-q", "-D", "theirs");
+  const s = await t.start();
+  expect((await t.head(s.id)).held).toBe(true);
+  for (const base of [undefined, "develop"]) {
+    const c = await t.copy("start", main, base);
+    expect(await t.head(c.id)).toBeNull();
+    expect(loaded(c.workspace, t.store).prompt).toContain("OWNER-DEV");
+  }
+  // The held head pushed to a branch of origin is still the stranger's, amended there or not.
+  change(s.workspace, "--amend");
+  run(s.workspace, "push", "-q", "origin", "HEAD:refs/heads/pushed");
+  expect(await t.head((await t.copy("start", main, "origin/pushed")).id)).toMatchObject({ held: true, number: 7 });
+  // And so is an earlier head of the request that the owner's config fetches beside origin's branches.
+  run(t.repo, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr/*");
+  run(t.repo, "update-ref", "refs/remotes/origin/pr/7", first);
+  expect(await t.head((await t.copy("start", main, "origin/pr/7")).id)).toMatchObject({ held: true, number: 7 });
+});
+
 test("the diff before trusting shows every changed line, one that reads like a diff's own header too", async () => {
   const t = scenario({ "AGENTS.md": "one\n-- old rule\ntwo\n" });
   expect((await t.trustFile(t.repo, "AGENTS.md")).status).toBe(200);

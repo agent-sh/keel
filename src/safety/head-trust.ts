@@ -235,8 +235,8 @@ export class HeadTrust {
   }
 
   // The held tree whose head a new worktree at `commit` would carry, by its path. From inside a held tree that is any
-  // commit but one of the base's own; from anywhere else, one that another held tree's branch holds, unless a tree whose
-  // head is trusted holds it too.
+  // commit but one of the base's own; from anywhere else, one that another held tree's branch holds, unless one of
+  // origin's own branches or a tree whose head is trusted holds it too.
   async from(workspace: string, commit: string): Promise<string | undefined> {
     const known = new Map<string, boolean>(); // (most rows share their base: each ref is asked about once)
     const within = async (ref: string) => {
@@ -251,8 +251,9 @@ export class HeadTrust {
       if (r.state !== "held") continue;
       // (The base as it is now on origin and here, and as it was at the start: what the base holds is the repository's own.)
       if (await some([...(r.base_ref ? [r.base_ref, `refs/heads/${r.base_ref.replace(/^origin\//, "")}`] : []), ...(r.merge_base ? [r.merge_base] : [])])) continue;
-      if (r.path !== own && !(await some(await this.tips(r)))) continue;
       if (r.path !== own) {
+        const tips = await this.tips(r);
+        if (!(await some(tips)) || (await this.onOrigin(workspace, commit, tips))) continue;
         if (trusted === undefined) {
           trusted = false;
           for (const t of this.rows.values()) if (t.state !== "held" && (trusted = await some(await this.tips(t)))) break;
@@ -262,6 +263,19 @@ export class HeadTrust {
       return r.path;
     }
     return undefined;
+  }
+
+  // Whether a branch of origin holds the commit: a request built on another branch than its base has that branch's commits
+  // under its head, and they are the repository's own. A branch the held head itself was pushed to says nothing of who
+  // wrote it, and neither does a ref the owner's config fetches from anything but origin's branches (refs/pull/*).
+  private async onOrigin(workspace: string, commit: string, tips: string[]): Promise<boolean> {
+    const without: string[] = [];
+    for (const t of tips) if ((await git(workspace, ["rev-parse", "--verify", "--quiet", `${t}^{commit}`], { read: true })).code === 0) without.push("--no-contains", t);
+    const refs = (await git(workspace, ["for-each-ref", "--format=%(refname)", "--contains", commit, ...without, "refs/remotes/origin/"], { read: true })).out.split("\n").filter(Boolean);
+    if (!refs.length) return false;
+    const others = (await git(workspace, ["config", "--get-all", "remote.origin.fetch"], { read: true })).out.split("\n")
+      .filter((l) => l.includes(":") && !/^\+?refs\/heads\//.test(l)).map((l) => l.slice(l.indexOf(":") + 1).split("*"));
+    return refs.some((ref) => !others.some(([pre, post]) => (post === undefined ? ref === pre : ref.startsWith(pre!) && ref.endsWith(post))));
   }
 
   // Where a tree's commits are found: the head it started at, what its folder has out, and its branch, which is there
