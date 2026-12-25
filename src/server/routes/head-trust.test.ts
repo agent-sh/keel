@@ -340,7 +340,8 @@ test("a held head's branch stays held after its session was deleted and the daem
     const s = await t.start(), main = { id: s.id, workspace: t.repo }, branch = branchOf(s.workspace);
     change(s.workspace, "--amend");
     // A table an earlier build made, whose rows went with their session.
-    t.store.migrate(`ALTER TABLE head_trust RENAME TO was;
+    t.store.migrate(`ALTER TABLE head_trust DROP COLUMN origin_had;
+      ALTER TABLE head_trust RENAME TO was;
       CREATE TABLE head_trust (path TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, number INTEGER NOT NULL, host TEXT NOT NULL,
         author TEXT, fork INTEGER, state TEXT NOT NULL, why TEXT NOT NULL, base_ref TEXT, merge_base TEXT, head_commit TEXT NOT NULL, base_files TEXT NOT NULL DEFAULT '{}', decided INTEGER NOT NULL);
       INSERT INTO head_trust SELECT * FROM was; DROP TABLE was;
@@ -444,7 +445,32 @@ test("the owner's branch a stranger's request is built on is the repository's ow
   change(s.workspace, "--amend");
   run(s.workspace, "push", "-q", "origin", "HEAD:refs/heads/pushed");
   expect(await t.head((await t.copy("start", main, "origin/pushed")).id)).toMatchObject({ held: true, number: 7 });
-  // And so is an earlier head of the request that the owner's config fetches beside origin's branches.
+  // And with more commits in the folder since, which the pushed branch does not have.
+  const stillHeld = async (base: string) => {
+    const c = await t.copy("start", main, base);
+    expect(await t.head(c.id)).toMatchObject({ held: true, number: 7 });
+    const l = loaded(c.workspace, t.store);
+    expect(l.prompt).not.toContain("HEAD-RULE");
+    expect(l.hookEvents).toEqual([]);
+  };
+  change(s.workspace, "--allow-empty");
+  await stillHeld("origin/pushed");
+  // Rebased onto a main that moved, pushed and worked on again.
+  writeFileSync(join(t.repo, "moved.txt"), "main moved\n");
+  run(t.repo, "checkout", "-q", "main");
+  run(t.repo, "add", "moved.txt");
+  run(t.repo, "commit", "-qm", "main moved");
+  run(t.repo, "push", "-q", "origin", "main");
+  run(s.workspace, "rebase", "-q", "origin/main");
+  run(s.workspace, "push", "-q", "origin", "HEAD:refs/heads/rebased");
+  change(s.workspace, "--allow-empty");
+  await stillHeld("origin/rebased");
+  // An earlier commit of the request pushed from the folder.
+  run(s.workspace, "push", "-q", "origin", `${first}:refs/heads/earlier`);
+  await stillHeld("origin/earlier");
+  // The owner's branch is still the repository's own.
+  expect(await t.head((await t.copy("start", main, "origin/develop")).id)).toBeNull();
+  // An earlier head of the request is the stranger's too, that the owner's config fetches beside origin's branches.
   run(t.repo, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr/*");
   run(t.repo, "update-ref", "refs/remotes/origin/pr/7", first);
   expect(await t.head((await t.copy("start", main, "origin/pr/7")).id)).toMatchObject({ held: true, number: 7 });

@@ -32,6 +32,7 @@ export type HeadRow = {
   head_commit: string;
   base_files: string;      // JSON: the base's instruction files, by path from the root
   decided: number;
+  origin_had: string;      // the commits under the head that branches of origin held at the start, apart by spaces: the newest ones
 };
 export type Held = { root: string; session_id: string; number: number; why: string; base(path: string): string | null };
 
@@ -137,7 +138,7 @@ export const headHold: { of?: (path: string) => Held | undefined } = {};
 // (A row outlives its session: the branch and the folder it speaks of do too.)
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS head_trust (path TEXT PRIMARY KEY, session_id TEXT NOT NULL, number INTEGER NOT NULL, host TEXT NOT NULL,
-  author TEXT, fork INTEGER, state TEXT NOT NULL, why TEXT NOT NULL, base_ref TEXT, merge_base TEXT, head_commit TEXT NOT NULL, base_files TEXT NOT NULL DEFAULT '{}', decided INTEGER NOT NULL);
+  author TEXT, fork INTEGER, state TEXT NOT NULL, why TEXT NOT NULL, base_ref TEXT, merge_base TEXT, head_commit TEXT NOT NULL, base_files TEXT NOT NULL DEFAULT '{}', decided INTEGER NOT NULL, origin_had TEXT NOT NULL DEFAULT '');
 `;
 
 export class HeadTrust {
@@ -146,11 +147,10 @@ export class HeadTrust {
 
   constructor(private store: Store, private run: Run = runTool) {
     store.db.transaction(() => {
-      // A table made when its rows still went with their session is made again with what it holds.
-      const old = store.db.query("PRAGMA foreign_key_list(head_trust)").all().length > 0;
-      if (old) store.migrate("ALTER TABLE head_trust RENAME TO head_trust_old");
       store.migrate(SCHEMA);
-      if (old) store.migrate("INSERT INTO head_trust SELECT * FROM head_trust_old; DROP TABLE head_trust_old");
+      if (!store.columnExists("head_trust", "origin_had")) store.migrate("ALTER TABLE head_trust ADD COLUMN origin_had TEXT NOT NULL DEFAULT ''");
+      // A table made when its rows still went with their session is made again with what it holds.
+      if (store.db.query("PRAGMA foreign_key_list(head_trust)").all().length) store.migrate(`ALTER TABLE head_trust RENAME TO head_trust_old; ${SCHEMA} INSERT INTO head_trust SELECT * FROM head_trust_old; DROP TABLE head_trust_old`);
     })();
     for (const r of store.db.query<HeadRow, []>("SELECT * FROM head_trust").all()) this.rows.set(r.path, r);
     headHold.of = (p) => this.held(p);
@@ -218,30 +218,32 @@ export class HeadTrust {
     const v = judge(who);
     let base: { ref: string; commit: string } | null = null;
     let files: Record<string, string> = {};
+    let had: string[] = [];
     if (!v.trusted) {
+      had = await this.originHad(o.top, o.commit);
       base = await this.mergeBase(o.top, o.commit, who.baseRef);
       if (base) files = await this.baseFiles(o.top, base.commit);
     }
     const row: HeadRow = {
       path: o.path, session_id: o.sessionId, number: o.number, host: o.host, author: who.author ?? null, fork: who.fork === undefined ? null : who.fork ? 1 : 0,
-      state: v.trusted ? "trusted" : "held", why: v.why, base_ref: base?.ref ?? null, merge_base: base?.commit ?? null, head_commit: o.commit, base_files: JSON.stringify(files), decided: Date.now(),
+      state: v.trusted ? "trusted" : "held", why: v.why, base_ref: base?.ref ?? null, merge_base: base?.commit ?? null, head_commit: o.commit, base_files: JSON.stringify(files), decided: Date.now(), origin_had: had.join(" "),
     };
     this.put(row);
     return row;
   }
 
   private put(row: HeadRow) {
-    this.store.db.query(`INSERT INTO head_trust (path, session_id, number, host, author, fork, state, why, base_ref, merge_base, head_commit, base_files, decided)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET session_id = excluded.session_id, number = excluded.number, host = excluded.host, author = excluded.author, fork = excluded.fork,
-      state = excluded.state, why = excluded.why, base_ref = excluded.base_ref, merge_base = excluded.merge_base, head_commit = excluded.head_commit, base_files = excluded.base_files, decided = excluded.decided`)
-      .run(row.path, row.session_id, row.number, row.host, row.author, row.fork, row.state, row.why, row.base_ref, row.merge_base, row.head_commit, row.base_files, row.decided);
+    this.store.db.query(`INSERT INTO head_trust (path, session_id, number, host, author, fork, state, why, base_ref, merge_base, head_commit, base_files, decided, origin_had)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET session_id = excluded.session_id, number = excluded.number, host = excluded.host, author = excluded.author, fork = excluded.fork,
+      state = excluded.state, why = excluded.why, base_ref = excluded.base_ref, merge_base = excluded.merge_base, head_commit = excluded.head_commit, base_files = excluded.base_files, decided = excluded.decided, origin_had = excluded.origin_had`)
+      .run(row.path, row.session_id, row.number, row.host, row.author, row.fork, row.state, row.why, row.base_ref, row.merge_base, row.head_commit, row.base_files, row.decided, row.origin_had);
     this.rows.set(row.path, row);
     this.files.delete(row.path);
   }
 
   // The held tree whose head a new worktree at `commit` would carry, by its path. From inside a held tree that is any
-  // commit but one of the base's own; from anywhere else, one that another held tree's branch holds, unless one of
-  // origin's own branches or a tree whose head is trusted holds it too.
+  // commit but one of the base's own; from anywhere else, one that another held tree's branch holds, unless a tree
+  // whose head is trusted holds it too.
   async from(workspace: string, commit: string): Promise<string | undefined> {
     const known = new Map<string, boolean>(); // (most rows share their base: each ref is asked about once)
     const within = async (ref: string) => {
@@ -254,11 +256,11 @@ export class HeadTrust {
     let trusted: boolean | undefined;
     for (const r of this.rows.values()) {
       if (r.state !== "held") continue;
-      // (The base as it is now on origin and here, and as it was at the start: what the base holds is the repository's own.)
-      if (await some([...(r.base_ref ? [r.base_ref, `refs/heads/${r.base_ref.replace(/^origin\//, "")}`] : []), ...(r.merge_base ? [r.merge_base] : [])])) continue;
+      // (The base as it is now on origin and here, and as it was at the start: what the base holds is the repository's own.
+      // So is what other branches of origin held then.)
+      if (await some([...(r.base_ref ? [r.base_ref, `refs/heads/${r.base_ref.replace(/^origin\//, "")}`] : []), ...(r.merge_base ? [r.merge_base] : []), ...r.origin_had.split(" ").filter(Boolean)])) continue;
       if (r.path !== own) {
-        const tips = await this.tips(r);
-        if (!(await some(tips)) || (await this.onOrigin(workspace, commit, tips))) continue;
+        if (!(await some(await this.tips(r)))) continue;
         if (trusted === undefined) {
           trusted = false;
           for (const t of this.rows.values()) if (t.state !== "held" && (trusted = await some(await this.tips(t)))) break;
@@ -270,17 +272,19 @@ export class HeadTrust {
     return undefined;
   }
 
-  // Whether a branch of origin holds the commit: a request built on another branch than its base has that branch's commits
-  // under its head, and they are the repository's own. A branch the held head itself was pushed to says nothing of who
-  // wrote it, and neither does a ref the owner's config fetches from anything but origin's branches (refs/pull/*).
-  private async onOrigin(workspace: string, commit: string, tips: string[]): Promise<boolean> {
-    const without: string[] = [];
-    for (const t of tips) if ((await git(workspace, ["rev-parse", "--verify", "--quiet", `${t}^{commit}`], { read: true })).code === 0) without.push("--no-contains", t);
-    const refs = (await git(workspace, ["for-each-ref", "--format=%(refname)", "--contains", commit, ...without, "refs/remotes/origin/"], { read: true })).out.split("\n").filter(Boolean);
-    if (!refs.length) return false;
-    const others = (await git(workspace, ["config", "--get-all", "remote.origin.fetch"], { read: true })).out.split("\n")
+  // The newest commits under a head that branches of origin hold: a request built on another branch than its base has that
+  // branch's commits under its head, and they are the repository's own. Read once, before anyone works on the head: a
+  // branch pushed from the held folder later says nothing of who wrote it. Neither does a branch with the head itself, nor
+  // a ref the owner's config fetches from anything but origin's branches (refs/pull/*).
+  private async originHad(top: string, head: string): Promise<string[]> {
+    const lines = async (...args: string[]) => (await git(top, args, { read: true })).out.split("\n").filter(Boolean);
+    const others = (await lines("config", "--get-all", "remote.origin.fetch"))
       .filter((l) => l.includes(":") && !/^\+?refs\/heads\//.test(l)).map((l) => l.slice(l.indexOf(":") + 1).split("*"));
-    return refs.some((ref) => !others.some(([pre, post]) => (post === undefined ? ref === pre : ref.startsWith(pre!) && ref.endsWith(post))));
+    const refs = (await lines("for-each-ref", "--format=%(refname)", "--no-contains", head, "refs/remotes/origin/"))
+      .filter((ref) => !others.some(([pre, post]) => (post === undefined ? ref === pre : ref.startsWith(pre!) && ref.endsWith(post))));
+    if (!refs.length) return [];
+    const edge = (await lines("rev-list", "--boundary", head, "--not", ...refs)).filter((l) => l.startsWith("-")).map((l) => l.slice(1));
+    return edge.length > 1 ? lines("merge-base", "--independent", ...edge) : edge;
   }
 
   // Where a tree's commits are found: the head it started at, what its folder has out, and its branch, which is there

@@ -798,7 +798,7 @@ under `~/.cache/keel-work/bun/research/`.
   code fills). A worktree made from a held head, by any caller of `create`, is held as that one is until the owner
   trusts it (`headHeld.from`, carried by `adopt`); one started from a held tree's branch too, by name or as
   what the folder has out, its session deleted, its folder gone or its head amended, unless a tree whose head is trusted
-  or a branch of origin without the head (the one the request is built on) holds the commit. Any session
+  holds the commit or a branch of origin held it at the start (the one the request is built on, `origin_had`). Any session
   working in the held folder shows the head and takes the trust, which is of the folder. Each step runs in a job scope of its own (`sessionScope`, a `keel-setup-` unit; else a process
   group), stopped at the step's end and at the time limit, so a process that started a session of its own goes too. It
   runs under the session's own sandbox and network rules (nothing when its sandbox is read-only), its output is a
