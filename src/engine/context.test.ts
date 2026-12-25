@@ -735,3 +735,22 @@ test("a summary of headings with nothing under them takes nothing's place", asyn
   await expect(r.engine.compactNow(id)).rejects.toThrow("the model wrote no summary");
   expect(r.store.events(id).some((e) => e.kind === "compaction")).toBe(false);
 });
+
+test("a summary with no story takes nothing's place, whatever statements the session carries", async () => {
+  let summary = '## Statements\n- owner: "Never push to main."\n\n## Story\nThe export works.';
+  const r = rig((req) => req.purpose === "summary" ? { blocks: [{ type: "text", text: summary }], stop: "end_turn" } : undefined);
+  const id = r.session(BIG.id);
+  r.engine.send(id, "Export it. Never push to main.");
+  await r.idle(id);
+  await r.engine.compactNow(id);
+  r.engine.send(id, "Go on.");
+  await r.idle(id);
+  for (summary of [
+    "## Statements\n\n## Requests\n\n## Story\n",
+    '## Statements\n- owner: "Never push to main."\n',
+    "Here is the summary:\n\n## Statements\n\n## Story\n1. Goal:\n4. **State:**\n",
+  ]) await expect(r.engine.compactNow(id)).rejects.toThrow("the model wrote no summary");
+  expect(r.store.events(id).filter((e) => e.kind === "compaction").length).toBe(1);
+  summary = '## Statements\n- owner: "Never push to main."\n\n1. Goal: ship the export\n4. State: next the tests';
+  expect((await r.engine.compactNow(id)).data.summary).toEndWith('- owner: "Never push to main."\n\n## Story\n1. Goal: ship the export\n4. State: next the tests');
+});

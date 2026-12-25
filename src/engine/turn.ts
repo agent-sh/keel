@@ -65,7 +65,7 @@ import { STALE_BIND } from "../providers/wires/binding.ts";
 import { derived } from "../core/message-facts.ts";
 import { hasTerminalStyle, modelResults } from "./terminal-result.ts";
 import { clearedFile, clearedText, clearingOf, pickCleared, resultProjection } from "./cold-clear.ts";
-import { TRANSCRIPT_PARTS_MAX, transcriptPartsPaced, countPaced, bytesPerToken, capRatio, checkpointAt, OWNER_WORDS_BYTES, COMPACT_SHARE, contextBytes, contextTokens, openingBytes, messagesBytes, RATIO_MAX, headMoved, learnRatio, partPrompt, setRatio, transcriptParts, splitTranscriptPart, condensePrompt, shorterPrompt, utf8Bytes, IDLE_MARGIN_MS, idleDue, idleMinTokens, type IdleFacts, checkpointData, earlierStatements, settle, settleAsk, type Settled, lastWarm, preparedWarm, preparedFits, preparedHolds, PREPARE_SHARE, summarizable, summaryMessage, summaryPrompt, worthSummarizing, keptMessages, keptTexts, fixedContext } from "./compact.ts";
+import { tellsStory, TRANSCRIPT_PARTS_MAX, transcriptPartsPaced, countPaced, bytesPerToken, capRatio, checkpointAt, OWNER_WORDS_BYTES, COMPACT_SHARE, contextBytes, contextTokens, openingBytes, messagesBytes, RATIO_MAX, headMoved, learnRatio, partPrompt, setRatio, transcriptParts, splitTranscriptPart, condensePrompt, shorterPrompt, utf8Bytes, IDLE_MARGIN_MS, idleDue, idleMinTokens, type IdleFacts, checkpointData, earlierStatements, settle, settleAsk, type Settled, lastWarm, preparedWarm, preparedFits, preparedHolds, PREPARE_SHARE, summarizable, summaryMessage, summaryPrompt, worthSummarizing, keptMessages, keptTexts, fixedContext } from "./compact.ts";
 import { effectiveEffort, LONGEST_KEEP_MS, longestSure, PAUSE_MARGIN_MS, retention, switchWarning } from "./cachewarn.ts";
 import { askedLife, cacheLives } from "../providers/wires/common.ts";
 import { CachePlans, cacheOf, marginOf } from "./cache-plans.ts";
@@ -4597,9 +4597,9 @@ export class Engine {
           if (!abort.signal.aborted) this.summaryMissed(id, events, st);
           return;
         }
+        // (Headings or quotes with no story are no summary.)
+        if (!tellsStory(summary)) return void (abort.signal.aborted || this.summaryMissed(id, events, st));
         const settled = await this.settled(events, summary);
-        // (Headings with nothing under them are no summary.)
-        if (!settled.summary) return void (abort.signal.aborted || this.summaryMissed(id, events, st));
         this.summaryBackoff.delete(id);
         const data = { mode: "summary", ...(res.parts ? { parts: res.parts, outputs_shortened: res.clipped, ...(res.steps_left_out ? { steps_left_out: res.steps_left_out } : {}) } : {}), ...timed(() => "making a compaction's checkpoint (its kept messages, trail and probe)", () => checkpointData(events, summary, byPrice || this.ownPriceOn(session) ? this.ownWordsBudget(st) : this.wordsBudget(st), settled)), auto: true, ahead: !idle, trigger: idle ? "idle" : byPrice ? "price" : "threshold", ...(byPrice ? { by_price: true } : {}), covered: covered.id, tokens_before: before, usage: res.usage, model: st.info.id, prepared_ms: Date.now(), duration_ms: Date.now() - t0 };
         if (abort.signal.aborted || !this.preparationHolds(id, covered.id, data)) return;
@@ -5221,10 +5221,10 @@ export class Engine {
       const u: Usage = res.usage;
       const summary = res.summary;
       if (!summary) throw Object.assign(new Error("the model wrote no summary"), { status: 409 });
+      if (!tellsStory(summary)) throw Object.assign(new Error("the model wrote no summary (no story of the work under its headings)"), { status: 409 });
       // (Checked against the conversation before anything below is decided: that waits for the read thread.)
       const settled = await this.settled(upto, summary);
       if (own.abort.signal.aborted) throw new Error("stopped");
-      if (!settled.summary) throw Object.assign(new Error("the model wrote no summary (headings with nothing under them)"), { status: 409 });
       // Bound to the branch it summarized; the owner's compaction also to no turn having started since.
       const moved = headMoved(events.at(-1)?.id, this.store.session(id)?.head);
       // Inside a turn, a note a hook stored for the summary request itself (memory

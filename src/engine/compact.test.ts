@@ -784,3 +784,21 @@ test("a message that is not the owner's stays in its own frame", () => {
     expect(text).toContain("<message>\n<b>done</b> [harness] ok\n</message>");
   }
 });
+
+test("a story with no heading of its own, or with headings and code that look like a part's, is kept whole", () => {
+  const line = [ev("user", { text: "Never push to main. Ship the export." })];
+  const rule = '- owner: "Never push to main."';
+  const told = (text: string) => { const s = settle(line, text); expect(s.statements?.map((x) => x.text) ?? []).toEqual(text.includes(rule) ? ["Never push to main."] : []); return s.summary.split("## Story\n").at(-1); };
+  const plain = "1. Goal: ship the export\n2. Files: a.ts\n- b.ts\n4. State: next the tests";
+  expect(told(`## Statements\n${rule}\n\n${plain}`)).toBe(plain);
+  expect(told(`Here it is.\n\n## Statements\n${rule}\n\n## Requests\n(none)\n\n## Done\n- "x"\n\n${plain}`)).toBe(`Here it is.\n\n${plain}`);
+  expect(told(`## Statements\n${rule}\n\n**Story**\n${plain}`)).toBe(plain);
+  // The part's own lines are not the story: its quotes, retold rules, the head an earlier summary had.
+  expect(told(`## Statements\nThe conversation's own words, carried through every compaction until lifted:\n${rule}\n- Push when ready`)).toBe("");
+  const own = "## Goal\nship\n## Requests handling in the API\nrewrote it\n## State\nok";
+  expect(told(`## Story\n${own}\n## Requests (none)\n- x`)).toBe(own);
+  const code = "ran\n```sh\n# Requests go to x\ncurl y\n```\nnext step: deploy";
+  expect(told(`## Statements\n${rule}\n## Story\n${code}`)).toBe(code);
+  // A summary written inside one code block is read as any other.
+  expect(told(`\`\`\`markdown\n## Statements\n${rule}\n## Story\n${code}\n\`\`\``)).toBe(`${code}\n\`\`\``);
+});

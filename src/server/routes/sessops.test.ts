@@ -94,6 +94,13 @@ describe("a summary is bound to the branch it was written from", async () => {
     return { store, engine, s, ua, ab, out, release, post, input };
   };
   for (const direction of ["from", "up_to"] as const) {
+    test(`${direction}: a summary with no story replaces nothing`, async () => {
+      const t = setup(), before = t.input();
+      (t.engine as any).ask = async () => ({ ...answer, blocks: [{ type: "text", text: '## Statements\n- owner: "A QUESTION"\n\n## Story\n' }] });
+      const r = await t.post("summarize", { direction, event_id: t.ua.id });
+      expect([r.status, ((await r.json()) as any).error]).toEqual([502, "the model wrote no summary"]);
+      expect(t.input()).toBe(before);
+    });
     test(`${direction}: unchanged head applies the summary`, async () => {
       const t = setup();
       const pending = t.post("summarize", { direction, event_id: t.ua.id });
