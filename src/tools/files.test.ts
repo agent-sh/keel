@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeTools } from "./claude.ts";
 import { applyEdit, changing, editFile, fileId, GLOB_SCAN_MAX, globFiles, hold, lineRange, readFile, writeFile, writeHeld } from "./files.ts";
@@ -420,5 +420,39 @@ test.skipIf(!Bun.which("pdftotext"))("the text of a long PDF is read on from the
     expect(rows(second).at(-1)).toBe(PAGES * LINES);
     expect(await read({ [key]: 99_999 })).toContain("past the end");
   }
+  rmSync(root, { recursive: true });
+});
+
+test("an edit of a file the session does not know whole leaves a write of the whole held", async () => {
+  const root = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? ".", "unseen-")));
+  const ctx = { seen: new Map(), cwd: root, signal: new AbortController().signal } as any;
+  const run = (name: string, input: object) => claudeTools.find((t) => t.name === name)!.run(input, ctx);
+  const later = (p: string) => utimesSync(p, new Date(), new Date(Date.now() + 5000));
+  // Changed by something else after the read.
+  const p = join(root, "a.txt");
+  writeFileSync(p, "one\ntwo\n");
+  await run("Read", { file_path: p });
+  writeFileSync(p, "one\ntwo\nadded outside\n"); later(p);
+  expect((await run("Write", { file_path: p, content: "z" })).content).toContain("changed on disk since it was read");
+  expect((await run("Edit", { file_path: p, old_string: "one", new_string: "1" })).is_error).toBeFalsy();
+  expect((await run("Write", { file_path: p, content: "z" })).content).toContain("changed on disk since it was read");
+  expect(readFileSync(p, "utf8")).toBe("1\ntwo\nadded outside\n");
+  await run("Read", { file_path: p });
+  await run("Edit", { file_path: p, old_string: "two", new_string: "2" });
+  expect((await run("Write", { file_path: p, content: "z" })).is_error).toBeFalsy(); // known whole: an edit keeps it so
+  // Never read.
+  const u = join(root, "u.txt");
+  writeFileSync(u, "start\nkeep\n");
+  await run("Edit", { file_path: u, old_string: "start", new_string: "begin" });
+  const held = await run("Write", { file_path: u, content: "z" });
+  expect(held.content).toContain("was not read in this session");
+  expect(held.content).toContain("begin\nkeep");
+  // A notebook changed outside, edited by a cell's own id.
+  const nb = join(root, "n.ipynb"), cell = (id: string) => ({ cell_type: "code", id, metadata: {}, source: ["1"], outputs: [], execution_count: null });
+  writeFileSync(nb, JSON.stringify({ cells: [cell("a")] }));
+  await run("Read", { file_path: nb });
+  writeFileSync(nb, JSON.stringify({ cells: [cell("a"), cell("b")] })); later(nb);
+  expect((await run("NotebookEdit", { notebook_path: nb, cell_id: "a", new_source: "2" })).is_error).toBeFalsy();
+  expect((await run("Write", { file_path: nb, content: "{}" })).content).toContain("changed on disk since it was read");
   rmSync(root, { recursive: true });
 });

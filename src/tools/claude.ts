@@ -3,7 +3,7 @@
 import { realOf } from "../core/paths.ts";
 import { shellPreview } from "../core/shell-preview.ts";
 import { heldWrite } from "../core/store-files.ts";
-import { abs, changing, editFile, editShown, fileOf, globFiles, guardOverwrite, hold, mtime, mtimeOf, readFile, ripgrep, writeFile } from "./files.ts";
+import { abs, changing, editFile, editShown, fileOf, globFiles, guardOverwrite, hold, mtime, mtimeOf, readFile, ripgrep, stillUnseen, writeFile } from "./files.ts";
 import { CLAUDE_RAW } from "./reading.ts";
 import { answerText, ask, ruledText, shownOf, type Question } from "./interact.ts";
 import { findJob, jobsOf, running, stopJob } from "./jobs.ts";
@@ -236,12 +236,13 @@ async function editNotebook(p: string, input: any, ctx: ToolContext): Promise<To
   if ("refused" in h) return fail(h.refused);
   if (!h.existed) { h.close(); return fail(`${p} does not exist.`); }
   try { nb = JSON.parse(await Bun.file(h.io).text()); } catch (e) { return fail(`Cannot parse the notebook: ${(e as Error).message}`); } finally { h.close(); }
+  const seen = ctx.seen.get(p), m = await mtimeOf(p);
   const cells: any[] = nb.cells ?? [];
   const mode = input.edit_mode ?? "replace";
   const idx = input.cell_id === undefined ? -1 : cells.findIndex((c, i) => (c.id ?? `cell-${i}`) === input.cell_id);
   if (mode !== "insert" && idx === -1) return fail(`No cell ${input.cell_id}. Read the notebook for the ids.`);
   // A cell without an id of its own is shown by its place, which holds only for the file as it was read.
-  if (idx >= 0 && cells[idx].id === undefined && ctx.seen.get(p) !== await mtimeOf(p)) return fail(`${p} changed since it was read, and ${input.cell_id} is a cell's place in it, not an id it keeps: another cell may be there now. Nothing was changed. Read it again for the ids.`);
+  if (idx >= 0 && cells[idx].id === undefined && seen !== m) return fail(`${p} changed since it was read, and ${input.cell_id} is a cell's place in it, not an id it keeps: another cell may be there now. Nothing was changed. Read it again for the ids.`);
   const source = String(input.new_source ?? "").split(/(?<=\n)/);
   if (mode === "delete") cells.splice(idx, 1);
   else if (mode === "insert") {
@@ -258,6 +259,7 @@ async function editNotebook(p: string, input: any, ctx: ToolContext): Promise<To
   }
   nb.cells = cells;
   { const no = await writeFile(p, JSON.stringify(nb, null, 1) + "\n", ctx); if (no) return fail(no); }
+  stillUnseen(p, ctx, seen, m);
   // (Now not the notebook that was read: the next edit is asked to Read it first.)
   const moved = mode !== "replace" && cells.slice(mode === "delete" ? idx : idx + 2).some((c) => c.id === undefined);
   if (moved) ctx.seen.delete(p);

@@ -638,6 +638,14 @@ export async function guardOverwrite(p: string, ctx: ToolContext): Promise<strin
   return null;
 }
 
+// After a change of part of a file: a file the session had not read, or that something else changed since it was read,
+// is not read by it, so a write of the whole is still held (guardOverwrite). `seen`, `m`: what the session knew of the
+// file, and the time it had, before the change.
+export function stillUnseen(p: string, ctx: Pick<ToolContext, "seen">, seen: number | undefined, m: number) {
+  if (seen === undefined) ctx.seen.delete(p);
+  else if (seen !== m) ctx.seen.set(p, seen);
+}
+
 // Writes a file (within changing(), when what is written follows from what was read). It answers with words when the write was refused (the tool gives them to the model as its result).
 export async function writeFile(p: string, content: string, ctx: ToolContext, createOnly = false): Promise<string | undefined> {
   { const held = await heldWriteOf(p); if (held) throw new Error(held); }
@@ -831,6 +839,7 @@ async function editAlone(p: string, oldS: string, newS: string, all: boolean, ct
   { const no = editGuard(ctx, p, m, before, r.text, `${all ? 1 : 0}\0${oldS}\0${newS}`, form); if (no) return { error: no }; }
   const seen = ctx.seen.get(p);
   { const no = await writeFile(p, bom ? `\uFEFF${r.text}` : r.text, ctx); if (no) return { error: no }; }
+  stillUnseen(p, ctx, seen, m);
   edited(ctx, p, before, r.text, await mtimeOf(p));
   const notes = [r.note, seen === undefined ? undefined : seen !== m ? "the file had other changes since it was read; read it again before edits that depend on them" : undefined].filter(Boolean);
   return { ok: notes.length ? ` (${notes.join("; ")})` : "", before, after: r.text };
