@@ -372,6 +372,14 @@ test("an in-stream Gemini 429 is a spent quota or a rate, with its wait", () => 
   expect(fail("GenerateRequestsPerMinutePerProjectPerModel")).toEqual(["rate", 22_900]);
 });
 
+test("a prompt Gemini blocks is a refusal with its reason, not a stream that broke off", async () => {
+  const run = (promptFeedback: object) => runEvents(geminiWire(), req, ctx, () => {}, async function* () { yield { data: JSON.stringify({ promptFeedback, usageMetadata: { promptTokenCount: 7 } }) } as any; });
+  const r = await run({ blockReason: "PROHIBITED_CONTENT", blockReasonMessage: "not allowed" });
+  expect([r.stop, r.stop_details, r.blocks, r.usage.input]).toEqual(["refusal", { category: "PROHIBITED_CONTENT", explanation: "not allowed" }, [], 7]);
+  // Feedback that blocks nothing is no end.
+  expect(await run({ safetyRatings: [] }).catch((e) => e.kind)).toBe("network");
+});
+
 // A failure inside a stream fails the request with its kind and what the stream had counted, whether it comes
 // first or after text and half a tool call; nothing of the reply is returned.
 test("a failure inside a chat or Responses stream is thrown, typed, with the usage it reported", async () => {
