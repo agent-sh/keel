@@ -1085,7 +1085,7 @@ const unreadNote = (names: string[], other: boolean) =>
   (other ? "\n[ripgrep reported an error part-way, so matches may be missing.]" : "");
 
 export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: string; error?: boolean }> {
-  const args = ["rg", "--color=never", "--max-columns=500", "--max-columns-preview", "--hidden", "--glob=!.git"];
+  const args = ["rg", "--color=never", "--max-columns=500", "--max-columns-preview", "--hidden"];
   const mode = o.mode ?? "files_with_matches";
   if (mode === "files_with_matches") args.push("-l");
   else if (mode === "count") args.push("-c");
@@ -1100,7 +1100,8 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   if (o.fixed) args.push("-F");
   if (o.noIgnore) args.push("--no-ignore");
   if (o.perFile) args.push("--max-count", String(o.perFile));
-  if (o.glob) for (const g of o.glob.split(/[\s,]+(?![^{]*})/).filter(Boolean)) args.push("--glob", g);
+  const globs = (o.glob ?? "").split(/[\s,]+(?![^{]*})/).filter(Boolean);
+  for (const g of globs) args.push("--glob", g);
   if (o.type) args.push("--type", o.type);
   const here = realOf(ctx.cwd), target = o.path ? abs(o.path, ctx) : here;
   // A folder is searched without what holds credentials in it: the home's stores are not walked (after the
@@ -1109,25 +1110,41 @@ export async function ripgrep(o: RgOpts, ctx: ToolContext): Promise<{ text: stri
   let folder = false;
   try { folder = statSync(target).isDirectory(); } catch {}
   const credential = credentialFor(ctx);
+  const never = ["--glob=!.git"];
   if (folder) {
     args.push("--null");
-    for (const s of storesUnder(target, realOf(homeOf()))) args.push(`--glob=!**/${s.slice(target.length + 1).replace(/[\\*?[\]{}!]/g, "\\$&")}`);
+    for (const s of storesUnder(target, realOf(homeOf()))) never.push(`--glob=!**/${s.slice(target.length + 1).replace(/[\\*?[\]{}!]/g, "\\$&")}`);
   }
-  args.push("--", o.pattern, target);
+  args.push(...never, "--", o.pattern, target);
   // (ripgrep reads a glob with a slash in it from the folder it runs in: the searched one.)
-  const proc = Bun.spawn(ctx.wrapSpawn ? ctx.wrapSpawn(args) : args, { cwd: folder && o.glob ? target : ctx.cwd, stdout: "pipe", stderr: "pipe", signal: ctx.signal });
+  const start = (argv: string[]) => {
+    const p = Bun.spawn(ctx.wrapSpawn ? ctx.wrapSpawn(argv) : argv, { cwd: folder && globs.length ? target : ctx.cwd, stdout: "pipe", stderr: "pipe", signal: ctx.signal });
+    return { p, ended: outputOf({ exited: p.exited, stderr: p.stderr, kill: (s) => p.kill(s) }) };
+  };
+  // A glob that names files makes ripgrep search those the ignore files leave out as well, so the files a search
+  // without it would read are asked for first, and only those are shown.
+  let open: Set<string> | undefined;
+  if (folder && !o.noIgnore && globs.some((g) => !g.startsWith("!"))) {
+    const { p, ended } = start(["rg", "--files", "--hidden", "--null", ...never, "--", target]);
+    const names = open = new Set<string>();
+    let tail = "";
+    const [{ err, code }] = await Promise.all([ended, pumpSteps(p.stdout, (t) => { const rows = (tail + t).split("\0"); tail = rows.pop()!; for (const f of rows) names.add(f); })]);
+    if (code !== 0 && code !== 1 && code !== 2) return { text: `ripgrep refused the search: ${err.trim() || `exit ${code}`}`, error: true };
+  }
+  const { p: proc, ended } = start(args);
   const rel = (l: string) => (l.startsWith(here + "/") ? l.slice(here.length + 1) : l);
   const skipped = new Set<string>();
-  const kept = (path: string) => { if (!credential(path)) return true; skipped.add(rel(path)); return false; };
+  const clear = (path: string) => { if (!credential(path)) return true; skipped.add(rel(path)); return false; };
+  const kept = (path: string) => (!open || open.has(path)) && clear(path);
   const offset = o.offset ?? 0, limit = o.headLimit ?? 250;
   const page = pageLines(mode, folder, Math.max(0, offset + limit), kept, rel);
-  const [{ err, code }] = await Promise.all([outputOf({ exited: proc.exited, stderr: proc.stderr, kill: (s) => proc.kill(s) }), pumpSteps(proc.stdout, (t) => page.add(t))]);
+  const [{ err, code }] = await Promise.all([ended, pumpSteps(proc.stdout, (t) => page.add(t))]);
   // Exit 2 is any error, one unreadable file among thousands included: what was searched still counts.
   const { unread, other } = code === 2 ? troubleIn(err, target) : { unread: [], other: false };
   const ran = code === 0 || (code === 1 && (!err.trim() || fromRg(err))) || (code === 2 && !!(page.any() || (err.trim() && !other)));
   if (!ran) return { text: `ripgrep refused the search: ${err.trim() || `exit ${code}`}`, error: true };
   const { lines, total: found, matches } = page.end();
-  const note = unreadNote(unread.filter(kept).map(rel), other) + leftOut([...skipped].sort(byText));
+  const note = unreadNote(unread.filter(clear).map(rel), other) + leftOut([...skipped].sort(byText));
   if (!found) return { text: (mode === "count" ? "No matches. Total: 0" : "No matches found.") + note };
   let total = "";
   if (mode === "count") total = `\nTotal: ${matches} matches in ${found} files`;

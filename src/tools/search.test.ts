@@ -98,3 +98,19 @@ test.skipIf(!rgHere)("a glob with folders in it is read from the searched folder
   symlinkSync(at, join(root, "linked"));
   expect((await search({ path: undefined, glob: "src/**/*.ts" }, ctx({ cwd: join(root, "linked") }))).text).toBe("src/x.ts");
 });
+
+test.skipIf(!rgHere)("a glob narrows a search and brings in no ignored file and nothing of .git", async () => {
+  const repo = join(root, "ignoring");
+  for (const p of [".git/z", "x.ts", "gen.ts", "node_modules/dep/y.ts", "pkg/a.ts", "pkg/node_modules/dep/y.ts", ".env.sample"]) put(`ignoring/${p}`, "hit\n");
+  put("ignoring/.gitignore", "node_modules\ngen.ts\n");
+  const of = async (o: Partial<RgOpts>) => { const r = await search({ path: repo, ...o }, ctx({ cwd: repo })); return r.text.split("\n"); };
+  expect(await of({ glob: "**/*.ts" })).toEqual(["pkg/a.ts", "x.ts"]);
+  expect(await of({ glob: "*.ts" })).toEqual(["pkg/a.ts", "x.ts"]);
+  expect(await of({ glob: "pkg/**" })).toEqual(["pkg/a.ts"]);
+  expect(await of({ glob: "**/*" })).toEqual([".env.sample", "pkg/a.ts", "x.ts"]);
+  expect(await of({ glob: "*.ts,!pkg/**" })).toEqual(["x.ts"]);
+  expect(await of({ glob: "**/*.ts", mode: "count" })).toEqual(["pkg/a.ts:1", "x.ts:1", "Total: 2 matches in 2 files"]);
+  // What the call asks for by itself is searched: ignored files with noIgnore, a folder named as the path.
+  expect(await of({ glob: "**/*", noIgnore: true })).toEqual([".env.sample", "gen.ts", "node_modules/dep/y.ts", "pkg/a.ts", "pkg/node_modules/dep/y.ts", "x.ts"]);
+  expect(await of({ path: join(repo, "node_modules/dep"), glob: "*.ts" })).toEqual(["node_modules/dep/y.ts"]);
+});
