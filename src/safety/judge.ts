@@ -14,7 +14,7 @@ import { crossing, sayCrossing } from "./content-routes.ts";
 import type { Providers } from "../providers/registry.ts";
 import { reportedUsage } from "../providers/reported.ts";
 import type { ProviderRequest } from "../providers/types.ts";
-import { REVIEW_INPUT_LIMIT, REVIEW_SUMMARY_LIMIT, type ReviewAsk, type Verdict } from "./gate.ts";
+import { REVIEW_SUMMARY_LIMIT, type ReviewAsk, type Verdict } from "./gate.ts";
 import { vault } from "./secrets.ts";
 import { outward } from "./egress.ts";
 
@@ -167,7 +167,7 @@ export function judgePrompt(a: ReviewAsk, asked: Asked, policy?: string): JudgeT
     a.provenance ? a.provenance : "",
     `The action: tool ${a.tool} (${a.kind})\n${a.mode === "auto" ? a.summary : a.summary.slice(0, REVIEW_SUMMARY_LIMIT)}`,
     a.mode === "auto" ? `Its ${a.interpreter ? "options" : "input"}: ${JSON.stringify(a.input ?? {})}` :
-      a.kind === "other" ? `Its input: ${JSON.stringify(a.input ?? {}).slice(0, REVIEW_INPUT_LIMIT)}` : "",
+      a.kind === "other" ? `Its input: ${JSON.stringify(a.input ?? {}).slice(0, REVIEW_SUMMARY_LIMIT)}` : "",
   ].filter(Boolean).join("\n\n");
   return { system, text };
 }

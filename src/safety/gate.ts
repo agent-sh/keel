@@ -2049,7 +2049,7 @@ export class Gate {
     let notice: string | undefined;
     // Reviewer mode: what would ask goes to the reviewer first; a high-risk
     // action, and anything it cannot judge, still goes to the owner.
-    if (mode === "reviewer" && d.ask.risk === "low" && !readWhole(cls, target ? target.input : call.input)) notice = "Too long for the reviewer to read whole. The owner answers this one.";
+    if (mode === "reviewer" && d.ask.risk === "low" && !readWhole(cls, call.input)) notice = "Too long for the reviewer to read whole. The owner answers this one.";
     else if (mode === "reviewer" && d.ask.risk === "low") {
       if (this.retries.delete(`${session.id}\u0000${key}`)) return { cls };
       const v = await this.judge({ session, tool: name, kind: cls.kind, summary, input: clip(call.input), provenance: await this.provenanceFact(session, cls, call.input, summary) });

@@ -13,7 +13,7 @@ import { gptTools } from "../tools/gpt.ts";
 import { claudeTools } from "../tools/claude.ts";
 import { syntaxBash } from "../tools/shell.ts";
 import { bashSyntaxError } from "./bash-syntax.ts";
-import { makeJudge } from "./judge.ts";
+import { judgePrompt, makeJudge } from "./judge.ts";
 import { classify, decide, type Mode } from "./policy.ts";
 import { vault } from "./secrets.ts";
 import { scopes } from "./write-scope.ts";
@@ -1060,4 +1060,25 @@ test("a retry the owner lets through is of that refused call: another text for t
   g.allowRetry("s1", g.blocked("s1")[0]!.id);
   expect(await run(shell, line("/tmp/b", "x"))).toBe("deny");
   expect(await run(shell, line("/tmp/a", "said otherwise"))).toBe("allow");
+});
+
+test("the reviewer is sent the whole input of a tool it judges, and a longer one is the owner's", async () => {
+  const { g, session, call } = scratchGate();
+  g.setPerm("s1", { mode: "reviewer", sandbox: "off" });
+  const sent: string[] = [];
+  g.judge = async (a) => (sent.push(judgePrompt(a, { owner: [] }).text), { allow: true, risk: "low", reason: "fine", model: "m" });
+  const tool: Tool = { ...bash, name: "mcp_call", kind: undefined, target: async (input) => ({ name: "projects__change", readOnly: false, input: input.input }) };
+  const of = (n: number) => ({ tool_name: "projects__change", input: { note: "a".repeat(n), action: "delete_all_projects" } });
+  expect(await g.check(session, call(tool, of(2_500)))).not.toHaveProperty("deny");
+  expect(sent.map((t) => t.includes("delete_all_projects"))).toEqual([true]);
+  // (What is sent is the call as the model made it: a tool's name around an input that would fit by itself counts.)
+  for (const n of [4_500, 3_950]) {
+    const stop = new AbortController();
+    const asked = g.check(session, call(tool, of(n), stop.signal));
+    for (let i = 0; i < 200 && !g.approvals({ session: "s1", pending: true }).length; i++) await Bun.sleep(5);
+    expect(g.approvals({ session: "s1", pending: true }).map((a) => a.notice)).toEqual(["Too long for the reviewer to read whole. The owner answers this one."]);
+    stop.abort();
+    await asked;
+  }
+  expect(sent.length).toBe(1);
 });
