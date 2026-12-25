@@ -22,20 +22,16 @@ export class Provenance {
   private cleared = new Map<string, Set<string>>();
   // The pages a session opened by following links since the owner's last message (`since`: its time), while the daemon runs.
   private followed = new Map<string, { since: number; n: number }>();
-  // The agents of the sessions read, by agent id: the session each one is.
+  // The agents whose reports were read, by agent id: the session each one is.
   private kids = new Map<string, string>();
 
   constructor(private store: Store, private source: SourceOf) {}
 
 
-  // A session's book, taken up to its last event; the agents under it first, so a report finds what its agent saw.
-  private async bookOf(id: string, depth = 0, seen = new Set<string>()): Promise<ProvenanceBook> {
+  // A session's book, taken up to its last event. The agent of each report in it is read just before the report, so the
+  // report finds what its agent saw, however many agents the session started.
+  private async bookOf(id: string, seen = new Set<string>()): Promise<ProvenanceBook> {
     seen.add(id);
-    if (depth < 4) {
-      let rows: { id: string; session_id: string }[] = [];
-      try { rows = this.store.db.query<{ id: string; session_id: string }, [string]>("SELECT id, session_id FROM agents WHERE parent_id = ? LIMIT 64").all(id); } catch {} // no agents table
-      for (const r of rows) { this.kids.set(r.id, r.session_id); if (!seen.has(r.session_id)) await this.bookOf(r.session_id, depth + 1, seen); }
-    }
     let b = this.books.get(id);
     if (!b) {
       if (this.books.size >= MAX_BOOKS) this.books.delete(this.books.keys().next().value!);
@@ -45,7 +41,20 @@ export class Provenance {
     // A session not in memory is brought in, and the bodies of the events this book has not read are read, off the loop.
     if (this.store.session(id)) await this.store.warmBodies(id, b.seq + 1);
     // (The events are read a few at a time with a turn of the loop between: a session of big pages is not read in one stretch.)
-    await b.take(this.store.events(id, b.seq));
+    const events = this.store.events(id, b.seq);
+    let from = 0;
+    for (const [i, e] of events.entries()) {
+      const agent = e.kind === "user" && e.data?.kind === "subagent" ? e.data.agent_id : undefined;
+      if (typeof agent !== "string") continue;
+      await b.take(events.slice(from, i));
+      from = i;
+      let sid: string | undefined;
+      try { sid = this.store.db.query<{ session_id: string }, [string]>("SELECT session_id FROM agents WHERE id = ?").get(agent)?.session_id; } catch {} // no agents table
+      if (!sid || !(this.books.has(sid) || this.store.session(sid))) continue; // the agent, or its session, is gone
+      this.kids.set(agent, sid);
+      if (!seen.has(sid)) await this.bookOf(sid, seen);
+    }
+    await b.take(events.slice(from));
     return b;
   }
 

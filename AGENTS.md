@@ -739,7 +739,7 @@ under `~/.cache/keel-work/bun/research/`.
   kept per session with where it first appeared (`src/safety/provenance.ts`, read from the stored events;
   `src/safety/provenance-books.ts` for the sessions above, the agents below and the repository). Outside content is
   a page, an MCP server's answer (every server but Keel's own until servers are classed), the output of curl,
-  wget or gh, a channel event, an imported transcript, and an agent's report when that agent read any of these.
+  wget or gh, a channel event, an imported transcript, and an agent's report when that agent read any of these or is gone.
   Of a session copied from the owner's own store here (Claude Code, Codex; not Antigravity, whose store does not
   say whether a person or a script entered a prompt),
   the prompts a person typed are the owner's words: the reader marks them `typed` from its format's own record

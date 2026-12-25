@@ -15,7 +15,7 @@
 //   request text), a channel event, a transcript imported from another
 //   harness (but for the prompts the owner typed in a session of their own
 //   store, which are `owner`: src/safety/imported.ts), an agent's report when
-//   that agent read any of these;
+//   that agent read any of these or is no longer there to ask;
 // - `listed`: an address a web search result gave, or a link in a page a fetch
 //   tool or a plain `curl` read (what a reader model said of a page is not the
 //   page's text: `outside`). A plain page fetch to it goes on, when the address
@@ -1193,7 +1193,8 @@ export class ProvenanceBook {
         }
         else if (d.kind === "subagent") {
           const kid = typeof d.agent_id === "string" ? this.child(d.agent_id) : null;
-          const outside = !!kid?.hasOutside();
+          // (An agent that is gone, or whose book is not there, may have read anything.)
+          const outside = !kid || kid.hasOutside();
           // What the agent saw of outside content comes up with its report, each target as first seen outside here (a
           // search's or a page's own, as the agent saw it; the report's words that name it come after).
           if (kid && outside) {
@@ -1203,7 +1204,7 @@ export class ProvenanceBook {
             }
             if (kid.unbounded) this.markUnbounded(`an agent's report (it read ${kid.unbounded.where})`, e);
           }
-          await this.noteAll(text, outside ? "outside" : "inside", outside ? "an agent's report (the agent read outside content)" : "an agent's report", e);
+          await this.noteAll(text, outside ? "outside" : "inside", outside ? `an agent's report (${kid ? "the agent read outside content" : "what the agent read is not known"})` : "an agent's report", e);
         }
         else await this.noteAll(text, "inside", "a message", e);
       } else if (e.kind === "assistant") {
