@@ -14,6 +14,7 @@ import { geminiTools } from "../tools/gemini.ts";
 import { applyPatchTool, gptTools } from "../tools/gpt.ts";
 import type { Tool } from "../tools/types.ts";
 import { Gate, landing, workspaceBins } from "./gate.ts";
+import { ownFolders } from "./sandbox-view.ts";
 import { classify, decide, pathsNamed, unspeltCredentials, type CallClass, type Mode } from "./policy.ts";
 
 const ws = "/w/repo", home = "/home/u", config = ["/home/u/.config/keel-bun", "/w/repo/scripts/guard.sh"];
@@ -776,4 +777,33 @@ test("a folder's edit grant covers no git metadata below it, and what runs code 
     expect([command, how(decide({ kind: "shell", command, cwd: ws }, facts("ask")))]).not.toEqual([command, "owner"]);
   expect(how(decide({ kind: "shell", command: "rm -rf vendor/.git", cwd: ws }, facts("ask")))).not.toBe("owner");
   expect(how(decide({ kind: "shell", command: "cp hook .git/modules/lib/hooks/post-checkout", cwd: ws }, facts("ask")))).toBe("owner");
+});
+
+test("a tool's write is judged by the path it names, spaces, relative steps and a shell's characters in it too", async () => {
+  const [stateDir] = ownFolders() as [string]; // (the one this process has: other files may have moved it)
+  const root = mkdtempSync(join(tmpdir(), "keel-ws-"));
+  const workspace = join(root, "my project");
+  mkdirSync(join(workspace, "a b"), { recursive: true });
+  const g = new Gate(new Store(mkdtempSync(join(tmpdir(), "keel-state-"))), new Bus(), () => false);
+  const session = { id: "s1", workspace } as Session;
+  const tool = { name: "files__write", readOnly: false, description: "", input_schema: { type: "object", properties: {} }, run: async () => ({ content: "" }) } as Tool;
+  const run = async (input: object) => {
+    const stop = new AbortController();
+    const out = g.check(session, { id: crypto.randomUUID(), tool, input, ctx: { sessionId: "s1", cwd: workspace, signal: stop.signal, spillDir: workspace, seen: new Map() } });
+    const opened = async () => { while (!stop.signal.aborted && !g.approvals({ session: "s1", pending: true }).length) await Bun.sleep(2); return "card" as const; };
+    const r = await Promise.race([out, opened()]);
+    stop.abort();
+    await out;
+    return r === "card" ? r : "deny" in r ? "deny" : "runs";
+  };
+  const up = "../".repeat(workspace.split("/").length + 2);
+  g.setPerm("s1", { mode: "full-auto", sandbox: "off", network: true });
+  for (const path of [`${stateDir}/keel.token`, `${workspace}/a b/${up}${stateDir.slice(1)}/keel.token`, `${up}${stateDir.slice(1)}/keel.token`, `${root}/x*?/../${up}${stateDir.slice(1)}/keel.token`])
+    expect([path, await run({ path, content: "x" })]).toEqual([path, "deny"]);
+  expect(await run({ edits: [{ filePath: `${up}${stateDir.slice(1)}/keel.token` }] })).toBe("deny");
+  expect(await run({ path: "notes.txt" })).toBe("runs");
+  g.setPerm("s1", { mode: "ask" });
+  g.addRule(session, "tool", tool.name, "always");
+  for (const path of [`${workspace}/.git/hooks/pre-commit`, ".git/hooks/pre-commit", "a b/../.git/hooks/pre-commit"]) expect([path, await run({ path })]).toEqual([path, "card"]);
+  for (const input of [{ path: "src/a b.ts" }, { note: ".git/hooks/pre-commit runs the tests" }, { path: `${workspace}/notes.txt` }]) expect([input, await run(input)]).toEqual([input, "runs"]);
 });

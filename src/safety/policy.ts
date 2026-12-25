@@ -353,7 +353,7 @@ function ownerOnlyEdit(p: string, f: Facts, does = "changes"): OwnerOnly | null 
 // `shell`: the path is written by a command of the session's shell, which a sandbox confines (see `sandboxHolds`),
 // and the word surely names it (`sureWord` in decideShell).
 function ownerOnlyNamed(w: string, cwd: string, f: Facts, does: string, shell = false): OwnerOnly | null {
-  const p = spelled(w, cwd, f.home ?? homeDir());
+  const p = spelled(w, cwd, f.home ?? homeDir(), does === "names");
   if (!p) return null;
   for (const q of f.own?.().land(p) ?? [p]) { const why = ownerOnlyEdit(q, f, does); if (why && !(shell && why.rule === RUNS_LATER_RULE && sandboxHolds(q, f))) return why; }
   return null;
@@ -375,10 +375,11 @@ function sandboxHolds(p: string, f: Facts): boolean {
 }
 
 // A path as a command or a tool's input spells it: ~ and $HOME are the home
-// folder, a relative one starts at `cwd`. Nothing for a word an expansion makes.
-function spelled(w: string, cwd: string, home: string): string | null {
+// folder, a relative one starts at `cwd`. Nothing for a word an expansion makes (`given`: a tool's input, which no
+// shell expands: those characters are its own).
+function spelled(w: string, cwd: string, home: string, given = false): string | null {
   w = w.replace(/^(["'])(.*)\1$/s, "$2").replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, home);
-  if (!w || /[$`*?\n]/.test(w)) return null;
+  if (!w || (!given && /[$`*?\n]/.test(w))) return null;
   return atCwd(cwd, w);
 }
 
@@ -529,21 +530,24 @@ export function fileUrl(v: string): string | undefined {
 
 // The strings of a tool's input that are a path by themselves (an MCP file
 // server's `path`, at any depth) or a file: URL, for a tool whose input the
-// gate cannot read otherwise.
-export function pathsNamed(input: unknown): string[] {
+// gate cannot read otherwise. `cwd`: for a tool that can write, where a relative path starts (a guess: the server
+// has a folder of its own). Its path keys are then paths however they are spelled, and so is any line of text that
+// starts at the root or the home folder, spaces in it included.
+export function pathsNamed(input: unknown, cwd?: string): string[] {
   const out: string[] = [];
   let seen = 0;
-  const walk = (v: unknown, depth: number) => {
+  const walk = (v: unknown, depth: number, key = "") => {
     if (++seen > 200 || depth > 4 || out.length >= 32) return;
     if (typeof v === "string") {
-      if (v.length >= 4096) return;
+      if (!v || v.length >= 4096) return;
       // A path by itself, or a file: URL (an MCP server's `uri`).
       const file = fileUrl(v);
       if (file) out.push(file);
-      else if (/^(?:~|\/)[^\s]*$/.test(v)) out.push(v);
+      else if (/^(?:~|\/)[^\s]*$/.test(v) || (cwd !== undefined && /^~?\/[^\r\n]*$/.test(v))) out.push(v);
+      else if (cwd !== undefined && (PATH_KEY.test(key) || /path$/i.test(key)) && !/[\r\n]/.test(v)) out.push(atCwd(cwd, v));
     }
-    else if (Array.isArray(v)) for (const x of v) walk(x, depth + 1);
-    else if (v && typeof v === "object") for (const x of Object.values(v)) walk(x, depth + 1);
+    else if (Array.isArray(v)) for (const x of v) walk(x, depth + 1, key);
+    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, depth + 1, k);
   };
   walk(input, 0);
   return out;
@@ -779,7 +783,7 @@ const hardLinked = (p: string) => `it changes ${p}, a file that has another name
 // Why a path a command or a tool's input names is one of Keel's own files, where it lands.
 function keelNamed(w: string, cwd: string, f: Facts, does: string, of: Facts["keel"]): string | null {
   if (!of) return null;
-  const p = spelled(w, cwd, f.home ?? homeDir());
+  const p = spelled(w, cwd, f.home ?? homeDir(), does === "names");
   if (!p) return null;
   for (const q of f.own?.().land(p) ?? [p]) { const why = of(q); if (why) return why.replace(/^it changes/, `it ${does}`); }
   return null;

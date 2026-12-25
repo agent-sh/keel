@@ -325,7 +325,7 @@ function callClass(call: ToolCall, target: Target): CallClass {
   const cls = target ? target.cls ?? (target.readOnly ? reads(target.input) : { kind: "other" }) : classifyCall(call);
   // A tool the gate knows only by name is given the paths its input names (an MCP file server's write).
   if (cls.kind === "other" && !cls.paths) {
-    const paths = pathsNamed(target ? target.input : call.input);
+    const paths = pathsNamed(target ? target.input : call.input, cwdOf(call) ?? call.ctx.cwd);
     if (paths.length) return { ...cls, paths };
   }
   const landed = entriesChanged(landing(cls.kind === "shell" && !cls.cwd ? { ...cls, cwd: cwdOf(call) } : cls), target ? undefined : call.input);
